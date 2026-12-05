@@ -348,8 +348,7 @@ fn observe(value: View) -> U64:
 
 #[test]
 fn actual_imported_public_reference_apis_keep_their_proof_obligations() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/references/elements.wy");
+    let path = std::path::Path::new("tests/fixtures/references/elements.wy");
     let (source, parts) = super::files::read_bundle(&path).unwrap();
     let syntax = super::parse_modules(&source, &super::files::starts(&parts)).unwrap();
     let logical = super::check::program(&syntax).unwrap();

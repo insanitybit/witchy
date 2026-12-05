@@ -1353,8 +1353,7 @@ mod refusal_sites {
     fn every_contract_refusal_says_a_next_step() {
         // Every refusal of a contract's vocabulary written in the compiler, found by reading its
         // sources, is given a next step when it is made.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/compiler");
-        let mut files = vec![root.clone()];
+        let mut files = vec![std::path::PathBuf::from("src/compiler")];
         let mut messages = BTreeSet::new();
         while let Some(path) = files.pop() {
             if path.is_dir() { files.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path())); continue; }

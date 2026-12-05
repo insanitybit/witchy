@@ -150,8 +150,7 @@ fn a_consumed_owner_is_released_only_by_the_callees_word(){
 
 #[test]
 fn a_fixed_element_type_gets_the_same_ownership_proofs_as_a_generic_one(){
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/borrowed-str/owned-view.wy");
+    let fixture = std::path::Path::new("tests/fixtures/borrowed-str/owned-view.wy");
     let (source, parts) = super::files::read_bundle(&fixture).unwrap();
     let starts = super::files::starts(&parts);
     let prepared = |text: &str, starts: &[usize]| -> Result<Vec<Goal>, Diagnostic> {
