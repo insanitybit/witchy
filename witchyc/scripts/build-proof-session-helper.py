@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Build the bounded checker and optional trusted ready binding; never mutate/install an SDK."""
-import argparse, hashlib, json, os, re, shutil, signal, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--compiler', required=True, type=Path)
 parser.add_argument('--sdk', required=True, type=Path)
-parser.add_argument('--out', required=True, type=Path)
+destination = parser.add_mutually_exclusive_group(required=True)
+destination.add_argument('--out', type=Path)
+destination.add_argument('--reuse-binding', type=Path, help='reuse or atomically publish a local packed checker binding')
 parser.add_argument('--sysroot', type=Path)
 parser.add_argument('--mbx', type=Path, help='absolute path to MBX, defaults to mbx on PATH')
 parser.add_argument('--rustc', type=Path, help='absolute path to rustc, defaults to rustc on PATH')
@@ -17,7 +19,7 @@ args = parser.parse_args()
 fixed_header = args.body_interface and sys.platform == 'darwin' and not args.full_sdk
 if args.launch_free_gib < 10: parser.error('launch floor must be at least 10 GiB')
 repo = Path(__file__).resolve().parents[1]
-for path in [args.compiler, args.sdk, args.out] + ([args.sysroot] if args.sysroot else []):
+for path in [args.compiler, args.sdk, args.out or args.reuse_binding] + ([args.sysroot] if args.sysroot else []):
     if not path.is_absolute(): parser.error('all paths must be absolute')
 for name in ('mbx', 'rustc'):
     selected = getattr(args, name) or shutil.which(name)
@@ -25,13 +27,14 @@ for name in ('mbx', 'rustc'):
     selected = Path(selected)
     if not selected.is_absolute(): parser.error(f'{name} path must be absolute')
     setattr(args, name, selected.resolve(strict=True))
-compiler, sdk, out = args.compiler.resolve(strict=True), args.sdk.resolve(strict=True), args.out.resolve()
-if out.is_relative_to(sdk) or out.is_relative_to(repo): parser.error('output must be outside SDK and source tree')
-if shutil.disk_usage(out.parent).free < args.launch_free_gib * 2**30: parser.error(f'{args.launch_free_gib} GiB launch floor')
-out.mkdir(mode=0o700)  # Fresh only: no overwrite, recovery, cleanup, or SDK preparation.
-manifest = dict(schema='witchy.native-helper.build.diagnostic.v1', status='running', verified_immutable=False,
-                sdk_root=str(sdk), commands=[], compiler=str(compiler), admission=False,
-                helper_mode='BODY_INTERFACE_REUSE_DIAGNOSTIC' if args.body_interface else 'UNSEALED_DIAGNOSTIC')
+compiler, sdk = args.compiler.resolve(strict=True), args.sdk.resolve(strict=True)
+explicit_out = args.out.resolve() if args.out else None
+output_base = (explicit_out.parent if explicit_out else args.reuse_binding.parent).resolve(strict=True)
+output_scope = explicit_out or output_base
+if output_scope.is_relative_to(sdk) or output_scope.is_relative_to(repo):
+    parser.error('output must be outside SDK and source tree')
+if args.reuse_binding and not fixed_header:
+    parser.error('--reuse-binding requires the packed macOS checker')
 cancel_signal = 0
 def cancelled(signum, frame):
     global cancel_signal
@@ -145,14 +148,79 @@ def require_runtime_links(file, lib, helper):
         raise ValueError(f"unexpected native search paths in {file}: {rpaths}")
 
 
+helper_source = repo / ('tools/proof-session-body' if args.body_interface else 'tools/proof-session')
+sources = [Path(__file__).resolve(), helper_source / 'Resident.lean',
+           repo / 'tools/proof-session/native.rs', repo / 'src/compiler/proof_prelude.lean.in']
+if args.body_interface:
+    sources.append(repo / 'src/compiler/proof_audit.lean.in')
+pins = {str(p.relative_to(repo)): digest(p) for p in sources}
+
+def shared_cache_uuid():
+    import ctypes, uuid
+    cache_uuid = (ctypes.c_ubyte * 16)()
+    query = ctypes.CDLL('/usr/lib/libSystem.B.dylib')._dyld_get_shared_cache_uuid
+    query.argtypes = [ctypes.POINTER(ctypes.c_ubyte)]
+    query.restype = ctypes.c_bool
+    if not query(cache_uuid): raise RuntimeError('Darwin shared cache identity unavailable')
+    return str(uuid.UUID(bytes=bytes(cache_uuid)))
+
+def reuse_inputs():
+    def tool(*argv):
+        return subprocess.check_output(argv, env=env, text=True, timeout=20).strip()
+    return dict(sources=pins, sdk_root=str(sdk),
+                rustc=str(args.rustc), rustc_id=digest(args.rustc), rustc_version=tool(args.rustc, '-vV'),
+                clang=tool('/usr/bin/clang', '--version'),
+                sysroot=str(Path(args.sysroot or tool('/usr/bin/xcrun', '--show-sdk-path')).resolve()),
+                deployment=tool('/usr/bin/sw_vers', '-productVersion'),
+                abi=shared_cache_uuid())
+
+def reusable(binding, inputs):
+    try:
+        text = binding.read_text()
+        helper = Path(text.splitlines()[1].removeprefix('helper='))
+        generation = helper.parent
+        if (generation.parent.parent != binding.parent or helper.name != 'proof-session-helper'
+                or generation.name != 'helper' or helper.resolve(strict=True) != helper
+                or text != (generation / 'ready-binding.txt').read_text()):
+            return False
+        previous = json.loads((generation / 'manifest.json').read_text())
+        if (previous['status'] != 'built-unqualified' or previous['reuse_inputs'] != inputs
+                or digest(helper) != previous['helper_sha256']
+                or digest(binding) != previous['ready_binding_sha256']):
+            return False
+        runtime = generation / 'runtime'
+        identity = json.loads(subprocess.check_output(
+            [compiler, 'wasm-toolchain-id', runtime], env=env, text=True, timeout=20))
+        if identity != dict(algorithm='sha256', domain='witchy.scalar.packed-imports.v1',
+                            hex=previous['runtime_sha256']):
+            return False
+        sdk_identity = json.loads(subprocess.check_output(
+            [compiler, 'wasm-toolchain-id', sdk], env=env, text=True, timeout=20))
+        return sdk_identity == previous['sdk_identity']
+    except (OSError, ValueError, IndexError, KeyError, RuntimeError, TypeError, subprocess.SubprocessError):
+        return False
+
+inputs = None
+if args.reuse_binding:
+    binding = output_base / args.reuse_binding.name
+    # A second bootstrap waits for the generation already being prepared.
+    lock = (output_base / 'bootstrap.lock').open('a')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    check_cancel()
+    inputs = reuse_inputs()
+    if reusable(binding, inputs):
+        print(binding)
+        sys.exit(0)
+if shutil.disk_usage(output_base).free < args.launch_free_gib * 2**30:
+    parser.error(f'{args.launch_free_gib} GiB launch floor')
+out = explicit_out or Path(tempfile.mkdtemp(prefix='checker.', dir=output_base)) / 'helper'
+out.mkdir(mode=0o700)  # Fresh only: no overwrite, recovery, cleanup, or SDK preparation.
+manifest = dict(schema='witchy.native-helper.build.diagnostic.v1', status='running', verified_immutable=False,
+                sdk_root=str(sdk), commands=[], compiler=str(compiler), admission=False,
+                helper_mode='BODY_INTERFACE_REUSE_DIAGNOSTIC' if args.body_interface else 'UNSEALED_DIAGNOSTIC')
 try:
-    helper_source = repo / ('tools/proof-session-body' if args.body_interface else 'tools/proof-session')
-    sources = [Path(__file__).resolve(), helper_source / 'Resident.lean',
-               repo / 'tools/proof-session/native.rs', repo / 'src/compiler/proof_prelude.lean.in']
     if args.body_interface:
-        sources.append(repo / 'src/compiler/proof_audit.lean.in')
         shutil.copyfile(sources[-1], out / 'proof_audit.lean.in')
-    pins = {str(p.relative_to(repo)): digest(p) for p in sources}
     compiler_pin = digest(compiler)
     manifest.update(source_sha256=pins, compiler_sha256=compiler_pin); save()
     sdk_id = identity('sdk-A'); manifest['sdk_identity_a'] = sdk_id; save()
@@ -181,13 +249,7 @@ try:
     rust_options = []
     if args.body_interface: rust_options.extend(['--cfg', 'witchy_body'])
     if fixed_header:
-        import ctypes, uuid
-        cache_uuid = (ctypes.c_ubyte * 16)()
-        query = ctypes.CDLL('/usr/lib/libSystem.B.dylib')._dyld_get_shared_cache_uuid
-        query.argtypes = [ctypes.POINTER(ctypes.c_ubyte)]
-        query.restype = ctypes.c_bool
-        if not query(cache_uuid): raise RuntimeError('Darwin shared cache identity unavailable')
-        abi = str(uuid.UUID(bytes=bytes(cache_uuid)))
+        abi = shared_cache_uuid()
         env['WITCHY_FIXED_HEADER'] = abi
         manifest['os_shared_cache_uuid'] = abi
     # The Rust adapter uses the Lean 4.36 64-bit mimalloc object ABI.
@@ -242,3 +304,15 @@ finally:
         try: print('manifest persistence failure: ' + repr(secondary) + '; primary: ' + repr(primary), file=sys.stderr)
         except BaseException as error: manifest['persistence_errors'].append(repr(error))
         if primary is None: raise
+
+if args.reuse_binding:
+    check_cancel()
+    if (inputs != reuse_inputs() or str(sysroot.resolve()) != inputs['sysroot']
+            or deployment != inputs['deployment'] or abi != inputs['abi']):
+        raise RuntimeError('checker inputs changed during bootstrap')
+    manifest.update(reuse_inputs=inputs, ready_binding_sha256=digest(out / 'ready-binding.txt'))
+    save()
+    temporary = out.parent / 'ready-binding.txt'
+    shutil.copyfile(out / 'ready-binding.txt', temporary)
+    temporary.replace(binding)
+    print(binding)

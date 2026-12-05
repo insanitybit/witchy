@@ -35,8 +35,8 @@ WITCHYC="$PWD/witchyc/target/compiler-edit/release/witchyc" t/test python
 ```
 
 On Apple Silicon, `t/bootstrap --proofs` installs the pinned Lean SDK and builds
-the reusable checker. Run it again to refresh the checker after changing its
-sources or updating the SDK. With the checker configured, `t/test` reuses
+the reusable checker. Repeating bootstrap reuses the installed checker when
+its sources, SDK, and toolchain match. With the checker configured, `t/test` reuses
 proofs in this worktree's `target/test-proofs/cache`. Rust integration tests
 select the checker individually so tests that exercise missing-checker behavior
 still run in isolation. Grimoire uses the checker for its compiler subprocesses.
