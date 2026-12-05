@@ -24,16 +24,13 @@ One entry per obligation, keyed by a SHA-256 of:
 
 - the checker binding record (helper hash, SDK hash, helper source hash);
 - the exact Lean module that states and proves that one obligation: imports,
-  prelude, statement, proof script and axiom audit;
-- for an imported function, the verification model and the source of its defining module and the sources
-  it imports transitively.
+  prelude, statement, proof script and axiom audit.
 
-A library entry is reused across application edits that preserve its exact
-Lean obligation. Editing a library or a transitive dependency invalidates
-that scope, even when the edit leaves the proof text identical. This coarse
-invalidation includes comments and private declarations. An identical
-theorem in another library scope has its own evidence key. Cache hits still
-require the selected checker binding to validate before publication.
+The compiler regenerates obligations for the current source before looking
+up evidence. Editing a library or a transitive dependency reuses evidence for
+identical Lean obligations. Cache hits still require the selected checker
+binding to validate before publication. Older library entries keyed by their
+source scope are repopulated on first use.
 
 The entry records which of the three allowed axioms the proof used. A changed
 statement, proof script, prelude, audit, helper or SDK record gives a different

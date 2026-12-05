@@ -79,3 +79,41 @@ fn assert_refused_proof_at(source: &str, at: &str, said: &str) {
         return;
     }
 }
+
+#[test]
+fn imported_proofs_reuse_unchanged_lean_after_a_source_edit() {
+    let Some(binding) = std::env::var_os("WITCHY_WASM_TEST_READY_BINDING") else {
+        eprintln!("skipped: configure WITCHY_WASM_TEST_READY_BINDING");
+        return;
+    };
+    let fixture = Fixture::new();
+    let root = fs::canonicalize(&fixture.0).unwrap();
+    let cache = root.join("proofs");
+    fs::create_dir(&cache).unwrap();
+    fs::write(root.join("case.wy"), "import \"proofs.wy\"\n\nfn main():\n    return\n").unwrap();
+
+    let build = |first: &str, second: &str, artifact: &str| {
+        fs::write(root.join("proofs.wy"), format!(
+            "fn first(n: U64) -> U64:\n    ensures {first}\n    proof:\n        auto\n    return n\n\nfn second(n: U64) -> U64:\n    ensures {second}\n    proof:\n        auto\n    return n\n"
+        )).unwrap();
+        Command::new(super::compiler_path())
+            .args(["wasm-checked", "case.wy", "-o", artifact])
+            .current_dir(&root)
+            .env_clear()
+            .env("TMPDIR", &root)
+            .env("WITCHY_WASM_READY_BINDING", &binding)
+            .env("WITCHY_PROOF_CACHE", &cache)
+            .output().unwrap()
+    };
+    let cold = build("result == n", "result >= n", "cold.wasm");
+    assert!(cold.status.success(), "{}", String::from_utf8_lossy(&cold.stderr));
+    let edit = build("result == n", "result <= n", "edit.wasm");
+    assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+    let receipt = String::from_utf8(edit.stdout).unwrap();
+    assert!(receipt.contains("\"hits\":1,\"misses\":1"), "{receipt}");
+
+    let invalid = build("result == n", "result < n", "invalid.wasm");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("W0402"));
+    assert!(!root.join("invalid.wasm").exists());
+}

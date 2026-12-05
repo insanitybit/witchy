@@ -185,7 +185,7 @@ mod handle {
         pub(super) fn inside(&self, _: &str) -> Option<Self> { None }
     }
 }
-pub(super) struct Cache { directory: Directory, binding: String, library_scopes: HashMap<String, String>, known: RefCell<Option<HashMap<String, String>>>, refused: RefCell<Option<HashMap<String, String>>> }
+pub(super) struct Cache { directory: Directory, binding: String, known: RefCell<Option<HashMap<String, String>>>, refused: RefCell<Option<HashMap<String, String>>> }
 /// Whether every name of an `axioms=` list is in the allowlist.
 fn allowlisted(axioms: &str) -> bool { axioms.split(',').filter(|name| !name.is_empty()).all(|name| AXIOMS.contains(&name)) }
 /// The names of an `axioms=` list as JSON strings, or `None` if one is outside the allowlist.
@@ -210,7 +210,7 @@ impl Cache {
     }
     fn at(directory: &Path, binding: &str, owner: u32) -> Result<Self> {
         let directory = Directory::open(directory, owner).map_err(error)?;
-        Ok(Self { directory, binding: binding.into(), library_scopes: HashMap::new(), known: RefCell::new(None), refused: RefCell::new(None) })
+        Ok(Self { directory, binding: binding.into(), known: RefCell::new(None), refused: RefCell::new(None) })
     }
     /// A file's text, or nothing when there is none; a file that fails the rules is an error.
     fn text(&self, name: &str) -> Result<String> {
@@ -227,60 +227,10 @@ impl Cache {
     }
     pub(super) fn binding(&self) -> &str { &self.binding }
     /// Bind imported function evidence to its source and transitive import inputs.
-    pub(super) fn bind_libraries(&mut self, program: &crate::ast::Program, source: &str, model_id: &str) -> Result<()> {
-        use std::collections::BTreeSet;
-
-        let mut imports = vec![Vec::new(); program.starts.len()];
-        let mut imported = BTreeSet::new();
-        for &(from, _, to) in &program.imports {
-            imports[from as usize].push(to as usize);
-            imported.insert(to as usize);
-        }
-        let mut scopes = HashMap::new();
-        for declaration in &program.declarations {
-            let crate::ast::Declaration::Function(function) = declaration else { continue };
-            let module = function.module as usize;
-            if !imported.contains(&module) {
-                continue;
-            }
-            let scope = match scopes.entry(module) {
-                std::collections::hash_map::Entry::Occupied(scope) => scope.into_mut(),
-                std::collections::hash_map::Entry::Vacant(scope) => {
-                    let mut reachable = BTreeSet::new();
-                    let mut pending = vec![module];
-                    while let Some(index) = pending.pop() {
-                        if reachable.insert(index) {
-                            pending.extend(imports[index].iter().copied());
-                        }
-                    }
-                    let mut fingerprints = Vec::with_capacity(reachable.len() + 1);
-                    fingerprints.push(model_id.to_owned());
-                    for index in reachable {
-                        let start = program.starts[index];
-                        let end = program.starts.get(index + 1).copied().unwrap_or(source.len());
-                        let content = source.get(start..end).ok_or_else(|| error("proof library source range refused"))?;
-                        fingerprints.push(digest::bytes(content.as_bytes()).map_err(|_| error("proof library identity I/O"))?);
-                    }
-                    scope.insert(fingerprints.join(":"))
-                }
-            };
-            self.library_scopes.insert(function.name.clone(), scope.clone());
-        }
-        Ok(())
-    }
-
-    pub(super) fn library_scope(&self, goal: &Goal) -> Option<&str> {
-        goal.source.as_ref().and_then(|identity| self.library_scopes.get(&identity.function)).map(String::as_str)
-    }
-
     /// The goal exactly as Lean would see it alone, with the audit and the checker identity.
     fn key(&self, goal: &Goal) -> Result<String> {
         let module = super::proof_module::emit(super::proof_module::Namespace::Current, &[goal], None)?.audited("WITCHY_PROOF_CACHE_V1")?;
-        let scope = self.library_scope(goal);
-        let key = match scope {
-            Some(scope) => format!("{SCHEMA}.library\0{}\0{scope}\0{module}", self.binding),
-            None => format!("{SCHEMA}\0{}\0{module}", self.binding),
-        };
+        let key = format!("{SCHEMA}\0{}\0{module}", self.binding);
         digest::bytes(key.as_bytes()).map_err(|_| error("proof cache key I/O"))
     }
     /// Coordinate cold checks by their existing cryptographic proof keys. File

@@ -72,9 +72,8 @@ impl Drop for Fixture {
 /// which imports the proved standard library (Vec, String, console): the build shares one proof
 /// cache (`docs/wasm-proof-cache.md`) with the other such builds, and they take turns, across
 /// threads and test processes alike (a lock file beside it). The library's obligations are then
-/// sent to Lean once per checker binding and library source, not once per test; a hit is an
-/// obligation that binding's kernel accepted, under a key over its exact Lean module and the
-/// library's sources, so nothing is admitted that was not proved. Each such test re-proved the
+/// sent to Lean once per checker binding and exact Lean module. A hit means the kernel
+/// for that binding accepted the obligation. Each such test re-proved the
 /// whole library (about 260 obligations) on its own, several at once, and the checker's deadline
 /// fired under load (docs/decisions.md, 2026-11-25). With a warm cache these builds do not start
 /// Lean; fresh checking is covered by the proof tests, which keep caches of their own. The cache is

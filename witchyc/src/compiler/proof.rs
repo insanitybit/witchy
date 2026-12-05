@@ -868,8 +868,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     // as before. A larger one is split; every request must pass before publication.
     // Goals this checker has already accepted are not sent again. Each is described in the
     // inventory as cached; the rest go through exactly the path below.
-    let mut cache = super::proof_cache::Cache::configured(session.as_deref().and_then(|s| s.cache_identity()))?;
-    if let Some(cache) = &mut cache { cache.bind_libraries(program, source, &model_id)?; }
+    let cache = super::proof_cache::Cache::configured(session.as_deref().and_then(|s| s.cache_identity()))?;
     let describe = |goal: &Goal| goal.source.as_ref().map(|identity|{
         let call=identity.callee.as_ref().map(|callee|format!(",\"callee\":\"{callee}\",\"site\":{}",identity.site.expect("call site"))).unwrap_or_default();
         let model=if identity.storage||identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else if identity.record{super::record_model::MODEL}else{super::storage_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
@@ -925,10 +924,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         // Function bodies remain distinct: the retained-body planner uses their
         // source identities independently of propositional equality.
         if goal.prover.is_none() && goal.source.as_ref().is_some_and(|s| s.kind == "call_precondition") {
-            // A shared theorem can populate one evidence key. Across library
-            // scopes each key must receive its own audited result.
-            let scope = cache.as_ref().and_then(|cache| cache.library_scope(goal));
-            let key = (goal.statement.as_str(), scope);
+            let key = goal.statement.as_str();
             if let Some(&theorem) = unique.get(&key) {
                 theorem_for.push(theorem);
                 continue;
