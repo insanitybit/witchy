@@ -233,31 +233,28 @@ impl Cache {
         let key = format!("{SCHEMA}\0{}\0{module}", self.binding);
         digest::bytes(key.as_bytes()).map_err(|_| error("proof cache key I/O"))
     }
-    /// Coordinate cold checks by their existing cryptographic proof keys. File
-    /// locks carry no proof authority. On unsupported filesystems, lock errors,
-    /// or a stalled peer, check the outstanding goals normally. Sorted keys
-    /// prevent deadlocks between partially overlapping builds.
-    pub(super) fn reserve(&self, goals: &[Goal], found: &mut [Found]) -> Result<Vec<fs::File>> {
+    /// Coalesce builds with the same proof set, while letting partial overlaps
+    /// check their distinct goals concurrently. Lock files carry no evidence.
+    pub(super) fn reserve(&self, goals: &[Goal], found: &mut [Found]) -> Result<Option<fs::File>> {
         use std::{collections::BTreeSet, fs::TryLockError, time::{Duration, Instant}};
-        let mut keys = BTreeSet::new();
-        for (goal, status) in goals.iter().zip(found.iter()) {
-            if matches!(status, Found::Missing) { keys.insert(self.key(goal)?); }
+        if !found.iter().any(|status| matches!(status, Found::Missing)) {
+            return Ok(None);
         }
-        if keys.is_empty() { return Ok(Vec::new()); }
-        let Some(dir) = self.directory.inside("in-flight") else { return Ok(Vec::new()) };
+        let Some(dir) = self.directory.inside("in-flight") else { return Ok(None) };
+        // Include hits so a peer publishing entries cannot change the lock key.
+        // Each sorted key has a fixed length and already binds the checker.
+        let keys = goals.iter().map(|goal| self.key(goal)).collect::<Result<BTreeSet<_>>>()?;
+        let digest = digest::bytes(keys.into_iter().collect::<Vec<_>>().join("").as_bytes())
+            .map_err(|_| error("proof cache reservation key I/O"))?;
+        let Ok(Some(file)) = dir.file(&format!("set-{digest}"), Access::Lock) else { return Ok(None); };
         let started = Instant::now();
-        let mut locks = Vec::new();
-        for key in keys {
-            let Ok(Some(file)) = dir.file(&key, Access::Lock) else { return Ok(Vec::new()); };
-            loop {
-                match file.try_lock() {
-                    Ok(()) => break,
-                    Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_secs(10) =>
-                        std::thread::sleep(Duration::from_millis(10)),
-                    Err(_) => return Ok(Vec::new()),
-                }
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_secs(10) =>
+                    std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => return Ok(None),
             }
-            locks.push(file);
         }
         // An owner may finish between our first read and an uncontended lock.
         // Only accepted/refused journal entries can answer the second lookup.
@@ -266,7 +263,7 @@ impl Cache {
         for (goal, status) in goals.iter().zip(found.iter_mut()) {
             if matches!(status, Found::Missing) { *status = self.find(goal)?; }
         }
-        Ok(locks)
+        Ok(Some(file))
     }
     /// The accepted file, read on first use. A line that is not exactly an entry is skipped.
     fn known(&self) -> Result<std::cell::RefMut<'_, HashMap<String, String>>> {
@@ -402,12 +399,24 @@ mod tests {
         let goals = [goal("True", None)];
         let mut stale = [other.find(&goals[0]).unwrap()];
         let locks = first.reserve(&goals, &mut [Found::Missing]).unwrap();
-        assert_eq!(locks.len(), 1);
+        assert!(locks.is_some());
         first.store(&goals, r#"[{"theorem":"WitchyScalar.goal_0","axioms":[]}]"#).unwrap();
         drop(locks);
         let _locks = other.reserve(&goals, &mut stale).unwrap();
         assert!(matches!(&stale[0], Found::Accepted(axioms) if axioms.is_empty()));
     }
+    #[test]
+    fn partially_overlapping_sets_can_both_hold_reservations() {
+        let scratch = Scratch::new();
+        let first = scratch.cache("checker");
+        let second = scratch.cache("checker");
+        let first_goals = [goal("True", None), goal("1 = 1", None)];
+        let second_goals = [goal("True", None), goal("2 = 2", None)];
+        let first_lock = first.reserve(&first_goals, &mut [Found::Missing, Found::Missing]).unwrap();
+        let second_lock = second.reserve(&second_goals, &mut [Found::Missing, Found::Missing]).unwrap();
+        assert!(first_lock.is_some() && second_lock.is_some());
+    }
+
     #[test]
     fn a_stored_goal_is_found_with_its_axioms_and_nothing_else_is(){
         let scratch = Scratch::new(); let cache = scratch.cache("binding-a");
@@ -609,7 +618,7 @@ mod tests {
         symlink(&elsewhere.0, scratch.0.join("in-flight")).unwrap();
         let cache = scratch.cache("binding-a");
         let goals = [goal("True", None)];
-        assert!(cache.reserve(&goals, &mut [Found::Missing]).unwrap().is_empty());
+        assert!(cache.reserve(&goals, &mut [Found::Missing]).unwrap().is_none());
         assert_eq!(fs::read_dir(&elsewhere.0).unwrap().count(), 0);
     }
     /// A directory above the cache that others can write lets them put another directory under

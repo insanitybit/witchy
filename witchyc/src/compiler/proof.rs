@@ -893,10 +893,10 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let mut cached: Vec<Option<String>> = Vec::new();
     // Goals Lean refused before, with the same text and checker: refused again without asking it.
     let mut known: Vec<Failure> = Vec::new();
-    let _locks;
+    let _reservation;
     let goals = if let Some(cache) = &cache {
         let mut statuses = goals.iter().map(|g| cache.find(g)).collect::<Result<Vec<_>>>()?;
-        _locks = cache.reserve(&goals, &mut statuses)?;
+        _reservation = cache.reserve(&goals, &mut statuses)?;
         let mut fresh = Vec::new();
         for (goal, status) in goals.into_iter().zip(statuses) {
             match status {
