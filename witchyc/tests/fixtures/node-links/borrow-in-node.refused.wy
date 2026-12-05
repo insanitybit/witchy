@@ -4,8 +4,8 @@ type Node:
     prev: Option<&Node>
     item: U64
 
-fn bad(allocator: &Allocator) -> Result<Buffer<Node>, U64>:
-    return memory.try_alloc(allocator, 1)
+fn bad(allocator: &Allocator) -> Result<Allocation<Node>, U64>:
+    return memory.try_allocate(allocator, 1)
 
 fn main():
     return

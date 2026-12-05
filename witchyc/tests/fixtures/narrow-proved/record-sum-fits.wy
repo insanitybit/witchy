@@ -1,11 +1,11 @@
 // A U8 sum the proof shows below 256 has no test and cannot trap.
 sealed type Box8:
-    data: Buffer<U8>
+    data: Allocation<U8>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)
 
-fn take_prefix(buffer: &mut Buffer<U8>, count: U64):
+fn take_prefix(buffer: &mut Allocation<U8>, count: U64):
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)
@@ -14,17 +14,6 @@ fn take_prefix(buffer: &mut Buffer<U8>, count: U64):
         auto
     memory.take_prefix_unchecked(buffer, count)
     return
-
-fn release_empty(input: Buffer<U8>):
-    requires memory.empty_all(input)
-    ensures memory.released(old(input))
-    proof:
-        auto
-    match memory.try_release(move input):
-        Ok:
-            return
-        Err(remainder):
-            release_empty(move remainder)
 
 impl Box8:
     fn new(allocator: &Allocator) -> Result<Box8, U64>:
@@ -35,7 +24,7 @@ impl Box8:
                 true
         proof:
             auto
-        let allocation: Result<Buffer<U8>, U64> = memory.try_alloc(allocator, 4)
+        let allocation: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, 4)
         match move allocation:
             Ok(buffer):
                 return Ok(Box8(move buffer, 0, 4))
@@ -46,9 +35,10 @@ impl Box8:
         proof:
             auto
         let length = input.length
+        let capacity = input.capacity
         var buffer = move input.data
         take_prefix(&mut buffer, length)
-        release_empty(move buffer)
+        memory.release_allocation(move buffer, capacity)
     nopanic fn bump(value: &Box8, a: U8, b: U8) -> U8:
         ensures value.length == old(value.length)
         ensures memory.unchanged(value.data, old(value.data))

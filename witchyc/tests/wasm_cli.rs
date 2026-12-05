@@ -686,7 +686,7 @@ fn native_forwarded_results_still_consume_logical_frame_budget() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn native_float_bits_and_buffer_owner_results_match_existing_fixtures() {
+fn native_float_bits_and_pointer_owner_results_match_existing_fixtures() {
     for (source, expected, allocator) in [
         (
             r#"fn main(console: Console<Write>):
@@ -713,7 +713,27 @@ fn native_float_bits_and_buffer_owner_results_match_existing_fixtures() {
     ] {
         let fixture = Fixture::new();
         fs::write(fixture.0.join("input.wy"), source).unwrap();
-        let built = fixture.run(&["build", "input.wy", "-o", "program", "--target=macos-arm64"]);
+        let args = ["build", "input.wy", "-o", "program", "--target=macos-arm64"];
+        let built = if allocator {
+            let binding = std::env::var_os("WITCHY_WASM_TEST_READY_BINDING");
+            let lean = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT");
+            if binding.is_none() && lean.is_none() {
+                eprintln!("skipped: the owner and layout fixtures import proved library code");
+                continue;
+            }
+            let mut compiler = Command::new(compiler_path());
+            compiler.args(args).current_dir(&fixture.0).env_clear().env("PATH", "");
+            if let Some(binding) = binding {
+                compiler.env("WITCHY_WASM_READY_BINDING", binding);
+            }
+            if let Some(lean) = lean {
+                compiler.env("WITCHY_WASM_LEAN_ROOT", lean);
+            }
+            let _turn = share_library_proofs(&mut compiler);
+            compiler.output().expect("build native owner or layout fixture")
+        } else {
+            fixture.run(&args)
+        };
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 
         let executable = fixture.0.join("program");

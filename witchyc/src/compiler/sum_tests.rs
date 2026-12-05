@@ -95,19 +95,39 @@ fn a_rest_arm_is_last_is_taken_and_loses_no_owner(){
     assert!(rest("    match move o:\n        None:\n            return 0\n        _:\n            return 1\n").contains("would lose the owner that `Some` holds"));
     assert!(rest("    match move o:\n        None:\n            return 0\n        Some(_):\n            return 1\n").contains("would lose the owner"));
 }
-/// Review 2026-11-21: `memory.try_init` on a buffer of buffers answers `Result<(), Buffer<_>>`,
-/// which has no tag word (zero is `Ok`, the owner handed back is `Err`), and the emitter wrote
-/// a tag into its one i64 carrier: a module the engine refused. The emitter now builds that
-/// result as the layout says, and stops the compiler if a variant number is ever written into a
-/// local that is not a tag word (emit.rs `tag_word`), which is what fails here if this returns.
-/// The fixture runs the same program in the engine (`buffer/try-init-buffers`).
+/// A failed operation can return the original non-null owner in one word.
 #[test]
-fn try_init_hands_back_an_owner_in_a_result_without_a_tag(){
-    let (module,report)=crate::compiler::compile_report(include_str!("../../tests/fixtures/buffer/try-init-buffers.wy")).expect("compiles");
+fn returning_an_owner_uses_a_result_without_a_tag() {
+    let (module, report) = crate::compiler::compile_report(r"
+type Held:
+    cells: Box<U64>
+
+fn keep(boxed: Box<U64>) -> Result<(), Box<U64>>:
+    return Err(move boxed)
+
+fn keep_record(held: Held) -> Result<(), Held>:
+    return Err(move held)
+
+fn main(allocator: Allocator):
+    let allocated: Result<Box<U64>, U64> = memory.try_box(&allocator, 7)
+    let Ok(boxed) = move allocated else Err(_):
+        unreachable
+    match keep(move boxed):
+        Ok:
+            unreachable
+        Err(back):
+            let _ = memory.unbox(move back)
+    let second: Result<Box<U64>, U64> = memory.try_box(&allocator, 8)
+    let Ok(wrapped) = move second else Err(_):
+        unreachable
+    match keep_record(Held(cells: move wrapped)):
+        Ok:
+            unreachable
+        Err(back):
+            let Held(cells) = move back
+            let _ = memory.unbox(move cells)
+").expect("compiles");
     assert!(!module.is_empty());
-    // No tag in what `try_init` answers for either element type (a buffer, a record holding only
-    // a buffer), nor in what `try_release` answers for the two buffer types released.
-    // (The storage keys come between the two, docs/wasm-results.md: counted apart.)
-    assert_eq!(report.matches("\"representation\":\"zero-niche\"").count(),4);
-    assert_eq!(report.matches("\"zero_variant\":0").count(),4);
+    assert_eq!(report.matches("\"representation\":\"zero-niche\"").count(), 2, "{report}");
+    assert_eq!(report.matches("\"zero_variant\":0").count(), 2, "{report}");
 }
