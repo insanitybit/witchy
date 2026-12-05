@@ -124,6 +124,7 @@ fn compile_runtime(command: &mut Command, output: &Path, strip_debug: bool) {
     assert!(status.success(), "compile native Rust runtime: {status}");
     if strip_debug {
         let status = Command::new("/usr/bin/strip")
+            .env("ZERO_AR_DATE", "1")
             .arg("-S")
             .arg(output)
             .status()
