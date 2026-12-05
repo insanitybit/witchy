@@ -11,7 +11,7 @@ fi
 case "${1:-}" in
     rust|python) suite=$1; shift ;;
     "") suite=all ;;
-    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [Grimoire test options]]" >&2; exit 2 ;;
+    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [--resident] [Grimoire test options]]" >&2; exit 2 ;;
 esac
 
 proof_tools="$(pwd -P)/target/test-proofs"
@@ -63,6 +63,27 @@ if [ "$suite" != python ]; then
     fi
 fi
 if [ "$suite" != rust ]; then
+    if [ "${1:-}" = "--resident" ]; then
+        shift
+        for option do
+            case "$option" in
+                --process-boundaries|--http-witness)
+                    echo "--resident is for the default Grimoire suite" >&2
+                    exit 2
+                    ;;
+            esac
+        done
+        if [ -z "${WITCHY_WASMTIME_RESIDENT:-}" ]; then
+            resident_target="$PWD/target/resident-host"
+            mise exec -- mbx build --release --locked --features resident \
+                --manifest-path witchyc/tools/wasmtime-host/Cargo.toml --target-dir "$resident_target"
+            if [ "$(uname -s)" = Darwin ]; then
+                mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+                    t/publish-host-library.py "$resident_target/release"
+            fi
+            export WITCHY_WASMTIME_RESIDENT="$resident_target/release/witchy-wasmtime-host"
+        fi
+    fi
     if [ -n "${WITCHY_WASM_TEST_LEAN_ROOT:-}" ]; then
         export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-$WITCHY_WASM_TEST_LEAN_ROOT}"
     fi

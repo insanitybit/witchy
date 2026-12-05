@@ -19,9 +19,11 @@ The tool versions are pinned in `mise.toml`. Bootstrap installs them to mise's
 cache and provisions Python 3.15.2 through uv. The build uses MBX and puts both
 release binaries in this worktree's `witchyc/target/release`. The test command
 runs both Rust crates' suites through MBX, then runs Grimoire through uv.
-Run `t/test rust` or `t/test python` to select a suite. For focused compiler
-tests, pass Cargo test arguments after `t/test rust`. Grimoire picks up the
-binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
+Run `t/test rust` or `t/test python` to select a suite. Pass Cargo test
+arguments after `t/test rust` for focused compiler tests. Run
+`t/test python --resident` to reuse compiled Wasm modules across eligible
+Grimoire tests. The first run builds a separate test host through MBX.
+Grimoire picks up the binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
 to select a different executable.
 
 For a fresh checkout that needs both binaries, `t/build --parallel` overlaps the
