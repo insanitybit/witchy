@@ -1652,17 +1652,20 @@ impl Network {
     }
     /// The next connection to the granted address, waiting up to two seconds for one.
     fn accept(&mut self, handle: i64) -> wasmtime::Result<i64> {
+        self.accept_with_wait(handle, std::time::Duration::from_secs(2))
+    }
+    fn accept_with_wait(&mut self, handle: i64, wait: std::time::Duration) -> wasmtime::Result<i64> {
         // The network budget is used up: a connection accepted now could be neither read nor
         // answered, so none is taken from the queue, and the program is told at the place it
         // decides whether to go on serving: `TooLarge`, after the whole wait (a loop that
         // ignores it turns once in two seconds, not as fast as it can).
         if self.used >= self.budget && matches!(self.entry(handle)?, NetEntry::Listener(_)) {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::thread::sleep(wait);
             return self.issue(NetEntry::Failed(Self::full(self.budget, self.share)));
         }
         let NetEntry::Listener(listener) = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         let timeout = std::time::Duration::from_secs(2);
-        let until = std::time::Instant::now() + timeout;
+        let until = std::time::Instant::now() + wait;
         let entry = loop {
             match listener.accept() {
                 Ok((stream, _)) => {
@@ -5603,7 +5606,7 @@ mod tests {
     /// A blocking accept returns when the connection arrives, not at the next look: the wait
     /// is the system's, not a sleep between tries. (It looked every 5 ms: a median of 2.5 ms
     /// or more here, and about 7 ms a request for a server answering one at a time.) And it
-    /// still gives up after its two seconds when no one connects.
+    /// still gives up after its full wait when no one connects.
     #[test]
     fn an_accept_wakes_when_the_connection_arrives() {
         let (bound, authority) = bind_granted("127.0.0.1", "0").unwrap();
@@ -5626,11 +5629,12 @@ mod tests {
         }
         waits.sort();
         assert!(waits[10] < std::time::Duration::from_micros(1500), "median wait after the connection was made: {:?}", waits[10]);
+        let wait = std::time::Duration::from_millis(40);
         let started = std::time::Instant::now();
-        let nothing = network.accept(listener).unwrap();
+        let nothing = network.accept_with_wait(listener, wait).unwrap();
         assert!(matches!(network.entry(nothing).unwrap(), NetEntry::Failed(TIMED_OUT)));
         let waited = started.elapsed();
-        assert!(waited >= std::time::Duration::from_millis(1990) && waited < std::time::Duration::from_millis(3000), "{waited:?}");
+        assert!(waited >= wait && waited < std::time::Duration::from_secs(1), "{waited:?}");
     }
     /// A module for `serve_connections`, by hand (the engine's tests have no compiler): `run`
     /// adds one to a global that starts at 0, takes its connection, reads a byte, and then
@@ -5802,10 +5806,11 @@ mod tests {
         assert_ne!(NET_TOO_LARGE, NET_IO);
         // A second client waits in the queue: it is not accepted to be dropped unanswered.
         let _second = std::net::TcpStream::connect(&authority).unwrap();
+        let wait = std::time::Duration::from_millis(40);
         let started = std::time::Instant::now();
-        let refused = network.accept(listener).unwrap();
+        let refused = network.accept_with_wait(listener, wait).unwrap();
         assert!(matches!(network.entry(refused).unwrap(), NetEntry::Failed(NET_TOO_LARGE)));
-        assert!(started.elapsed() >= std::time::Duration::from_millis(1990));
+        assert!(started.elapsed() >= wait);
         assert!(!refills(network.entry(refused).unwrap()), "a spent budget gives no instructions");
         // Nor by an accept that does not wait: the same code, at once, and the client is
         // left in the queue (it would be `WOULD_BLOCK` only with no budget question).
@@ -6111,15 +6116,17 @@ mod secret_tests {
         assert!(std::process::Command::new("/usr/bin/mkfifo").arg(&fifo).status().unwrap().success());
         for held in [false, true] {
             let path = fifo.clone();
+            let (finished, read_done) = std::sync::mpsc::channel::<()>();
             // Opening one end waits for the other: the writer opens on a thread of its own.
             let writer = std::thread::spawn(move || {
                 let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
                 file.write_all(b"k3y").unwrap();
-                if held { std::thread::sleep(std::time::Duration::from_millis(800)); }
+                if held { let _ = read_done.recv(); }
             });
             let reader = std::fs::File::open(&fifo).unwrap();
             let started = std::time::Instant::now();
             let read = sys::read_until(reader.into(), 16, started + std::time::Duration::from_millis(400));
+            drop(finished);
             if held {
                 assert!(matches!(read, Err(sys::ReadFailure::NotClosed)));
             } else {
