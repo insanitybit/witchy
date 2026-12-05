@@ -1,6 +1,6 @@
 // Refused: nothing shows the cells are within the capacity.
 pub sealed type V:
-    data: Buffer<U8>
+    data: Allocation<U8>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

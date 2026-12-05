@@ -1,6 +1,6 @@
 // One borrowed sealed value written, `Result<(), U64>` answered: proved (as `Vec.push_word_mut`).
 pub sealed type V:
-    data: Buffer<U8>
+    data: Allocation<U8>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

@@ -1,6 +1,6 @@
 // Refused: the copy needs the room checked first.
 pub sealed type V<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

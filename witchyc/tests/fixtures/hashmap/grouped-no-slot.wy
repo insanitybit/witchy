@@ -1,4 +1,4 @@
-// All legacy slots are occupied. The grouped index uses direct storage and preserves the map.
+// The checked operations work through deep nests of live owning boxes.
 import console
 import hashmap
 import grouped_hashmap
@@ -6,15 +6,12 @@ import discard
 
 fn check(allocator: &Allocator, remaining: U64) -> U64:
     if remaining > 0:
-        let made: Result<Buffer<U8>, U64> = memory.try_alloc(allocator, 1)
-        let Ok(held) = move made else Err(code):
+        let made: Result<Box<U8>, U8> = memory.try_box(allocator, U8.truncate(1))
+        let Ok(held) = move made else Err(original):
             return 0
         let result = check(allocator, remaining - 1)
-        match memory.try_release(move held):
-            Ok:
-                return result
-            Err(back):
-                unreachable
+        let _ = memory.unbox(move held)
+        return result
     let Ok(made): HashMap<U64, U64> = HashMap.new(allocator, 4) else Err(code):
         return 0
     var map = move made

@@ -1,47 +1,37 @@
-// `memory.try_init` on a buffer of buffers. Its `Result<(), Buffer<U64>>` has no tag word: an
-// owner is never zero, so zero is `Ok` and the item handed back is `Err` (layout.rs). Review
-// 2026-11-21: the emitter still wrote a tag there and the engine refused the module. Filled,
-// already full, and past the end; then the same through a record that holds only a buffer.
+// A failed insertion returns the original Box, both as a direct owner and
+// through a record that holds only that owner. The owner is non-null, so the
+// result can use one pointer word with zero for success.
+import hashmap
+
 type Held:
-    cells: Buffer<U64>
+    cells: Box<U64>
 
-fn release(cells: Buffer<U64>):
-    match memory.try_release(move cells):
-        Ok:
-            return
-        Err(stuck):
-            release(move stuck)
-
-// 0 when the cell took the buffer; otherwise the capacity of the buffer that came back.
-fn put(rows: &mut Buffer<Buffer<U64>>, index: U64, row: Buffer<U64>) -> U64:
-    match memory.try_init(rows, index, move row):
+// 0 when the cell took the box; otherwise the payload of the returned box.
+fn put(rows: &mut Buckets<Box<U64>>, index: U64, row: Box<U64>) -> U64:
+    match rows.try_init(index, move row):
         Ok:
             return 0
         Err(back):
-            let size = memory.capacity(&back)
-            release(move back)
-            return size
+            return memory.unbox(move back)
 
-fn hold(rows: &mut Buffer<Held>, index: U64, row: Held) -> U64:
-    match memory.try_init(rows, index, move row):
+fn hold(rows: &mut Buckets<Held>, index: U64, row: Held) -> U64:
+    match rows.try_init(index, move row):
         Ok:
             return 0
         Err(back):
             let Held(cells) = move back
-            let size = memory.capacity(&cells)
-            release(move cells)
-            return size
+            return memory.unbox(move cells)
 
-fn offer(console: &Console<Write>, allocator: &Allocator, rows: &mut Buffer<Buffer<U64>>, index: U64, size: U64):
-    let made: Result<Buffer<U64>, U64> = memory.try_alloc(allocator, size)
+fn offer(console: &Console<Write>, allocator: &Allocator, rows: &mut Buckets<Box<U64>>, index: U64, size: U64):
+    let made: Result<Box<U64>, U64> = memory.try_box(allocator, size)
     match move made:
         Ok(row):
             console.print_int(put(rows, index, move row))
         Err(code):
             console.print_int(900 + code)
 
-fn offer_held(console: &Console<Write>, allocator: &Allocator, rows: &mut Buffer<Held>, index: U64, size: U64):
-    let made: Result<Buffer<U64>, U64> = memory.try_alloc(allocator, size)
+fn offer_held(console: &Console<Write>, allocator: &Allocator, rows: &mut Buckets<Held>, index: U64, size: U64):
+    let made: Result<Box<U64>, U64> = memory.try_box(allocator, size)
     match move made:
         Ok(row):
             console.print_int(hold(rows, index, Held(cells: move row)))
@@ -49,7 +39,7 @@ fn offer_held(console: &Console<Write>, allocator: &Allocator, rows: &mut Buffer
             console.print_int(900 + code)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let outer: Result<Buffer<Buffer<U64>>, U64> = memory.try_alloc(&allocator, 2)
+    let outer: Result<Buckets<Box<U64>>, U64> = Buckets.new(&allocator, 2)
     match move outer:
         Err(code):
             console.print_int(900 + code)
@@ -59,24 +49,22 @@ fn main(console: Console<Write>, allocator: Allocator):
             offer(&console, &allocator, &mut rows, 0, 4)
             offer(&console, &allocator, &mut rows, 2, 5)
             offer(&console, &allocator, &mut rows, 1, 6)
-            match memory.take(&mut rows, 0):
+            match rows.take(0):
                 Ok(row):
-                    console.print_int(memory.capacity(&row))
-                    release(move row)
+                    console.print_int(memory.unbox(move row))
                 Err(code):
                     console.print_int(900 + code)
-            match memory.take(&mut rows, 1):
+            match rows.take(1):
                 Ok(row):
-                    console.print_int(memory.capacity(&row))
-                    release(move row)
+                    console.print_int(memory.unbox(move row))
                 Err(code):
                     console.print_int(900 + code)
-            match memory.try_release(move rows):
+            match rows.try_release():
                 Ok:
                     console.print_int(7)
                 Err(stuck):
                     unreachable
-    let wrapped: Result<Buffer<Held>, U64> = memory.try_alloc(&allocator, 1)
+    let wrapped: Result<Buckets<Held>, U64> = Buckets.new(&allocator, 1)
     match move wrapped:
         Err(code):
             console.print_int(900 + code)
@@ -84,14 +72,13 @@ fn main(console: Console<Write>, allocator: Allocator):
             var rows = move made
             offer_held(&console, &allocator, &mut rows, 0, 8)
             offer_held(&console, &allocator, &mut rows, 0, 9)
-            match memory.take(&mut rows, 0):
+            match rows.take(0):
                 Ok(row):
                     let Held(cells) = move row
-                    console.print_int(memory.capacity(&cells))
-                    release(move cells)
+                    console.print_int(memory.unbox(move cells))
                 Err(code):
                     console.print_int(900 + code)
-            match memory.try_release(move rows):
+            match rows.try_release():
                 Ok:
                     console.print_int(7)
                 Err(stuck):

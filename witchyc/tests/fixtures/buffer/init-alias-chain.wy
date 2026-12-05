@@ -1,10 +1,14 @@
 // Accepted: an alias of an alias.
-fn place_one<T>(buffer: &mut Buffer<T>, index: U64, item: T) -> Result<(), U64>:
-    ensures true
+fn place_one<T>(buffer: &mut Allocation<T>, index: U64, item: T):
+    requires index < memory.capacity(buffer)
+    requires memory.empty(buffer, index)
+    ensures memory.cell(buffer, index, item)
     proof:
         auto
     let pos = index
     let again = pos
-    return memory.init(buffer, again, item)
+    memory.init_unchecked(buffer, again, item)
+    return
+
 fn main():
     return

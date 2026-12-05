@@ -1,3 +1,5 @@
+import hashmap
+
 type Pair:
     first: U8
     second: U64
@@ -34,7 +36,7 @@ type Row:
     number: U64
 
 fn many(console: &Console<Write>, allocator: &Allocator):
-    let outer: Result<Buffer<Box<Row>>, U64> = memory.try_alloc(allocator, 80)
+    let outer: Result<Buckets<Box<Row>>, U64> = Buckets.new(allocator, 80)
     match move outer:
         Err(code):
             console.print_int(code)
@@ -47,7 +49,7 @@ fn many(console: &Console<Write>, allocator: &Allocator):
                     Err(back):
                         console.print_int(back.number)
                     Ok(held):
-                        match memory.try_init(&mut boxes, i, move held):
+                        match boxes.try_init(i, move held):
                             Ok:
                                 continue
                             Err(back):
@@ -55,14 +57,14 @@ fn many(console: &Console<Write>, allocator: &Allocator):
                                 console.print_int(value.number)
             var sum: U64 = 0
             for i in 0..80:
-                match memory.take(&mut boxes, i):
+                match boxes.take(i):
                     Err(code):
                         console.print_int(code)
                     Ok(held):
                         let value = memory.unbox(move held)
                         sum += value.number
             console.print_int(sum)
-            match memory.try_release(move boxes):
+            match boxes.try_release():
                 Err(stuck):
                     unreachable
                 Ok:

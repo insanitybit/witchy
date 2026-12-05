@@ -1,3 +1,5 @@
+import vec
+
 type Packet:
     flags: U8
     code: U16
@@ -40,25 +42,21 @@ fn main(console: Console<Write>, allocator: Allocator):
     let e = entry(p)
     console.print_int(by_ref(&e))
     console.print_int(by_value(e))
-    let allocation: Result<Buffer<Packet>, U64> = memory.try_alloc(&allocator, 2)
-    let Ok(raw): Buffer<Packet> = move allocation else Err(code):
+    let allocation: Result<Vec<Packet>, U64> = Vec.new(&allocator, 2)
+    let Ok(raw): Vec<Packet> = move allocation else Err(code):
         return
-    var buffer = move raw
-    let _ = memory.init(&mut buffer, 0, packet(10))
-    let _ = memory.init(&mut buffer, 1, p)
-    match memory.ref(&buffer, 1):
+    var packets = move raw
+    let _ = packets.push_spare_mut(packet(10))
+    let _ = packets.push_spare_mut(p)
+    match packets.at(1):
         Ok(stored):
             console.print_int(total(stored))
         Err(code):
             console.print_int(code)
-    let _ = memory.take(&mut buffer, 1)
-    match memory.take(&mut buffer, 0):
+    let _ = packets.take_last_mut()
+    match packets.take_last_mut():
         Ok(first):
             console.print_int(total(&first))
         Err(code):
             console.print_int(code)
-    match memory.try_release(move buffer):
-        Ok:
-            return
-        Err(stuck):
-            unreachable
+    packets.close()

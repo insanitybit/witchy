@@ -1,6 +1,6 @@
 // Refused: the length grows by the other's, not one more.
 pub sealed type V<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

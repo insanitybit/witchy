@@ -1,6 +1,6 @@
 // Refused: a length one past the copied run breaks the Vec's invariant (a cell counted that holds nothing).
 pub sealed type V<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

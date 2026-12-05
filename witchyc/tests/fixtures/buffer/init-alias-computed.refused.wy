@@ -1,9 +1,13 @@
-// Refused: a computed index before the return is not an alias of a parameter.
-fn place_one<T>(buffer: &mut Buffer<T>, index: U64, item: T) -> Result<(), U64>:
-    ensures true
+// Refused: the next cell has no proved bounds or vacancy.
+fn place_one<T>(buffer: &mut Allocation<T>, index: U64, item: T):
+    requires index < memory.capacity(buffer)
+    requires memory.empty(buffer, index)
+    ensures memory.cell(buffer, index, item)
     proof:
         auto
     let pos = index + 1
-    return memory.init(buffer, pos, item)
+    memory.init_unchecked(buffer, pos, item)
+    return
+
 fn main():
     return

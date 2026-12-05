@@ -1,6 +1,6 @@
 // Refused: copying at offset 0 would overwrite the cells that hold values.
 pub sealed type V<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)
