@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+    ""|--proofs) ;;
+    *) echo "Usage: t/bootstrap [--proofs]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+    echo "Usage: t/bootstrap [--proofs]" >&2
+    exit 2
+fi
+
+command -v mise >/dev/null || {
+    echo "Install mise first: https://mise.jdx.dev/installing-mise.html" >&2
+    exit 1
+}
+mise install
+mise exec -- uv python install --managed-python 3.15.2
+if [ "${1:-}" = "--proofs" ]; then
+    mise exec -- mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh
+fi

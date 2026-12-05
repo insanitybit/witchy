@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+export CARGO_TARGET_DIR="$PWD/witchyc/target"
+lean_root="$PWD/witchyc/.tools/lean-4.36.0-darwin_aarch64"
+if [ -x "$lean_root/bin/lean" ]; then
+    export WITCHY_WASM_TEST_LEAN_ROOT="${WITCHY_WASM_TEST_LEAN_ROOT:-$lean_root}"
+fi
+
+case "${1:-}" in
+    rust|python) suite=$1; shift ;;
+    "") suite=all ;;
+    *) echo "Usage: t/test [rust [cargo test options] | python [Grimoire test options]]" >&2; exit 2 ;;
+esac
+
+status=0
+if [ "$suite" != python ]; then
+    mise exec -- mbx test --release --locked --manifest-path witchyc/Cargo.toml "$@" || status=$?
+    if [ "$#" -eq 0 ]; then
+        mise exec -- mbx test --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || status=$?
+    fi
+fi
+if [ "$suite" != rust ]; then
+    if [ -n "${WITCHY_WASM_TEST_LEAN_ROOT:-}" ]; then
+        export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-$WITCHY_WASM_TEST_LEAN_ROOT}"
+    fi
+    cpus=$(getconf _NPROCESSORS_ONLN)
+    if [ "$cpus" -gt 16 ]; then cpus=16; fi
+    mise exec -- mbx reserve --cpus "$cpus" -- \
+        uv run --no-project --managed-python --python 3.15.2 python grimoire/tests/run.py "$@" || status=$?
+fi
+exit "$status"

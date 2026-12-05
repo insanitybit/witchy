@@ -5,24 +5,36 @@
 - [`grimoire/`](grimoire/) contains the package manager and package test runner. Grimoire builds, reviews, runs, and publishes packages.
 - [`coven/`](coven/) contains the registry, its operator tools, and its web and deployment code.
 
-Use MBX for Rust builds. Build the compiler and Wasmtime host into a common target directory to use them with the Grimoire tests.
+Install [mise](https://mise.jdx.dev/installing-mise.html), then run these
+commands from the checkout. The build also needs the platform's C/C++ toolchain
+and Perl.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/witchyc/target"
-mbx build --release --locked --manifest-path witchyc/Cargo.toml
-mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml
-python3 grimoire/tests/run.py
+t/bootstrap
+t/build
+t/test
 ```
 
-The Grimoire test runner uses executables in this checkout when available. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN` to select a different executable.
+The tool versions are pinned in `mise.toml`. Bootstrap installs them to mise's
+cache and provisions Python 3.15.2 through uv. The build uses MBX and puts both
+release binaries in this worktree's `witchyc/target/release`. The test command
+runs both Rust crates' suites through MBX, then runs Grimoire through uv.
+Run `t/test rust` or `t/test python` to select a suite. For focused compiler
+tests, pass Cargo test arguments after `t/test rust`. Grimoire picks up the
+binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
+to select a different executable.
+
+The proof-bearing tests need Lean. On Apple Silicon, `t/bootstrap --proofs`
+installs the pinned Lean SDK for `t/test` to detect. For a separate Lean
+installation, set `WITCHY_WASM_TEST_LEAN_ROOT`.
 
 From the repository root, run the additional Grimoire and Coven suites with the same build.
 
 ```sh
-export PATH="$PWD/grimoire:$CARGO_TARGET_DIR/release:$PATH"
-python3 grimoire/tests/run.py --process-boundaries
-python3 grimoire/tests/run.py --http-witness
-python3 coven/witchy2/run_tests.py --all --packages
+t/test python --process-boundaries
+t/test python --http-witness
+PATH="$PWD/grimoire:$PWD/witchyc/target/release:$PATH" \
+  mise exec -- uv run --no-project --managed-python --python 3.15.2 python coven/witchy2/run_tests.py --all --packages
 ```
 
 See [compiler development](witchyc/docs/development.md) for the proof checker setup and compiler test commands, and [Coven's test setup](coven/witchy2/README.md) for the crypto provider and resident host used by the timed suite.

@@ -200,7 +200,7 @@ class RunGrants(unittest.TestCase):
 
     def test_a_directory_is_granted_inside_the_project_or_by_the_operators_word(self):
         home = self.root / "home"
-        for made in ("tmp", ".ssh", ".config/git", "Library/Python", "work/registry", "work/other/data", "outside/data"):
+        for made in ("tmp", ".ssh", ".config/git", "Library/Python", "work/registry", "work/other/data", "outside/data", "toolchain"):
             (home / made).mkdir(parents=True)
         for made in (".git/hooks", ".cache", "data/.hidden-parent", "store"):
             (self.app / made).mkdir(parents=True)
@@ -219,7 +219,7 @@ class RunGrants(unittest.TestCase):
                               (self.root, "it is or holds the home directory"), (Path("/"), "contains the descriptor-alias tree /dev"),
                               (home / "work/registry", outside), (home / "work/other", outside), (home / "work", outside),
                               (home / ".ssh", "begins with `.`"), (home / ".config", "begins with `.`"), (home / "Library", outside),
-                              (Path(os.path.realpath(os.sys.prefix)), outside), (home / "outside/data", outside)):
+                              (home / "toolchain", outside), (home / "outside/data", outside)):
             for writable in (True, False):
                 with self.subTest(root=root, writable=writable), self.assertRaisesRegex(self.cli.ProjectError, message):
                     self.placed(root, writable=writable)

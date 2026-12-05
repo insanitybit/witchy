@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+export CARGO_TARGET_DIR="$PWD/witchyc/target"
+mise exec -- mbx build --release --locked --manifest-path witchyc/Cargo.toml
+exec mise exec -- mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml

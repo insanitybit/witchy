@@ -16,7 +16,7 @@ else
         mkdir -p "$root/.tools"
         archive=$(mktemp "$root/.tools/download.XXXXXX")
         trap 'rm -f "$archive"' EXIT HUP INT TERM
-        curl -fL "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-$platform.tar.zst" -o "$archive" >&2
+        curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-$platform.tar.zst" -o "$archive" >&2
         expected=49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd
         actual=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
         [ "$actual" = "$expected" ] || { echo 'Lean archive checksum mismatch' >&2; exit 1; }

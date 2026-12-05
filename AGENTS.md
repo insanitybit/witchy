@@ -5,5 +5,6 @@ and benchmark reservations. The latest user objective and current architecture
 ledger govern scope; old behavior is not automatically a compatibility promise.
 
 For every new commit in this repository or its worktrees, use author and
-committer `insanitybit <insanitybit@gmail.com>`. Check the effective Git identity
-before committing. The shared `witchy-commit-identity` skill describes this rule.
+committer `Colin <4956357+insanitybit@users.noreply.github.com>`. Apply the
+shared `github-personal` skill and check the effective Git identity before
+committing.
