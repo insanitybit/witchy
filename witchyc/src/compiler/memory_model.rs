@@ -877,6 +877,14 @@ impl Model<'_>{
                     if self.empty_quantifiers.contains(&c.text)||c.path.iter().any(|p|self.empty_quantifiers.contains(p)){for(i,f)in self.foci.iter().enumerate(){beyond.push(format!("by_cases hcapj{i} : j < {}",f.cap));}}
                     // A clause that says exactly which cells hold a value is settled cell by cell.
                     let names=cases.iter().filter_map(|c|c.strip_prefix("by_cases ").and_then(|c|c.split_once(" : ")).map(|(n,_)|n.to_string())).collect::<Vec<_>>();
+                    // For a single write, first try the old occupancy equivalence on
+                    // the untouched cell. This avoids splitting on its old contents.
+                    let direct = match (cases.as_slice(), names.as_slice(), quantified.as_slice()) {
+                        ([split], [same], [(premise, _)]) if occupied.len() == 1 && beyond.is_empty() => {
+                            format!("first | ({split} <;> {unfold}(try simp only [{same}, eq_self, {OCCUPANCY_SIMP}]) <;> (first | (rw [hrj{premise} hjbound]; witchy_omega) | witchy_omega)) | ")
+                        }
+                        _ => String::new(),
+                    };
                     for(i,cells)in occupied.iter().enumerate(){cases.push(format!("by_cases hoc{i} : {cells} j = none"));}
                     // With the cell's occupancy and the written index decided, the goal and the clause's
                     // instance at `j` reduce to arithmetic.
@@ -888,8 +896,12 @@ impl Model<'_>{
                     let all=cases.len()+beyond.len();
                     let branches=1usize.checked_shl(all as u32).unwrap_or(usize::MAX);if branches>4096{return Err(error("memory proof index case complexity limit"));}self.nodes=self.nodes.saturating_add(branches);if self.nodes>4096{return Err(error("memory proof index case complexity limit"));}
                     if beyond.is_empty(){
-                        if !cases.is_empty(){append(&mut step,&format!("{}\n    all_goals\n      ",cases.join(" <;> ")))?;}
-                        append(&mut step,&format!("{close}\n"))?;
+                        if !direct.is_empty() {
+                            append(&mut step, &format!("{direct}({} <;> ({close}))\n", cases.join(" <;> ")))?;
+                        } else {
+                            if !cases.is_empty(){append(&mut step,&format!("{}\n    all_goals\n      ",cases.join(" <;> ")))?;}
+                            append(&mut step,&format!("{close}\n"))?;
+                        }
                     }else{
                         let inner=cases.iter().map(|c|format!("{c} <;> ")).collect::<String>();let outer=cases.iter().chain(&beyond).map(|c|format!("{c} <;> ")).collect::<String>();
                         append(&mut step,&format!("first | ({inner}{close}) | ({outer}{close})\n"))?;
