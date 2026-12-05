@@ -73,8 +73,7 @@ def fresh(path):
                 _PARSERS[key] = build_parser(**options)
             return _PARSERS[key]
         module.argument_parser = parser
-    if _RESIDENT[0]:
-        module.subprocess = ResidentSubprocess()
+    use_resident(module)
     return module
 
 
@@ -379,6 +378,11 @@ def empty_staging(path):
         shutil.copytree(template, path)
     else:
         provision_staging(path)
+
+
+def use_resident(module):
+    if _RESIDENT[0]:
+        module.subprocess = ResidentSubprocess()
 
 
 def use_resident_http(module):

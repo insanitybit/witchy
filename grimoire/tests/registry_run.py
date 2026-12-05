@@ -93,6 +93,9 @@ def load_cli():
     loader, code = cli_code()
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     exec(code, module.__dict__)
+    support = inline_tools()
+    if hasattr(support, "use_resident"):
+        support.use_resident(module)
     return module
 
 

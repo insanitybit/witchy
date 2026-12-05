@@ -260,6 +260,11 @@ python3 tests/run.py --process-boundaries   # listener, signals, file replacemen
 python3 tests/test_native_packages.py       # native package CLI integration
 ```
 
+Set `WITCHY_WASMTIME_RESIDENT` to a test host built with `--features resident`
+to reuse compiled modules across eligible launches in the default host suite.
+Keep `WITCHY_WASMTIME_HOST` pointed at the regular executable. The process
+boundary suite and HTTP witness exercise the regular launch path.
+
 ## Registry packages
 
 For a public Coven HTTPS mirror, set `[registry].protocol = "tuf"` and

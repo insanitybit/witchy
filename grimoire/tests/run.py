@@ -138,7 +138,8 @@ def main():
     cases.sort(key=first_run_order)
     # WITCHY_WASMTIME_RESIDENT: a resident engine (`--features resident`) for the in-process
     # commands' engine runs, through Coven's test support; without it, every run is an executable.
-    resident, support = os.environ.get("WITCHY_WASMTIME_RESIDENT"), inline_tools()
+    resident = None if args.process_boundaries else os.environ.get("WITCHY_WASMTIME_RESIDENT")
+    support = inline_tools()
     with contextlib.ExitStack() as stack, tempfile.TemporaryDirectory() as fixture, ThreadPoolExecutor(jobs) as pool:
         extra = stack.enter_context(support.resident_host(resident, os.environ.get("WITCHY_WASMTIME_HOST", "witchy-wasmtime-host"))) if resident and hasattr(support, "resident_host") else {}
         env = dict(os.environ, **extra)
