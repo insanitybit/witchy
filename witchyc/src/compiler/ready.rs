@@ -9,6 +9,7 @@ const POLICY: &str = "selected_readonly_generation_no_concurrent_mutation";
 pub(super) struct Binding {
     pub fixed_header: bool,
     pub queue_waves: bool,
+    pub queue_limit: usize,
     pub path: PathBuf,
     pub identity: String,
     pub helper: PathBuf,
@@ -88,11 +89,13 @@ impl Binding {
         // Existing installed v2 helpers have the same wire and admission checks.
         const SERIAL_V2: &str = "3a03a52e04eff6139819aa3a189794d47418ca7afec1e1320512c07136932ea8";
         const STARTUP_QUEUE_V2: &str = "674bb49b734b8efd17f3c7708ca8e83020defa51864175f93b4d38a17d90df22";
-        let queue_waves = digest::bytes(&source).map_err(|_| error("ready helper source identity I/O"))? == v[5];
+        const WAVE_QUEUE_V2: &str = "9c8f1a75c86f64320ae1082cb1c1924239cb784c5e48099bd9cbc7927e6e2973";
+        let current = digest::bytes(&source).map_err(|_| error("ready helper source identity I/O"))? == v[5];
+        let queue_waves = current || v[5] == WAVE_QUEUE_V2;
         if !queue_waves && v[5] != SERIAL_V2 && v[5] != STARTUP_QUEUE_V2 {
             return Err(error("ready helper source differs from this compiler"));
         }
-        Ok(Self { fixed_header: abi.is_some(), queue_waves, path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
+        Ok(Self { fixed_header: abi.is_some(), queue_waves, queue_limit: if current { 8 } else { 5 }, path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
             helper: v[0].into(), helper_id: v[1].into(), root: v[2].into(), sdk: v[3].into() })
     }
     pub fn validate(&self) -> Result<()> {

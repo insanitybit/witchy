@@ -150,7 +150,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         return 1;
     }
     unsafe { release(initial) };
-    let workers = if cfg!(witchy_body) { 4 } else { 1 };
+    let workers = if cfg!(witchy_body) { 8 } else { 1 };
     unsafe { lean_init_task_manager_using(workers) };
     let outcome = unsafe { lean_run_main(run_resident, argc, argv) };
     unsafe { alarm(0); lean_finalize_task_manager() };

@@ -569,7 +569,8 @@ impl Session {
     /// queue only before their first check.
     pub(super) fn queue_independent(&mut self, requests: &[(String, String, usize)]) -> usize {
         let seq = self.native.as_ref().map_or(0, |native| native.seq);
-        let count = requests.len().min(5).min((BODY_OPERATIONS - 1).saturating_sub(seq));
+        let queue_limit = self.ready.as_ref().map_or(0, |binding| binding.queue_limit);
+        let count = requests.len().min(queue_limit).min((BODY_OPERATIONS - 1).saturating_sub(seq));
         if self.pending_body.is_none() && self.selected_body.is_none() && self.installed_body.is_none()
             && self.ready.as_ref().is_some_and(|b| b.fixed_header && (seq == 0 || b.queue_waves)) && count >= 2 {
             self.independent = requests.iter().take(count).map(|(m, k, _)| (m.clone(), k.clone())).collect();

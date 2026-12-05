@@ -306,7 +306,7 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
     let mut r ← request input binding nonce seq (some (queueStart + queued.size))
     while r.op == "QUEUE" do
       deadline 10
-      require ((← useFixedHeader) && seq == queueStart && queued.size < 5 && r.seq ≤ operationLimit &&
+      require ((← useFixedHeader) && seq == queueStart && queued.size < 8 && r.seq ≤ operationLimit &&
         r.context == load.context && r.body == zero && installed.isNone) "queued check state refused"
       let body ← readModule input r "WitchyScalar"
       let ticket := r
