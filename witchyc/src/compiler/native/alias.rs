@@ -15,8 +15,8 @@
 //! it is lent. Only parameters whose type is a record (or a fixed array) of plain data and
 //! direct allocations of plain data are trusted. A direct allocation issues no key, link or weak
 //! reference (`body/storage.rs`), so its owner field is the only way to it. Everything such a
-//! parameter reaches is then one hop away: the record itself, and the header and payload of
-//! each buffer its owner fields name.
+//! parameter reaches is then one hop away: the record itself and the allocations its owner
+//! fields point to.
 //!
 //! Each access is classified by where its address comes from, looking through block
 //! parameters that only ever receive one value, and through the lane of a tagged join (a
@@ -25,14 +25,10 @@
 //! classified from what an access would do on a path where it does not run.
 //!
 //! * `param + c` for a trusted parameter: that parameter's record.
-//! * `heap + f(handle)`: the runtime's slot table, one region. Nothing in a function writes
-//!   it; only calls do, and a call is a barrier to every region.
-//! * `buffer + c` with `c` below the header's size, or `buffer + HEADER + i`: the header or
-//!   payload of the buffer whose pointer `load(slot)` read. It belongs to the parameter whose
-//!   owner field, at a known offset, gave the handle that `slot` is computed from.
+//! * `load(param + owner_offset) + i`: an element of the allocation owned by the field.
 //! * `stack_addr`: the function's own frame, left with no region (no parameter reaches it).
 //!
-//! Each `&mut` parameter's record, headers and payloads are regions of its own. All `&`
+//! Each `&mut` parameter's record and payloads are regions of its own. All `&`
 //! parameters share one set, since two of them may be the same storage (`f(v.at(0), &v)` gives
 //! one location as `Record(Shared)` and `Payload(Shared)`): that is harmless only because no store
 //! to a shared region is admitted. A buffer belongs to the parameter whose owner field named it,
@@ -48,14 +44,12 @@
 //! a variable offset (a fixed array) relies on the index being in bounds: checked by
 //! `index_address`, or proved. The entry block is never a branch target (the verifier refuses it),
 //! so an entry-block parameter is the caller's value throughout.
-use cranelift_codegen::ir::{self, AliasRegionData, ExternalName, GlobalValueData, InstructionData, Opcode, Value};
+use cranelift_codegen::ir::{self, AliasRegionData, InstructionData, Opcode, Value};
 use cranelift_codegen::dominator_tree::DominatorTree;
 use cranelift_codegen::flowgraph::ControlFlowGraph;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The header's size: a payload begins here (`body/cells.rs` `HEADER`).
-const HEADER: i64 = 40;
-/// An owner field's size (a handle), and the widest store: a store overlapping an owner field
+/// An owner field's size (a pointer), and the widest store: a store overlapping an owner field
 /// is refused.
 const OWNER: i64 = 8;
 const WIDEST: i64 = 16;
@@ -80,9 +74,7 @@ enum Group {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Region {
-    Slots,
     Record(Group),
-    Header(Group),
     Payload(Group),
 }
 
@@ -94,10 +86,9 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
     let cfg = ControlFlowGraph::with_function(function);
     let domtree = DominatorTree::with_function(function, &cfg);
     let same = same(function, &cfg);
-    let heap = heap_symbols(function);
     let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
     let group = |index: u32, root: &Root| if root.mutable { Group::Unique(index) } else { Group::Shared };
-    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg: &cfg, domtree: &domtree, same: &same, heap: &heap, roots: &roots, tested: Default::default() };
+    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg: &cfg, domtree: &domtree, same: &same, roots: &roots, tested: Default::default() };
 
     let mut tagged = Vec::new();
     for block in function.layout.blocks() {
@@ -125,10 +116,9 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
                 Base::Frame => continue,
                 Base::Literal if !store => continue,
                 Base::Literal => return Err(format!("{inst}: a store to data")),
-                Base::Heap => Region::Slots,
                 Base::Param(value) => match roots.get(&value) {
-                    // A buffer's header and payload are given to the parameter whose owner field
-                    // the handle was read from, which holds only while no owner field is written:
+                    // The allocation belongs to the parameter whose owner field supplied
+                    // the pointer, which holds only while no owner field is written:
                     // `memory.exchange` of two owners is plain loads and stores, and would put one
                     // buffer under two parameters' regions.
                     Some(&(_, root)) if store && root.owners.iter().any(|&owner| place.variable || (constant < owner + OWNER && owner < constant + WIDEST)) => {
@@ -138,55 +128,10 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
                     None => return Err(format!("{inst}: a parameter the loan rule does not describe")),
                 },
                 Base::Allocation(group) => Region::Payload(group),
-                Base::Buffer(handle) => {
-                    // The handle is a word read from `owner + load_offset`.
-                    let (handle, at) = handle;
-                    let handle = analysis.resolve(handle, at);
-                    let read = match function.dfg.value_def(handle) {
-                        ir::ValueDef::Result(read, _) => match function.dfg.insts[read] {
-                            InstructionData::Load { opcode: Opcode::Load, arg, offset, .. } => Some((arg, i64::from(i32::from(offset)))),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let Some((field, load_offset, read)) = read.map(|(field, offset)| (field, offset, function.dfg.value_def(handle).unwrap_inst())) else {
-                        return Err(format!("{inst}: a handle that is not a word read from memory"));
-                    };
-                    let read_block = function.layout.inst_block(read).expect("in the layout");
-                    let Some(mut owner) = analysis.pointer(field, read_block) else {
-                        return Err(format!("{inst}: a handle with no single base"));
-                    };
-                    owner.load_offset = load_offset;
-                    let Base::Param(value) = analysis.base(owner.base, owner.at) else {
-                        let def = function.dfg.value_def(analysis.resolve(owner.base, owner.at));
-                        let shown = match def {
-                            ir::ValueDef::Result(i, _) => format!("{}", function.dfg.display_inst(i)),
-                            other => format!("{other:?}"),
-                        };
-                        return Err(format!("{inst}: a handle not read from a parameter (its base: {shown})"));
-                    };
-                    let Some(&(index, root)) = roots.get(&value) else {
-                        return Err(format!("{inst}: a handle in a parameter the loan rule does not describe"));
-                    };
-                    if owner.variable || !root.owners.contains(&(owner.constant + owner.load_offset)) {
-                        return Err(format!("{inst}: a handle not read from an owner field"));
-                    }
-                    let group = group(index, root);
-                    if !place.variable && constant < HEADER && constant >= 0 {
-                        Region::Header(group)
-                    } else if constant >= HEADER {
-                        Region::Payload(group)
-                    } else {
-                        return Err(format!("{inst}: a buffer address that is neither header nor payload"));
-                    }
-                }
                 Base::Unknown(what) => return Err(format!("{inst}: {what}")),
             };
-            if store && matches!(region, Region::Record(Group::Shared) | Region::Header(Group::Shared) | Region::Payload(Group::Shared)) {
+            if store && matches!(region, Region::Record(Group::Shared) | Region::Payload(Group::Shared)) {
                 return Err(format!("{inst}: a store through a shared borrow"));
-            }
-            if store && region == Region::Slots {
-                return Err(format!("{inst}: a store to the slot table"));
             }
             tagged.push((inst, region));
         }
@@ -217,17 +162,12 @@ struct Place {
     variable: bool,
     /// The block where `base` is used: where a tagged join's lane must have been tested.
     at: ir::Block,
-    /// When the base is a loaded value: the offset of the load that gave it (for a handle).
-    load_offset: i64,
 }
 
 enum Base {
     Param(Value),
-    Heap,
     Literal,
     Frame,
-    /// A buffer's pointer, read from the slot the given handle names (used in that block).
-    Buffer((Value, ir::Block)),
     Allocation(Group),
     Unknown(String),
 }
@@ -239,7 +179,6 @@ struct Analysis<'a> {
     cfg: &'a ControlFlowGraph,
     domtree: &'a DominatorTree,
     same: &'a BTreeMap<Value, Join>,
-    heap: &'a BTreeSet<ir::GlobalValue>,
     roots: &'a BTreeMap<Value, (u32, &'a Root)>,
     /// For a tagged join's lane: the blocks where the tag has been tested (computed once).
     tested: std::cell::RefCell<BTreeMap<Value, BTreeSet<ir::Block>>>,
@@ -395,13 +334,10 @@ impl Analysis<'_> {
                         _ => None,
                     };
                 }
-                InstructionData::Load { opcode: Opcode::Load, offset, .. } => {
-                    return Some(Place { base: value, constant: 0, variable: false, at, load_offset: i64::from(i32::from(offset)) });
-                }
                 _ => {}
             }
         }
-        Some(Place { base: value, constant: 0, variable: false, at, load_offset: 0 })
+        Some(Place { base: value, constant: 0, variable: false, at })
     }
 
     fn base(&self, value: Value, at: ir::Block) -> Base {
@@ -414,32 +350,24 @@ impl Analysis<'_> {
             ir::ValueDef::Param(block, _) if Some(block) == self.function.layout.entry_block() => Base::Param(value),
             ir::ValueDef::Param(..) => Base::Unknown("a block parameter with several values".into()),
             ir::ValueDef::Result(inst, _) => match dfg.insts[inst] {
-                InstructionData::UnaryGlobalValue { opcode: Opcode::SymbolValue, global_value } if self.heap.contains(&global_value) => Base::Heap,
                 InstructionData::UnaryGlobalValue { opcode: Opcode::SymbolValue, .. } => Base::Literal,
                 InstructionData::StackAddr { opcode: Opcode::StackAddr, .. } => Base::Frame,
                 InstructionData::Load { opcode: Opcode::Load, arg, offset, .. } => {
-                    // A buffer's pointer is the first word of its slot, `heap + (handle - 1) * 16`.
                     let here = self.function.layout.inst_block(inst).expect("in the layout");
-                    let Some(slot) = self.pointer(arg, here) else {
+                    let Some(owner) = self.pointer(arg, here) else {
                         return Base::Unknown("a loaded pointer with no single base".into());
                     };
-                    let origin = self.base(slot.base, slot.at);
+                    let origin = self.base(owner.base, owner.at);
                     if let Base::Param(param) = origin {
-                        let field = slot.constant + i64::from(i32::from(offset));
-                        if !slot.variable && dfg.value_type(value) == ir::types::I64
+                        let field = owner.constant + i64::from(i32::from(offset));
+                        if !owner.variable && dfg.value_type(value) == ir::types::I64
                             && let Some(&(index, root)) = self.roots.get(&param)
                             && root.owners.contains(&field)
                         {
                             return Base::Allocation(if root.mutable { Group::Unique(index) } else { Group::Shared });
                         }
                     }
-                    if !matches!(origin, Base::Heap) || i32::from(offset) != 0 || slot.constant != 0 || !slot.variable {
-                        return Base::Unknown("a loaded pointer that is not a buffer's".into());
-                    }
-                    match self.handle(arg, here) {
-                        Some(handle) => Base::Buffer(handle),
-                        None => Base::Unknown("a slot not computed from one handle".into()),
-                    }
+                    Base::Unknown("a pointer loaded outside a known owner field".into())
                 }
                 _ => Base::Unknown(format!("a pointer made by {} ({})", dfg.insts[inst].opcode(), dfg.display_inst(inst))),
             },
@@ -447,51 +375,6 @@ impl Analysis<'_> {
         }
     }
 
-    /// The one loaded value a slot address (used in block `at`) is computed from, besides the
-    /// heap and constants, and the block where it is used.
-    fn handle(&self, slot: Value, at: ir::Block) -> Option<(Value, ir::Block)> {
-        let mut leaves = BTreeSet::new();
-        let mut work = vec![(slot, at)];
-        let mut steps = 0;
-        while let Some((value, at)) = work.pop() {
-            steps += 1;
-            if steps > 64 {
-                return None;
-            }
-            let value = self.resolve(value, at);
-            let ir::ValueDef::Result(inst, _) = self.function.dfg.value_def(value) else {
-                return None;
-            };
-            let here = self.function.layout.inst_block(inst).expect("in the layout");
-            match self.function.dfg.insts[inst] {
-                InstructionData::UnaryImm { .. } => {}
-                InstructionData::UnaryGlobalValue { global_value, .. } if self.heap.contains(&global_value) => {}
-                InstructionData::Load { opcode: Opcode::Load, .. } => {
-                    leaves.insert((value, at));
-                }
-                InstructionData::Binary { opcode: Opcode::Iadd | Opcode::Imul | Opcode::Ishl | Opcode::Ushr | Opcode::Band, args } => work.extend(args.map(|a| (a, here))),
-                _ => return None,
-            }
-        }
-        // One loaded value (it may be used in more than one block).
-        let values: BTreeSet<Value> = leaves.iter().map(|&(v, _)| v).collect();
-        (values.len() == 1).then(|| leaves.into_iter().next().expect("one leaf"))
-    }
-}
-
-/// The global values that name the runtime's heap (the inliner copies the name by index).
-fn heap_symbols(function: &ir::Function) -> BTreeSet<ir::GlobalValue> {
-    let first = function.global_values.iter().find_map(|(gv, data)| match data {
-        GlobalValueData::Symbol { name: ExternalName::User(reference), .. } => Some((gv, function.params.user_named_funcs()[*reference].clone())),
-        _ => None,
-    });
-    let Some((_, heap)) = first else { return BTreeSet::new() };
-    function
-        .global_values
-        .iter()
-        .filter(|(_, data)| matches!(data, GlobalValueData::Symbol { name: ExternalName::User(reference), .. } if function.params.user_named_funcs()[*reference] == heap))
-        .map(|(gv, _)| gv)
-        .collect()
 }
 
 /// What a block parameter stands for.

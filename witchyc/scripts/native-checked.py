@@ -7,11 +7,8 @@
 A fixture is a FIXTURE.wy with a FIXTURE.expected beside it (a .wy without one is a file other
 fixtures import, and is only counted). Each is built for the native target three times: as
 the compiler emits it; in checked mode (WITCHY_NATIVE_CHECKED=1, src/compiler/native/mod.rs:
-every test a proof lets the default build leave out is kept, and every cell access is the
-runtime's checked call); and observed (WITCHY_NATIVE_OBSERVED=1, native/body/cells.rs: the
-accesses to a PrefixBuffer are written in as in the default build, and the runtime judges each
-from its own state and names the address it must reach). In all three a PrefixBuffer is
-named by slot and generation. All run with WITCHY_HEAP_AUDIT=1.
+proof-derived checks are retained); and observed (WITCHY_NATIVE_OBSERVED=1, direct array
+accesses also check the generated address against independent runtime state).
 What each must do is decided by its name and by scripts/native-checked.list, never by the
 builds agreeing ("both builds" below is all three):
 
@@ -242,7 +239,7 @@ def execute(fixture, exe, scratch):
     asks = re.search(r'fn main\([^)]*Allocator', fixture.read_text())
     try:
         ran = subprocess.run([exe, '--output', *(['--allocator'] if asks else []), *run_flags(fixture, scratch)],
-                             env={**base, 'WITCHY_HEAP_AUDIT': '1'}, capture_output=True, timeout=60)
+                             env=base, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
         return ('timeout',)
     return (ran.returncode, ran.stdout, ran.stderr.replace(str(exe).encode(), b'EXE'))

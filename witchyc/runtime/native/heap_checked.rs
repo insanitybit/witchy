@@ -161,13 +161,28 @@ impl Drop for Initialized {
     }
 }
 
-struct Allocation {
+pub(super) struct Allocation {
     data: *mut u8,
-    count: usize,
-    stride: usize,
+    pub(super) count: usize,
+    pub(super) stride: usize,
+    kind: u64,
     charged: usize,
     init: Initialized,
     next: *mut Allocation,
+}
+
+impl Allocation {
+    pub(super) fn is_empty(&self) -> bool {
+        self.init.len == 0
+    }
+
+    pub(super) fn range(&mut self, index: usize, count: usize, mode: u8) -> Option<*mut u8> {
+        let end = index.checked_add(count)?;
+        if end > self.count || !self.init.update(index, end, mode) {
+            return None;
+        }
+        Some(unsafe { self.data.add(index * self.stride) })
+    }
 }
 
 // The guest thread serializes allocate, access and release. Checked builds
@@ -197,6 +212,10 @@ extern "C" fn witchy_checked_allocate_array(
     if count == 0 {
         return allocate_bytes(grant, 0, align);
     }
+    allocate(grant, count, stride, align, 0)
+}
+
+pub(super) fn allocate(grant: u64, count: usize, stride: usize, align: usize, kind: u64) -> *mut u8 {
     // A nonempty zero-sized array needs an address unique among live checked
     // arrays so that its shadow state can still distinguish individual elements.
     let charged = count.saturating_mul(stride).max(1);
@@ -215,6 +234,7 @@ extern "C" fn witchy_checked_allocate_array(
             data,
             count,
             stride,
+            kind,
             charged,
             init: Initialized::new(),
             next: *link,
@@ -222,6 +242,33 @@ extern "C" fn witchy_checked_allocate_array(
         *link = allocation;
     }
     data
+}
+
+pub(super) fn lookup(data: *mut u8, kind: u64) -> *mut Allocation {
+    unsafe {
+        let allocation = *link(data);
+        if allocation.as_ref().is_none_or(|value| value.kind != kind) {
+            trap();
+        }
+        allocation
+    }
+}
+
+pub(super) fn release(data: *mut u8, kind: u64, count: usize, stride: usize) {
+    unsafe {
+        let link = link(data);
+        let allocation = *link;
+        let Some(value) = allocation.as_ref() else {
+            trap()
+        };
+        if value.kind != kind || value.count != count || value.stride != stride || !value.is_empty() {
+            trap();
+        }
+        *link = value.next;
+        witchy_release_bytes(value.data, value.charged);
+        ptr::drop_in_place(allocation);
+        free(allocation.cast());
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -238,17 +285,7 @@ unsafe extern "C" fn witchy_checked_array_range(
         return data;
     }
     unsafe {
-        let allocation = *link(data);
-        let Some(allocation) = allocation.as_mut() else {
-            trap()
-        };
-        let Some(end) = index.checked_add(count) else {
-            trap()
-        };
-        if end > allocation.count || !allocation.init.update(index, end, mode) {
-            trap();
-        }
-        allocation.data.add(index * allocation.stride)
+        (*lookup(data, 0)).range(index, count, mode).unwrap_or_else(|| trap())
     }
 }
 
@@ -260,20 +297,7 @@ unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, count: usize, s
         }
         return;
     }
-    unsafe {
-        let link = link(data);
-        let allocation = *link;
-        let Some(value) = allocation.as_ref() else {
-            trap()
-        };
-        if value.count != count || value.stride != stride || value.init.len != 0 {
-            trap();
-        }
-        *link = value.next;
-        witchy_release_bytes(value.data, value.charged);
-        ptr::drop_in_place(allocation);
-        free(allocation.cast());
-    }
+    release(data, 0, count, stride);
 }
 
 #[cfg(test)]

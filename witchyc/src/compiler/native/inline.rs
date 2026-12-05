@@ -249,11 +249,8 @@ impl Inline for Caller<'_> {
     }
 }
 
-/// The CLIF inliner gives every copied body a new copy of each global value it names, so two
-/// inlined accessors reach the heap through two `symbol_value`s that the mid-end treats as
-/// different addresses: it neither merges them nor sees a load through one repeat a load
-/// through the other. Make each copy the first global value with the same definition again.
-/// (`Caller::inline` copies a body only when its names mean the same symbols in the caller.)
+/// The CLIF inliner copies each global value named by an inlined function.
+/// Deduplicate identical definitions so the optimizer recognizes their addresses.
 fn merge_global_values(function: &mut ir::Function) {
     let mut first: Vec<(ir::GlobalValue, ir::GlobalValueData)> = Vec::new();
     let mut canonical = BTreeMap::new();

@@ -225,13 +225,6 @@ impl Body<'_, '_> {
         Ok(self.load_word(address))
     }
 
-    /// The bytes from one cell of a buffer of `element` to the next: what an allocation asks
-    /// the runtime for, and what compiled code that addresses a cell itself steps by (cells.rs).
-    /// An element of no bytes still takes one.
-    pub(super) fn buffer_stride(&self, element: Ty) -> Result<u64> {
-        Ok(u64::from(self.layout.storage(element)?.size.max(1)))
-    }
-
     pub(super) fn allocation(
         &mut self,
         ty: Ty,
@@ -243,27 +236,28 @@ impl Body<'_, '_> {
         let grant = self.handle(allocator)?;
         let count = self.one(capacity)?;
         let element = self.buffer_element(type_id - 1)?;
-        let stride = self.constant(u64::from(self.layout.storage(element)?.size));
+        let storage = self.layout.storage(element)?;
         if direct != self.is_direct(type_id - 1)? {
             return Err(error("a prefix allocation is a Allocation's"));
         }
         if direct {
-            let align = self.constant(u64::from(self.layout.storage(element)?.align));
+            let stride = self.constant(u64::from(storage.size));
+            let align = self.constant(u64::from(storage.align));
             let allocate = if self.check_allocations { Runtime::CheckedAllocateArray } else { Runtime::AllocateArray };
             let base = self.runtime_value(allocate, &[grant, count, stride, align])?;
             let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, base, 0);
             return self.result(ty, failed, |_| Ok(vec![base]), |b| Ok(vec![b.constant(1)]));
         }
         let type_id = self.constant(u64::from(type_id));
+        let stride = self.constant(u64::from(storage.size.max(1)));
         let outcome = self.runtime_value(Runtime::Allocate, &[grant, type_id, stride, count])?;
         let failed = self.allocation_failed(outcome);
         self.result(ty, failed, |_| Ok(vec![outcome]), |_| Ok(vec![outcome]))
     }
 
-    // Allocations start at generation one. A zero high word denotes an error.
+    // The checked allocation ABI uses small words for errors and addresses for owners.
     pub(super) fn allocation_failed(&mut self, outcome: Value) -> Value {
-        let generation = self.fb.ins().ushr_imm_s(outcome, 32);
-        self.fb.ins().icmp_imm_s(super::IntCC::Equal, generation, 0)
+        self.fb.ins().icmp_imm_s(super::IntCC::UnsignedLessThanOrEqual, outcome, 2)
     }
 
     pub(super) fn capacity(&mut self, receiver: &Expr, type_id: u32) -> Result<Value> {
@@ -282,17 +276,6 @@ impl Body<'_, '_> {
     /// Whether `buffer` is a `Allocation`.
     pub(super) fn is_direct(&self, buffer: u32) -> Result<bool> {
         self.layout.types.buffers().get(buffer as usize).map(|b| b.direct).ok_or_else(|| error("missing native buffer type"))
-    }
-
-    /// Require legacy slot storage for operations that use its metadata.
-    pub(super) fn require_slot_buffer(&self, ty: Ty) -> Result<()> {
-        let buffer = match ty {
-            Ty::Buffer(id) => Some(id),
-            Ty::Borrow { pointee, .. } => match pointee.ty() { Ty::Buffer(id) => Some(id), _ => None },
-            _ => None,
-        };
-        if let Some(id) = buffer { if self.is_direct(id)? { return Err(error("this operation requires a Buffer with runtime cell or slot state")); } }
-        Ok(())
     }
 
     /// The type a runtime call is told the buffer has.
@@ -317,14 +300,6 @@ impl Body<'_, '_> {
         index: Value,
         mode: CellMode,
     ) -> Result<(Value, Value)> {
-        if super::cells::inline() {
-            let change = match mode {
-                CellMode::Initialize => super::cells::Change::Initialize,
-                CellMode::Take => super::cells::Change::Take,
-                CellMode::Read => super::cells::Change::Peek,
-            };
-            return self.checked_cell(handle, ty, index, change);
-        }
         let mode = self.constant(mode as u64);
         let outcome = self.runtime_value(Runtime::Cell, &[handle, ty, index, mode])?;
         let is_error = self.fb.ins().icmp_imm_s(super::IntCC::UnsignedLessThanOrEqual, outcome, 2);
@@ -475,11 +450,7 @@ impl Body<'_, '_> {
                 // Keep the logical frame charge for the checked cell address.
                 self.charge_frame(1)?;
                 let one = self.constant(1);
-                let address = if super::cells::inline() {
-                    self.proved_cells(token, element, index, one, super::cells::Change::Read)?
-                } else {
-                    self.runtime_value(Runtime::ReadRange, &[token, type_id, index, one])?
-                };
+                let address = self.runtime_value(Runtime::ReadRange, &[token, type_id, index, one])?;
                 return Ok(if op == GetUnchecked {
                     self.load_typed(address, element)?
                 } else {
@@ -547,11 +518,7 @@ impl Body<'_, '_> {
                     .icmp(super::IntCC::UnsignedLessThan, end, index);
                 self.fb.ins().trapnz(reversed, TRAP);
                 let count = self.fb.ins().isub(end, index);
-                let address = if super::cells::inline() {
-                    self.proved_cells(token, element, index, count, super::cells::Change::Read)?
-                } else {
-                    self.runtime_value(Runtime::ReadRange, &[token, type_id, index, count])?
-                };
+                let address = self.runtime_value(Runtime::ReadRange, &[token, type_id, index, count])?;
                 return Ok(vec![address, count]);
             }
             _ => {}
@@ -562,30 +529,11 @@ impl Body<'_, '_> {
         } else {
             None
         };
-        // A proved single cell: written in, with nothing for the proof to have shown left to test.
-        if matches!(op, InitUnchecked | TakeUnchecked | ReplaceUnchecked) && super::cells::inline() {
-            let change = match op { InitUnchecked => super::cells::Change::Initialize, TakeUnchecked => super::cells::Change::Take, _ => super::cells::Change::Peek };
-            let one = self.constant(1);
-            let addr = self.proved_cells(token, element, index, one, change)?;
-            return Ok(match op {
-                InitUnchecked => {
-                    self.store_typed(addr, element, incoming.as_deref().expect("initialized payload"))?;
-                    vec![]
-                }
-                TakeUnchecked => self.load_typed(addr, element)?,
-                _ => {
-                    let previous = self.load_typed(addr, element)?;
-                    self.store_typed(addr, element, incoming.as_deref().expect("replacement payload"))?;
-                    previous
-                }
-            });
-        }
         let mode = match op {
             Init | TryInit | InitUnchecked => CellMode::Initialize,
             Take | TakeUnchecked => CellMode::Take,
             _ => CellMode::Read,
         };
-        if !op.proof_admitted() || super::cells::inline() { self.require_slot_buffer(Ty::Buffer(buffer))?; }
         let (status, address) = self.cell(token, type_id, index, mode)?;
         if op == Initialized {
             let value = self.fb.ins().icmp_imm_s(super::IntCC::Equal, status, 0);

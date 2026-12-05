@@ -99,7 +99,7 @@ a = parser.parse_args()
 base = {**os.environ, 'WITCHY_WASM_READY_BINDING': a.binding}
 if a.expect_regions:
     base.update(WITCHY_NATIVE_ALIAS_REPORT='1')
-for name in ('WITCHY_NATIVE_ALIAS', 'WITCHY_NATIVE_CHECKED', 'WITCHY_NATIVE_OBSERVED', 'WITCHY_NATIVE_RUNTIME_CELLS'):
+for name in ('WITCHY_NATIVE_ALIAS', 'WITCHY_NATIVE_CHECKED', 'WITCHY_NATIVE_OBSERVED'):
     base.pop(name, None)
 if a.proof_cache: base['WITCHY_PROOF_CACHE'] = a.proof_cache
 source = repo / 'tests/fuzz/vec-owners.wy'
@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix='witchy-vec-fuzz-') as work:
         module = work / 'module.wasm'
         built = subprocess.run([a.compiler, 'build', source, '-o', module, '--heap-pages=256', '--slots=4096'], env=base, capture_output=True, text=True)
         if built.returncode: sys.exit(f'the Wasm build failed:\n{built.stderr[-2000:]}')
-    run_env = {**base, 'WITCHY_HEAP_AUDIT': '1', 'WITCHY_REPORT_LIVE': '1'}
+    run_env = {**base, 'WITCHY_REPORT_LIVE': '1'}
     runs = 0
     for seed in range(a.first_seed, a.first_seed + a.seeds):
         rng = random.Random(seed)

@@ -1,6 +1,4 @@
-// Cells of several sizes, which compiled code steps between by the size it lays the element
-// out with (native/body/cells.rs): a byte, a word, a padded pair (a byte and a word: 16
-// bytes) and three words (24 bytes: not a power of two), the last in a sparse buffer.
+// Exercise pointer offsets for bytes, words, padded pairs, and 24-byte records.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 import "../../../library/wasm-deque.wy"

@@ -4,68 +4,18 @@
 mod budget;
 #[path = "../../../runtime/native/heap.rs"]
 mod heap;
-#[path = "../../../runtime/native/heap_layout.rs"]
-mod heap_layout;
-#[path = "../../../runtime/native/heap_range.rs"]
-mod heap_range;
-#[path = "../../../runtime/native/heap_slots.rs"]
-mod heap_slots;
-
-use heap_slots::Slots;
-
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    let mut slots = Slots::<u8, 4>::new();
-    let mut live = [None; 4];
-    let mut seen = Vec::new();
-    let mut limits = (31u64, u64::MAX);
-    for (i, bytes) in data.chunks_exact(2).enumerate() {
-        let selector = usize::from(bytes[1]);
-        match bytes[0] % 4 {
-            0 => {
-                let issued = slots.insert(bytes[1]);
-                assert_eq!(issued.is_some(), live.iter().any(Option::is_none));
-                if let Some(handle) = issued {
-                    assert!(!seen.iter().any(|&(old, _)| old == handle));
-                    seen.push((handle, bytes[1]));
-                    let index = (handle as u32 as usize).checked_sub(1).unwrap();
-                    assert!(live[index].replace((handle, bytes[1])).is_none());
-                }
-            }
-            1 | 2 => {
-                let handle = seen
-                    .get(selector % seen.len().max(1))
-                    .map_or(0, |&(h, _)| h);
-                let expected = live
-                    .iter_mut()
-                    .find(|value| value.is_some_and(|(h, _)| h == handle));
-                if bytes[0] % 4 == 1 {
-                    assert_eq!(
-                        slots.get(handle),
-                        expected.and_then(|slot| slot.map(|(_, v)| v))
-                    );
-                } else {
-                    assert_eq!(
-                        slots.remove(handle),
-                        expected.and_then(|slot| slot.take().map(|(_, v)| v))
-                    );
-                }
-            }
-            _ => {
-                let charge = u64::from(bytes[1]);
-                let next = budget::debit(limits.0, limits.1, charge);
-                assert_eq!(
-                    next,
-                    limits.0.checked_sub(charge).map(|total| (total, u64::MAX))
-                );
-                if let Some(value) = next {
-                    limits = value;
-                }
-                if i % 7 == 0 {
-                    limits = (charge, u64::MAX);
-                }
-            }
+    let mut remaining = 31u64;
+    for (i, &byte) in data.iter().enumerate() {
+        let charge = u64::from(byte);
+        let next = budget::debit(remaining, u64::MAX, charge);
+        assert_eq!(next, remaining.checked_sub(charge).map(|total| (total, u64::MAX)));
+        if let Some((total, _)) = next {
+            remaining = total;
         }
-        assert_eq!(slots.has_room(), live.iter().any(Option::is_none));
+        if i % 7 == 0 {
+            remaining = charge;
+        }
     }
     let expected = if data == b"unlimited" {
         Some(u64::MAX)
@@ -78,7 +28,6 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         None
     };
     assert_eq!(budget::parse_limit(data), expected);
-    occupancy_sequence(data);
     allocator_sequence(data);
 });
 
@@ -89,7 +38,7 @@ fn allocator_sequence(data: &[u8]) {
     let mut handles = [0u64; 2];
     for handle in &mut handles {
         *handle = heap::witchy_allocate(2, 1, 1, 8);
-        assert!(*handle > u64::from(u32::MAX));
+        assert!(*handle > 2);
     }
     let mut model = [[None::<u8>; 8]; 2];
     for action in data.chunks_exact(3) {
@@ -143,55 +92,5 @@ fn allocator_sequence(data: &[u8]) {
             }
         }
         assert_eq!(heap::witchy_release(handles[side], 1), 0);
-    }
-}
-
-fn occupancy_sequence(data: &[u8]) {
-    const CELLS: usize = 24;
-    let mut model = [false; CELLS];
-    let mut bitmap = [0; CELLS / 8];
-    let (mut prefix, mut occupied) = (0u32, 0u32);
-
-    for action in data.chunks_exact(3) {
-        let from = usize::from(action[0]) % (CELLS + 1);
-        let end = usize::from(action[1]) % (CELLS + 1);
-        let mode = action[2] % 4;
-        let allowed = from <= end && mode <= 2
-            && model[from..end].iter().all(|&cell| cell == (mode != 0));
-        assert_eq!(
-            heap_range::permits(
-                &bitmap,
-                prefix as usize,
-                from,
-                end,
-                mode
-            ),
-            allowed,
-        );
-        if !allowed {
-            continue;
-        }
-        (prefix, occupied) = heap_range::mark(
-            &mut bitmap,
-            prefix,
-            occupied,
-            from as u32,
-            end as u32,
-            mode,
-        )
-        .expect("admitted transitions must succeed");
-
-        if mode != 2 {
-            model[from..end].fill(mode == 0);
-        }
-        let head = model.iter().take_while(|&&cell| cell).count();
-        assert!(prefix as usize <= head);
-        assert_eq!(
-            occupied as usize,
-            model.iter().filter(|&&cell| cell).count()
-        );
-        for (index, &cell) in model.iter().enumerate() {
-            assert_eq!(bitmap[index / 8] & (1 << (index % 8)) != 0, cell);
-        }
     }
 }

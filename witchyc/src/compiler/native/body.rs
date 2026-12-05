@@ -1,7 +1,6 @@
 #[cfg(witchy_native_aws_lc)]
 mod agreement;
 mod calls;
-mod cells;
 mod const_div;
 mod expression;
 mod memory;
@@ -69,7 +68,6 @@ struct Body<'a, 'b> {
     steps: &'b BTreeSet<u32>,
     shared_params: BTreeSet<u32>,
     reads: BTreeMap<shared::Field, Value>,
-    heap: cranelift_codegen::ir::GlobalValue,
     offsets: BTreeMap<(Block, Value, Value, u32), Value>,
     quotients: BTreeMap<(Block, Value, u64), Value>,
 }
@@ -96,11 +94,6 @@ pub(super) fn lower(
     fb.append_block_params_for_function_params(entry);
     fb.switch_to_block(entry);
     let mut args = fb.block_params(entry).to_vec().into_iter();
-    // The runtime's heap is every function's first external name, so it is the same name at the
-    // same index in each: a callee written in by the CLIF inliner, which copies a symbol's name
-    // as it is, still names it (native/inline.rs).
-    let heap_data = module.declare_data("witchy_heap", cranelift_module::Linkage::Import, true, false).map_err(error)?;
-    let heap = module.declare_data_in_func(heap_data, fb.func);
     let return_slot = if abi.indirect_result() {
         args.next()
     } else {
@@ -118,7 +111,7 @@ pub(super) fn lower(
         return_slot,
         entry_grants: None,
         frame_bytes: 0,
-        check_allocations: super::checked() || cells::observed(),
+        check_allocations: super::checked() || std::env::var_os("WITCHY_NATIVE_OBSERVED").is_some(),
         requires_aws_lc: false,
         steps: &function.steps,
         shared_params: function
@@ -133,7 +126,6 @@ pub(super) fn lower(
             .map(|l| l.id)
             .collect(),
         reads: BTreeMap::new(),
-        heap,
         offsets: BTreeMap::new(),
         quotients: BTreeMap::new(),
     };

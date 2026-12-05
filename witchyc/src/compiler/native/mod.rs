@@ -186,7 +186,7 @@ const DIRECT_RESULT_WORDS: u32 = 2;
 /// proof lets the default one leave out, so the two can be run against each other
 /// (scripts/native-checked.py). Arithmetic, array indexes and slice ranges are tested as in an
 /// unproved function (an element read that a proved length left untested too,
-/// body/expression.rs), and every cell access is the runtime's checked call (body/cells.rs). A
+/// body/expression.rs), and direct array operations are checked against runtime state. A
 /// change that removes another proved test adds it here.
 pub(super) fn checked() -> bool {
     std::env::var_os("WITCHY_NATIVE_CHECKED").is_some()
