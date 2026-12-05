@@ -2,7 +2,7 @@
 import "../../../library/wasm-console.wy"
 
 sealed type Deque<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     head: U64
     length: U64
     capacity: U64

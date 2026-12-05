@@ -2,15 +2,33 @@ type Padded:
     byte: U8
     word: U64
 
-fn independent_storage<T>(allocator: &Allocator, requested: U64) -> Result<Buffer<T>, U64>:
+sealed type EmptyStorage<T>:
+    data: Allocation<T>
+    capacity: U64
+    invariant memory.prefix(data, 0, capacity)
+
+fn independent_storage<T>(allocator: &Allocator, requested: U64) -> Result<EmptyStorage<T>, U64>:
     ensures match result:
         Ok(storage):
-            memory.prefix(storage, 0, requested)
+            storage.capacity == requested
         Err(code):
             true
     proof:
         auto
-    return memory.try_alloc(allocator, requested)
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
+    match move made:
+        Ok(data):
+            return Ok(EmptyStorage(move data, requested))
+        Err(code):
+            return Err(code)
+
+impl<T: Any> EmptyStorage<T>:
+    fn close(input: EmptyStorage<T>):
+        ensures memory.released(old(input.data))
+        proof:
+            auto
+        let capacity = input.capacity
+        memory.release_allocation(move input.data, capacity)
 
 fn roundtrip<T>(allocator: &Allocator, item: T) -> Result<T, U64>:
     let allocation: Result<Vec<T>, U64> = Vec.new(allocator, 0)
@@ -71,11 +89,11 @@ fn main(console: Console<Write>, allocator: Allocator):
             Vec.close(move vector)
         Err(code):
             console.print_int(2)
-    let storage: Result<Buffer<Bool>, U64> = independent_storage(&allocator, 0)
+    let storage: Result<EmptyStorage<Bool>, U64> = independent_storage(&allocator, 0)
     match move storage:
         Ok(buffer):
-            console.print_int(memory.capacity(&buffer))
-            vec_buffer_close(move buffer)
+            console.print_int(buffer.capacity)
+            buffer.close()
         Err(code):
             console.print_int(906)
     var index: U64 = 0

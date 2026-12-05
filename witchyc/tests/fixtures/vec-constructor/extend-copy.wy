@@ -4,7 +4,7 @@
 import console
 
 pub sealed type V<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)
@@ -19,7 +19,7 @@ impl<T> V<T>:
                 true
         proof:
             auto
-        let allocation: Result<Buffer<T>, U64> = memory.try_alloc(allocator, requested)
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match move allocation:
             Ok(buffer):
                 return Ok(V(move buffer, 0, requested))
@@ -110,16 +110,13 @@ impl<T> V<T>:
                 back.capacity == old(input.capacity)
         proof:
             auto
-        let logical_length = input.length
-        let claimed_capacity = input.capacity
-        let buffer = move input.data
-        match memory.try_release(move buffer):
-            Ok:
-                return Ok(())
-            Err(remainder):
-                return Err(V(move remainder, logical_length, claimed_capacity))
+        if input.length != 0:
+            return Err(move input)
+        let capacity = input.capacity
+        memory.release_allocation(move input.data, capacity)
+        return Ok(())
 
-fn take_prefix<T>(buffer: &mut Buffer<T>, count: U64):
+fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)

@@ -89,7 +89,6 @@ const STANDARD: &[(&str, &str)] = &[
     ("wasm-bufio.wy", include_str!("../../library/wasm-bufio.wy")),
     ("wasm-bufio-fs.wy", include_str!("../../library/wasm-bufio-fs.wy")),
     ("wasm-bufio-net.wy", include_str!("../../library/wasm-bufio-net.wy")),
-    ("wasm-buffer.wy", include_str!("../../library/wasm-buffer.wy")),
     ("wasm-console.wy", include_str!("../../library/wasm-console.wy")),
     ("wasm-console-bytes.wy", include_str!("../../library/wasm-console-bytes.wy")),
     ("wasm-key-agreement.wy", include_str!("../../library/wasm-key-agreement.wy")),

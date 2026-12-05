@@ -2,12 +2,12 @@
 use super::proof::Goal;
 use crate::diagnostic::Diagnostic;
 fn prepared(text:&str)->Result<Vec<Goal>,Diagnostic>{let syntax=crate::compiler::parse(text)?;let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::concrete::program(logical)?;Ok(goals)}
-fn actual()->String{format!("{}{}fn main():\n    return\n",include_str!("../../library/wasm-vec.wy"),include_str!("../../library/wasm-buffer.wy"))}
+fn actual()->String{format!("{}fn main():\n    return\n",include_str!("../../library/wasm-vec.wy"))}
 fn reserve(goals:&[Goal])->&Goal{goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Vec.reserve"&&s.kind=="function_body")).expect("actual reserve body")}
 #[test]
 fn actual_allocation_and_cleanup_bodies_have_owned_proofs_without_name_rules(){
     let source=actual();let goals=prepared(&source).unwrap();
-    for name in ["vec_buffer_close","Vec.close","Vec.reserve"]{assert!(goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body"&&s.record)));}
+    for name in ["prefix_release_empty","Vec.close","Vec.reserve"]{assert!(goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body"&&s.record)));}
     let changed=source.replace("Vec","Parcel").replace("vec_","parcel_").replace(".length",".used").replace("    length:","    used:").replace("prefix(data, length, ","prefix(data, used, ");
     let renamed=prepared(&changed).unwrap();let body=renamed.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Parcel.reserve"&&s.kind=="function_body")).unwrap();assert_eq!(reserve(&goals).statement,body.statement);
 }
@@ -21,9 +21,9 @@ fn allocation_failure_cannot_be_replaced_with_success_and_move_posts_are_not_inv
 }
 #[test]
 fn recursive_ownership_posts_are_never_assumed(){
-    let one="fn spin<T>(input: Buffer<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    spin(move input)\nfn main():\n    return\n";
+    let one="fn spin<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    spin(move input)\nfn main():\n    return\n";
     let goals=prepared(one).unwrap();let body=goals.iter().find(|g|g.source.as_ref().unwrap().kind=="function_body").unwrap();assert!(body.statement.contains("(False) ∧"));
-    let two="fn first<T>(input: Buffer<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    second(move input)\nfn second<T>(input: Buffer<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    first(move input)\nfn main():\n    return\n";
+    let two="fn first<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    second(move input)\nfn second<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    first(move input)\nfn main():\n    return\n";
     let failure=prepared(two).err().unwrap();assert_eq!(failure.code,"W0401");assert!(failure.message.contains("post import cycle"));
 }
 
@@ -62,7 +62,7 @@ fn constructors_have_demonic_allocation_and_no_legacy_owned_post() {
 
 #[test]
 fn independently_named_buffer_constructor_uses_typed_mixed_result() {
-    let source="fn make_storage<T>(allocator: &Allocator, size: U64) -> Result<Buffer<T>, U64>:\n    ensures match result:\n        Ok(storage):\n            memory.prefix(storage, 0, size)\n        Err(code):\n            true\n    proof:\n        auto\n    return memory.try_alloc(allocator, size)\nfn main():\n    return\n";
+    let source="fn make_storage<T>(allocator: &Allocator, size: U64) -> Result<Allocation<T>, U64>:\n    ensures match result:\n        Ok(storage):\n            memory.prefix(storage, 0, size)\n        Err(code):\n            true\n    proof:\n        auto\n    return memory.try_allocate(allocator, size)\nfn main():\n    return\n";
     let goals=prepared(source).unwrap();
     assert!(goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.function=="make_storage"&&s.record)));
     let wrong=source.replace("memory.prefix(storage, 0, size)","memory.prefix(storage, 1, size)");
@@ -72,7 +72,7 @@ fn independently_named_buffer_constructor_uses_typed_mixed_result() {
 #[test]
 fn consuming_mixed_result_remains_outside_constructor_eligibility() {
     // Outside the record model's shapes, a contract is a claim about numbers and is proved as one.
-    let source="fn relay<T>(input: Buffer<T>) -> Result<Buffer<T>, U64>:\n    ensures true\n    proof:\n        auto\n    return Ok(move input)\nfn main():\n    return\n";
+    let source="fn relay<T>(input: Allocation<T>) -> Result<Allocation<T>, U64>:\n    ensures true\n    proof:\n        auto\n    return Ok(move input)\nfn main():\n    return\n";
     let goals=prepared(source).unwrap();
     assert!(!goals.is_empty()&&goals.iter().all(|g|g.source.as_ref().is_some_and(|s|!s.record&&!s.memory&&!s.storage)));
     // A claim the record model would have to make is still refused there.
@@ -111,7 +111,7 @@ fn constructor_calls_never_invent_heap_history_for_nontrivial_later_calls() {
 
 #[test]
 fn actual_constructor_roundtrip_request_preserves_the_checker_budget() {
-    let source=format!("{}{}{}",include_str!("../../library/wasm-vec.wy"),include_str!("../../library/wasm-buffer.wy"),include_str!("../../tests/fixtures/vec-constructor/roundtrip.wy"));
+    let source=format!("{}{}",include_str!("../../library/wasm-vec.wy"),include_str!("../../tests/fixtures/vec-constructor/roundtrip.wy"));
     let goals=prepared(&source).unwrap();let refs=goals.iter().collect::<Vec<_>>();
     let marker=format!("WITCHY_BODY_CHECK_V2:{}:{}","0".repeat(64),goals.len());
     let module=super::proof_module::emit(super::proof_module::Namespace::Current,&refs,None).unwrap().audited(&marker).unwrap();
