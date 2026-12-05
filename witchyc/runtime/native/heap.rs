@@ -5,6 +5,9 @@
 use super::{heap_layout, heap_range, heap_slots::Slots};
 use core::{ffi::c_void, mem::size_of, ptr, slice};
 
+#[path = "heap_checked.rs"]
+mod checked;
+
 #[cfg(test)]
 #[test]
 fn allocated_buffers_transfer_and_release() {
@@ -357,10 +360,10 @@ extern "C" fn witchy_fresh_position(grant: u64) -> u64 {
 /// The caller supplies the target layout. All current guest alignments fit malloc's alignment.
 #[unsafe(no_mangle)]
 extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
-    allocate_bytes(grant, bytes, align, 0)
+    allocate_bytes(grant, bytes, align)
 }
 
-fn allocate_bytes(grant: u64, bytes: usize, align: usize, overhead: usize) -> *mut u8 {
+fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
     let heap = unsafe { &mut *(&raw mut HEAP) };
     if !heap.granted || grant != 2 || !align.is_power_of_two() || align > 8 {
         trap();
@@ -372,8 +375,7 @@ fn allocate_bytes(grant: u64, bytes: usize, align: usize, overhead: usize) -> *m
     if bytes > heap_layout::BYTE_LIMIT as usize - heap.bytes {
         return ptr::null_mut();
     }
-    let Some(actual) = bytes.checked_add(overhead) else { return ptr::null_mut() };
-    let data = unsafe { malloc(actual) }.cast::<u8>();
+    let data = unsafe { malloc(bytes) }.cast::<u8>();
     if !data.is_null() {
         heap.bytes += bytes;
     }
@@ -384,63 +386,6 @@ fn allocate_bytes(grant: u64, bytes: usize, align: usize, overhead: usize) -> *m
 #[unsafe(no_mangle)]
 extern "C" fn witchy_allocate_array(grant: u64, count: usize, stride: usize, align: usize) -> *mut u8 {
     witchy_allocate_bytes(grant, count.saturating_mul(stride), align)
-}
-
-/// Checked builds keep independent initialization bits behind the same thin-pointer interface.
-#[unsafe(no_mangle)]
-extern "C" fn witchy_checked_allocate_array(grant: u64, count: usize, stride: usize, align: usize) -> *mut u8 {
-    let bytes = count.saturating_mul(stride);
-    let bitmap = count.div_ceil(8);
-    // An empty array uses a sentinel. A nonempty array with zero stride
-    // still needs one checked initialization bit per logical element.
-    if count == 0 { return allocate_bytes(grant, 0, align, 0); }
-    if count > u32::MAX as usize { return ptr::null_mut(); }
-    let overhead = size_of::<Buffer>() + bitmap;
-    let allocation = if bytes == 0 {
-        // Charge the instrumentation against the budget in checked mode.
-        allocate_bytes(grant, overhead, align, 0)
-    } else {
-        allocate_bytes(grant, bytes, align, overhead)
-    };
-    if allocation.is_null() {
-        return allocation;
-    }
-    unsafe {
-        let header = allocation.cast::<Buffer>();
-        header.write(Buffer { capacity: count, stride, bytes, occupied: 0, prefix: 0, kind: 1 });
-        let data = Buffer::payload(header);
-        data.add(bytes).write_bytes(0, bitmap);
-        data
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_checked_array_range(data: *mut u8, index: usize, count: usize, mode: u8) -> *mut u8 {
-    if data.addr() <= 8 {
-        if data.is_null() || index != 0 || count != 0 { trap() }
-        return data;
-    }
-    unsafe {
-        let header = data.cast::<Buffer>().sub(1);
-        let address = Buffer::range(header, index, count, mode);
-        Buffer::mark(header, index, index + count, mode);
-        address
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, count: usize, stride: usize) {
-    if data.addr() <= 8 {
-        if data.is_null() || count != 0 { trap() }
-        return;
-    }
-    unsafe {
-        let header = data.cast::<Buffer>().sub(1);
-        audit(header);
-        if (*header).capacity != count || (*header).stride != stride || (*header).occupied != 0 { trap() }
-        let charged = if stride == 0 { size_of::<Buffer>() + count.div_ceil(8) } else { (*header).bytes };
-        witchy_release_bytes(header.cast(), charged);
-    }
 }
 
 /// The consuming operation supplies the exact live allocation and its original size.
