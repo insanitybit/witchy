@@ -56,7 +56,6 @@ pub(super) enum Value {
     TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32, direct: bool },
     Capacity(Box<Expr>, u32),
     /// Read the incarnation-bearing token as inert data, under a shared loan.
-    AllocationKey(Box<Expr>, u32),
     TryRelease(Box<Expr>, u32),
     Storage { op: StorageOp, receiver: Box<Expr>, index: Box<Expr>, value: Option<Box<Expr>>, buffer: u32 },
     Move { slot: u32, place: Place },

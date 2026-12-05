@@ -1,7 +1,8 @@
-import link
-
-fn bad(link: Link<U8>, other: &Buffer<U64>):
-    link.get(other)
+fn bad(link: *const U8, other: &Box<U64>):
+    ensures true
+    proof:
+        auto
+    let value = memory.raw_ref(other, link)
 
 fn main():
     return

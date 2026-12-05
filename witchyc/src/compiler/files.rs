@@ -125,7 +125,6 @@ const STANDARD: &[(&str, &str)] = &[
     ("wasm-cell.wy", include_str!("../../library/wasm-cell.wy")),
     ("wasm-pointer-list.wy", include_str!("../../library/wasm-pointer-list.wy")),
     ("wasm-list.wy", include_str!("../../library/wasm-list.wy")),
-    ("wasm-link.wy", include_str!("../../library/wasm-link.wy")),
     ("wasm-net.wy", include_str!("../../library/wasm-net.wy")),
     ("wasm-option.wy", include_str!("../../library/wasm-option.wy")),
     ("wasm-query.wy", include_str!("../../library/wasm-query.wy")),

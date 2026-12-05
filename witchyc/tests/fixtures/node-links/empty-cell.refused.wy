@@ -1,15 +1,12 @@
-fn bad<T: Any>(owner: &Buffer<T>, key: U64) -> Result<&T, U64>:
-    ensures match result:
-        Ok(value):
-            memory.cell(owner, 0, value)
-        Err(code):
-            true
+sealed type Vacant<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 0, 1)
+
+fn bad<T: Any>(owner: &Vacant<T>) -> &T:
+    ensures true
     proof:
         auto
-    if key == memory.allocation_key(owner):
-        if memory.capacity(owner) > 0:
-            return Ok(memory.ref_link(owner, key))
-    return Err(1)
+    return memory.ref_unchecked(&(*owner).data, 0)
 
 fn main():
     return

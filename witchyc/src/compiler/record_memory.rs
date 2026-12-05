@@ -57,7 +57,7 @@ impl Model<'_>{
         self.focus(if p.before{old}else{s},*id).cloned()
     }
     fn memory_number(&mut self,n:&mc::Number,bindings:&BTreeMap<u32,Symbol>,s:&State,old:&State)->Result<String>{
-        self.count()?;Ok(match n{mc::Number::Literal(n)=>format!("({n} : Nat)"),mc::Number::Path(p)=>match path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))?{Symbol::Nat(v)=>v.clone(),_=>return Err(error("owned memory clause requires actual U64"))},mc::Number::AllocationKey(p)=>{let f=self.memory_focus(p,bindings,s,old)?;self.key_word(&f.key)?},mc::Number::Capacity(p)=>self.memory_focus(p,bindings,s,old)?.capacity,mc::Number::Bound=>"j".into(),mc::Number::Add(a,b)=>format!("({} + {})",self.memory_number(a,bindings,s,old)?,self.memory_number(b,bindings,s,old)?)})
+        self.count()?;Ok(match n{mc::Number::Literal(n)=>format!("({n} : Nat)"),mc::Number::Path(p)=>match path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))?{Symbol::Nat(v)=>v.clone(),_=>return Err(error("owned memory clause requires actual U64"))},mc::Number::Capacity(p)=>self.memory_focus(p,bindings,s,old)?.capacity,mc::Number::Bound=>"j".into(),mc::Number::Add(a,b)=>format!("({} + {})",self.memory_number(a,bindings,s,old)?,self.memory_number(b,bindings,s,old)?)})
     }
     fn memory_flat(&mut self,p:&mc::Predicate,bindings:&BTreeMap<u32,Symbol>,s:&State,old:&State,result:&Symbol)->Result<Vec<(String,bool)>>{
         self.count()?;

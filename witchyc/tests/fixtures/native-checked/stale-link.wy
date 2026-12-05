@@ -1,31 +1,26 @@
-// A link saved from a cell that has been closed does not open the next cell, though that
-// cell has the same visible address: the allocation a link names is told from its successor.
-import link
+// A saved raw pointer can be observed after deallocation. Recovering a loan
+// requires a pointer derived from the current live allocation.
+fn read_current(owner: &Box<U64>) -> U64:
+    ensures true
+    proof:
+        auto
+    let fresh: *const U64 = memory.as_ptr(owner)
+    let loan = memory.raw_ref(owner, fresh)
+    return *loan
 
 fn main(out: Console<Write>, allocator: Allocator):
-    let Ok(first): VacantLinkedCell<U64> = VacantLinkedCell.new(&allocator) else Err(code):
+    let made_first: Result<Box<U64>, U64> = memory.try_box(&allocator, 11)
+    let Ok(first) = move made_first else Err(value):
         return
-    let saved = first.link()
-    let old = first.pointer()
-    first.close()
-    let Ok(second): VacantLinkedCell<U64> = VacantLinkedCell.new(&allocator) else Err(code):
+    let saved: *const U64 = memory.as_ptr(&first)
+    let _ = memory.unbox(move first)
+    let made_second: Result<Box<U64>, U64> = memory.try_box(&allocator, 23)
+    let Ok(second) = move made_second else Err(value):
         return
-    let fresh = second.pointer()
-    let current = second.link()
-    let full = second.fill(23)
-    if memory.ptr_address(old) == memory.ptr_address(fresh):
+    let observed = memory.ptr_address(saved)
+    if observed == memory.ptr_address(memory.as_ptr(&second)):
         out.print_int(1)
     else:
         out.print_int(0)
-    match full.borrow(saved):
-        Ok(value):
-            out.print_int(*value)
-        Err(code):
-            out.print_int(100 + code)
-    match full.borrow(current):
-        Ok(value):
-            out.print_int(*value)
-        Err(code):
-            out.print_int(200 + code)
-    let TakenLinkedCell(empty, _) = full.extract()
-    empty.close()
+    out.print_int(read_current(&second))
+    let _ = memory.unbox(move second)

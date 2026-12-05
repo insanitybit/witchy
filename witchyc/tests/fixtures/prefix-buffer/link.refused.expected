@@ -1,1 +1,1 @@
-requires a Buffer with a runtime allocation key
+unsupported memory primitive: `memory.ref_link`

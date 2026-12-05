@@ -32,7 +32,7 @@ impl Inventory{
         Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{self.value(a,program);self.value(b,program);},
         Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)=>self.value(v,program),
         Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
-        Value::AllocationKey(v,_)|Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
+        Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
@@ -68,7 +68,7 @@ struct CellUpdate {
     kind: CellUpdateKind,
 }
 enum CellUpdateKind { Append, Remove, Replace }
-struct Model<'a>{program:&'a Program,function:&'a Function,contract:&'a MemoryContract,ghosts:Vec<(String,&'static str)>,ranges:Vec<String>,terms:Vec<(String,&'static str,String,usize)>,checks:Vec<Check>,calls:BTreeMap<u32,Vec<Check>>,seen:BTreeSet<usize>,seen_loops:BTreeSet<usize>,nodes:usize,bytes:usize,expanded:usize,requires:Vec<String>,entry:BTreeMap<u32,Symbol>,foci:Vec<Focus>,indices:BTreeSet<String>,quantified_bounds:BTreeMap<String,IndexBound>,empty_quantifiers:BTreeSet<String>,uses_keys:bool,
+struct Model<'a>{program:&'a Program,function:&'a Function,contract:&'a MemoryContract,ghosts:Vec<(String,&'static str)>,ranges:Vec<String>,terms:Vec<(String,&'static str,String,usize)>,checks:Vec<Check>,calls:BTreeMap<u32,Vec<Check>>,seen:BTreeSet<usize>,seen_loops:BTreeSet<usize>,nodes:usize,bytes:usize,expanded:usize,requires:Vec<String>,entry:BTreeMap<u32,Symbol>,foci:Vec<Focus>,indices:BTreeSet<String>,quantified_bounds:BTreeMap<String,IndexBound>,empty_quantifiers:BTreeSet<String>,
     /// Quantified clauses about which cells hold a value, with the cells each one reads.
     occupancy:BTreeMap<String,BTreeSet<String>>,in_loop:bool,
     cell_updates: BTreeMap<String, CellUpdate>,
@@ -111,7 +111,7 @@ impl Model<'_>{
     })}
     fn entry_cells(&self)->BTreeMap<u32,String>{self.foci.iter().enumerate().map(|(i,f)|(i as u32,f.entry.clone())).collect()}
     fn path<'s>(&self,p:&Path,locals:&'s BTreeMap<u32,Symbol>,before:&'s BTreeMap<u32,Symbol>)->Result<&'s Symbol>{let locals=if p.before{before}else{locals};locals.get(&p.root).and_then(|v|v.field(&p.fields)).ok_or_else(||error("memory proof missing actual typed path"))}
-    fn number(&mut self,n:&Number,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<String>{self.count()?;Ok(match n{Number::Literal(n)=>format!("({n} : Nat)"),Number::Path(p)=>match self.path(p,locals,before)?{Symbol::Slice(length,_)=>length.clone(),value=>nat(value)?.into()},Number::AllocationKey(p)=>self.key_word(self.buffer(p,locals,before)?),Number::Capacity(p)=>self.foci[self.buffer(p,locals,before)? as usize].cap.clone(),Number::Add(a,b)=>format!("({} + {})",self.number(a,locals,before)?,self.number(b,locals,before)?),Number::Bound=>"j".into()})}
+    fn number(&mut self,n:&Number,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<String>{self.count()?;Ok(match n{Number::Literal(n)=>format!("({n} : Nat)"),Number::Path(p)=>match self.path(p,locals,before)?{Symbol::Slice(length,_)=>length.clone(),value=>nat(value)?.into()},Number::Capacity(p)=>self.foci[self.buffer(p,locals,before)? as usize].cap.clone(),Number::Add(a,b)=>format!("({} + {})",self.number(a,locals,before)?,self.number(b,locals,before)?),Number::Bound=>"j".into()})}
     fn buffer(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<u32>{if let Symbol::Buffer(id)=self.path(p,locals,before)?{Ok(*id)}else{Err(error("memory proof expected borrowed Buffer focus"))}}
     fn cells(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,cells:&BTreeMap<u32,String>,before:&BTreeMap<u32,Symbol>,old_cells:&BTreeMap<u32,String>)->Result<String>{let id=self.buffer(p,locals,before)?;(if p.before{old_cells}else{cells}).get(&id).cloned().ok_or_else(||error("memory proof missing focused cells"))}
     fn flat(&mut self,p:&Predicate,locals:&BTreeMap<u32,Symbol>,cells:&BTreeMap<u32,String>,before:&BTreeMap<u32,Symbol>,old_cells:&BTreeMap<u32,String>,result:Option<&Symbol>)->Result<Vec<(String,bool)>>{
@@ -183,26 +183,10 @@ impl Model<'_>{
     fn check(&mut self,s:&State,text:String)->Result<()>{self.check_index(s,text,false)}
     fn check_by(&mut self,s:&State,text:String,tactic:&str)->Result<()>{self.count()?;for _ in &s.path{self.count()?;}self.checks.push(Check{path:s.path.clone(),text,index:false,tactic:Some(tactic.into())});Ok(())}
     fn check_index(&mut self,s:&State,text:String,index:bool)->Result<()>{self.count()?;for _ in &s.path{self.count()?;}self.checks.push(Check{path:s.path.clone(),text,index,tactic:None});Ok(())}
-    fn key_word(&mut self,id:u32)->String {
-        self.uses_keys=true;
-        format!("(encode {})",self.foci[id as usize].key)
-    }
-    fn cell_index(&mut self,s:&mut State,op:StorageOp,id:u32,operand:&Expr)->Result<String>{
-        let word=nat(&self.value(s,operand)?)?.to_owned();
-        if matches!(op, StorageOp::RefLink | StorageOp::MutLink) {
-            let key=self.key_word(id);
-            self.check(s,format!("{word} = {key}"))?;
-            Ok("(0 : Nat)".into())
-        } else { Ok(word) }
-    }
     fn value(&mut self,s:&mut State,e:&Expr)->Result<Symbol>{self.count()?;Ok(match &e.kind{
         Value::Unit=>Symbol::Unit,Value::U64(n)=>Symbol::Nat(format!("({n} : Nat)")),Value::Bool(b)=>Symbol::Prop(if *b{"True"}else{"False"}.into()),
         // Moving an element names the same value a read would.
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}=>{let fields=p.projections.iter().map(|p|if let Projection::Field{ordinal}=p{Ok(*ordinal as usize)}else{Err(error("memory proof indexed reference context unsupported"))}).collect::<Result<Vec<_>>>()?;s.locals.get(&p.root).and_then(|v|v.field(&fields)).cloned().ok_or_else(||error("memory proof missing place"))?},
-        Value::AllocationKey(v,_)=>{
-            let Symbol::Buffer(id)=self.value(s,v)? else{return Err(error("allocation key needs a live buffer loan"));};
-            Symbol::Nat(self.key_word(id))
-        },
         Value::SliceLen(v) => {
             let Symbol::Slice(length, _) = self.value(s, v)? else { return Err(error("memory proof slice length requires a slice")); };
             Symbol::Nat(length)
@@ -290,8 +274,8 @@ impl Model<'_>{
             // The sum is shown to fit the type it is written at (a U8 sum below 256), not only a
             // U64: it is emitted with no test and no narrowing once shown.
             if matches!(op,Binary::Add){self.check(s,format!("{v} ≤ {}",match e.ty{Ty::Unsigned(scalar)=>scalar.layout().maximum(),_=>u64::MAX}))?;}if add{self.shown.insert(e as *const Expr as usize);Symbol::Nat(v)}else{Symbol::Prop(v)}},
-        Value::Storage{op,receiver,index,value:None,..} if matches!(op,StorageOp::GetUnchecked|StorageOp::RefUnchecked|StorageOp::RefLink|StorageOp::Initialized)=>{
-            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof operation requires buffer"));};let i=self.cell_index(s,*op,id,index)?;self.indices.insert(i.clone());let cap=self.foci[id as usize].cap.clone();let cells=s.cells[&id].clone();
+        Value::Storage{op,receiver,index,value:None,..} if matches!(op,StorageOp::GetUnchecked|StorageOp::RefUnchecked|StorageOp::Initialized)=>{
+            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof operation requires buffer"));};let i=nat(&self.value(s,index)?)?.to_owned();self.indices.insert(i.clone());let cap=self.foci[id as usize].cap.clone();let cells=s.cells[&id].clone();
             if *op==StorageOp::Initialized{Symbol::Prop(self.bind("Prop",format!("({i} < {cap} ∧ {cells} {i} ≠ none)"))?)}else{self.seen.insert(e as *const Expr as usize);self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{cells} {i} ≠ none"))?;Symbol::Slot(format!("{cells} {i}"))}
         },
         // A slice of cells `from..to`: in order, within the allocation, and each holding a value
@@ -315,10 +299,10 @@ impl Model<'_>{
         // A `&mut` reference to a cell: in bounds and holding a value. Whoever holds the reference
         // may store any value there, so from here on the cell holds an arbitrary one. What is
         // proved after this point, the type's invariant included, cannot depend on it.
-        Value::Storage{op:op @ (StorageOp::MutUnchecked|StorageOp::MutLink),receiver,index,value:None,..}=>{
+        Value::Storage{op:StorageOp::MutUnchecked,receiver,index,value:None,..}=>{
             let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof unchecked reference requires buffer"));};if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked `&mut` reference requires exclusive borrowed focus"));}
             if self.in_loop{return Err(error("memory proof takes a `&mut` cell reference outside loops only"));}
-            let i=self.cell_index(s,*op,id,index)?;let old=s.cells[&id].clone();let cap=self.foci[id as usize].cap.clone();
+            let i=nat(&self.value(s,index)?)?.to_owned();let old=s.cells[&id].clone();let cap=self.foci[id as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(i.clone());self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{old} {i} ≠ none"))?;
             let any=self.ghost("α")?;
             let updated=self.bind("Nat → Option α",format!("(fun j : Nat => if j = {i} then some {any} else {old} j)"))?;
@@ -754,7 +738,6 @@ impl Model<'_>{
     }
     fn render(&mut self,checks:&[Check],identity:SourceIdentity)->Result<Goal>{
         let mut statement="∀ (α Key : Type) ".to_string();let mut intros="α Key".to_string();
-        if self.uses_keys { statement.push_str("(encode : Key → Nat) "); intros.push_str(" encode"); }
         for f in &self.foci{append(&mut statement,&format!("({} : Key) ({} : Nat) ({} : Nat → Option α) ",f.key,f.cap,f.entry))?;intros.push_str(&format!(" {} {} {}",f.key,f.cap,f.entry));}for(n,t)in &self.ghosts{append(&mut statement,&format!("({n} : {t}) "))?;intros.push_str(&format!(" {n}"));}
         append(&mut statement,", ")?;for(i,f)in self.foci.iter().enumerate(){append(&mut statement,&format!("{} ≤ {} → (∀ j : Nat, {} ≤ j → {} j = none) → ",f.cap,u64::MAX,f.cap,f.entry))?;intros.push_str(&format!(" hcap{i} hout{i}"));}for(i,n)in self.ranges.iter().enumerate(){append(&mut statement,&format!("{n} ≤ {} → ",u64::MAX))?;intros.push_str(&format!(" hb{i}"));}for(i,p)in self.requires.iter().enumerate(){append(&mut statement,&format!("({p}) → "))?;intros.push_str(&format!(" hr{i}"));}for(n,t,v,_)in &self.terms{append(&mut statement,&format!("let {n} : {t} := {v}; "))?;intros.push_str(&format!(" {n}"));}
         // Factor only equal complete paths. A repeated check under the same
@@ -980,7 +963,7 @@ impl Model<'_>{
         Ok(Goal{source_name:self.function.name.clone(),statement,nodes:self.nodes,source:Some(identity),prover:Some(prover)})
     }
 }
-fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::AllocationKey(v,_)|Value::Capacity(v,_)|Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),Value::Storage{op:StorageOp::Initialized,receiver,index,value:None,..}=>pure_guard(receiver)&&pure_guard(index),_=>false}}
+fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Capacity(v,_)|Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),Value::Storage{op:StorageOp::Initialized,receiver,index,value:None,..}=>pure_guard(receiver)&&pure_guard(index),_=>false}}
 fn contains_loop(body:&[Stmt])->bool{body.iter().any(|s|match s{Stmt::While(..)=>true,Stmt::If(_,a,b)=>contains_loop(a)||contains_loop(b),Stmt::Match{arms,..}=>arms.iter().any(|a|contains_loop(&a.body)),_=>false})}
 fn nat(s:&Symbol)->Result<&str>{if let Symbol::Nat(n)=s{Ok(n)}else{Err(error("memory proof expected U64 symbolic value"))}}
 fn prop(s:&Symbol)->Result<&str>{if let Symbol::Prop(n)=s{Ok(n)}else{Err(error("memory proof expected Bool symbolic value"))}}
@@ -1020,7 +1003,7 @@ pub(super) fn prepare_proved(program:&Program)->Result<(Vec<Goal>,BTreeSet<u32>,
             goals.push(Goal { source_name: f.name.clone(), statement: "True".into(), nodes: 1,
                 source: Some(identity(f, "call_precondition", Some(target.name.clone()), Some(site))), prover: None });
         }return Ok(());};
-        let mut m=Model{program,function:f,contract,ghosts:vec![],ranges:vec![],terms:vec![],checks:vec![],calls:inventory.calls.keys().map(|s|(*s,vec![])).collect(),seen:BTreeSet::new(),seen_loops:BTreeSet::new(),nodes:contract.nodes,bytes:0,expanded:0,requires:vec![],entry:BTreeMap::new(),foci:vec![],indices:BTreeSet::new(),quantified_bounds:BTreeMap::new(),empty_quantifiers:BTreeSet::new(),uses_keys:false,occupancy:BTreeMap::new(),in_loop:false,cell_updates:BTreeMap::new(),shown:BTreeSet::new()};
+        let mut m=Model{program,function:f,contract,ghosts:vec![],ranges:vec![],terms:vec![],checks:vec![],calls:inventory.calls.keys().map(|s|(*s,vec![])).collect(),seen:BTreeSet::new(),seen_loops:BTreeSet::new(),nodes:contract.nodes,bytes:0,expanded:0,requires:vec![],entry:BTreeMap::new(),foci:vec![],indices:BTreeSet::new(),quantified_bounds:BTreeMap::new(),empty_quantifiers:BTreeSet::new(),occupancy:BTreeMap::new(),in_loop:false,cell_updates:BTreeMap::new(),shown:BTreeSet::new()};
         let mut locals=BTreeMap::new();for(id,t)in f.params.iter().enumerate(){locals.insert(id as u32,m.entry(*t,false)?);}m.entry=locals.clone();let cells=m.entry_cells();
         for p in &contract.requires {
             // Keep quantified premises separate so they can be instantiated at each checked index.

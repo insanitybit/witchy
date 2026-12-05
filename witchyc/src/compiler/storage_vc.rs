@@ -26,7 +26,7 @@ impl Visit<'_> {
             Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{self.value(a);self.value(b);},
             Value::SliceOf(p,_)=>self.place(p),Value::SliceLen(v)=>self.value(v),
             Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{self.value(a);self.value(b);self.value(c);},
-            Value::AllocationKey(v,_)|Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
+            Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
             Value::Aggregate(fields)|Value::Signed(_,fields)|Value::Float(_,fields) | Value::Bits(_, fields) | Value::BoxOp(_, _, fields)=>for f in fields{self.value(f);},
             Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..)=>{},
         }

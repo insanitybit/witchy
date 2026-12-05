@@ -58,15 +58,6 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             Ok(vec![(s,Symbol::Element(m.ghost("α")?))]),
         Value::Sum{arm,payload}=>Ok(value(m,s,payload,needed_after)?.into_iter().map(|(s,v)|(s,Symbol::Sum(*arm,Box::new(v)))).collect()),
         Value::Project(v,i)=>{let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let v=v.field(&[*i as usize]).cloned().ok_or_else(||error("record contracts invalid symbolic field"))?;out.push((s,v));}Ok(out)},
-        Value::AllocationKey(v,_)=>{
-            let mut out=vec![];
-            for (s,v) in value(m,s,v,needed_after)? {
-                let Symbol::Buffer(id)=v else{return Err(error("allocation key needs a live buffer loan"));};
-                let focus=m.live_focus(&s,id)?;
-                out.push((s,Symbol::Nat(m.key_word(&focus.key)?)));
-            }
-            Ok(out)
-        },
         Value::Capacity(v,_)=>{let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let Symbol::Buffer(id)=v else{return Err(error("record contracts capacity requires an allocation focus"));};let cap=m.live_focus(&s,id)?.capacity.clone();out.push((s,Symbol::Nat(cap)));}Ok(out)},
         Value::Not(v)=>{let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let p=m.bind("Prop",format!("(¬ {})",scalar(&v)?))?;out.push((s,Symbol::Prop(p)));}Ok(out)},
         Value::Binary(op @ (Binary::And|Binary::Or),a,b)=>{
@@ -397,7 +388,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{value(a,out);value(b,out);},
         Value::SliceOf(p,_)=>place(p,out),Value::SliceLen(v)=>value(v,out),
         Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{value(a,out);value(b,out);value(c,out);},
-        Value::AllocationKey(v,_)|Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
+        Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{value(v,out);},Value::Print(p,v,_)=>{place(p,out);value(v,out);},Value::Read(p,_)=>place(p,out),Value::Host(_,p,vs)=>{if let Some(p)=p{place(p,out);}for v in vs{value(v,out);}},Value::Exchange(a,b)=>{place(a,out);place(b,out);},
         Value::TaskSpawn{allocator,bytes,entry}=>{value(allocator,out);value(bytes,out);value(entry,out);},
         Value::TaskStep(v,w)=>{value(v,out);value(w,out);},

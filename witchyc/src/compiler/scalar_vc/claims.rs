@@ -155,7 +155,7 @@ impl Claims {
             Some(match n {
                 memory::Number::Literal(n) => Math::Literal(*n),
                 memory::Number::Add(a, b) => Math::Add(Box::new(number(claims, a, result)?), Box::new(number(claims, b, result)?)),
-                memory::Number::AllocationKey(_) | memory::Number::Capacity(_) | memory::Number::Bound => return None,
+                memory::Number::Capacity(_) | memory::Number::Bound => return None,
                 memory::Number::Path(p) => path(claims, p, result),
             })
         }

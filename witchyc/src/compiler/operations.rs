@@ -149,8 +149,6 @@ pub(super) enum Float {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StorageOp { Init, Read, Take, Swap, GetUnchecked, RefUnchecked, Initialized,
-    /// First-cell loan via a stored allocation token, proved equal to the owner's.
-    RefLink, MutLink,
     /// Proved in bounds and occupied: a `&mut` reference to the cell. The proof goes on as if
     /// the cell held any value at all, since the holder of the reference may store one.
     MutUnchecked,
@@ -202,7 +200,7 @@ impl StorageOp {
     /// range operations were missing from the lists this replaced and were accepted unproved).
     pub(super) fn proof_admitted(self) -> bool {
         match self {
-            StorageOp::ReleaseAllocation | StorageOp::RefLink | StorageOp::MutLink | StorageOp::GetUnchecked | StorageOp::RefUnchecked | StorageOp::MutUnchecked | StorageOp::InitUnchecked
+            StorageOp::ReleaseAllocation | StorageOp::GetUnchecked | StorageOp::RefUnchecked | StorageOp::MutUnchecked | StorageOp::InitUnchecked
             | StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked | StorageOp::SliceUnchecked | StorageOp::MovePrefixUnchecked
             | StorageOp::CopyIntoUnchecked | StorageOp::TakePrefixUnchecked | StorageOp::DiscardRangeUnchecked | StorageOp::FillUnchecked
             | StorageOp::InitWordUnchecked | StorageOp::InitSliceUnchecked | StorageOp::ReadWordUnchecked => true,

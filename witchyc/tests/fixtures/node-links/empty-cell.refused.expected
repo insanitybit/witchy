@@ -1,1 +1,1 @@
-proof
+what `memory.ref_unchecked(&(*owner).data, 0)` requires of its cells

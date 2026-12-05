@@ -96,15 +96,6 @@ impl Emitter<'_> {
             out.extend([0x1a, 0x1a]);
             return;
         }
-        if matches!(op, StorageOp::RefLink | StorageOp::MutLink) {
-            // Evaluate the permission expression in source order. The proof identifies
-            // the supplied link with that owner's token and admits its first cell.
-            out.push(0x1a);
-            let link = self.capture(out, index);
-            Self::allocation_base(out, link);
-            out.push(0xa7); // program-memory address of cell zero
-            return;
-        }
         Self::memory(out, word, false); // permission load, never owner Copy
         let token = self.temporary(Ty::U64); indexed(out, 0x21, token);
         let index = self.capture(out, index); // exactly once, after receiver and before state guard

@@ -42,7 +42,7 @@ impl Checker<'_> {
         }
         self.layouts.enable_heap();
         // Direct storage carries no runtime key, length, or initialization bitmap.
-        let identity = matches!(method, "allocation_key" | "buffer_pointer" | "ref_link" | "mut_link");
+        let identity = method == "buffer_pointer";
         if identity || matches!(method, "initialized" | "init" | "read" | "take" | "swap" | "ref" | "mut" | "try_init") {
             if let Some(Ok(id)) = args.first().map(|arg| self.buffer_argument(arg)) {
                 if self.layouts.buffers()[id as usize].direct {
@@ -270,7 +270,7 @@ impl Checker<'_> {
                 self.loans = saved;
                 (Ty::Pointer(PointerKind::Weak, id), Value::BoxOp(crate::compiler::operations::BoxOp::FromBuffer, id, vec![owner?]))
             }
-            "capacity" | "allocation_key" => {
+            "capacity" => {
                 let [arg] = args else { return Err(error("a buffer query takes one shared Buffer reference")); };
                 let buffer = self.buffer_argument(arg)?;
                 if self.layouts.buffers()[buffer as usize].direct { return Err(error("an Allocation carries its capacity only in proofs")); }
@@ -278,7 +278,7 @@ impl Checker<'_> {
                 let value = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) });
                 self.loans = saved;
                 let value = Box::new(value?);
-                (Ty::U64, if method == "allocation_key" { Value::AllocationKey(value, buffer + 1) } else { Value::Capacity(value, buffer + 1) })
+                (Ty::U64, Value::Capacity(value, buffer + 1))
             }
             // Tasks (library/wasm-tasks.wy). A function with a contract has no proof model
             // for a pause, so it neither pauses nor runs a task.
@@ -387,15 +387,11 @@ impl Checker<'_> {
                 let (receiver, index) = checked?;
                 (ty, Value::Storage { op, receiver: Box::new(receiver), index: Box::new(index), value: None, buffer })
             }
-            "ref_unchecked" | "mut_unchecked" | "ref_link" | "mut_link" => {
-                let (mutable, op) = match method {
-                    "ref_unchecked" => (false, StorageOp::RefUnchecked),
-                    "mut_unchecked" => (true, StorageOp::MutUnchecked),
-                    "ref_link" => (false, StorageOp::RefLink),
-                    _ => (true, StorageOp::MutLink),
-                };
+            "ref_unchecked" | "mut_unchecked" => {
+                let mutable = method == "mut_unchecked";
+                let op = if mutable { StorageOp::MutUnchecked } else { StorageOp::RefUnchecked };
                 let [arg, position] = args else {
-                    return Err(error("a cell loan takes a Buffer reference and an index or allocation key"));
+                    return Err(error("a cell loan takes a storage reference and an index"));
                 };
                 let buffer = self.buffer_argument(arg)?;
                 let element = self.layouts.buffers()[buffer as usize].element;

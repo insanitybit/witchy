@@ -11,7 +11,6 @@ pub(super) struct Check {pub path:Vec<(String,bool)>,pub text:String,pub index:b
 struct Prefix {cells:String,length:String,full:String,empty:String}
 pub(super) struct Model<'a> {
     pub(super) types:&'a Types,pub(super) contract:Option<&'a RecordContract>,pub(super) entry:BTreeMap<u32,Symbol>,
-    key_encoding:Option<String>,
     ghosts:Vec<(String,String)>,ranges:Vec<String>,validity:Vec<String>,pub caller:Option<Caller<'a>>,pub(super) next_focus:u32,requires:Vec<String>,prefixes:Vec<Prefix>,
     terms:Vec<(String,String,String,usize)>,checks:Vec<Check>,indexes:BTreeSet<String>,writes:BTreeSet<String>,nodes:usize,bytes:usize,expanded:usize,
     pub(super) checked_traps:BTreeSet<usize>,
@@ -38,13 +37,6 @@ impl Model<'_> {
         let name=format!("v{}",self.terms.len());self.terms.push((name.clone(),ty.into(),text,cost));Ok(name)
     }
     pub fn ghost(&mut self,ty:&str)->Result<String>{self.count()?;let name=format!("g{}",self.ghosts.len());self.ghosts.push((name.clone(),ty.into()));Ok(name)}
-    pub fn key_word(&mut self,key:&str)->Result<String>{
-        let encode=match &self.key_encoding {
-            Some(encode)=>encode.clone(),
-            None=>{let name=self.ghost("Key → Nat")?;self.key_encoding=Some(name.clone());name}
-        };
-        Ok(format!("({encode} {key})"))
-    }
     pub fn interest(&mut self,i:&str)->Result<()> {self.count()?;self.indexes.insert(i.into());Ok(())}
     pub fn write_index(&mut self,i:&str)->Result<()> {self.count()?;self.writes.insert(i.into());Ok(())}
     pub fn check(&mut self,s:&State,text:String,index:bool)->Result<()> {
@@ -427,7 +419,7 @@ fn build_body<'a>(f:&Function,c:&'a RecordContract,types:&'a Types,functions:Opt
 }
 pub(super) fn body(f:&Function,c:&RecordContract,types:&Types)->Result<(Goal,super::record_post::OwnedPost)>{let(goal,sealed,_,_)=build_body(f,c,types,None)?;Ok((goal,sealed))}
 impl<'a> Model<'a>{
-    pub fn new(types:&'a Types,contract:Option<&'a RecordContract>,caller:Option<Caller<'a>>,nodes:usize)->Self{Self{types,contract,entry:BTreeMap::new(),key_encoding:None,ghosts:vec![],ranges:vec![],validity:vec![],caller,next_focus:0,requires:vec![],prefixes:vec![],terms:vec![],checks:vec![],indexes:BTreeSet::new(),writes:BTreeSet::new(),nodes,bytes:0,expanded:0,checked_traps:BTreeSet::new(),shown_arithmetic:BTreeSet::new(),seen_unchecked:BTreeSet::new(),before:None,sealed:Default::default(),local_prefixes:BTreeMap::new(),occupancy:BTreeMap::new(),owned_paths:vec![],functions:None,function:None,imports:BTreeSet::new(),modular:false,importing:false,call_before:None,written:vec![],locals:None,result_type:None}}
+    pub fn new(types:&'a Types,contract:Option<&'a RecordContract>,caller:Option<Caller<'a>>,nodes:usize)->Self{Self{types,contract,entry:BTreeMap::new(),ghosts:vec![],ranges:vec![],validity:vec![],caller,next_focus:0,requires:vec![],prefixes:vec![],terms:vec![],checks:vec![],indexes:BTreeSet::new(),writes:BTreeSet::new(),nodes,bytes:0,expanded:0,checked_traps:BTreeSet::new(),shown_arithmetic:BTreeSet::new(),seen_unchecked:BTreeSet::new(),before:None,sealed:Default::default(),local_prefixes:BTreeMap::new(),occupancy:BTreeMap::new(),owned_paths:vec![],functions:None,function:None,imports:BTreeSet::new(),modular:false,importing:false,call_before:None,written:vec![],locals:None,result_type:None}}
     pub fn enter(&mut self,f:&Function,state:&mut State)->Result<()>{for(id,t)in f.params.iter().enumerate(){let v=self.entry_value(*t,state)?;self.entry.insert(id as u32,v);}state.locals=self.entry.clone();self.before=Some(state.clone());Ok(())}
     pub fn take_checks(&mut self,checks:Vec<Check>){self.checks=checks;}
     pub fn finish(&mut self,f:&Function,identity:SourceIdentity)->Result<Goal>{

@@ -1,20 +1,24 @@
-// At the default layout, adjacent generations of the same slot and first
-// quantum differ by 2^18. Even exact evidence of that reuse cannot authorize
-// the retired pointer against the replacement's live permission.
-fn bad<T: Any>(owner: &Buffer<T>, saved: U64) -> Result<&T, U64>:
-    ensures match result:
-        Ok(value):
-            memory.cell(owner, 0, value)
-        Err(code):
-            true
+// Equal addresses do not authorize raw access after the allocator reuses storage.
+fn bad(allocator: &Allocator):
+    ensures true
     proof:
         auto
-    let current = memory.allocation_key(owner)
-    if current == 262145:
-        if saved == 1:
-            if memory.initialized(owner, 0):
-                return Ok(memory.ref_link(owner, saved))
-    return Err(1)
+    let made: Result<Box<U64>, U64> = memory.try_box(allocator, 11)
+    match move made:
+        Err(original):
+            return
+        Ok(first):
+            let saved: *const U64 = memory.as_ptr(&first)
+            let _ = memory.unbox(move first)
+            let next: Result<Box<U64>, U64> = memory.try_box(allocator, 22)
+            match move next:
+                Err(original):
+                    return
+                Ok(second):
+                    if memory.ptr_address(saved) == memory.ptr_address(memory.as_ptr(&second)):
+                        let view = memory.raw_ref(&second, saved)
+                        let _ = *view
+                    let _ = memory.unbox(move second)
 
 fn main():
     return

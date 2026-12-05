@@ -25,10 +25,6 @@ impl Emitter<'_> {
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
-            Value::AllocationKey(value, type_id) => {
-                self.expr(out, value);
-                Self::memory(out, Ty::Buffer(type_id - 1), false);
-            }
             Value::Capacity(value, type_id) => {
                 self.expr(out, value); Self::memory(out, Ty::Buffer(type_id - 1), false);
                 out.push(0x42); signed(out, *type_id as i64); call(out, self.indices.capacity);

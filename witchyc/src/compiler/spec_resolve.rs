@@ -245,7 +245,7 @@ impl<'a> Catalog<'a> {
                 return Some(Ty::U64),
             ("member",[a,b])=>matches!(a.ty,Ty::Borrow{mutable:false,..}) && a.ty==b.ty,
             ("variant_value",[s,k])=>{let Kind::Integer(i)=k.kind else{return None};return self.types.sum(view(s.ty))?.arms.get(usize::try_from(i).ok()?).copied()},
-            ("capacity"|"allocation_key",[a])=>{buffer(a)?;return Some(Ty::U64)},
+            ("capacity",[a])=>{buffer(a)?;return Some(Ty::U64)},
             ("initialized"|"empty",[a,i])=>buffer(a).is_some()&&i.ty.is_count(),
             ("cell",[a,i,v])=>buffer(a)==Some(v.ty)&&i.ty.is_count(),
             ("same_allocation"|"unchanged",[a,b])=>buffer(a).is_some()&&buffer(a)==buffer(b),

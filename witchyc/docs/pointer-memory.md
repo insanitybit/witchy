@@ -48,7 +48,7 @@ The vector stores length and capacity as `Usize`. A vector occupies 12 bytes on 
 
 The cursor list also owns its nodes in direct one-element allocations. A saved `Position<T>` stores a copyable, nonzero identity. The allocator issues these identities from a monotonic counter and returns zero on exhaustion. An empty list position uses zero. A cursor move borrows a node's owner, and checks that the node's stored identity matches the requested position. Reusing the node's address never reuses its position identity. The counter occupies one word for the program. The typed position belongs to the list API and carries no access permission.
 
-The checked `Buffer<T>` supports runtime occupancy queries and slot-backed `Link<T>`. Import `buffer` to use its initialization and cleanup helpers. Its payload pointer can also be formed with `memory.as_ptr`.
+The checked `Buffer<T>` supports runtime occupancy queries. Import `buffer` to use its initialization and cleanup helpers. Its payload pointer can also be formed with `memory.as_ptr`. Linked cells and lists use typed raw pointers, and cursor lists use position identities tied to a node loan.
 
 ## Task stacks
 

@@ -6,7 +6,7 @@ type Result<T>=std::result::Result<T,Diagnostic>;
 #[derive(Clone,Debug)]
 pub(super) struct Path{pub root:u32,pub fields:Vec<usize>,pub ty:Ty,pub before:bool}
 #[derive(Clone,Debug)]
-pub(super) enum Number{Literal(u64),Path(Path),Capacity(Path),AllocationKey(Path),Add(Box<Self>,Box<Self>),
+pub(super) enum Number{Literal(u64),Path(Path),Capacity(Path),Add(Box<Self>,Box<Self>),
     /// The variable of the enclosing `forall`.
     Bound}
 #[derive(Clone,Debug)]
@@ -85,7 +85,7 @@ struct Resolve<'a>{scope:&'a BTreeMap<String,(u32,Ty)>,types:&'a Types,element:T
 fn truth(e:&a::Expr)->bool{match &e.kind{
     a::Expression::Bool(_)|a::Expression::Unary("!",_)|a::Expression::Forall{..}=>true,
     a::Expression::Binary(op,..)=>matches!(*op,"&&"|"||"|"<"|"<="|">"|">="|"=="|"!="),
-    _=>method(e).is_some_and(|(m,_)|!matches!(m,"capacity"|"allocation_key")),
+    _=>method(e).is_some_and(|(m,_)|!matches!(m,"capacity")),
 }}
 impl Resolve<'_>{
     fn count(&mut self,depth:usize)->Result<()>{self.nodes+=1;if depth>64||self.nodes>4096{return Err(error("memory contracts expression complexity limit"));}Ok(())}
@@ -121,7 +121,7 @@ impl Resolve<'_>{
             Number::Path(path)
         },
         a::Expression::Binary("+",a,b)=>Number::Add(Box::new(self.number(a,d+1)?),Box::new(self.number(b,d+1)?)),
-        _=>if let Some(("allocation_key",[v]))=method(e){Number::AllocationKey(self.buffer(v,d+1)?)}else if let Some(("capacity",[v]))=method(e){Number::Capacity(self.buffer(v,d+1)?)}else{let p=self.path(e,d+1)?;if !matches!(p.ty, Ty::Unsigned(_)){return Err(error("memory contracts numeric path requires an unsigned integer"));}Number::Path(p)},
+        _=>if let Some(("capacity",[v]))=method(e){Number::Capacity(self.buffer(v,d+1)?)}else{let p=self.path(e,d+1)?;if !matches!(p.ty, Ty::Unsigned(_)){return Err(error("memory contracts numeric path requires an unsigned integer"));}Number::Path(p)},
     })}
     fn element(&mut self,e:&a::Expr,d:usize)->Result<Element>{self.count(d)?;if matches!(&e.kind,a::Expression::Name(n) if n=="result"){
         if !self.post||self.result!=self.element{return Err(error("memory contracts scalar result is only available for direct T returns"));}return Ok(Element::Result);

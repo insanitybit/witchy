@@ -471,17 +471,6 @@ impl Body<'_, '_> {
         let operand = || value.ok_or_else(|| error("missing native buffer operand"));
 
         match op {
-            RefLink | MutLink => {
-                self.require_slot_buffer(Ty::Buffer(buffer))?;
-                let mismatch = self.fb.ins().icmp(super::IntCC::NotEqual, token, index);
-                self.fb.ins().trapnz(mismatch, TRAP);
-                let zero = self.constant(0);
-                let one = self.constant(1);
-                return Ok(vec![self.runtime_value(
-                    Runtime::ReadRange,
-                    &[token, type_id, zero, one],
-                )?]);
-            }
             GetUnchecked | RefUnchecked | MutUnchecked => {
                 // Keep the logical frame charge for the checked cell address.
                 self.charge_frame(1)?;
