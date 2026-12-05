@@ -1,14 +1,8 @@
-fn bad(owner: &mut Boxed<U64>) -> U64:
-    match memory.box_ref(&*owner):
-        Ok(item):
-            match memory.box_mut(owner):
-                Ok(other):
-                    *other = 20
-                Err:
-                    return 0
-            return *item
-        Err:
-            return 0
+fn bad(owner: &mut Box<U64>) -> U64:
+    let first = memory.box_ref(&*owner)
+    let second = memory.box_mut(owner)
+    *second = 20
+    return *first
 
 fn main():
     return

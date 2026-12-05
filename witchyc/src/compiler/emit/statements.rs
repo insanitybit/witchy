@@ -83,41 +83,6 @@ impl Emitter<'_> {
                 Stmt::Continue => { out.push(0x0c); unsigned(out, self.labels); }
                 Stmt::Break => { out.push(0x0c); unsigned(out, self.labels + 1); }
                 Stmt::Trap => out.push(0x00),
-                Stmt::Match { value: Expr { kind: Value::BoxOp(op, id, args), .. }, arms }
-                    if matches!(op, crate::compiler::operations::BoxOp::Ref | crate::compiler::operations::BoxOp::Mut | crate::compiler::operations::BoxOp::Take) => {
-                    use crate::compiler::operations::BoxOp;
-                    // Both variants are generated here from the pointer itself. The
-                    // scrutinee has no stored tag that could be invalid.
-                    let address = self.box_word(out, *op, &args[0]);
-                    if *op != BoxOp::Take && self.tracked.is_none() && self.returns_nullable_borrow(arms) {
-                        // The result uses the borrowed pointer itself in both variants.
-                        get(out, address); out.push(0xa7);
-                        self.restore(out);
-                        out.push(0x0f);
-                        return;
-                    }
-                    get(out, address); out.extend([0x50, 0x04, 0x40]);
-                    self.labels += 1;
-                    self.hit(out, "arm");
-                    self.block(out, &arms[1].body); // Err(())
-                    out.push(0x05);
-                    self.hit(out, "arm");
-                    let occupied = &arms[0];
-                    if *op == BoxOp::Take {
-                        let element = self.layouts.buffers()[*id as usize].element;
-                        if let Some(binding) = occupied.binding {
-                            Self::load_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, None);
-                            self.store_slots(out, binding, element);
-                        }
-                        self.release_box(out, address, *id);
-                    } else if let Some(binding) = occupied.binding {
-                        get(out, address); out.push(0xa7);
-                        self.store_slots(out, binding, occupied.payload);
-                    }
-                    self.block(out, &occupied.body);
-                    self.labels -= 1;
-                    out.push(0x0b);
-                }
                 Stmt::Match { value, arms } => {
                     let sum = self.layouts.sum(value.ty).expect("checked Result scrutinee").clone();
                     let source = self.capture(out, value); // ALL physical carriers, once
@@ -179,19 +144,6 @@ impl Emitter<'_> {
             }
         }
     }
-    /// The two branches merely return the borrowed pointer in variant zero or
-    /// the empty variant one. Only elide these exact, effect-free constructors.
-    fn returns_nullable_borrow(&self, arms: &[crate::compiler::match_arm::Arm]) -> bool {
-        let [live, empty] = arms else { return false };
-        let ([Stmt::Return(some, _)], [Stmt::Return(none, _)]) = (live.body.as_slice(), empty.body.as_slice()) else { return false };
-        let (Value::Sum { arm: 0, payload }, Value::Sum { arm: 1, payload: unit }) = (&some.kind, &none.kind) else { return false };
-        let Some(sum) = self.layouts.sum(some.ty) else { return false };
-        if some.ty != none.ty || sum.zero_arm != Some(1) || sum.arms.as_slice() != [live.payload, Ty::Unit]
-            || !matches!(live.payload, Ty::Borrow { .. }) || !matches!(unit.kind, Value::Unit) { return false; }
-        let (Value::ReadPlace(place) | Value::Move { place, .. }) = &payload.kind else { return false };
-        Some(place.root) == live.binding && !place.pointer && place.projections.is_empty()
-    }
-
     /// Convert the representation on the stack to its logical variant index.
     pub(super) fn variant_tag(out: &mut Vec<u8>, sum: &crate::compiler::sum::Sum) {
         if let Some(zero) = sum.zero_arm {
@@ -218,7 +170,7 @@ impl Emitter<'_> {
         // Physical ABI padding ONLY: no Expr/source value/owner for inactive arms.
         match ty {
             Ty::Bool | Ty::Console | Ty::Allocator | Ty::Tag | Ty::Borrow { .. } => out.extend([0x41, 0]),
-            Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => out.extend([0x42, 0]),
+            Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => out.extend([0x42, 0]),
             Ty::F64 => { out.push(0x44); out.extend(0f64.to_le_bytes()); }
             _ => unreachable!("Result payload carriers were flattened and checked"),
         }

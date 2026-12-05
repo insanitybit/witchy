@@ -83,14 +83,14 @@ correspondence remain compiler TCB and need independent runtime/layout controls.
 Wrong actual index or same-T payload remains a well-typed theorem failure. This
 slice does not complete the Vec body, caller preconditions or reusable admission.
 
-## Lending through a stored weak pointer
+## Lending through a stored raw pointer
 
-A `Weak<T>` stores a Wasm32 address. Its proof projections are
-`memory.pointer_bits(link)` and `memory.box_id(link)`. The latter identifies the
-allocation event. Reallocating a freed address produces a new event. Given a
-loan of an initialized slot, `memory.follow_loan(witness, link)` requires both
-projections of the link to agree with the witness's allocation. The result is
-a shared loan of the same element, subject to the ordinary borrow checker.
+A `*const T` stores a target-width address. Its proof projections are
+`memory.pointer_bits(pointer)` and `memory.box_id(pointer)`. The latter
+identifies the allocation event. Reallocating a freed address produces a new
+event. `memory.raw_ref(witness, pointer)` requires an initialized element loan
+and proof that the pointer designates the same address and allocation. The
+result keeps the witness's loan active.
 
 A sealed owner can also describe a recursive collection of initialized slots.
 The author writes a shared selector that returns a slot by matching fields
@@ -100,7 +100,7 @@ a member of that particular root and selector. A caller can carry this fact
 through a method's declared `Some` result into the next call.
 
 `memory.lend_enclosing(selector, member, link, focus)` follows a stored link
-back towards that root. The link operand must be a fixed weak field of the
+back towards that root. The link operand must be a fixed raw pointer field of the
 actual member. The focus is a shared method on the same owner as the selector.
 Its checked postcondition must relate the child's stored field to its enclosing
 initialized slot in both address and allocation event. The walk must end in

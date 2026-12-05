@@ -110,7 +110,7 @@ impl Layouts {
     pub fn supported_linear(&self, ty: Ty) -> bool {
         match ty {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
-            Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
             Ty::Aggregate(_) => self.owner_field(ty).is_some(),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)),
             _ => false,
@@ -382,7 +382,7 @@ impl Layouts {
                 if cells.len() + 2 > 256 { return Err(error("at most 256 initialized cells")); }
                 cells.push(super::cell::Cell { slot, ty: words[0], byte_offset });
                 cells.push(super::cell::Cell { slot: slot + 1, ty: words[1], byte_offset: byte_offset.checked_add(4).ok_or_else(|| error("cell offset overflow"))? });
-            } else if matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_) | Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Tag | Ty::Borrow { .. }) {
+            } else if matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_) | Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Tag | Ty::Borrow { .. }) {
                 if cells.len() >= 256 { return Err(error("at most 256 initialized cells")); }
                 cells.push(super::cell::Cell { slot, ty, byte_offset });
             } else { return Err(error("initialized cells require copyable or singly owned storage")); }
@@ -426,7 +426,7 @@ impl Layouts {
             Ty::Bool => (1, 1),
             Ty::Console | Ty::Allocator => (4, 4),
             Ty::Input | Ty::Host(_) => (8, 8),
-            Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed => (4, 4),
+            Ty::Allocation(_) | Ty::OwnedBox => (4, 4),
             Ty::Buffer(_) => (8, 8),
             Ty::Unit => (0, 1),
             Ty::Tag => (4, 4),

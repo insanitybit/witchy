@@ -71,7 +71,7 @@ impl Emitter<'_> {
         let (load, write, align) = match ty {
             Ty::Unsigned(Scalar::U8) => (0x31, 0x3c, 0),
             Ty::Unsigned(Scalar::U16) => (0x33, 0x3d, 1),
-            Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Unsigned(Scalar::U32 | Scalar::Size32) => (0x35, 0x3e, 2),
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Unsigned(Scalar::U32 | Scalar::Size32) => (0x35, 0x3e, 2),
             Ty::Unsigned(Scalar::U64 | Scalar::Size64) => (0x29, 0x37, 3),
             Ty::Bool => (0x2d, 0x3a, 0),
             // A reference field of a view stored where a shared reference to the view points.

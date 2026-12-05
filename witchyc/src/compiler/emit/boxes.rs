@@ -27,8 +27,8 @@ impl Emitter<'_> {
             if let Some(into) = into { indexed(out, 0x21, into + cell.slot); }
         }
     }
-    pub(super) fn box_word(&mut self, out: &mut Vec<u8>, op: crate::compiler::operations::BoxOp, owner: &Expr) -> u32 {
-        if matches!(op, crate::compiler::operations::BoxOp::IntoInner | crate::compiler::operations::BoxOp::Take | crate::compiler::operations::BoxOp::EndNull) {
+    fn box_word(&mut self, out: &mut Vec<u8>, op: crate::compiler::operations::BoxOp, owner: &Expr) -> u32 {
+        if op == crate::compiler::operations::BoxOp::IntoInner {
             self.expr(out, owner);
         } else if let Value::Address(place) = &owner.kind {
             // Only the internal address word is read. The checked loan stays live
@@ -36,13 +36,13 @@ impl Emitter<'_> {
             self.read_place(out, place);
         } else {
             self.expr(out, owner);
-            Self::memory(out, Ty::Boxed, false);
+            Self::memory(out, Ty::OwnedBox, false);
         }
         let word = self.temporary(Ty::U64);
         indexed(out, 0x21, word);
         word
     }
-    pub(super) fn release_box(&self, out: &mut Vec<u8>, address: u32, id: u32) {
+    fn release_box(&self, out: &mut Vec<u8>, address: u32, id: u32) {
         get(out, address); out.push(0x42);
         signed(out, (crate::compiler::allocator::DIRECT_STORAGE | self.layouts.buffers()[id as usize].stride) as i64);
         call(out, self.indices.try_release);
@@ -67,7 +67,7 @@ impl Emitter<'_> {
         }
         let layout = &self.layouts.buffers()[id as usize];
         let element = layout.element;
-        if matches!(op, BoxOp::New | BoxOp::AllocateOwned) {
+        if op == BoxOp::AllocateOwned {
             let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
             self.expr(out, &args[0]);
             Self::memory(out, Ty::Allocator, false);
@@ -126,7 +126,7 @@ impl Emitter<'_> {
             Self::allocation_base(out, token);
             return;
         }
-        if op == BoxOp::WeakBits {
+        if op == BoxOp::PointerAddress {
             self.expr(out, &args[0]);
             return;
         }
@@ -145,8 +145,7 @@ impl Emitter<'_> {
             return;
         }
         if matches!(op, BoxOp::Follow | BoxOp::FollowMut) {
-            // Only the live loan carries authority. Its proven allocation identity
-            // matches this weak value. Neither a generation nor a table is loaded.
+            // The proof ties the raw pointer to the loan's live allocation.
             // Forming a fixed projection has no runtime effects. An indexed
             // place still evaluates its index (which may itself call or trap).
             if !matches!(&args[0].kind, Value::Address(p) if p.static_offsets().is_some()) {
@@ -156,43 +155,14 @@ impl Emitter<'_> {
             self.expr(out, &args[1]); out.push(0xa7);
             return;
         }
-        if op == BoxOp::EndNull {
-            self.expr(out, &args[0]);
-            out.push(0x1a);
-            return;
-        }
         let address = self.box_word(out, op, &args[0]);
         if op == BoxOp::IntoInner {
             Self::load_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, None);
             self.release_box(out, address, id);
             return;
         }
-        if matches!(op, BoxOp::BorrowOwned | BoxOp::BorrowOwnedMut | BoxOp::Lend | BoxOp::LendMut) { get(out, address); out.push(0xa7); return; }
-        if matches!(op, BoxOp::Address | BoxOp::Weaken) { get(out, address); return; }
-        if matches!(op, BoxOp::Ref | BoxOp::Mut) && self.layouts.sum(result).is_some_and(|sum| sum.zero_arm.is_some()) {
-            get(out, address);
-            out.push(0xa7);
-            return;
-        }
-        if op == BoxOp::Take && self.layouts.sum(result).is_some_and(|sum| sum.zero_arm.is_some()) {
-            get(out, address); out.extend([0x50, 0x04, 0x7e, 0x42, 0, 0x05]);
-            Self::load_cells(out, &self.layouts.cells(element).expect("owned payload"), &self.layouts.guards(element), address, None);
-            self.release_box(out, address, id);
-            out.push(0x0b);
-            return;
-        }
-        let output = self.result_locals(out, result);
-        get(out, address); out.extend([0x50, 0x04, 0x40]); // null is the ordinary Err(()) arm
-        self.set_tag(out, output, 1);
-        out.push(0x05);
-        if op == BoxOp::Take {
-            Self::load_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, Some(output + 1));
-            self.release_box(out, address, id);
-        } else {
-            get(out, address); out.push(0xa7); indexed(out, 0x21, output + 1);
-        }
-        out.push(0x0b);
-        for slot in 0..self.layouts.flat(result).len() as u32 { get(out, output + slot); }
+        get(out, address);
+        if matches!(op, BoxOp::BorrowOwned | BoxOp::BorrowOwnedMut) { out.push(0xa7); }
     }
     pub(super) fn heap_address(out: &mut Vec<u8>, address: u32, byte_offset: u64) {
         get(out, address);

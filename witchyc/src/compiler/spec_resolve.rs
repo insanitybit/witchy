@@ -241,7 +241,7 @@ impl<'a> Catalog<'a> {
     fn memory_type(&self,name:&str,args:&[Expr])->Option<Ty>{
         let buffer=|v:&Expr|if let Ty::Buffer(i)=view(v.ty){Some(self.types.buffers()[i as usize].element)}else{None};
         let valid=match(name,args){
-            ("pointer_bits"|"box_id",[a]) if matches!(view(a.ty),Ty::Pointer(_, _)|Ty::OwnedBox(_)|Ty::Boxed(_)|Ty::Buffer(_))=>
+            ("pointer_bits"|"box_id",[a]) if matches!(view(a.ty),Ty::Pointer(_, _)|Ty::OwnedBox(_)|Ty::Buffer(_))=>
                 return Some(Ty::U64),
             ("member",[a,b])=>matches!(a.ty,Ty::Borrow{mutable:false,..}) && a.ty==b.ty,
             ("variant_value",[s,k])=>{let Kind::Integer(i)=k.kind else{return None};return self.types.sum(view(s.ty))?.arms.get(usize::try_from(i).ok()?).copied()},

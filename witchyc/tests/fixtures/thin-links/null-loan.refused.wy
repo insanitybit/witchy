@@ -1,8 +1,9 @@
-fn bad(owner: &Boxed<U64>) -> &U64:
+fn bad(owner: &Box<U64>) -> &U64:
     ensures true
     proof:
         auto
-    return memory.lend_box(owner)
+    let empty: *const U64 = memory.null_ptr()
+    return memory.raw_ref(owner, empty)
 
 fn main():
     return

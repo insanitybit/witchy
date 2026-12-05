@@ -394,17 +394,15 @@ second reported zero. Each valid request checked one goal, so this
 demonstrates reuse of the validated SDK generation while still checking the
 changed proof. The refused request left the previous executable intact.
 
-### Boxes and weak links
+### Boxes and raw pointers
 
-Native `Box<T>` owns a non-null pointer to its payload. The legacy
-`Boxed<T>` uses the same pointer representation and permits null.
-A `Weak<T>` carries the address. Following it requires a live loan
-and proof of allocation identity, including when the allocator reuses an address.
+Native `Box<T>` owns a non-null pointer to its payload. `Option<Box<T>>` uses
+zero for the empty variant. Raw pointers carry an address, and recovering a
+reference requires a live loan and proof of allocation identity.
 
-`memory.box_address` and `memory.weak_bits` return the address as a `U64`,
-with zero for null. Wasm zero-extends a linear-memory address. On native
-targets the value is the full machine address. See the [pointer memory
-contract](pointer-memory.md).
+`memory.ptr_address` returns the address as a `U64`, with zero for null. Wasm
+zero-extends a linear-memory address. Native targets return the full machine
+address. See the [pointer memory contract](pointer-memory.md).
 
 ## Native startup sandbox
 

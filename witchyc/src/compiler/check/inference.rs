@@ -505,7 +505,7 @@ impl Checker<'_> {
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory")&&!self.scope.contains_key("memory")=>{
                     match method.as_str(){
                         "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
-                        "try_alloc"|"try_allocate"|"null_box"|"null_weak"|"null_ptr"|"try_box"|"buffer_pointer"=>expected,"box_address"|"weak_bits"|"ptr_address"|"fresh_position"|"capacity"=>Some(Ty::U64),"initialized"=>Some(Ty::Bool),
+                        "try_alloc"|"try_allocate"|"null_ptr"|"try_box"=>expected,"ptr_address"|"fresh_position"|"capacity"=>Some(Ty::U64),"initialized"=>Some(Ty::Bool),
                         "get_unchecked"|"take_unchecked"=>if let Some(arg)=args.first(){self.buffer_argument(arg).ok().map(|id|self.layouts.buffers()[id as usize].element)}else{None},
                         "init"=>Some(self.layouts.result([Ty::Unit,Ty::U64])?),
                         "try_init"=>if let Some(arg)=args.first(){if let Ok(id)=self.buffer_argument(arg){let t=self.layouts.buffers()[id as usize].element;Some(self.layouts.result([Ty::Unit,t])?)}else{None}}else{None},

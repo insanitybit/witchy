@@ -9,7 +9,7 @@ impl Context<'_> {
     /// The value of an unsigned or Bool expression.
     pub(super) fn pointer_parts(&mut self, owner: &Expr) -> Result<(Math, Math)> {
         let kind = Ty::U64;
-        if matches!(owner.ty, Ty::Boxed(_) | Ty::Pointer(_, _)) && matches!(owner.kind, Value::U64(0)) {
+        if matches!(owner.ty, Ty::Pointer(_, _)) && matches!(owner.kind, Value::U64(0)) {
             return Ok((Math::Literal(0), Math::Literal(0)));
         }
         let (address, incarnation) = if let Some(place) = box_place(owner) && let Some(path) = fields(place) {
@@ -168,21 +168,6 @@ impl Context<'_> {
         }
     }
     pub(super) fn box_address(&mut self, owner: &Expr) -> Result<Math> { Ok(self.pointer_parts(owner)?.0) }
-    pub(super) fn box_variant(&mut self, op: crate::compiler::operations::BoxOp, owner: &Expr) -> Result<Outcome> {
-        let word = self.box_address(owner)?;
-        let mut out = Outcome::default();
-        out.facts.push((0, Prop::Compare(">", word.clone(), Math::Literal(0))));
-        out.facts.push((1, equal(word, Math::Literal(0))));
-        if matches!(op, crate::compiler::operations::BoxOp::Take) {
-            // The emitter loads the complete initialized T before releasing the
-            // allocation. Its transferred fields keep their own incarnations.
-            for (path, value) in self.box_contents(owner) {
-                out.values.insert((Some(0), path), value);
-            }
-        }
-        if !matches!(op, crate::compiler::operations::BoxOp::Ref) { self.forget_box_contents(owner); }
-        Ok(out)
-    }
     pub(super) fn new_box(&mut self, args: &[Expr]) -> Result<Outcome> {
         self.lend(&args[0])?;
         let input = &args[1];

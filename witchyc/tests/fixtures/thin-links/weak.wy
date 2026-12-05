@@ -1,26 +1,21 @@
 type Stashed<T>:
-    link: Weak<T>
+    link: *mut T
 
-fn edit(owner: &mut Boxed<U64>):
+fn edit(owner: &mut Box<U64>):
     ensures true
     proof:
         auto
-    let link: Weak<U64> = memory.weaken_box(&*owner)
+    let link: *mut U64 = memory.as_mut_ptr(owner)
     let stored = Stashed(link)
-    if memory.box_address(&*owner) != 0:
-        let cell = memory.follow_weak_mut(owner, stored.link)
-        *cell = 55
+    let cell = memory.raw_mut(owner, stored.link)
+    *cell = 55
 
 fn main(out: Console<Write>, a: Allocator):
-    let made: Result<Boxed<U64>, U64> = memory.try_box(&a, 12)
+    let made: Result<Box<U64>, U64> = memory.try_box(&a, 12)
     match move made:
         Ok(item):
             var owner = move item
             edit(&mut owner)
-            match memory.unbox(move owner):
-                Ok(answer):
-                    out.print_int(answer)
-                Err:
-                    out.print_int(0)
+            out.print_int(memory.unbox(move owner))
         Err(original):
             out.print_int(original)

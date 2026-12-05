@@ -32,7 +32,6 @@ impl Lower<'_> {
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
             s::Ty::Pointer(_, _)=>c::Ty::Unsigned(super::scalar::Scalar::U32),
             s::Ty::OwnedBox(_)=>c::Ty::OwnedBox,
-            s::Ty::Boxed(_)=>c::Ty::Boxed,
             s::Ty::Buffer(i)=>{ let element=self.types.buffers()[i as usize].element; let name=self.types.type_name(element)?;
                 let buffer=self.layouts.buffer(name, self.types.buffers()[i as usize].direct)?; self.waiting.push((buffer,element)); buffer },
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
@@ -134,7 +133,7 @@ impl Lower<'_> {
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::BoxOp(op, id, vs) => {
                 use super::operations::BoxOp;
-                self.layouts.direct_operations |= matches!(op, BoxOp::New | BoxOp::Take | BoxOp::AllocateOwned | BoxOp::IntoInner);
+                self.layouts.direct_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);
                 let element = if op == BoxOp::FreshPosition {
                     self.layouts.position_ids = true;
                     0

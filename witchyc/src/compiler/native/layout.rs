@@ -181,7 +181,7 @@ impl Layout<'_> {
             | Ty::Bool
             | Ty::Console
             | Ty::Allocator
-            | Ty::Buffer(_) | Ty::OwnedBox(_) | Ty::Boxed(_) | Ty::Pointer(_, _) => 1,
+            | Ty::Buffer(_) | Ty::OwnedBox(_) | Ty::Pointer(_, _) => 1,
             Ty::Host(host) | Ty::Borrow { pointee: Pointee::Host(host), .. }
                 if super::host_grant(host).is_some()
                     || (super::BROKERED && matches!(host, crate::compiler::host::Host::Socket | crate::compiler::host::Host::Group | crate::compiler::host::Host::Run))

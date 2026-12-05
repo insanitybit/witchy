@@ -1,4 +1,4 @@
-fn bad(owner: Boxed<U64>):
+fn bad(owner: Box<U64>):
     let _ = memory.unbox(move owner)
     memory.unbox(move owner)
 

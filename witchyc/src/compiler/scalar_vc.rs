@@ -192,7 +192,7 @@ fn projection(functions: &[Function], function: &Function) -> Option<Vec<u32>> {
                 path.extend(fields(place)?);
                 return Some(path);
             }
-            Value::BoxOp(super::operations::BoxOp::Address | super::operations::BoxOp::WeakBits, _, args) => {
+            Value::BoxOp(super::operations::BoxOp::PointerAddress, _, args) => {
                 let place = box_place(args.first()?)?;
                 if place.root != 0 { return None; }
                 path.extend(fields(place)?);

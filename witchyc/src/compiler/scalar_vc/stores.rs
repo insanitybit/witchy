@@ -24,7 +24,7 @@ impl Context<'_> {
                     self.gather(root, &inner, payload, writes, pending)?;
                 }
             }
-            Value::U64(0) if matches!(e.ty, Ty::Boxed(_) | Ty::Pointer(_, _)) => {
+            Value::U64(0) if matches!(e.ty, Ty::Pointer(_, _)) => {
                 writes.push(((root, join(path, &[BOX_ID])), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), Math::Literal(0)));
             }
@@ -54,7 +54,7 @@ impl Context<'_> {
                 self.walk(e)?;
             }
             Value::BoxOp(crate::compiler::operations::BoxOp::BorrowOwned | crate::compiler::operations::BoxOp::BorrowOwnedMut
-                | crate::compiler::operations::BoxOp::IntoInner | crate::compiler::operations::BoxOp::Lend | crate::compiler::operations::BoxOp::LendMut
+                | crate::compiler::operations::BoxOp::IntoInner
                 | crate::compiler::operations::BoxOp::Follow | crate::compiler::operations::BoxOp::FollowMut, _, args) => {
                 let snapshot = self.box_contents(&args[0]);
                 self.walk(e)?;
@@ -113,16 +113,12 @@ impl Context<'_> {
                     writes.push(((root, join(path, &[RAW_INDEX])), index));
                 }
             }
-            Value::BoxOp(crate::compiler::operations::BoxOp::Weaken, _, args) => {
+            Value::BoxOp(crate::compiler::operations::BoxOp::FromBox, _, args) => {
                 let (word, incarnation) = self.pointer_parts(&args[0])?;
                 writes.push(((root, join(path, &[BOX_ADDRESS])), word));
                 writes.push(((root, join(path, &[BOX_ID])), incarnation));
             }
-            Value::BoxOp(op @ (crate::compiler::operations::BoxOp::Ref | crate::compiler::operations::BoxOp::Mut | crate::compiler::operations::BoxOp::Take), _, args) => {
-                let outcome = self.box_variant(*op, &args[0])?;
-                if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
-            }
-            Value::BoxOp(crate::compiler::operations::BoxOp::New | crate::compiler::operations::BoxOp::AllocateOwned, _, args) => {
+            Value::BoxOp(crate::compiler::operations::BoxOp::AllocateOwned, _, args) => {
                 let outcome = self.new_box(args)?;
                 if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
             }

@@ -103,7 +103,7 @@ impl Checker<'_> {
                 ty = Ty::U64;
                 continue;
             }
-            if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Boxed(_) | Ty::Pointer(_, _) | Ty::Buffer(_)) {
+            if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Buffer(_)) {
                 let identity = *name == "#incarnation";
                 path.push(if identity { crate::compiler::scalar_vc::BOX_ID } else { crate::compiler::scalar_vc::BOX_ADDRESS });
                 ty = Ty::U64;

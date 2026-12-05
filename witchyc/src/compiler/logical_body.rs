@@ -6,7 +6,6 @@ pub(super) use super::operations::{Binary, Bits, Float, Signed, StorageOp};
 pub(super) enum PointerKind {
     Const,
     Mut,
-    Weak,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,7 +24,6 @@ pub(super) enum Ty {
     /// `Dir<Read>`, `File<Write>` and the rest: a handle the host issued (host.rs).
     Host(super::host::Host),
     Buffer(u32),
-    Boxed(u32),
     OwnedBox(u32),
     Pointer(PointerKind, u32),
     Aggregate(u32),
@@ -289,7 +287,6 @@ pub(super) enum Pointee {
     /// `Dir<Read>`, `File<Write>` and the rest: a handle the host issued (host.rs).
     Host(super::host::Host),
     Buffer(u32),
-    Boxed(u32),
     OwnedBox(u32),
     Pointer(PointerKind, u32),
     Aggregate(u32),
@@ -311,7 +308,6 @@ impl Pointee {
             Ty::Host(h) => Some(Self::Host(h)),
             Ty::Pointer(kind, id) => Some(Self::Pointer(kind, id)),
             Ty::OwnedBox(id) => Some(Self::OwnedBox(id)),
-            Ty::Boxed(id) => Some(Self::Boxed(id)),
             Ty::Buffer(id) => Some(Self::Buffer(id)),
             Ty::Aggregate(index) => Some(Self::Aggregate(index)),
             Ty::Sum(index) => Some(Self::Sum(index)),
@@ -320,7 +316,7 @@ impl Pointee {
         }
     }
     pub fn ty(self) -> Ty {
-        match self { Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Buffer(id) => Ty::Buffer(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Boxed(id) => Ty::Boxed(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index) }
+        match self { Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Buffer(id) => Ty::Buffer(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index) }
     }
 }
 

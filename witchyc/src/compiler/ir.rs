@@ -19,7 +19,6 @@ pub(super) enum Ty {
     Host(super::host::Host),
     Buffer(u32),
     Allocation(u32),
-    Boxed,
     OwnedBox,
     Aggregate(u32),
     Sum(u32),

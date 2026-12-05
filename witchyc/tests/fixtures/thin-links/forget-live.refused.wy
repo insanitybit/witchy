@@ -1,8 +1,5 @@
-fn bad(owner: Boxed<U64>):
-    ensures true
-    proof:
-        auto
-    memory.end_null_box(move owner)
+fn bad(owner: Box<U64>):
+    return
 
 fn main():
     return

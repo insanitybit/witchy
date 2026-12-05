@@ -213,7 +213,7 @@ impl StorageOp {
 
 /// Owning and raw pointer operations, and checked position identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, New, Address, Ref, Mut, Take, EndNull, Lend, LendMut, Weaken, FromBuffer, FromLoan, WrappingAdd, WeakBits, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing }
+pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, FromBox, FromBuffer, FromLoan, WrappingAdd, PointerAddress, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing }
 impl BoxOp {
-    pub fn proved(self) -> bool { matches!(self, Self::EndNull | Self::Lend | Self::LendMut | Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) }
+    pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) }
 }

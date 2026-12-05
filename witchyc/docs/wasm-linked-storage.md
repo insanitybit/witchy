@@ -1,4 +1,4 @@
-# Boxes, weak links, and linked lists
+# Boxes, raw pointers, and linked lists
 
 ## Owning a box
 
@@ -8,21 +8,6 @@
 Use `Option<Box<T>>` for an optional owner. Both types occupy one target word.
 [Box example](../tests/fixtures/thin-links/owned-box.wy) · [Pointer memory](pointer-memory.md)
 
-## Nullable boxes during migration
-
-`Boxed<T>` owns one heap allocation when nonempty.
-`memory.try_box(&allocator, value)` returns `Result<Boxed<T>, T>`.
-On failure, `Err` contains the original value, including any owners it carries.
-Use a result type annotation when the surrounding expression leaves `T` open.
-
-`memory.box_ref(&owner)` and `memory.box_mut(&mut owner)` return a
-`Result` containing a shared or unique reference on success, with unit in the
-error arm for an empty box. `memory.unbox(move owner)` consumes the box and
-returns `Result<T, ()>`. A successful unbox releases the allocation and hands
-the payload back to the caller. Handle the payload with its ordinary move and
-cleanup rules. A typed `memory.null_box()` creates an empty box with no
-allocation. [Box example](../tests/fixtures/thin-links/box.wy)
-
 ## Following a raw pointer
 
 A list can store a `*const Node<T>` after the originating loan ends.
@@ -30,18 +15,9 @@ A list can store a `*const Node<T>` after the originating loan ends.
 same address and allocation identity. `memory.raw_mut` requires an exclusive
 loan and a mutable raw pointer. [Raw pointer example](../tests/fixtures/thin-links/raw-allocation.wy)
 
-## Legacy weak links
-
-`memory.weaken_box(&owner)` creates a `Weak<T>`. A value may store the link
-after the owner has gone out of scope. The link carries no ownership and grants
-no access by itself. `memory.follow_weak` takes a shared box loan and
-`memory.follow_weak_mut` takes a unique box loan. Both require the compiler to
-prove that the link names that loan's live allocation. The resulting reference
-keeps the loan active.
-
 The proof uses both address and allocation identity. An allocator can reuse an
-address, so comparing only `memory.weak_bits` cannot establish that a saved
-link still names the current allocation. [Weak link stored in a record](../tests/fixtures/thin-links/weak.wy) ·
+address, and equality under `memory.ptr_address` leaves the allocation identity
+unproved. [Raw pointer stored in a record](../tests/fixtures/thin-links/weak.wy) ·
 [Same-address control](../tests/fixtures/thin-links/same-address.refused.wy)
 
 ## Owning a linked list with boxes

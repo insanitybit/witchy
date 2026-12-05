@@ -135,7 +135,7 @@ impl Resolve<'_>{
         },
         a::Expression::Call(c,args) if matches!(&c.kind, a::Expression::Field(base,op)
             if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && matches!(op.as_str(), "box_id" | "pointer_bits")) => {
-            let [target] = args.as_slice() else { return Err(error("a pointer observation takes one box or weak pointer path")); };
+            let [target] = args.as_slice() else { return Err(error("a pointer observation takes one box or raw pointer path")); };
             let a::Expression::Field(_,op) = &c.kind else { unreachable!() };
             let field = if op == "box_id" { "#incarnation" } else { "#address" };
             self.part(&a::Expr { kind:a::Expression::Field(Box::new(target.clone()), field.into()), span:e.span.clone() })?

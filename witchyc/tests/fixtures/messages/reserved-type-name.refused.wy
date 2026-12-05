@@ -1,9 +1,9 @@
-// Refused, listing the reserved names: `Boxed` is the language's owning box.
+// Refused, listing the reserved names: `Allocation` is a compiler-provided storage owner.
 import console
 
-type Boxed:
+type Allocation:
     count: U64
 
 fn main(console: Console<Write>):
-    let boxed = Boxed(2)
+    let boxed = Allocation(2)
     console.print_int(boxed.count)

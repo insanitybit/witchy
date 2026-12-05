@@ -267,11 +267,11 @@ vectors use length-based updates on both targets and leave those bits untouched.
 [Storage contracts](wasm-storage-contracts.md) ·
 [Fallible initialization with owners](../tests/fixtures/buffer/try-init-buffers.wy)
 
-`Boxed<T>` owns a heap value when nonempty. A `Weak<T>` can name that allocation
-in data without keeping it live. A proof must connect a weak link to a live
-loan before code can follow it. The `cell_list` library also uses a membership
-proof to keep traversal within the chosen list.
-[Boxes, weak links, and linked lists](wasm-linked-storage.md)
+`Box<T>` owns one initialized heap value. `Option<Box<T>>` represents an
+optional owner. A typed raw pointer can name the allocation after its owner is
+gone. Recovering a reference requires a live loan and proof of provenance. The
+`cell_list` library also proves that traversal stays within the chosen list.
+[Boxes, raw pointers, and linked lists](wasm-linked-storage.md)
 
 ## Closures, generators and tasks
 
