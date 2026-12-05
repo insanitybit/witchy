@@ -6,7 +6,7 @@ publish = false
 
 # Separate runtime build for Wasm execution.
 [dependencies]
-wasmtime = { version = "=49.0.3", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "reexport-wasmparser", "parallel-compilation"] }
+wasmtime = { version = "=49.0.7", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "reexport-wasmparser", "parallel-compilation"] }
 # Native crypto (docs/decisions.md, 2026-11-20): HMAC-SHA-256, SHA-256, SHA-384, ML-DSA-65 and the
 # randomness behind `Rand`, through AWS-LC's FIPS module (aws-lc-fips-sys). No FIPS claim is
 # made by building with it: see decisions.md.
