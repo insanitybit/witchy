@@ -44,7 +44,7 @@ pub(super) fn children(value: &Value) -> Vec<&Expr> {
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::AllocationKey(v, _) | Value::Capacity(v, _) | Value::TryRelease(v, _) | Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
         | Value::Project(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
-        | Value::TaskFinish(v, _) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
+        | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
         Value::Aggregate(vs) | Value::Signed(_, vs) | Value::Float(_, vs) | Value::Bits(_, vs) | Value::BoxOp(_, _, vs) | Value::Call(_, vs) | Value::Host(_, _, vs) => vs.iter().collect(),
@@ -64,7 +64,7 @@ fn children_mut(value: &mut Value) -> Vec<&mut Expr> {
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::AllocationKey(v, _) | Value::Capacity(v, _) | Value::TryRelease(v, _) | Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
         | Value::Project(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
-        | Value::TaskFinish(v, _) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
+        | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&mut Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
         Value::Aggregate(vs) | Value::Signed(_, vs) | Value::Float(_, vs) | Value::Bits(_, vs) | Value::BoxOp(_, _, vs) | Value::Call(_, vs) | Value::Host(_, _, vs) => vs.iter_mut().collect(),

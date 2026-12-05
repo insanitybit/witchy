@@ -7,7 +7,7 @@ pub(super) const MODEL:&str="witchy.checked-storage-record-caller-allocation.v1"
 #[derive(Clone)]
 pub(super) struct Site {pub callee:FunctionId,pub parts:Vec<Check>,pub reached:bool,pub dependencies:BTreeSet<u32>,pub order:Option<usize>}
 pub(super) struct Caller<'a>{pub functions:&'a[Function],pub sites:BTreeMap<u32,Site>,pub summaries:&'a BTreeMap<u32,super::record_post::OwnedPost>}
-fn number(t:&Term)->bool{match t{Term::Literal(_)|Term::Capacity(_)=>true,Term::Path(p)=>p.ty==Ty::U64,Term::Bound=>false,Term::Add(a,b)=>number(a)&&number(b)}}
+fn number(t:&Term)->bool{match t{Term::Literal(_)|Term::Capacity(_)=>true,Term::Path(p)=>p.ty.is_count(),Term::Bound=>false,Term::Add(a,b)=>number(a)&&number(b)}}
 pub(super) fn supported(p:&Predicate)->Result<()>{let okay=match p{
     Predicate::Bool(_)=>true,Predicate::Compare(_,a,b)=>number(a)&&number(b),Predicate::Not(p)=>return supported(p),
     Predicate::Binary(_,a,b)=>{supported(a)?;return supported(b);},

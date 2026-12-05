@@ -77,7 +77,7 @@ impl Checker<'_> {
                     _ => Scalar::U64,
                 };
                 if *n > scalar.layout().maximum() {
-                    return Err(Diagnostic::new("W0401", expr.span.clone(), format!("integer literal exceeds scalar range: the most a {:?} holds is {}", scalar, scalar.layout().maximum())));
+                    return Err(Diagnostic::new("W0401", expr.span.clone(), format!("integer literal exceeds scalar range: the most a {} holds is {}", scalar.layout().name, scalar.layout().maximum())));
                 }
                 (Ty::Unsigned(scalar), Value::U64(*n))
             }
@@ -255,6 +255,9 @@ impl Checker<'_> {
                 .or(left_hint)
                 .or(right_hint)
                 .unwrap_or(Ty::U64);
+                let scalar = if matches!((left_hint, right_hint), (Some(Ty::Unsigned(s)), Some(Ty::U64)) | (Some(Ty::U64), Some(Ty::Unsigned(s))) if s.is_size()) {
+                    Ty::U64
+                } else { scalar };
                 // I64 has its own operations: both sides are I64, and no proof reads the result.
                 let signed = match *op { "+" => Some(Signed::Add), "-" => Some(Signed::Sub), "*" => Some(Signed::Mul), "/" => Some(Signed::Div), "%" => Some(Signed::Rem),
                     "==" => Some(Signed::Eq), "!=" => Some(Signed::Ne), "<" => Some(Signed::Lt), "<=" => Some(Signed::Le), ">" => Some(Signed::Gt), ">=" => Some(Signed::Ge), _ => None };

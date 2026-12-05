@@ -52,7 +52,7 @@ fn valtype(t: Ty) -> u8 {
     match t {
         Ty::Bool | Ty::Console | Ty::Allocator | Ty::Tag | Ty::Borrow { .. } => 0x7f,
         // The input grant is a 64-bit value: it is handed to an import of the type (i64) -> (i64).
-        Ty::Unsigned(_) | Ty::I64 | Ty::Boxed | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => 0x7e,
+        Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => 0x7e,
         Ty::F64 => 0x7c,
         Ty::Unit => 0x40,
         Ty::Aggregate(_) | Ty::Sum(_) | Ty::Slice(_) => unreachable!("compound ABI was flattened"),
@@ -297,7 +297,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
     }
     if memory_exported {
         let mut memory = Vec::new();
-        memory_section(&mut memory, heap);
+        memory_section(&mut memory, heap.then(|| super::allocator::module_heap(program)));
         out.splice(memory_section_at..memory_section_at, memory);
     }
     if !program.tasks.used {
@@ -366,13 +366,12 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
 
 // Memory 0 holds program frames, literals and cell payloads. A heap adds
 // memory 1, which is private to the allocator. Neither memory grows.
-fn memory_section(out: &mut Vec<u8>, heap: bool) {
-    let mut memory = vec![if heap { 2 } else { 1 }, 1];
-    let chosen = super::allocator::heap();
-    let pages = if heap { chosen.pages } else { frame::PAGES };
+fn memory_section(out: &mut Vec<u8>, heap: Option<super::allocator::Heap>) {
+    let mut memory = vec![if heap.is_some() { 2 } else { 1 }, 1];
+    let pages = heap.map_or(frame::PAGES, |h| h.pages);
     unsigned(&mut memory, pages);
     unsigned(&mut memory, pages);
-    if heap {
+    if let Some(chosen) = heap {
         memory.push(1);
         unsigned(&mut memory, chosen.metadata_pages());
         unsigned(&mut memory, chosen.metadata_pages());

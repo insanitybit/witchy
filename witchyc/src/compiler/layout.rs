@@ -33,7 +33,7 @@ pub(super) struct Aggregate {
     pub flat: Vec<Ty>,
     pub size: u64,
     pub alignment: u64,
-    /// It holds a reference, so it lives in locals only and has no stored form.
+    /// A view carries a loan and can be materialized in an addressable stack frame.
     pub view: bool,
 }
 #[derive(Default, Debug)]
@@ -44,7 +44,9 @@ pub(super) struct Layouts {
     input_used: bool,
     allocator_used: bool,
     heap_operations: bool,
-    pub boxed_operations: bool,
+    pub direct_operations: bool,
+    pub slot_operations: bool,
+    pub position_ids: bool,
     buffers: Vec<super::buffer::Buffer>,
     /// Each slice type's element and its stride in bytes (docs/design-slices.md).
     slices: Vec<(Ty, u64)>,
@@ -73,7 +75,7 @@ impl Layouts {
         if let Some(i) = self.slices.iter().position(|(e, _)| *e == element) { return Ok(Ty::Slice(i as u32)); }
         let (size, alignment) = self.storage(element)?;
         let stride = size.checked_add(alignment - 1).ok_or_else(|| error("layout overflow"))? / alignment * alignment;
-        self.slices.push((element, stride.max(1)));
+        self.slices.push((element, stride));
         Ok(Ty::Slice(self.slices.len() as u32 - 1))
     }
     /// Room for one more type. The count is of the whole program, the library files it imports
@@ -85,19 +87,21 @@ impl Layouts {
         Err(error(format!("the whole program lays out more than {MAX_DESCRIPTORS} types ({records} records and arrays, {sums} sum types, {buffers} Buffer types, counting each imported file's and each type argument list a generic type is given): this is a limit on the compiler's work, not on one file; use fewer distinct instances of generic types, or split the program")))
     }
     pub fn slice_element(&self, id: u32) -> (Ty, u64) { self.slices[id as usize] }
-    pub fn buffer(&mut self, element_name: String) -> Result<Ty> {
+    pub fn buffer(&mut self, element_name: String, direct: bool) -> Result<Ty> {
         self.room()?;
         let index = self.buffers.len() as u32;
-        self.buffers.push(super::buffer::Buffer { element: Ty::Unit, element_name, stride: 0, alignment: 1 });
-        Ok(Ty::Buffer(index))
+        self.buffers.push(super::buffer::Buffer { element: Ty::Unit, element_name, direct, stride: 0, alignment: 1 });
+        Ok(if direct { Ty::Allocation(index) } else { Ty::Buffer(index) })
     }
     pub fn buffer_element(&mut self, buffer: Ty, element: Ty) -> Result<()> {
-        let Ty::Buffer(index) = buffer else { unreachable!("a reserved Buffer type") };
-        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Unit | Ty::Tag | Ty::Borrow { .. }) {
+        let (Ty::Buffer(index) | Ty::Allocation(index)) = buffer else { unreachable!("a reserved Buffer type") };
+        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { .. }) {
             return Err(error("Buffer elements require concrete non-unit storage: Copy values or one owner"));
         }
         let (stride, alignment) = self.storage(element)?;
-        if stride == 0 { return Err(error("Buffer elements require nonzero storage size")); }
+        if stride == 0 && !matches!(buffer, Ty::Allocation(_)) {
+            return Err(error("Buffer elements require nonzero storage size"));
+        }
         if alignment > 8 { return Err(error("Buffer element alignment exceeds 8")); }
         let entry = &mut self.buffers[index as usize];
         (entry.element, entry.stride, entry.alignment) = (element, stride, alignment);
@@ -106,7 +110,7 @@ impl Layouts {
     pub fn supported_linear(&self, ty: Ty) -> bool {
         match ty {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
-            Ty::Boxed | Ty::Buffer(_) | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
             Ty::Aggregate(_) => self.owner_field(ty).is_some(),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)),
             _ => false,
@@ -115,17 +119,22 @@ impl Layouts {
     pub fn buffers_receipt(&self) -> Option<String> {
         if self.buffers.is_empty() { return None; }
         let entries = self.buffers.iter().enumerate().map(|(id, buffer)| {
-            format!("{{\"id\":{id},\"name\":\"Buffer<{}>\",\"ownership\":\"linear\",\"carrier\":\"i64\",\"frame_storage\":true,\"element\":\"{}\",\"element_stride\":{},\"element_alignment\":{}}}",
+            let name = if buffer.direct { "Allocation" } else { "Buffer" };
+            format!("{{\"id\":{id},\"name\":\"{name}<{}>\",\"ownership\":\"linear\",\"carrier\":\"i64\",\"frame_storage\":true,\"element\":\"{}\",\"element_stride\":{},\"element_alignment\":{}}}",
                 buffer.element_name, buffer.element_name, buffer.stride, buffer.alignment)
         }).collect::<Vec<_>>().join(",");
         Some(format!("[{entries}]"))
     }
-    fn nonzero_owner(&self, ty: Ty) -> Option<Ty> {
+    fn nonzero_word(&self, ty: Ty) -> Option<Ty> {
         match ty {
-            Ty::Buffer(_) => Some(ty), // every successful allocation token is encoded plus one
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) => Some(ty),
+            Ty::Borrow { pointee, .. } if !matches!(pointee,
+                super::borrow::Pointee::Slice(_) | super::borrow::Pointee::Host(_) |
+                super::borrow::Pointee::Console | super::borrow::Pointee::Input |
+                super::borrow::Pointee::Allocator) => Some(ty),
             Ty::Aggregate(_) => {
                 let [field] = self.get(ty)?.fields.as_slice() else { return None };
-                self.nonzero_owner(field.ty)
+                self.nonzero_word(field.ty)
             }
             _ => None,
         }
@@ -142,17 +151,19 @@ impl Layouts {
         self.room()?;
         if let [left, right] = arms.as_slice() {
             let eligible = match (*left, *right) {
-                (Ty::Unit, payload) => self.nonzero_owner(payload).map(|word| (0, word)),
-                (payload, Ty::Unit) => self.nonzero_owner(payload).map(|word| (1, word)),
+                (Ty::Unit, payload) => self.nonzero_word(payload).map(|word| (0, word)),
+                (payload, Ty::Unit) => self.nonzero_word(payload).map(|word| (1, word)),
                 _ => None,
             };
             if let Some((zero, word)) = eligible {
-                let (bytes, alignment) = self.storage(word)?;
+                // Sums carrying a loan remain register values. For an owning pointer
+                // use its target storage width, independently of its register width.
+                let stored = self.storage(word).ok().map(|(size, align)| (vec![0], size, align));
                 let counts = arms.iter().map(|arm| u32::from(*arm != Ty::Unit)).collect();
                 let id = self.sums.len() as u32;
                 self.sums.push(super::sum::Sum {
                     name, arms, names, starts: vec![0, 0], counts, carriers: vec![word],
-                    stored: Some((vec![0], bytes, alignment)), arm_offsets: vec![0, 0], zero_arm: Some(zero),
+                    stored, arm_offsets: vec![0, 0], zero_arm: Some(zero),
                 });
                 return Ok(Ty::Sum(id));
             }
@@ -268,14 +279,13 @@ impl Layouts {
             if matches!(ty, Ty::Unit | Ty::Tag | Ty::Borrow { mutable: true, .. }) || !named.insert(name.clone()) {
                 return Err(error("unit or duplicate aggregate field"));
             }
-            // A view is never in memory. Its size is nominal, so that the descriptor is whole.
+            // References inside addressable views use wasm32 words in the frame.
             let inner = self.get(ty).filter(|inner| inner.view).map(|inner| (inner.size, inner.alignment));
             let reference = matches!(ty, Ty::Borrow { .. });
             if (reference || inner.is_some()) && !matches!(kind, Kind::Record(_)) { return Err(error("an array holds stored values, not references")); }
             view |= reference || inner.is_some();
-            // A `&[T]` is an address and a count: 16 bytes, at 8.
             let slice = matches!(ty, Ty::Borrow { pointee: super::borrow::Pointee::Slice(_), .. });
-            let (size, align) = if slice { (16, 8) } else if reference { (4, 4) } else if let Some(extent) = inner { extent } else { self.storage(ty)? };
+            let (size, align) = if slice { (8, 4) } else if reference { (4, 4) } else if let Some(extent) = inner { extent } else { self.storage(ty)? };
             alignment = alignment.max(align);
             offset = offset
                 .checked_add(align - 1)
@@ -329,7 +339,7 @@ impl Layouts {
             Ty::Borrow { mutable, pointee: super::borrow::Pointee::Slice(i) } => {
                 let element = self.slices[i as usize].0;
                 let first = super::borrow::Pointee::from_ty(element).expect("a slice's element is storable");
-                vec![Ty::Borrow { mutable, pointee: first }, Ty::Unsigned(super::scalar::Scalar::U64)]
+                vec![Ty::Borrow { mutable, pointee: first }, Ty::Unsigned(super::scalar::Scalar::U32)]
             }
             _ => vec![ty],
         }
@@ -354,6 +364,7 @@ impl Layouts {
         while let Some((ty, slot, byte_offset)) = pending.pop() {
             visits += 1;
             if visits > 4096 { return Err(error("initialized-cell traversal limit")); }
+            if ty == Ty::Unit { continue; }
             if let Some(layout) = self.get(ty) {
                 for field in layout.fields.iter().rev() {
                     pending.push((field.ty, slot + field.slot, byte_offset.checked_add(field.byte_offset)
@@ -366,15 +377,15 @@ impl Layouts {
                         .ok_or_else(|| error("cell offset overflow"))?));
                 }
             } else if let Ty::Borrow { pointee: super::borrow::Pointee::Slice(_), .. } = ty {
-                // `&[T]`: its first word, the address, at the start; the count 8 bytes on.
+                // The length occupies the second wasm32 word and zero-extends on load.
                 let words = self.flat(ty);
                 if cells.len() + 2 > 256 { return Err(error("at most 256 initialized cells")); }
                 cells.push(super::cell::Cell { slot, ty: words[0], byte_offset });
-                cells.push(super::cell::Cell { slot: slot + 1, ty: words[1], byte_offset: byte_offset.checked_add(8).ok_or_else(|| error("cell offset overflow"))? });
-            } else if matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_) | Ty::Boxed | Ty::Buffer(_) | Ty::Tag | Ty::Borrow { .. }) {
+                cells.push(super::cell::Cell { slot: slot + 1, ty: words[1], byte_offset: byte_offset.checked_add(4).ok_or_else(|| error("cell offset overflow"))? });
+            } else if matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_) | Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Tag | Ty::Borrow { .. }) {
                 if cells.len() >= 256 { return Err(error("at most 256 initialized cells")); }
                 cells.push(super::cell::Cell { slot, ty, byte_offset });
-            } else { return Err(error("initialized cells require non-unit copyable storage")); }
+            } else { return Err(error("initialized cells require copyable or singly owned storage")); }
         }
         Ok(cells)
     }
@@ -415,7 +426,7 @@ impl Layouts {
             Ty::Bool => (1, 1),
             Ty::Console | Ty::Allocator => (4, 4),
             Ty::Input | Ty::Host(_) => (8, 8),
-            Ty::Boxed => (4, 4),
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed => (4, 4),
             Ty::Buffer(_) => (8, 8),
             Ty::Unit => (0, 1),
             Ty::Tag => (4, 4),
@@ -499,6 +510,18 @@ mod tests {
         assert!(super::super::borrow::Pointee::from_ty(t[0]).is_some());
         let p=layouts.properties(t[3]);assert!(!p.copy&&!p.implicit_discard);
         assert!(layouts.sums_receipt().unwrap().contains("\"ownership\":\"linear\",\"implicit_discard\":false"));
+    }
+    #[test]
+    fn wasm32_view_stores_slice_words_and_neighbor_at_distinct_offsets() {
+        let (layouts, types) = test_layouts(
+            "type Window:\n    prefix: U8\n    items: &[U16]\n    tail: U32\n",
+            &[named("Window")],
+        ).unwrap();
+        let window = types[0];
+        assert_eq!(layouts.storage(window).unwrap(), (16, 4));
+        let cells = layouts.cells(window).unwrap();
+        assert_eq!(cells.iter().map(|cell| cell.byte_offset).collect::<Vec<_>>(), [0, 4, 8, 12]);
+        assert_eq!(cells[2].ty, Ty::Unsigned(Scalar::U32));
     }
     #[test]
     fn buffer_descriptors_share_the_existing_total_type_budget() {

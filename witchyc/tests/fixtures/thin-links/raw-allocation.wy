@@ -1,0 +1,67 @@
+sealed type Single<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 1, 1)
+
+fn make<T>(allocator: &Allocator, item: T) -> Result<Single<T>, U64>:
+    ensures match result:
+        Ok(cell):
+            memory.capacity(cell.data) == 1
+        Err(code):
+            true
+    proof:
+        auto
+    let storage: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
+    match move storage:
+        Err(code):
+            return Err(code)
+        Ok(empty):
+            var data = move empty
+            memory.init_unchecked(&mut data, 0, item)
+            return Ok(Single(move data))
+
+impl<T: Any> Single<T>:
+    fn first(cell: &Single<T>) -> &T:
+        ensures memory.cell(cell.data, 0, result)
+        proof:
+            auto
+        return memory.ref_unchecked(&(*cell).data, 0)
+
+    fn first_mut(cell: &mut Single<T>) -> &mut T:
+        ensures memory.same_allocation(cell.data, old(cell.data))
+        proof:
+            auto
+        return memory.mut_unchecked(&mut (*cell).data, 0)
+
+    fn read(cell: &Single<T>) -> &T:
+        ensures memory.pointer_bits(cell.data) == old(memory.pointer_bits(cell.data))
+        proof:
+            auto
+        let pointer: *const T = memory.as_ptr(&(*cell).data)
+        return memory.raw_ref(cell.first(), pointer)
+
+    fn write(cell: &mut Single<T>) -> &mut T:
+        ensures memory.pointer_bits(cell.data) == old(memory.pointer_bits(cell.data))
+        proof:
+            auto
+        let pointer: *mut T = memory.as_mut_ptr(cell.first_mut())
+        return memory.raw_mut(cell.first_mut(), pointer)
+
+impl<T> Single<T>:
+    fn finish(cell: Single<T>):
+        ensures memory.released(old(cell.data))
+        proof:
+            auto
+        var data = move cell.data
+        let item = memory.take_unchecked(&mut data, 0)
+        memory.release_allocation(move data, 1)
+        return
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Single<U64> = make(&allocator, 10) else Err(back):
+        return
+    var cell = move made
+    let slot = cell.write()
+    *slot = 52
+    let value = *cell.read()
+    console.print_int(value)
+    cell.finish()

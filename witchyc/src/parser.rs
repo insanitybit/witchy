@@ -322,7 +322,7 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     }
     let standard = root(&mut package, count as u32);
     let packages: Vec<(u32, bool)> = (0..count as u32).map(|file| { let r = root(&mut package, file); (r, r == standard) }).collect();
-    Ok(Program { text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() })
+    Ok(Program { wasm32: target == Target::Wasm, text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() })
 }
 
 struct Parser {
@@ -609,6 +609,12 @@ impl Parser {
             if !self.fn_types { return Err(self.error("a function type is a parameter's type in this first version: `f: fn(U64) -> U64`")); }
             self.take();
             return self.function_type();
+        }
+        if self.symbol("*") {
+            let name = if self.keyword("const") { "*const" }
+                else if self.keyword("mut") { "*mut" }
+                else { return Err(self.error("a raw pointer type starts with `*const` or `*mut`")); };
+            return Ok(Type::Named(name.to_string(), vec![self.ty()?]));
         }
         if self.symbol("&") {
             let mutable = self.keyword("mut");
@@ -2165,7 +2171,7 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
                 // `name: Type` then `,` or the closing `)`.
                 let shaped = matches!(tokens.get(index).map(|t| &t.kind), Some(Kind::Name(_)))
                     && matches!(tokens.get(index + 1).map(|t| &t.kind), Some(Kind::Symbol(":")))
-                    && matches!(tokens.get(index + 2).map(|t| &t.kind), Some(Kind::Name(t)) if matches!(t.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool"))
+                    && matches!(tokens.get(index + 2).map(|t| &t.kind), Some(Kind::Name(t)) if matches!(t.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool"))
                     && (index + 3 == close || matches!(tokens.get(index + 3).map(|t| &t.kind), Some(Kind::Symbol(","))));
                 if !shaped { numbers = false; break; }
                 index += 4;
@@ -2186,7 +2192,7 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
                 let mut slice = tokens[close + 2..end].to_vec();
                 slice.push(Token { kind: Kind::End, span: tokens[end].span.clone() });
                 let mut parser = Parser::written(slice, modules);
-                parser.ty().ok().filter(|t| matches!(t, Type::Named(n, a) if a.is_empty() && matches!(n.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool")))
+                parser.ty().ok().filter(|t| matches!(t, Type::Named(n, a) if a.is_empty() && matches!(n.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool")))
             })
         } else { None };
         for name in keys { match found.get(&name) { Some(_) => { found.insert(name, None); } None => { found.insert(name, ty.clone()); } } }

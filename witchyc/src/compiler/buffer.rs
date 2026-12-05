@@ -5,6 +5,7 @@ use super::ir::Ty;
 pub(super) struct Buffer {
     pub element: Ty,
     pub element_name: String,
+    pub direct: bool,
     pub stride: u64,
     pub alignment: u64,
 }

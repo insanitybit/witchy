@@ -7,6 +7,8 @@ pub(super) enum Scalar {
     U16,
     U32,
     U64,
+    Size32,
+    Size64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +36,8 @@ impl Scalar {
             Self::U16 => ("U16", 16, 2),
             Self::U32 => ("U32", 32, 4),
             Self::U64 => ("U64", 64, 8),
+            Self::Size32 => ("Usize", 32, 4),
+            Self::Size64 => ("Usize", 64, 8),
         };
         Layout {
             name,
@@ -45,10 +49,15 @@ impl Scalar {
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.layout().name == name)
     }
+    pub fn is_size(self) -> bool {
+        matches!(self, Self::Size32 | Self::Size64)
+    }
     pub fn narrow_index(self) -> Option<u32> {
-        Self::NARROW
-            .iter()
-            .position(|s| *s == self)
-            .map(|i| i as u32)
+        match self {
+            Self::U8 => Some(0),
+            Self::U16 => Some(1),
+            Self::U32 | Self::Size32 => Some(2),
+            Self::U64 | Self::Size64 => None,
+        }
     }
 }

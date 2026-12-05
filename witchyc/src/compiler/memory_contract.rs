@@ -30,9 +30,36 @@ pub(super) struct MemoryContract{pub requires:Vec<Predicate>,pub ensures:Vec<(Op
     pub maintains:Vec<(u32,Predicate)>,
     /// The file the function was written in.
     pub module:u32}
+impl MemoryContract {
+    /// Preconditions the scalar model can express over by-value arguments.
+    /// Memory predicates still need a caller that can prove facts about its cells.
+    pub(super) fn has_scalar_requirements(&self, params: &[Ty]) -> bool {
+        fn number(value: &Number, params: &[Ty]) -> bool {
+            match value {
+                Number::Literal(_) => true,
+                Number::Path(path) => !path.before && path.fields.is_empty()
+                    && path.ty == Ty::U64 && params.get(path.root as usize) == Some(&Ty::U64),
+                Number::Add(a, b) => number(a, params) && number(b, params),
+                _ => false,
+            }
+        }
+
+        fn predicate(value: &Predicate, params: &[Ty]) -> bool {
+            match value {
+                Predicate::Bool(_) => true,
+                Predicate::Compare(_, a, b) => number(a, params) && number(b, params),
+                Predicate::Not(inner) => predicate(inner, params),
+                Predicate::Binary(_, a, b) => predicate(a, params) && predicate(b, params),
+                _ => false,
+            }
+        }
+
+        !self.requires.is_empty() && self.requires.iter().all(|value| predicate(value, params))
+    }
+}
 fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usize>{
     *visits+=1;if depth>16||*visits>4096{return None;}match t{
-        Ty::U64|Ty::Bool=>Some(0),t if t==element=>Some(0),Ty::Buffer(i) if types.buffers()[i as usize].element==element=>Some(1),
+        Ty::Bool=>Some(0),ty if ty.is_count()=>Some(0),t if t==element=>Some(0),Ty::Buffer(i) if types.buffers()[i as usize].element==element=>Some(1),
         Ty::Aggregate(_)=>{let r=types.get(t)?;if !matches!(r.kind,Kind::Record(_)){return None;}let mut owners=0;for f in &r.fields{owners+=shape(f.ty,element,types,depth+1,visits)?;}Some(owners)},_=>None,
     }
 }

@@ -1,0 +1,24 @@
+sealed type Pair<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 2, 2)
+
+impl<T: Any> Pair<T>:
+    fn shared(pair: &Pair<T>, index: U64) -> &T:
+        requires index < 2
+        requires memory.initialized(pair.data, index)
+        ensures memory.cell(pair.data, index, result)
+        proof:
+            auto
+        return memory.ref_unchecked(&(*pair).data, index)
+
+    fn recover(pair: &Pair<T>, index: U64) -> &T:
+        requires index < 2
+        ensures memory.pointer_bits(pair.data) == old(memory.pointer_bits(pair.data))
+        proof:
+            auto
+        let base: *const T = memory.as_ptr(&(*pair).data)
+        let pointer = memory.wrapping_add(base, index)
+        return memory.raw_ref(pair.shared(index), pointer)
+
+fn main():
+    return

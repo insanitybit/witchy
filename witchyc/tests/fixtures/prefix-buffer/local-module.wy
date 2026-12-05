@@ -1,19 +1,32 @@
-// A PrefixBuffer of a module's own: filled from the front, read, emptied from the back.
-pub sealed type Stack:
-    data: PrefixBuffer<U64>
-    length: U64
-    capacity: U64
-    invariant memory.prefix(data, length, capacity)
+// A direct allocation can temporarily hold a single value away from its first cell.
+fn release<T: Any>(storage: Allocation<T>, capacity: U64):
+    requires memory.empty_all(storage)
+    requires capacity == memory.capacity(storage)
+    ensures memory.released(old(storage))
+    proof:
+        auto
+    memory.release_allocation(move storage, capacity)
+    return
+
+fn fill_and_release<T>(storage: Allocation<T>, capacity: U64, index: U64, item: T):
+    requires memory.empty_all(storage)
+    requires capacity == memory.capacity(storage)
+    requires index < capacity
+    ensures memory.released(old(storage))
+    proof:
+        auto
+    var buffer = move storage
+    memory.init_unchecked(&mut buffer, index, item)
+    let _ = memory.take_unchecked(&mut buffer, index)
+    release(move buffer, capacity)
+    return
 
 fn main(out: Console<Write>, allocator: Allocator):
-    let made: Result<PrefixBuffer<U64>, U64> = memory.try_alloc_prefix(&allocator, 4)
+    let capacity: U64 = 4
+    let made: Result<Allocation<U64>, U64> = memory.try_allocate(&allocator, capacity)
     match move made:
-        Ok(buffer):
-            out.print_int(memory.capacity(&buffer))
-            match memory.try_release(move buffer):
-                Ok:
-                    return
-                Err(back):
-                    unreachable
+        Ok(storage):
+            fill_and_release(move storage, capacity, 3, capacity)
+            out.print_int(capacity)
         Err(code):
-            return
+            out.print_int(code)

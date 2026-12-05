@@ -5,8 +5,10 @@ use super::platform::Hash;
 use std::{fs::{self, File}, io, os::unix::fs::FileExt, path::Path, thread};
 
 pub(super) const MARKER: &str = "fixed-header.chunked-v1";
+const INVENTORY_MARKER: &str = "fixed-header.inventory-v1";
 pub(super) const DOMAIN: &str = "witchy.scalar.packed-imports.v1";
 const CHUNK: usize = 4 * 1024 * 1024;
+const MAX_WORKERS: usize = 12;
 
 fn leaves(file: &File, size: u64, workers: usize) -> io::Result<Vec<String>> {
     let count = size.div_ceil(CHUNK as u64) as usize;
@@ -43,6 +45,9 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
     // files. Refuse unrecognized entries instead of omitting them from the pin.
     let mut hash = Hash::new()?;
     hash.update(DOMAIN.as_bytes())?;
+    // Packed runtimes can contain a gigabyte of data. Hash more leaves in
+    // parallel on larger hosts while keeping read buffers bounded.
+    let workers = thread::available_parallelism().map_or(4, |count| count.get()).min(MAX_WORKERS);
     let mut total = 0u64;
     for relative in ["", "lib", "lib/lean"] {
         let mut entries = fs::read_dir(root.join(relative))?.take(129).collect::<io::Result<Vec<_>>>()?;
@@ -59,16 +64,17 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
                 hash.update(b"D")?;
                 continue;
             }
-            let allowed = matches!(rel, MARKER | "fixed-header.snap" | "fixed-header.modules")
+            let allowed = matches!(rel, MARKER | INVENTORY_MARKER | "fixed-header.snap" | "fixed-header.modules")
                 || (relative == "lib/lean" && name.ends_with(".dylib"));
             if !allowed || !kind.is_file() { return Err(io::Error::other("unexpected packed runtime entry")); }
-            let file = File::open(path)?;
+            let file = File::open(&path)?;
             let size = file.metadata()?.len();
+            if rel == INVENTORY_MARKER && size != 0 { return Err(io::Error::other("invalid packed inventory marker")); }
             total = total.checked_add(size).ok_or_else(|| io::Error::other("packed runtime size overflow"))?;
             if size > 1 << 30 || total > 8 << 30 { return Err(io::Error::other("packed runtime size limit")); }
             hash.update(b"F")?;
             hash.update(&size.to_le_bytes())?;
-            for leaf in leaves(&file, size, 4)? { hash.update(leaf.as_bytes())?; }
+            for leaf in leaves(&file, size, workers)? { hash.update(leaf.as_bytes())?; }
             if file.metadata()?.len() != size { return Err(io::Error::other("packed runtime length changed")); }
         }
     }

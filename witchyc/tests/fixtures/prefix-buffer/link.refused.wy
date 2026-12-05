@@ -1,5 +1,5 @@
-// A PrefixBuffer issues no link to a cell.
-fn first<T>(buffer: &PrefixBuffer<T>, word: U64) -> &T:
+// An Allocation issues no link to a cell.
+fn first<T>(buffer: &Allocation<T>, word: U64) -> &T:
     return memory.ref_link(buffer, word)
 
 fn main(out: Console<Write>):

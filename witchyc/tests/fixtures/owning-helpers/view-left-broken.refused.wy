@@ -6,7 +6,7 @@ import option
 // The mark points at the cell exactly while one is held: the invariant reads the cell through a
 // method, so it is one over a view of the storage.
 sealed type Holder<T>:
-    mark: Weak<T>
+    mark: *const T
     held: Option<OccupiedCell<T>>
     invariant when Some(cell) = held:
         same_target(mark, cell.pointer())
@@ -20,7 +20,7 @@ impl<T: Any> Holder<T>:
             None:
                 return None
             Some(cell):
-                return Some(memory.follow_loan(cell.read(), (*holder).mark))
+                return Some(memory.raw_ref(cell.read(), (*holder).mark))
 
     nopanic fn pull(holder: &mut Holder<T>) -> Option<OccupiedCell<T>>:
         let cell = (*holder).held.take()

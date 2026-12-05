@@ -24,7 +24,7 @@ impl Context<'_> {
                     self.gather(root, &inner, payload, writes, pending)?;
                 }
             }
-            Value::U64(0) if matches!(e.ty, Ty::Boxed(_) | Ty::Weak(_)) => {
+            Value::U64(0) if matches!(e.ty, Ty::Boxed(_) | Ty::Pointer(_, _)) => {
                 writes.push(((root, join(path, &[BOX_ID])), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), Math::Literal(0)));
             }
@@ -53,19 +53,65 @@ impl Context<'_> {
                 }
                 self.walk(e)?;
             }
-            Value::BoxOp(crate::compiler::operations::BoxOp::Lend | crate::compiler::operations::BoxOp::LendMut
+            Value::BoxOp(crate::compiler::operations::BoxOp::BorrowOwned | crate::compiler::operations::BoxOp::BorrowOwnedMut
+                | crate::compiler::operations::BoxOp::IntoInner | crate::compiler::operations::BoxOp::Lend | crate::compiler::operations::BoxOp::LendMut
                 | crate::compiler::operations::BoxOp::Follow | crate::compiler::operations::BoxOp::FollowMut, _, args) => {
                 let snapshot = self.box_contents(&args[0]);
                 self.walk(e)?;
                 for (field, value) in snapshot { writes.push(((root, join(path, &field)), value)); }
             }
+            Value::BoxOp(crate::compiler::operations::BoxOp::FromLoan, _, args) => {
+                let direct = self.direct_element_loan(&args[0]);
+                let zero_origin = self.loan_base(&args[0], 0);
+                // Capture the address operands before a mutable reborrow can forget them.
+                let parts = if let Some(((owner, base), index)) = direct {
+                    let index = self.element_index(index)?;
+                    let identity = self.leaf((owner, join(&base, &[BOX_ID])), Ty::U64);
+                    let address = if index == Math::Literal(0) {
+                        self.leaf((owner, join(&base, &[BOX_ADDRESS])), Ty::U64)
+                    } else { self.fresh(Ty::U64) };
+                    writes.push(((root, join(path, &[RAW_INDEX])), index));
+                    (address, identity)
+                } else if let Some((owner, base)) = zero_origin {
+                    (self.leaf((owner, join(&base, &[BOX_ADDRESS])), Ty::U64),
+                     self.leaf((owner, join(&base, &[BOX_ID])), Ty::U64))
+                } else if let Some(parts) = self.parameter_pointer(&args[0]) { parts }
+                else { (self.fresh(Ty::U64), self.fresh(Ty::U64)) };
+                self.effects(&args[0])?;
+                self.hypotheses.push(Prop::Compare(">", parts.0.clone(), Math::Literal(0)));
+                writes.push(((root, join(path, &[BOX_ADDRESS])), parts.0));
+                writes.push(((root, join(path, &[BOX_ID])), parts.1));
+            }
             Value::BoxOp(crate::compiler::operations::BoxOp::FromBuffer, _, args) => {
                 let (word, incarnation) = self.pointer_parts(&args[0])?;
-                // Allocation bases lie in the nonzero program heap; a projected
-                // pointer carries the source allocation incarnation even at extent zero.
                 self.hypotheses.push(Prop::Compare(">", word.clone(), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), word));
                 writes.push(((root, join(path, &[BOX_ID])), incarnation));
+                if let Ty::Borrow { pointee: Pointee::Buffer(id), .. } = args[0].ty
+                    && self.types.buffers()[id as usize].direct
+                    && matches!(e.ty, Ty::Pointer(PointerKind::Const | PointerKind::Mut, _)) {
+                    writes.push(((root, join(path, &[RAW_INDEX])), Math::Literal(0)));
+                }
+            }
+            Value::BoxOp(crate::compiler::operations::BoxOp::WrappingAdd, _, args) => {
+                let (base, identity) = self.pointer_parts(&args[0])?;
+                let origin = self.raw_index(&args[0]);
+                let count = self.number(&args[1])?;
+                let address = if count == Math::Literal(0) { base } else { self.fresh(Ty::U64) };
+                writes.push(((root, join(path, &[BOX_ADDRESS])), address));
+                writes.push(((root, join(path, &[BOX_ID])), identity));
+                if let Some(origin) = origin {
+                    let index = match (origin, count) {
+                        (Math::Literal(0), count) => count,
+                        (origin, Math::Literal(0)) => origin,
+                        (Math::Literal(a), Math::Literal(b)) => Math::Literal(a.wrapping_add(b)),
+                        (origin, count) => {
+                            let modulus = Math::Add(Box::new(Math::Literal(u64::MAX)), Box::new(Math::Literal(1)));
+                            self.bind(Math::Mod(Box::new(Math::Add(Box::new(origin), Box::new(count))), Box::new(modulus)))
+                        }
+                    };
+                    writes.push(((root, join(path, &[RAW_INDEX])), index));
+                }
             }
             Value::BoxOp(crate::compiler::operations::BoxOp::Weaken, _, args) => {
                 let (word, incarnation) = self.pointer_parts(&args[0])?;
@@ -76,7 +122,7 @@ impl Context<'_> {
                 let outcome = self.box_variant(*op, &args[0])?;
                 if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
             }
-            Value::BoxOp(crate::compiler::operations::BoxOp::New, _, args) => {
+            Value::BoxOp(crate::compiler::operations::BoxOp::New | crate::compiler::operations::BoxOp::AllocateOwned, _, args) => {
                 let outcome = self.new_box(args)?;
                 if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
             }

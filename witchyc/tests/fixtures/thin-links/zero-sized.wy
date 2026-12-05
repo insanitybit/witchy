@@ -1,0 +1,73 @@
+fn boxes(out: &Console<Write>, arena: &Allocator):
+    let made: Result<Box<()>, ()> = memory.try_box(arena, ())
+    match move made:
+        Ok(owner):
+            let p: *const () = memory.as_ptr(&owner)
+            let loan: &() = memory.box_ref(&owner)
+            discard(*loan)
+            out.print_int(memory.ptr_address(p))
+            memory.unbox(move owner)
+            return
+        Err:
+            out.print_int(0)
+
+sealed type Units:
+    data: Allocation<()>
+    invariant memory.prefix(data, 2, 2)
+
+impl Units:
+    fn new(arena: &Allocator) -> Result<Units, U64>:
+        ensures match result:
+            Ok(units):
+                memory.prefix(units.data, 2, 2)
+            Err(code):
+                true
+        proof:
+            auto
+        let made: Result<Allocation<()>, U64> = memory.try_allocate(arena, 2)
+        match move made:
+            Ok(data):
+                var live = move data
+                memory.init_unchecked(&mut live, 0, ())
+                memory.init_unchecked(&mut live, 1, ())
+                return Ok(Units(move live))
+            Err(code):
+                return Err(code)
+
+    fn view(units: &Units) -> &[()]:
+        ensures result.len() == 2
+        proof:
+            auto
+        return memory.slice_unchecked(&(*units).data, 0, 2)
+
+    fn close(units: Units):
+        ensures memory.released(old(units.data))
+        proof:
+            auto
+        var live = move units.data
+        memory.take_unchecked(&mut live, 0)
+        memory.take_unchecked(&mut live, 1)
+        memory.release_allocation(move live, 2)
+
+fn check(items: &[()], out: &Console<Write>):
+    let left = items.cell(0)
+    let right = items.cell(1)
+    let first = memory.ptr_address(memory.as_ptr(left))
+    let second = memory.ptr_address(memory.as_ptr(right))
+    if first != second:
+        unreachable
+    match items.at(2):
+        Ok(item):
+            unreachable
+        Err(index):
+            out.print_int(index)
+    out.print_int(items.len())
+
+fn main(out: Console<Write>, arena: Allocator):
+    match Units.new(&arena):
+        Ok(units):
+            check(units.view(), &out)
+            units.close()
+        Err(code):
+            out.print_int(code)
+    boxes(&out, &arena)

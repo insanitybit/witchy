@@ -9,11 +9,18 @@ use cranelift_module::{Linkage, Module};
 #[derive(Clone, Copy)]
 pub(super) enum Runtime {
     Allocate,
+    AllocateBytes,
+    FreshPosition,
+    AllocateArray,
+    CheckedAllocateArray,
+    CheckedArrayRange,
+    CheckedReleaseArray,
+    FillArray,
+    ReleaseBytes,
     Capacity,
     Release,
     Cell,
     ReadRange,
-    Observe,
     TakePrefix,
     Transfer,
     Fill,
@@ -22,7 +29,7 @@ pub(super) enum Runtime {
     InitSlice,
     CopySlice,
     Net,
-    BoxLoan,
+    BufferPointer,
     ReadInput,
     ClockNow,
     ClockTimer,
@@ -97,12 +104,19 @@ impl Runtime {
             Self::TaskActive => base("witchy_task_active", 0, true),
             Self::TaskPause => base("witchy_task_pause", 1, true),
             Self::TaskFinish => base("witchy_task_finish", 1, false),
+            Self::CheckedAllocateArray => base("witchy_checked_allocate_array", 4, true),
+            Self::CheckedArrayRange => base("witchy_checked_array_range", 4, true),
+            Self::CheckedReleaseArray => base("witchy_checked_release_array", 3, false),
+            Self::AllocateArray => base("witchy_allocate_array", 4, true),
+            Self::FillArray => base("witchy_fill_array", 4, false),
+            Self::FreshPosition => base("witchy_fresh_position", 1, true),
+            Self::AllocateBytes => base("witchy_allocate_bytes", 3, true),
+            Self::ReleaseBytes => base("witchy_release_bytes", 2, false),
             Self::Allocate => base("witchy_allocate", 4, true),
             Self::Capacity => base("witchy_capacity", 2, true),
             Self::Release => base("witchy_release", 2, true),
             Self::Cell => base("witchy_cell", 4, true),
             Self::ReadRange => base("witchy_read_range", 4, true),
-            Self::Observe => base("witchy_observe", 5, true),
             Self::TakePrefix => base("witchy_take_prefix", 3, false),
             Self::Transfer => base("witchy_transfer", 6, false),
             Self::Fill => base("witchy_fill", 4, false),
@@ -160,7 +174,7 @@ impl Runtime {
             Self::ClockTimer => base("witchy_clock_timer", 2, true),
             Self::ClockTimerEnd => base("witchy_clock_timer_end", 2, false),
             Self::ReadInput => base("witchy_read", 2, true),
-            Self::BoxLoan => base("witchy_box_loan", 2, true),
+            Self::BufferPointer => base("witchy_buffer_pointer", 2, true),
             Self::Net => base("witchy_native_net", 4, true),
             Self::CopySlice => base("witchy_copy_slice", 3, false),
         }
@@ -224,18 +238,23 @@ impl Body<'_, '_> {
         allocator: &Expr,
         capacity: &Expr,
         type_id: u32,
-        prefix_only: bool,
+        direct: bool,
     ) -> Result<Vec<Value>> {
         let grant = self.handle(allocator)?;
         let count = self.one(capacity)?;
         let element = self.buffer_element(type_id - 1)?;
-        let stride = self.buffer_stride(element)?;
-        let stride = self.constant(stride);
-        if prefix_only != self.dense(type_id - 1)? {
-            return Err(error("a prefix allocation is a PrefixBuffer's"));
+        let stride = self.constant(u64::from(self.layout.storage(element)?.size));
+        if direct != self.is_direct(type_id - 1)? {
+            return Err(error("a prefix allocation is a Allocation's"));
         }
-        let kind = if prefix_only { crate::compiler::allocator::PREFIX_TYPE } else { 0 };
-        let type_id = self.constant(u64::from(type_id) | kind);
+        if direct {
+            let align = self.constant(u64::from(self.layout.storage(element)?.align));
+            let allocate = if self.check_allocations { Runtime::CheckedAllocateArray } else { Runtime::AllocateArray };
+            let base = self.runtime_value(allocate, &[grant, count, stride, align])?;
+            let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, base, 0);
+            return self.result(ty, failed, |_| Ok(vec![base]), |b| Ok(vec![b.constant(1)]));
+        }
+        let type_id = self.constant(u64::from(type_id));
         let outcome = self.runtime_value(Runtime::Allocate, &[grant, type_id, stride, count])?;
         let failed = self.allocation_failed(outcome);
         self.result(ty, failed, |_| Ok(vec![outcome]), |_| Ok(vec![outcome]))
@@ -260,27 +279,25 @@ impl Body<'_, '_> {
         self.result(ty, status, |_| Ok(vec![]), |_| Ok(vec![handle]))
     }
 
-    /// Whether `buffer` is a `PrefixBuffer`.
-    pub(super) fn dense(&self, buffer: u32) -> Result<bool> {
-        self.layout.types.buffers().get(buffer as usize).map(|b| b.dense).ok_or_else(|| error("missing native buffer type"))
+    /// Whether `buffer` is a `Allocation`.
+    pub(super) fn is_direct(&self, buffer: u32) -> Result<bool> {
+        self.layout.types.buffers().get(buffer as usize).map(|b| b.direct).ok_or_else(|| error("missing native buffer type"))
     }
 
-    /// Refuse an operation that names a buffer's slot when the value's type is a prefix buffer.
-    /// The checker refuses each of these in source; the backend does not lower one either, so the
-    /// type's promise (no key, link or weak reference to a prefix buffer) does not rest on one layer.
-    pub(super) fn not_dense(&self, ty: Ty) -> Result<()> {
+    /// Require legacy slot storage for operations that use its metadata.
+    pub(super) fn require_slot_buffer(&self, ty: Ty) -> Result<()> {
         let buffer = match ty {
             Ty::Buffer(id) => Some(id),
             Ty::Borrow { pointee, .. } => match pointee.ty() { Ty::Buffer(id) => Some(id), _ => None },
             _ => None,
         };
-        if let Some(id) = buffer { if self.dense(id)? { return Err(error("a prefix buffer has no key, link or single-cell operation in native code")); } }
+        if let Some(id) = buffer { if self.is_direct(id)? { return Err(error("this operation requires a Buffer with runtime cell or slot state")); } }
         Ok(())
     }
 
     /// The type a runtime call is told the buffer has.
     pub(super) fn buffer_kind(&self, buffer: u32) -> Result<u64> {
-        self.dense(buffer)?;
+        self.is_direct(buffer)?;
         Ok(u64::from(buffer) + 1)
     }
 
@@ -316,6 +333,123 @@ impl Body<'_, '_> {
         Ok((status, outcome))
     }
 
+    fn allocation_range(&mut self, base: Value, index: Value, count: Value, stride: u32, mode: u64) -> Result<Value> {
+        let address = self.offset(base, index, stride);
+        if self.check_allocations {
+            let mode = self.constant(mode);
+            let expected = self.runtime_value(Runtime::CheckedArrayRange, &[base, index, count, mode])?;
+            let different = self.fb.ins().icmp(super::IntCC::NotEqual, address, expected);
+            self.fb.ins().trapnz(different, TRAP);
+        }
+        Ok(address)
+    }
+
+    fn allocation_access(&mut self, op: StorageOp, receiver: &Expr, index: &Expr, value: Option<&Expr>, buffer: u32) -> Result<Vec<Value>> {
+        use StorageOp::*;
+        let base = if op == ReleaseAllocation { self.one(receiver)? } else { self.handle(receiver)? };
+        let index = self.one(index)?;
+        let element = self.buffer_element(buffer)?;
+        let stride = self.layout.storage(element)?.size;
+        let operand = || value.ok_or_else(|| error("missing allocation operand"));
+        let one = self.constant(1);
+        match op {
+            ReleaseAllocation => {
+                if self.check_allocations {
+                    let stride = self.constant(u64::from(stride));
+                    self.runtime(Runtime::CheckedReleaseArray, &[base, index, stride])?;
+                } else {
+                    let bytes = self.fb.ins().imul_imm_s(index, i64::from(stride));
+                    self.runtime(Runtime::ReleaseBytes, &[base, bytes])?;
+                }
+            }
+            GetUnchecked | TakeUnchecked => {
+                let mode = if op == TakeUnchecked { 1 } else { 2 };
+                let address = self.allocation_range(base, index, one, stride, mode)?;
+                return self.load_typed(address, element);
+            }
+            RefUnchecked | MutUnchecked => return Ok(vec![self.allocation_range(base, index, one, stride, 2)?]),
+            InitUnchecked | ReplaceUnchecked => {
+                let payload = self.abi_lanes(operand()?)?;
+                let mode = if op == InitUnchecked { 0 } else { 2 };
+                let address = self.allocation_range(base, index, one, stride, mode)?;
+                let previous = if op == ReplaceUnchecked { self.load_typed(address, element)? } else { Vec::new() };
+                self.store_typed(address, element, &payload)?;
+                return Ok(previous);
+            }
+            SliceUnchecked => {
+                let end = self.one(operand()?)?;
+                let length = self.fb.ins().isub(end, index);
+                return Ok(vec![self.allocation_range(base, index, length, stride, 2)?, length]);
+            }
+            DiscardRangeUnchecked => {
+                let end = self.one(operand()?)?;
+                if self.check_allocations {
+                    let length = self.fb.ins().isub(end, index);
+                    self.allocation_range(base, index, length, stride, 1)?;
+                }
+            }
+            TakePrefixUnchecked => {
+                if self.check_allocations {
+                    let zero = self.constant(0);
+                    self.allocation_range(base, zero, index, stride, 1)?;
+                }
+            }
+            MovePrefixUnchecked | CopyIntoUnchecked => {
+                let zero = self.constant(0);
+                let (destination, at) = if op == MovePrefixUnchecked {
+                    (self.handle(operand()?)?, zero)
+                } else {
+                    let Logical::Aggregate(parts) = &operand()?.kind else { return Err(error("missing copy destination")); };
+                    let [target, at] = parts.as_slice() else { return Err(error("missing copy offset")); };
+                    let target = self.handle(target)?;
+                    let at = self.one(at)?;
+                    (target, at)
+                };
+                let bytes = self.fb.ins().imul_imm_s(index, i64::from(stride));
+                let destination = self.allocation_range(destination, at, index, stride, 0)?;
+                let mode = if op == MovePrefixUnchecked { 1 } else { 2 };
+                let source = self.allocation_range(base, zero, index, stride, mode)?;
+                self.runtime(Runtime::CopySlice, &[destination, source, bytes])?;
+            }
+            InitSliceUnchecked => {
+                let (source, length) = self.slice(operand()?)?;
+                let destination = self.allocation_range(base, index, length, stride, 0)?;
+                let bytes = self.fb.ins().imul_imm_s(length, i64::from(stride));
+                self.runtime(Runtime::CopySlice, &[destination, source, bytes])?;
+            }
+            FillUnchecked => {
+                let lanes = self.abi_lanes(operand()?)?;
+                let value = self.scratch(element)?;
+                self.store_typed(value, element, &lanes)?;
+                let stride = self.constant(u64::from(stride));
+                if self.check_allocations {
+                    let zero = self.constant(0);
+                    let mode = self.constant(0);
+                    self.runtime_value(Runtime::CheckedArrayRange, &[base, zero, index, mode])?;
+                }
+                self.runtime(Runtime::FillArray, &[base, index, stride, value])?;
+            }
+            ReadWordUnchecked | InitWordUnchecked => {
+                let temp = self.scratch(Ty::U64)?;
+                if op == ReadWordUnchecked {
+                    let bytes = self.one(operand()?)?;
+                    let address = self.allocation_range(base, index, bytes, 1, 2)?;
+                    let zero = self.constant(0);
+                    self.store_typed(temp, Ty::U64, &[zero])?;
+                    self.runtime(Runtime::CopySlice, &[temp, address, bytes])?;
+                    return Ok(vec![self.load_word(temp)]);
+                }
+                let lanes = self.abi_lanes(operand()?)?;
+                let [word, count] = lanes.as_slice() else { return Err(error("expected a word and count")); };
+                self.store_typed(temp, Ty::U64, &[*word])?;
+                let address = self.allocation_range(base, index, *count, 1, 0)?;
+                self.runtime(Runtime::CopySlice, &[address, temp, *count])?;
+            }
+            _ => return Err(error("direct allocation access requires a storage proof")),
+        }
+        Ok(Vec::new())
+    }
+
     pub(super) fn storage(
         &mut self,
         result: Ty,
@@ -327,6 +461,9 @@ impl Body<'_, '_> {
     ) -> Result<Vec<Value>> {
         use StorageOp::*;
 
+        if self.is_direct(buffer)? {
+            return self.allocation_access(op, receiver, index, value, buffer);
+        }
         let token = self.handle(receiver)?;
         let index = self.one(index)?;
         let type_id = self.constant(self.buffer_kind(buffer)?);
@@ -335,7 +472,7 @@ impl Body<'_, '_> {
 
         match op {
             RefLink | MutLink => {
-                self.not_dense(Ty::Buffer(buffer))?;
+                self.require_slot_buffer(Ty::Buffer(buffer))?;
                 let mismatch = self.fb.ins().icmp(super::IntCC::NotEqual, token, index);
                 self.fb.ins().trapnz(mismatch, TRAP);
                 let zero = self.constant(0);
@@ -350,7 +487,7 @@ impl Body<'_, '_> {
                 self.charge_frame(1)?;
                 let one = self.constant(1);
                 let address = if super::cells::inline() {
-                    self.proved_cells(token, buffer, element, index, one, super::cells::Change::Read)?
+                    self.proved_cells(token, element, index, one, super::cells::Change::Read)?
                 } else {
                     self.runtime_value(Runtime::ReadRange, &[token, type_id, index, one])?
                 };
@@ -380,11 +517,7 @@ impl Body<'_, '_> {
                 return Ok(vec![]);
             }
             TakePrefixUnchecked => {
-                if super::cells::inline() {
-                    self.proved_dense_range(token, type_id, buffer, index, index, None)?;
-                } else {
-                    self.runtime(Runtime::TakePrefix, &[token, type_id, index])?;
-                }
+                self.runtime(Runtime::TakePrefix, &[token, type_id, index])?;
                 return Ok(vec![]);
             }
             ReadWordUnchecked => {
@@ -399,11 +532,7 @@ impl Body<'_, '_> {
                 let [address, count] = lanes.as_slice() else {
                     return Err(error("expected address and length of a shared slice"));
                 };
-                if super::cells::inline() {
-                    self.proved_dense_range(token, type_id, buffer, index, *count, Some(*address))?;
-                } else {
-                    self.runtime(Runtime::InitSlice, &[token, type_id, index, *address, *count])?;
-                }
+                self.runtime(Runtime::InitSlice, &[token, type_id, index, *address, *count])?;
                 return Ok(vec![]);
             }
             InitWordUnchecked => {
@@ -430,7 +559,7 @@ impl Body<'_, '_> {
                 self.fb.ins().trapnz(reversed, TRAP);
                 let count = self.fb.ins().isub(end, index);
                 let address = if super::cells::inline() {
-                    self.proved_cells(token, buffer, element, index, count, super::cells::Change::Read)?
+                    self.proved_cells(token, element, index, count, super::cells::Change::Read)?
                 } else {
                     self.runtime_value(Runtime::ReadRange, &[token, type_id, index, count])?
                 };
@@ -448,7 +577,7 @@ impl Body<'_, '_> {
         if matches!(op, InitUnchecked | TakeUnchecked | ReplaceUnchecked) && super::cells::inline() {
             let change = match op { InitUnchecked => super::cells::Change::Initialize, TakeUnchecked => super::cells::Change::Take, _ => super::cells::Change::Peek };
             let one = self.constant(1);
-            let addr = self.proved_cells(token, buffer, element, index, one, change)?;
+            let addr = self.proved_cells(token, element, index, one, change)?;
             return Ok(match op {
                 InitUnchecked => {
                     self.store_typed(addr, element, incoming.as_deref().expect("initialized payload"))?;
@@ -467,7 +596,7 @@ impl Body<'_, '_> {
             Take | TakeUnchecked => CellMode::Take,
             _ => CellMode::Read,
         };
-        if !op.proof_admitted() || super::cells::inline() { self.not_dense(Ty::Buffer(buffer))?; }
+        if !op.proof_admitted() || super::cells::inline() { self.require_slot_buffer(Ty::Buffer(buffer))?; }
         let (status, address) = self.cell(token, type_id, index, mode)?;
         if op == Initialized {
             let value = self.fb.ins().icmp_imm_s(super::IntCC::Equal, status, 0);

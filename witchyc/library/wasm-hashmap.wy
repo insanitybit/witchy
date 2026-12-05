@@ -1,10 +1,104 @@
-// A generic hash map written as safe Witchy code: no proofs and no unchecked operations.
-// Keys live in a Buffer of entries with linear probing; each cell is either empty or holds
-// one entry, and the checked cell operations test that at run time.
+// Linear probing in a vector of optional entries. The map owns its vacancy state.
+import "wasm-vec.wy"
 import "wasm-simd.wy"
 import "wasm-hash.wy"
 import "wasm-discard.wy"
 import "wasm-discard-core.wy"
+
+// A hash table owns its vacancy state alongside the entries. Every vector element
+// is initialized, including the empty variant of a bucket.
+type Bucket<T>:
+    Filled(T)
+    Vacant
+
+pub sealed type Buckets<T>:
+    slots: Vec<Bucket<T>>
+
+impl<T: Any> Buckets<T>:
+    pub fn new(allocator: &Allocator, count: U64) -> Result<Buckets<T>, U64>:
+        let Ok(made): Vec<Bucket<T>> = Vec.new(allocator, count) else Err(code):
+            return Err(code)
+        var slots = move made
+        for i in 0..count:
+            let empty: Bucket<T> = Vacant
+            match slots.push_spare_mut(move empty):
+                Ok:
+                    continue
+                Err(back):
+                    unreachable
+        return Ok(Buckets(move slots))
+
+    pub fn capacity(buckets: &Buckets<T>) -> U64:
+        return (*buckets).slots.len()
+
+    pub fn shared(buckets: &Buckets<T>, index: U64) -> Result<&T, U64>:
+        let slot = (*buckets).slots.at(index)?
+        match slot:
+            Filled(item):
+                return Ok(item)
+            Vacant:
+                return Err(2)
+
+    pub fn unique(buckets: &mut Buckets<T>, index: U64) -> Result<&mut T, U64>:
+        let slot = (*buckets).slots.at_mut(index)?
+        match slot:
+            Filled(item):
+                return Ok(item)
+            Vacant:
+                return Err(2)
+
+    pub fn occupied(buckets: &Buckets<T>, index: U64) -> Bool:
+        match buckets.shared(index):
+            Ok(_):
+                return true
+            Err(_):
+                return false
+
+    pub fn try_init(buckets: &mut Buckets<T>, index: U64, item: T) -> Result<(), T>:
+        let Ok(slot) = (*buckets).slots.at_mut(index) else Err(code):
+            return Err(move item)
+        match slot:
+            Filled(_):
+                return Err(move item)
+            Vacant:
+                var next: Bucket<T> = Filled(move item)
+                memory.exchange(slot, &mut next)
+                match move next:
+                    Vacant:
+                        return Ok(())
+                    Filled(previous):
+                        unreachable
+
+    pub fn take(buckets: &mut Buckets<T>, index: U64) -> Result<T, U64>:
+        let slot = (*buckets).slots.at_mut(index)?
+        var previous: Bucket<T> = Vacant
+        memory.exchange(slot, &mut previous)
+        match move previous:
+            Filled(item):
+                return Ok(move item)
+            Vacant:
+                return Err(2)
+
+    pub fn try_release(input: Buckets<T>) -> Result<(), Buckets<T>>:
+        let count = input.capacity()
+        for i in 0..count:
+            if input.occupied(i):
+                return Err(move input)
+        let Buckets(data) = move input
+        var slots = move data
+        while slots.len() != 0:
+            let Ok(slot) = slots.take_last_mut() else Err(code):
+                unreachable
+            match move slot:
+                Vacant:
+                    continue
+                Filled(item):
+                    unreachable
+        match slots.try_release():
+            Ok:
+                return Ok(())
+            Err(remainder):
+                return Err(Buckets(move remainder))
 
 // Callers establish a nonzero capacity. Preserve the exact remainder for every hash.
 fn hashmap_home(hash: U64, capacity: U64) -> U64:
@@ -20,7 +114,7 @@ pub type Entry<K, V>:
     value: V
 
 type ProbeGroups:
-    Reserved(Buffer<U8x16>)
+    Reserved(Buckets<U8x16>)
     Unavailable
 
 pub sealed type MapProbeIndex:
@@ -37,19 +131,19 @@ impl MapProbeIndex:
         return (*index).capacity_and_active >> 1
 
 pub sealed type HashMap<K, V>:
-    cells: Buffer<Entry<K, V>>
+    cells: Buckets<Entry<K, V>>
     count: U64
     controls: MapProbeIndex
 
 impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // An empty map of `capacity` cells. Err: no room.
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>:
-        let allocation: Result<Buffer<Entry<K, V>>, U64> = memory.try_alloc(allocator, capacity)
+        let allocation: Result<Buckets<Entry<K, V>>, U64> = Buckets.new(allocator, capacity)
         match move allocation:
             Ok(buffer):
                 if capacity > 16:
                     let groups = capacity / 16 + (capacity % 16 + 15) / 16
-                    let side: Result<Buffer<U8x16>, U64> = memory.try_alloc(allocator, groups)
+                    let side: Result<Buckets<U8x16>, U64> = Buckets.new(allocator, groups)
                     match move side:
                         Ok(tags):
                             return Ok(HashMap(move buffer, 0, MapProbeIndex(Reserved(move tags), capacity << 1)))
@@ -79,7 +173,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             Unavailable:
                 return
             Reserved(tags):
-                match memory.mut(tags, group):
+                match tags.unique(group):
                     Ok(header):
                         let shift = (index % 8) * 8
                         let mask = ~(255 << shift)
@@ -93,7 +187,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                         var low: U64 = 0
                         var high: U64 = 0
                         for lane in 0..16:
-                            match memory.ref(&(*map).cells, group * 16 + lane):
+                            match (*map).cells.shared(group * 16 + lane):
                                 Ok(entry):
                                     let fingerprint = 1 + (((*entry).key.hash() >> 17) & 127)
                                     let bits = fingerprint << ((lane % 8) * 8)
@@ -103,7 +197,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                                         high = high | bits
                                 Err(missing):
                                     continue
-                        match memory.try_init(tags, group, U8x16(low, high)):
+                        match tags.try_init(group, U8x16(low, high)):
                             Ok:
                                 return
                             Err(back):
@@ -113,7 +207,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     fn skip(map: &HashMap<K, V>, index: U64, hash: U64) -> U64:
         let Reserved(tags) = &(*map).controls.groups else Unavailable:
             unreachable
-        match memory.ref(tags, index / 16):
+        match tags.shared(index / 16):
             Ok(header):
                 let lanes = U8x16((*header).low, (*header).high)
                 let target = U8x16.splat(U8.truncate(1 + ((hash >> 17) & 127)))
@@ -168,7 +262,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                         step += distance
                         index += distance
                     continue
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if (*entry).key.eq(key):
                         return Ok(index)
@@ -201,7 +295,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                         step += distance
                         index += distance
                     continue
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(index)
@@ -231,7 +325,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             return Err(0)
         let hash = key.hash()
         let home = hashmap_home(hash, capacity)
-        match memory.ref(&(*map).cells, home):
+        match (*map).cells.shared(home):
             Ok(entry):
                 if key.equivalent(&(*entry).key):
                     return Ok(&(*entry).value)
@@ -255,7 +349,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                     remaining -= distance
                     index += distance
                     continue
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&(*entry).value)
@@ -271,7 +365,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while remaining > 0:
             if index == capacity:
                 index = 0
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&(*entry).value)
@@ -293,7 +387,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         var index = hashmap_home(hash, capacity)
         var step: U64 = 0
         while step < capacity:
-            match memory.mut(&mut (*map).cells, index):
+            match (*map).cells.unique(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&mut (*entry).value)
@@ -309,7 +403,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // The entry in one cell, for walking the map in time proportional to its capacity:
     // `for slot in 0..map.capacity():` and skip the cells that answer Err (empty).
     pub fn entry(map: &HashMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>:
-        let entry = memory.ref(&(*map).cells, slot)?
+        let entry = (*map).cells.shared(slot)?
         return Ok(entry)
 
     // For `for entry in &map:`. The next entry at or after cell `cursor`, which
@@ -320,7 +414,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while *cursor < cells:
             let slot = *cursor
             *cursor += 1
-            match memory.ref(&(*map).cells, slot):
+            match (*map).cells.shared(slot):
                 Ok(entry):
                     return Ok(entry)
                 Err(empty):
@@ -341,7 +435,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             Ok(index):
                 return Err(move entry)
             Err(index):
-                match memory.try_init(&mut (*map).cells, index, move entry):
+                match (*map).cells.try_init(index, move entry):
                     Ok:
                         if (*map).controls.active():
                             map.mark(index, 1 + ((hash >> 17) & 127))
@@ -360,7 +454,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // so that every remaining key is still found from its own starting cell.
     pub fn remove<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>:
         let found = map.find_by(key)?
-        let taken = memory.take(&mut (*map).cells, found)?
+        let taken = (*map).cells.take(found)?
         (*map).count -= 1
         map.close_hole(found)
         return Ok(move taken)
@@ -377,11 +471,11 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while scanned < limit:
             var advance: U64 = 1
             if index % 16 == 0 && limit - scanned >= 16 && capacity - index >= 16:
-                if let Ok(header) = memory.ref(tags, index / 16):
+                if let Ok(header) = tags.shared(index / 16):
                     let lanes = U8x16((*header).low, (*header).high)
                     if lanes.eq_mask(U8x16(0, 0)) == 0:
                         advance = 16
-            if advance == 1 && !memory.initialized(&(*map).cells, index):
+            if advance == 1 && !(*map).cells.occupied(index):
                 break
             last = index + advance - 1
             scanned += advance
@@ -400,9 +494,9 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         else:
             if home > hole || home <= last:
                 return false
-        match memory.take(&mut (*map).cells, last):
+        match (*map).cells.take(last):
             Ok(moved):
-                match memory.try_init(&mut (*map).cells, hole, move moved):
+                match (*map).cells.try_init(hole, move moved):
                     Ok:
                         map.mark(hole, 1 + ((hash >> 17) & 127))
                         map.mark(last, 0)
@@ -433,7 +527,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                 return
             var tag: U64 = 0
             var home: U64 = 0
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     let hash = (*entry).key.hash()
                     home = hashmap_home(hash, capacity)
@@ -446,9 +540,9 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             else:
                 crosses = home <= hole && home > index
             if crosses:
-                match memory.take(&mut (*map).cells, index):
+                match (*map).cells.take(index):
                     Ok(moved):
-                        match memory.try_init(&mut (*map).cells, hole, move moved):
+                        match (*map).cells.try_init(hole, move moved):
                             Ok:
                                 if indexed:
                                     map.mark(hole, tag)
@@ -478,7 +572,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         var index = hashmap_home(hash, capacity)
         var step: U64 = 0
         while step < capacity:
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(occupied):
                     // The next cell, wrapping at the end: no division a step.
                     index += 1
@@ -486,7 +580,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                         index = 0
                     step += 1
                 Err(empty):
-                    match memory.try_init(&mut (*map).cells, index, move entry):
+                    match (*map).cells.try_init(index, move entry):
                         Ok:
                             return
                         Err(back):
@@ -500,7 +594,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         let capacity = (*map).controls.capacity()
         var index: U64 = 0
         while index < capacity:
-            match memory.take(&mut (*map).cells, index):
+            match (*map).cells.take(index):
                 Ok(entry):
                     (*map).count -= 1
                     map.close_hole(index)
@@ -522,7 +616,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while (*map).count > 0 && steps < 2 * capacity + 2:
             if *cursor >= capacity:
                 *cursor = 0
-            match memory.take(&mut (*map).cells, *cursor):
+            match (*map).cells.take(*cursor):
                 Ok(entry):
                     (*map).count -= 1
                     map.close_hole(*cursor)
@@ -537,7 +631,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     fn pour(source: &mut HashMap<K, V>, target: &mut HashMap<K, V>):
         let capacity = (*source).controls.capacity()
         for index in 0..capacity:
-            match memory.take(&mut (*source).cells, index):
+            match (*source).cells.take(index):
                 Ok(entry):
                     target.settle(move entry)
                 Err(code):
@@ -583,7 +677,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // Release a map that holds no entries.
     pub fn try_release(input: HashMap<K, V>) -> Result<(), HashMap<K, V>>:
         let HashMap(buffer, count, controls) = move input
-        match memory.try_release(move buffer):
+        match buffer.try_release():
             Ok:
                 controls.release()
                 return Ok(())
@@ -594,7 +688,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // `discard()` empties a map of keys and values that can be discarded, and then releases it.
     pub fn release(input: HashMap<K, V>):
         let HashMap(buffer, count, controls) = move input
-        match memory.try_release(move buffer):
+        match buffer.try_release():
             Ok:
                 controls.release()
             Err(back):
@@ -609,13 +703,13 @@ impl MapProbeIndex:
             Reserved(data):
                 var tags = move data
                 if (capacity_and_active & 1) != 0:
-                    for i in 0..memory.capacity(&tags):
-                        match memory.take(&mut tags, i):
+                    for i in 0..tags.capacity():
+                        match tags.take(i):
                             Ok(group):
                                 continue
                             Err(empty):
                                 continue
-                match memory.try_release(move tags):
+                match tags.try_release():
                     Ok:
                         return
                     Err(back):
@@ -647,7 +741,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
             hash = query.hash()
             index = hashmap_home(hash, capacity)
         while step < capacity:
-            match memory.mut(&mut (*map).cells, index):
+            match (*map).cells.unique(index):
                 Ok(entry):
                     if query.equivalent(&(*entry).key):
                         value.discard()
@@ -680,7 +774,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
                             free = false
                             step = 0
                             while step < capacity && !free:
-                                match memory.ref(&(*map).cells, index):
+                                match (*map).cells.shared(index):
                                     Ok(entry):
                                         index += 1
                                         if index == capacity:
@@ -693,7 +787,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
                             free = free
                 if !free:
                     return Err(NoRoom(move key, move value))
-                match memory.try_init(&mut (*map).cells, index, Entry(move key, move value)):
+                match (*map).cells.try_init(index, Entry(move key, move value)):
                     Ok:
                         if (*map).controls.active():
                             map.mark(index, 1 + ((hash >> 17) & 127))
@@ -707,7 +801,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
                         unreachable
             Err(code):
                 return Err(NoKey(move value, code))
-        match memory.mut(&mut (*map).cells, index):
+        match (*map).cells.unique(index):
             Ok(entry):
                 return Ok(&mut (*entry).value)
             Err(code):
@@ -732,7 +826,7 @@ impl<K: Any + Discard, V: Any + Discard> Discard for Entry<K, V>:
 fn hashmap_discard_entries<K: Any + Hash + Eq + Discard, V: Any + Discard>(map: &mut HashMap<K, V>):
     let capacity = (*map).controls.capacity()
     for index in 0..capacity:
-        match memory.take(&mut (*map).cells, index):
+        match (*map).cells.take(index):
             Ok(entry):
                 entry.discard()
             Err(code):

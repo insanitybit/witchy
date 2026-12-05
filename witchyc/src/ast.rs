@@ -20,6 +20,8 @@ impl Type {
         let list = |types: &[Type]| types.iter().map(Type::render).collect::<Vec<_>>().join(", ");
         match self {
             Type::Unit => "()".into(),
+            Type::Named(name, arguments) if matches!(name.as_str(), "*const" | "*mut") && arguments.len() == 1 =>
+                format!("{name} {}", arguments[0].render()),
             Type::Named(name, arguments) if arguments.is_empty() => name.clone(),
             Type::Named(name, arguments) => format!("{name}<{}>", list(arguments)),
             Type::Borrow { mutable, inner } => format!("&{}{}", if *mutable { "mut " } else { "" }, inner.render()),
@@ -352,6 +354,7 @@ pub struct Derived {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
+    pub(crate) wasm32: bool,
     pub(crate) text_literals: Vec<String>,
     /// Resolved function keys of marked declarations and their explicitly selected providers.
     pub test_cases: std::collections::BTreeMap<String, Option<(u32, String)>>,

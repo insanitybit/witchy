@@ -3,9 +3,9 @@ use super::{logical_body::*, proof::Goal, record_caller::Site, record_post};
 use std::collections::{BTreeMap, BTreeSet};
 const POSTS: &str = "    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures match result:\n        Ok(out):\n            out.length == old(input.length) + 1\n            out.capacity == old(input.capacity)\n            memory.prefix(out.data, out.length, out.capacity)\n        Err(back):\n            true\n    proof:\n        auto\n";
 fn source(posts: &str) -> String {
-    let library = &include_str!("../../library/wasm-vec.wy").replace("PrefixBuffer<","Buffer<").replace("try_alloc_prefix","try_alloc"); // checked cell operations are a Buffer's
-    let declarations = &library[..library.find("impl<T: Any> Vec<T>:").unwrap()].replace("    invariant memory.prefix(data, length, capacity)\n","");
+    // These controls use the legacy checked Buffer and its U64 counters from the fixture.
     let checked = include_str!("../../tests/fixtures/ready-vec.wy");
+    let declarations = &checked[..checked.find("type Pair:").unwrap()];
     let body = &checked[checked.find("fn vec_push_spare").unwrap()..checked.find("fn close").unwrap()];
     let (signature, body) = body.split_once('\n').unwrap();
     let (_, body) = body.split_once("        auto\n").unwrap();

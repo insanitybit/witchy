@@ -27,7 +27,7 @@ pub(super) fn reached_types(layouts: &Types, ty: Ty) -> Vec<Ty> {
         match t {
             Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
             Ty::Slice(id) => pending.push(layouts.slice_element(id)),
-            Ty::Boxed(id) | Ty::Buffer(id) => if let Some(buffer) = layouts.buffers().get(id as usize) { pending.push(buffer.element) },
+            Ty::OwnedBox(id) | Ty::Boxed(id) | Ty::Buffer(id) => if let Some(buffer) = layouts.buffers().get(id as usize) { pending.push(buffer.element) },
             Ty::Aggregate(_) => if let Some(aggregate) = layouts.get(t) {
                 pending.extend(aggregate.fields.iter().map(|f| f.ty));
                 if let Some((_, args)) = &aggregate.origin { pending.extend(args.iter().copied()); }

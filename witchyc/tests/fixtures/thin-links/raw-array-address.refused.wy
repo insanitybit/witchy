@@ -1,0 +1,20 @@
+sealed type Single<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 1, 1)
+
+impl<T: Any> Single<T>:
+    fn first(cell: &Single<T>) -> &T:
+        ensures memory.cell(cell.data, 0, result)
+        proof:
+            auto
+        return memory.ref_unchecked(&(*cell).data, 0)
+
+    fn recover(cell: &Single<T>, saved: *const T) -> &T:
+        requires memory.pointer_bits(saved) == memory.pointer_bits(cell.data)
+        ensures true
+        proof:
+            auto
+        return memory.raw_ref(cell.first(), saved)
+
+fn main():
+    return

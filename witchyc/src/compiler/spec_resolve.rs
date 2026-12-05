@@ -92,12 +92,13 @@ impl<'a> Catalog<'a> {
                 let a=self.expression(left,scope,definition,depth+1)?;let b=self.expression(right,scope,definition,depth+1)?;
                 let number = match (a.ty,b.ty) {
                     (Ty::Unsigned(x),Ty::Unsigned(y)) if x==y => Some(a.ty),
+                    (Ty::Unsigned(x), Ty::U64) | (Ty::U64, Ty::Unsigned(x)) if x.is_size() => Some(Ty::U64),
                     (Ty::Unsigned(x),Ty::Unsigned(_)) if matches!(b.kind,Kind::Integer(n) if n<=x.layout().maximum())=>Some(a.ty),
                     (Ty::Unsigned(_),Ty::Unsigned(y)) if matches!(a.kind,Kind::Integer(n) if n<=y.layout().maximum())=>Some(b.ty),
                     _=>None,
                 };
                 let ty=match *op{"&&"|"||" if a.ty==Ty::Bool&&b.ty==Ty::Bool=>Ty::Bool,
-                    "+" if a.ty==Ty::U64&&b.ty==Ty::U64=>Ty::U64,
+                    "+" if a.ty.is_count() && b.ty.is_count()=>Ty::U64,
                     "<"|"<="|">"|">=" if number.is_some()=>Ty::Bool,
                     "=="|"!=" if number.is_some() || a.ty==b.ty&&matches!(a.ty,Ty::Bool|Ty::Param{..})=>Ty::Bool,_=>return Err(fail())};
                 (Kind::Binary(*op,Box::new(a),Box::new(b)),ty)
@@ -145,7 +146,7 @@ impl<'a> Catalog<'a> {
                         self.types.unify(receiver,base,id,&mut args)?;
                         let args=args.into_iter().collect::<Option<Vec<_>>>().ok_or_else(fail)?;
                         let result=self.source_type(&f.result,id,&f.generics)?;
-                        if !matches!(result,Ty::Weak(_)|Ty::Borrow{mutable:false,..}){return Err(fail());}
+                        if !matches!(result,Ty::Pointer(_, _)|Ty::Borrow{mutable:false,..}){return Err(fail());}
                         let ty=self.types.substitute(result,id,&args)?;
                         if definition { self.views.entry(id.0).or_insert_with(||e.span.clone()); }
                         return Ok(Expr{kind:Kind::Method(Box::new(recv),name.clone(),(definition && !f.public).then_some(f.module)),ty,span:e.span.clone()});
@@ -240,17 +241,17 @@ impl<'a> Catalog<'a> {
     fn memory_type(&self,name:&str,args:&[Expr])->Option<Ty>{
         let buffer=|v:&Expr|if let Ty::Buffer(i)=view(v.ty){Some(self.types.buffers()[i as usize].element)}else{None};
         let valid=match(name,args){
-            ("pointer_bits"|"box_id",[a]) if matches!(view(a.ty),Ty::Weak(_)|Ty::Boxed(_)|Ty::Buffer(_))=>
-                return Some(if name=="pointer_bits"{Ty::Unsigned(super::scalar::Scalar::U32)}else{Ty::U64}),
+            ("pointer_bits"|"box_id",[a]) if matches!(view(a.ty),Ty::Pointer(_, _)|Ty::OwnedBox(_)|Ty::Boxed(_)|Ty::Buffer(_))=>
+                return Some(Ty::U64),
             ("member",[a,b])=>matches!(a.ty,Ty::Borrow{mutable:false,..}) && a.ty==b.ty,
             ("variant_value",[s,k])=>{let Kind::Integer(i)=k.kind else{return None};return self.types.sum(view(s.ty))?.arms.get(usize::try_from(i).ok()?).copied()},
             ("capacity"|"allocation_key",[a])=>{buffer(a)?;return Some(Ty::U64)},
-            ("initialized"|"empty",[a,i])=>buffer(a).is_some()&&i.ty==Ty::U64,
-            ("cell",[a,i,v])=>buffer(a)==Some(v.ty)&&i.ty==Ty::U64,
+            ("initialized"|"empty",[a,i])=>buffer(a).is_some()&&i.ty.is_count(),
+            ("cell",[a,i,v])=>buffer(a)==Some(v.ty)&&i.ty.is_count(),
             ("same_allocation"|"unchanged",[a,b])=>buffer(a).is_some()&&buffer(a)==buffer(b),
-            ("unchanged_except"|"unchanged_from"|"same_prefix"|"equal_prefix",[a,b,i])=>buffer(a).is_some()&&buffer(a)==buffer(b)&&i.ty==Ty::U64,
-            ("empty_from",[a,i])=>buffer(a).is_some()&&i.ty==Ty::U64,
-            ("empty_range"|"initialized_range"|"prefix",[a,i,j])=>buffer(a).is_some()&&i.ty==Ty::U64&&j.ty==Ty::U64,
+            ("unchanged_except"|"unchanged_from"|"same_prefix"|"equal_prefix",[a,b,i])=>buffer(a).is_some()&&buffer(a)==buffer(b)&&i.ty.is_count(),
+            ("empty_from",[a,i])=>buffer(a).is_some()&&i.ty.is_count(),
+            ("empty_range"|"initialized_range"|"prefix",[a,i,j])=>buffer(a).is_some()&&i.ty.is_count()&&j.ty.is_count(),
             ("empty_all"|"released",[a])=>buffer(a).is_some(),_=>false,
         };valid.then_some(Ty::Bool)
     }

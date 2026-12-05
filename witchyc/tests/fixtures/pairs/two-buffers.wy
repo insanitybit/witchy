@@ -1,7 +1,7 @@
 // A sealed record with two allocations, each with its own invariant: the memory model
 // tracks both, and methods that fill, grow and release both are proved against both,
 // including `push`, which continues after `grow` hands back a new pair of allocations.
-import vec
+import buffer
 import console
 sealed type Pairs<T>:
     keys: Buffer<T>

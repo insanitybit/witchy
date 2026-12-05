@@ -1,0 +1,71 @@
+type Slot<T>:
+    Filled(T)
+    Vacant
+
+sealed type Full<T>:
+    slots: Allocation<Slot<T>>
+    invariant memory.prefix(slots, 1, 1)
+
+fn new_slot<T>(allocator: &Allocator) -> Result<Full<T>, U64>:
+    ensures match result:
+        Ok(out):
+            memory.prefix(out.slots, 1, 1)
+        Err(code):
+            true
+    proof:
+        auto
+    let made: Result<Allocation<Slot<T>>, U64> = memory.try_allocate(allocator, 1)
+    match move made:
+        Ok(owner):
+            var slots = move owner
+            var index: U64 = 0
+            while index < 1:
+                invariant memory.prefix(slots, index, 1)
+                let empty: Slot<T> = Vacant
+                memory.init_unchecked(&mut slots, index, empty)
+                index += 1
+            return Ok(Full(move slots))
+        Err(code):
+            return Err(code)
+
+fn read_slot<T>(owner: &Full<T>) -> &Slot<T>:
+    ensures memory.unchanged(owner.slots, old(owner.slots))
+    proof:
+        auto
+    return memory.ref_unchecked(&(*owner).slots, 0)
+
+fn write_slot<T>(owner: &mut Full<T>) -> &mut Slot<T>:
+    ensures memory.same_allocation(owner.slots, old(owner.slots))
+    proof:
+        auto
+    return memory.mut_unchecked(&mut (*owner).slots, 0)
+
+fn close_slot<T>(owner: Full<T>):
+    ensures memory.released(old(owner.slots))
+    proof:
+        auto
+    let Full(data) = move owner
+    var slots = move data
+    let value = memory.take_unchecked(&mut slots, 0)
+    memory.release_allocation(move slots, 1)
+
+fn main(out: Console<Write>, a: Allocator):
+    let made: Result<Full<U64>, U64> = new_slot(&a)
+    match move made:
+        Ok(value):
+            var owner = move value
+            match read_slot(&owner):
+                Filled(n):
+                    out.print_int(*n)
+                Vacant:
+                    out.print_int(0)
+            let target = write_slot(&mut owner)
+            *target = Filled(7)
+            match read_slot(&owner):
+                Filled(n):
+                    out.print_int(*n)
+                Vacant:
+                    out.print_int(0)
+            close_slot(move owner)
+        Err(code):
+            out.print_int(code)

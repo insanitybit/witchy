@@ -4,9 +4,9 @@ use crate::diagnostic::Diagnostic;
 const CLAUSES:&str="    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures match result:\n        Ok(output):\n            memory.same_allocation(output.data, old(input.data))\n            output.length == old(input.length) + 1\n            output.capacity == old(input.capacity)\n            memory.prefix(output.data, output.length, output.capacity)\n            memory.cell(output.data, old(input.length), item)\n            memory.unchanged_except(output.data, old(input.data), old(input.length))\n        Err(back):\n            back.vector.length == old(input.length)\n            back.vector.capacity == old(input.capacity)\n            old(input.length) == old(input.capacity)\n            back.item == item\n            memory.unchanged(back.vector.data, old(input.data))\n    proof:\n        auto\n";
 fn source(clauses:&str)->String {
     // The checked cell operations these programs use are a Buffer's, so the library's record is read as holding one.
-    let library=&include_str!("../../library/wasm-vec.wy").replace("PrefixBuffer<","Buffer<").replace("try_alloc_prefix","try_alloc");
-    let declarations=&library[..library.find("impl<T: Any> Vec<T>:").unwrap()].replace("    invariant memory.prefix(data, length, capacity)\n","");
+    // These controls use the legacy checked Buffer and its U64 counters from the fixture.
     let checked=include_str!("../../tests/fixtures/ready-vec.wy");
+    let declarations = &checked[..checked.find("type Pair:").unwrap()];
     let body=&checked[checked.find("fn vec_push_spare").unwrap()..checked.find("fn close").unwrap()];
     let(signature,body)=body.split_once('\n').unwrap();
     let (_,body)=body.split_once("        auto\n").unwrap();

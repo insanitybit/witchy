@@ -1,5 +1,5 @@
 // Refused by Lean: close releases the values without emptying them first.
-import vec
+import buffer
 import console
 sealed type Pairs<T>:
     keys: Buffer<T>

@@ -90,6 +90,11 @@ The binding selects that generation until session exit, not later changes to
 its original SDK path. An invalid configured binding or failed kernel/protocol/
 identity check refuses without switching checkers.
 
+The packed image builder checks that the imported environment leaves Witchy's
+generated proof namespaces free. The SDK fingerprint covers the resulting
+inventory marker. A helper using that marker audits the query's local theorem
+inventory and traces axiom dependencies through both local proofs and imports.
+
 A selected helper may retain one audited generic body theorem; every current
 application is kernel typechecked and all current caller/authored obligations
 remain checked. This is not disk admission reuse. Healthy exhausted helpers

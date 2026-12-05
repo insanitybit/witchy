@@ -28,7 +28,7 @@ impl Emitter<'_> {
         }
     }
     pub(super) fn box_word(&mut self, out: &mut Vec<u8>, op: crate::compiler::operations::BoxOp, owner: &Expr) -> u32 {
-        if matches!(op, crate::compiler::operations::BoxOp::Take | crate::compiler::operations::BoxOp::EndNull) {
+        if matches!(op, crate::compiler::operations::BoxOp::IntoInner | crate::compiler::operations::BoxOp::Take | crate::compiler::operations::BoxOp::EndNull) {
             self.expr(out, owner);
         } else if let Value::Address(place) = &owner.kind {
             // Only the internal address word is read. The checked loan stays live
@@ -44,25 +44,46 @@ impl Emitter<'_> {
     }
     pub(super) fn release_box(&self, out: &mut Vec<u8>, address: u32, id: u32) {
         get(out, address); out.push(0x42);
-        signed(out, (crate::compiler::allocator::BOX_TYPE | u64::from(id + 1)) as i64);
+        signed(out, (crate::compiler::allocator::DIRECT_STORAGE | self.layouts.buffers()[id as usize].stride) as i64);
         call(out, self.indices.try_release);
         // Only Buffer cells contribute to the allocator's initialized-cell count.
         out.extend([0x1a, 0x1a]);
     }
     pub(super) fn box_operation(&mut self, out: &mut Vec<u8>, op: crate::compiler::operations::BoxOp, id: u32, args: &[Expr], result: Ty) {
         use crate::compiler::operations::BoxOp;
-        let element = self.layouts.buffers()[id as usize].element;
-        let type_id = crate::compiler::allocator::BOX_TYPE | u64::from(id + 1);
-        if op == BoxOp::New {
+        if op == BoxOp::FreshPosition {
+            self.expr(out, &args[0]);
+            Self::memory(out, Ty::Allocator, false);
+            out.push(0x42);
+            signed(out, crate::compiler::allocator::POSITION_REQUEST as i64);
+            out.extend([0x42, 0]);
+            call(out, self.indices.try_alloc);
+            out.push(0x1a); // inactive error
+            let word = self.temporary(Ty::U64);
+            indexed(out, 0x21, word);
+            out.push(0x1a); // tag; a failed request yields zero
+            get(out, word);
+            return;
+        }
+        let layout = &self.layouts.buffers()[id as usize];
+        let element = layout.element;
+        if matches!(op, BoxOp::New | BoxOp::AllocateOwned) {
+            let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
             self.expr(out, &args[0]);
             Self::memory(out, Ty::Allocator, false);
             let given = self.capture(out, &args[1]);
-            out.push(0x42); signed(out, type_id as i64);
+            out.push(0x42); signed(out, request as i64);
             out.extend([0x42, 1]);
             call(out, self.indices.try_alloc);
             out.push(0x1a); // error code; the source error arm returns the whole input
             let address = self.temporary(Ty::U64);
             indexed(out, 0x21, address);
+            if element == Ty::Unit {
+                // Result<Box<()>, ()> uses the non-null box as its sole carrier.
+                out.push(0x1a);
+                get(out, address);
+                return;
+            }
             let output = self.result_locals(out, result);
             self.tag_word(output);
             indexed(out, 0x22, output); // allocator's tag
@@ -77,9 +98,27 @@ impl Emitter<'_> {
             for slot in 0..self.layouts.flat(result).len() as u32 { get(out, output + slot); }
             return;
         }
+        if op == BoxOp::WrappingAdd {
+            self.expr(out, &args[0]);
+            self.expr(out, &args[1]);
+            out.push(0x42);
+            signed(out, self.layouts.buffers()[id as usize].stride as i64);
+            out.extend([0x7e, 0x7c, 0xa7, 0xad]); // multiply, add, wrap to memory32 and zero-extend
+            return;
+        }
+        if op == BoxOp::FromLoan {
+            self.expr(out, &args[0]);
+            out.push(0xad); // i64.extend_i32_u, the raw pointer register carrier
+            return;
+        }
         if op == BoxOp::FromBuffer {
             // This projection is inert, including for a capacity-zero buffer.
             // Storage access still needs a live owner and an initialized cell.
+            if self.layouts.buffers()[id as usize].direct {
+                let word = self.box_word(out, op, &args[0]);
+                get(out, word);
+                return;
+            }
             self.expr(out, &args[0]);
             Self::memory(out, Ty::Buffer(id), false);
             let token = self.temporary(Ty::U64);
@@ -99,8 +138,8 @@ impl Emitter<'_> {
             return;
         }
         if matches!(op, BoxOp::FollowLoan | BoxOp::FollowLoanMut) {
-            // Admission recovered this witness from fixed field projections and
-            // pure, initialized index-zero loans. Only the stored address is needed.
+            self.expr(out, &args[0]);
+            out.push(0x1a);
             self.expr(out, &args[1]);
             out.push(0xa7);
             return;
@@ -123,8 +162,18 @@ impl Emitter<'_> {
             return;
         }
         let address = self.box_word(out, op, &args[0]);
-        if matches!(op, BoxOp::Lend | BoxOp::LendMut) { get(out, address); out.push(0xa7); return; }
+        if op == BoxOp::IntoInner {
+            Self::load_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, None);
+            self.release_box(out, address, id);
+            return;
+        }
+        if matches!(op, BoxOp::BorrowOwned | BoxOp::BorrowOwnedMut | BoxOp::Lend | BoxOp::LendMut) { get(out, address); out.push(0xa7); return; }
         if matches!(op, BoxOp::Address | BoxOp::Weaken) { get(out, address); return; }
+        if matches!(op, BoxOp::Ref | BoxOp::Mut) && self.layouts.sum(result).is_some_and(|sum| sum.zero_arm.is_some()) {
+            get(out, address);
+            out.push(0xa7);
+            return;
+        }
         if op == BoxOp::Take && self.layouts.sum(result).is_some_and(|sum| sum.zero_arm.is_some()) {
             get(out, address); out.extend([0x50, 0x04, 0x7e, 0x42, 0, 0x05]);
             Self::load_cells(out, &self.layouts.cells(element).expect("owned payload"), &self.layouts.guards(element), address, None);

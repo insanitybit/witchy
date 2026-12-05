@@ -48,8 +48,8 @@ fn reuse(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console<Write
                 Some(original):
                     original.close()
                 None:
-                    out.print_int(U32.to_u64(old))
-                    out.print_int(U32.to_u64(list.tail_address()))
+                    out.print_int(old)
+                    out.print_int(list.tail_address())
             show(move removed, out)
 
 fn main(out: Console<Write>, a: Allocator):

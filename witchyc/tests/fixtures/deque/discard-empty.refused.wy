@@ -1,0 +1,10 @@
+fn bad<T>(owner: &mut Allocation<T>, index: U64):
+    requires index < memory.capacity(owner)
+    requires memory.empty(owner, index)
+    ensures true
+    proof:
+        auto
+    memory.discard_range_unchecked(owner, index, index + 1)
+
+fn main():
+    return

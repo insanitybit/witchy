@@ -1,4 +1,4 @@
-// The map takes the last allocation slot. Building the index must return that map intact.
+// All legacy slots are occupied. The grouped index uses direct storage and preserves the map.
 import console
 import hashmap
 import grouped_hashmap
@@ -25,14 +25,14 @@ fn check(allocator: &Allocator, remaining: U64) -> U64:
             unreachable
     match map.into_grouped(allocator):
         Ok(index):
-            index.into_map().discard()
-            return 0
-        Err(original):
             var result: U64 = 0
-            if let Ok(value) = original.get(&9):
+            if let Ok(value) = index.get(&9):
                 result = *value
-            original.discard()
+            index.into_map().discard()
             return result
+        Err(original):
+            original.discard()
+            return 0
 
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(check(&allocator, 63))

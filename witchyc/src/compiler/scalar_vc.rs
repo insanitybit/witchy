@@ -151,6 +151,10 @@ const BOX_VALUE: u32 = BOX_ID + 1;
 pub(super) const SUM_TAG: u32 = BOX_VALUE + 1;
 pub(super) const MEMBER_STAMP: u32 = SUM_TAG + 1;
 pub(super) const ROOT_STAMP: u32 = MEMBER_STAMP + 1;
+const REFERENCE_ADDRESS: u32 = ROOT_STAMP + 1;
+const REFERENCE_ID: u32 = REFERENCE_ADDRESS + 1;
+// A proved origin-relative element index, independent of its numerical address.
+const RAW_INDEX: u32 = REFERENCE_ID + 1;
 
 fn member_path(path: &[u32], root: bool) -> Option<Vec<u32>> {
     let at = path.iter().position(|s| view::folded(*s))?;
@@ -166,6 +170,13 @@ fn box_place(e: &Expr) -> Option<&Place> {
         _ => None,
     }
 }
+/// A `Usize` count widened to `U64` still denotes the same mathematical value.
+fn count_source(e: &Expr) -> &Expr {
+    match &e.kind {
+        Value::Widen(source) if e.ty == Ty::U64 && matches!(source.ty, Ty::Unsigned(s) if s.is_size()) => source,
+        _ => e,
+    }
+}
 /// A method that only returns one scalar field of its receiver: the fields that lead to it.
 fn projection(functions: &[Function], function: &Function) -> Option<Vec<u32>> {
     // Follow only direct field reads and a shared observer applied to a field.
@@ -175,6 +186,7 @@ fn projection(functions: &[Function], function: &Function) -> Option<Vec<u32>> {
     for _ in 0..32 {
         if function.params.len() != 1 || !tracked(function.result) { return None; }
         let [Stmt::Return(e, _, _)] = function.body.as_slice() else { return None };
+        let e = count_source(e);
         match &e.kind {
             Value::ReadPlace(place) if place.root == 0 => {
                 path.extend(fields(place)?);
@@ -296,6 +308,15 @@ struct Outcome {
 enum Returned { Unknown, Variant(u8), Outcome(Outcome) }
 fn scalar_contract(function: &Function) -> Option<&super::contract::Contract> {
     function.contract.as_ref().filter(|c| c.storage.is_none() && c.record.is_none() && c.memory.is_none())
+}
+
+/// A scalar caller can prove numeric requirements of a leaf memory helper. Its
+/// body cannot depend on any caller or introduce a cycle across proof models.
+pub(super) fn proves_memory_requirements(
+    caller: &Function, callee: &Function, memory: &super::memory_contract::MemoryContract,
+) -> bool {
+    !caller.required && scalar_contract(caller).is_some()
+        && !callee.required && callee.calls.is_empty() && memory.has_scalar_requirements(&callee.params)
 }
 
 /// A loop as a refusal names it: where it is written, whether it has invariants, and the
@@ -462,7 +483,10 @@ const SLICE_NODE: usize = 2;
 /// The step of a slice local's length (`s.len()`), followed like a field: forgotten when the
 /// local is assigned.
 pub(super) const SLICE_LENGTH: u32 = 1 << 28;
-fn function(functions: &[Function], types: &Types, function: &Function, split_diagnostics: bool) -> Result<(Vec<Goal>, bool, bool, bool, bool)> {
+fn function(
+    functions: &[Function], types: &Types, function: &Function, split_diagnostics: bool,
+    memory_sites: Option<&BTreeSet<u32>>,
+) -> Result<(Vec<Goal>, bool, bool, bool, bool)> {
     let contract = scalar_contract(function);
     let mut parts = false;
     if let Some(contract) = contract {
@@ -511,6 +535,15 @@ fn function(functions: &[Function], types: &Types, function: &Function, split_di
     if let Some(refusal) = context.element_refusal.take() { return Err(refusal); }
     let identity = |kind: &'static str, callee: Option<String>, site: Option<u32>| SourceIdentity { kind, function: function.name.clone(), callee, site, storage: false, record: false, memory: false };
     let obligations = std::mem::take(&mut context.obligations);
+    if let Some(sites) = memory_sites {
+        let shown = obligations.iter().filter_map(|obligation| match obligation.kind {
+            Kind::Call { site, .. } => Some(site),
+            _ => None,
+        }).collect::<BTreeSet<_>>();
+        if !sites.is_subset(&shown) {
+            return Err(error("scalar proof did not cover every delegated memory precondition"));
+        }
+    }
     let mut goals = std::mem::take(&mut context.member_goals);
     let mut body = Vec::new();
     for obligation in &obligations {
@@ -577,10 +610,15 @@ fn function(functions: &[Function], types: &Types, function: &Function, split_di
         // Large conjunctions spend the kernel's per-declaration heartbeat
         // budget unfolding sibling goals. Check each sequent independently.
         if body.iter().map(|(statement, _, _, _)| statement.len()).sum::<usize>() > 16_384 {
-            for (statement, _, direct, case_split) in body {
-                let prover = direct.map(str::to_owned).or(case_split);
-                goals.push(Goal { source_name: function.name.clone(), statement, nodes: context.nodes,
-                    source: Some(identity("function_body_sequent", None, None)), prover });
+            let mut sequents = std::collections::HashSet::new();
+            for (statement, _, direct, case_split) in &body {
+                // The original sites are still checked for coverage below. Equal closed
+                // statements with equal tactics require one kernel theorem.
+                let prover = direct.or(case_split.as_deref());
+                if sequents.insert((statement.as_str(), prover)) {
+                    goals.push(Goal { source_name: function.name.clone(), statement: statement.clone(), nodes: context.nodes,
+                        source: Some(identity("function_body_sequent", None, None)), prover: prover.map(str::to_owned) });
+                }
             }
         } else {
             let (statement, prover) = match body.len() {
@@ -605,19 +643,19 @@ fn function(functions: &[Function], types: &Types, function: &Function, split_di
 /// Every function with a scalar contract, and every function that calls one; and the functions
 /// whose goals show every unsigned `+ - *` of their bodies in range, which may be emitted
 /// without checking them.
-pub(super) fn prepare(program: &Program) -> Result<(Vec<Goal>, BTreeSet<u32>)> {
-    prepare_goals(program, false)
+pub(super) fn prepare(program: &Program, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>)> {
+    prepare_goals(program, false, memory_sites)
 }
 
 pub(super) fn diagnostic_parts(program: &Program) -> Result<Vec<Goal>> {
     std::thread::scope(|scope| {
-        super::parallel::spawn(scope, || prepare_goals(program, true).map(|(goals, _)| goals))
+        super::parallel::spawn(scope, || prepare_goals(program, true, &BTreeMap::new()).map(|(goals, _)| goals))
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
-fn prepare_goals(program: &Program, split_diagnostics: bool) -> Result<(Vec<Goal>, BTreeSet<u32>)> {
+fn prepare_goals(program: &Program, split_diagnostics: bool, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>)> {
     let contracted = program.functions.iter().map(|f| scalar_contract(f).is_some()).collect::<Vec<_>>();
     let mut proved = BTreeSet::new();
     if !contracted.iter().any(|c| *c) { return Ok((Vec::new(), proved)); }
@@ -639,7 +677,7 @@ fn prepare_goals(program: &Program, split_diagnostics: bool) -> Result<(Vec<Goal
         // callee requires is shown with this body's own contract in view (`record_memory.rs`,
         // `scalar_called`), and a call it cannot read is stated as never reached.
         if f.contract.as_ref().is_some_and(|c| c.record.is_some()) { continue; }
-        let (more, covered, indexed, sliced, unreachable) = function(&program.functions, &program.types, f, split_diagnostics).map_err(|refusal| super::proof_advice::at_function(refusal, f))?;
+        let (more, covered, indexed, sliced, unreachable) = function(&program.functions, &program.types, f, split_diagnostics, memory_sites.get(&f.definition.0)).map_err(|refusal| super::proof_advice::at_function(refusal, f))?;
         goals.extend(more);
         if covered { proved.insert(f.definition.0); }
         if indexed { proved.insert(f.definition.0 | INDEX_PROVED); }

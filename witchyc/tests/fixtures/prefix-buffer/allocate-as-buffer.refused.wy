@@ -1,6 +1,6 @@
-// memory.try_alloc makes a Buffer, not a PrefixBuffer.
+// memory.try_alloc makes a Buffer, not an Allocation.
 fn main(out: Console<Write>, allocator: Allocator):
-    let made: Result<PrefixBuffer<U64>, U64> = memory.try_alloc(&allocator, 4)
+    let made: Result<Allocation<U64>, U64> = memory.try_alloc(&allocator, 4)
     match move made:
         Ok(buffer):
             match memory.try_release(move buffer):

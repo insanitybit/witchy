@@ -1,4 +1,4 @@
-import vec
+import buffer
 
 fn replace_empty(input: &mut Buffer<U8>, allocator: &Allocator):
     requires memory.empty_all(input)

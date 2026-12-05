@@ -70,13 +70,6 @@ impl Emitter<'_> {
         out.extend(body);
         out.extend(save);
     }
-    /// The block's address, as an i64 local, from a task's token (as `proved_cell` finds a cell).
-    pub(super) fn task_base(&mut self, out: &mut Vec<u8>, token: u32) -> u32 {
-        Self::allocation_base(out, token);
-        let base = self.temporary(Ty::U64);
-        indexed(out, 0x21, base);
-        base
-    }
     /// Bytes of the block before the save area: the header and the input.
     fn entry_layout(&self, entry: crate::compiler::pause::Entry) -> u32 {
         INPUT + (self.layouts.storage(entry.input).expect("a stored input").0.div_ceil(16) * 16) as u32
@@ -98,16 +91,16 @@ impl Emitter<'_> {
         get(out, size); out.push(0x42); signed(out, 512); out.push(0x54); trap_if(out);
         get(out, size); out.push(0x42); signed(out, 1 << 20); out.push(0x56); trap_if(out);
         get(out, permission); Self::memory(out, Ty::Allocator, false);
-        out.push(0x42); signed(out, buffer as i64);
+        let layout = &self.layouts.buffers()[(buffer - 1) as usize];
+        out.push(0x42); signed(out, crate::compiler::allocator::direct_layout(layout.stride, layout.alignment) as i64);
         out.push(0x42); signed(out, start as i64); get(out, size); out.extend([0x42, 1, 0x86, 0x7c, 0x42, 3, 0x88]);
         call(out, self.indices.try_alloc);
         let _error = self.temporary(Ty::U64); indexed(out, 0x21, _error);
-        let token = self.temporary(Ty::U64); indexed(out, 0x21, token);
+        let base = self.temporary(Ty::U64); indexed(out, 0x21, base);
         let tag = self.temporary(Ty::Tag); indexed(out, 0x21, tag);
         let output = self.result_locals(out, result);
         let starts = self.layouts.sum(result).expect("Result<Task, A>").starts.clone();
         get(out, tag); out.extend([0x45, 0x04, 0x40]);
-        let base = self.task_base(out, token);
         let word = |out: &mut Vec<u8>, offset: u32, value: &dyn Fn(&mut Vec<u8>)| { Self::heap_address(out, base, offset as u64); value(out); out.extend([0x36, 2, 0]); };
         let at = |out: &mut Vec<u8>, plus: u32, sizes: u32| {
             get(out, base); out.push(0x42); signed(out, plus as i64); out.push(0x7c);
@@ -127,7 +120,7 @@ impl Emitter<'_> {
         let to = self.temporary(Ty::U64);
         get(out, base); out.push(0x42); signed(out, INPUT as i64); out.push(0x7c); indexed(out, 0x21, to);
         Self::store_cells(out, &cells, &guards, to, given);
-        get(out, token); indexed(out, 0x21, output + starts[0]);
+        get(out, base); indexed(out, 0x21, output + starts[0]);
         out.push(0x05);
         self.set_tag(out, output, 1);
         for slot in 0..self.layouts.flat(entry.input).len() as u32 { get(out, given + slot); indexed(out, 0x21, output + starts[1] + slot); }
@@ -162,8 +155,7 @@ impl Emitter<'_> {
         self.expr(out, word);
         let handed = self.temporary(Ty::U64); indexed(out, 0x21, handed);
         self.expr(out, task); Self::memory(out, Ty::Host(crate::compiler::host::Host::Task), false);
-        let token = self.temporary(Ty::U64); indexed(out, 0x21, token);
-        let base = self.task_base(out, token);
+        let base = self.temporary(Ty::U64); indexed(out, 0x21, base);
         let saved: Vec<(u32, u32)> = [TASK, 0, LOW, HIGH].into_iter().map(|g| (g, self.temporary(Ty::Bool))).collect();
         for (global, local) in &saved { indexed(out, 0x23, *global); indexed(out, 0x21, *local); }
         let load = |out: &mut Vec<u8>, offset: u32| { Self::heap_address(out, base, offset as u64); out.extend([0x28, 2, 0]); };

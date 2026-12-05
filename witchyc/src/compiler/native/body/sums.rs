@@ -5,6 +5,9 @@ use cranelift_frontend::Switch;
 
 impl Body<'_, '_> {
     pub(super) fn sum_value(&mut self, ty: Ty, arm: u8, payload: Vec<Value>) -> Result<Vec<Value>> {
+        if let Some(empty) = self.layout.zero_arm(ty) {
+            return Ok(if arm == empty { vec![self.constant(0)] } else { payload });
+        }
         let size = self.layout.lanes(ty)? as usize;
         let mut lanes = Vec::with_capacity(size);
         lanes.push(self.fb.ins().iconst(I64, i64::from(arm)));
@@ -17,9 +20,20 @@ impl Body<'_, '_> {
         Ok(lanes)
     }
 
+    fn discriminant(&mut self, word: Value, zero_arm: Option<u8>) -> Value {
+        let Some(empty) = zero_arm else { return word };
+        let comparison = if empty == 0 { IntCC::NotEqual } else { IntCC::Equal };
+        let tag = self.fb.ins().icmp_imm_s(comparison, word, 0);
+        self.fb.ins().uextend(I64, tag)
+    }
+
     pub(super) fn retag(&mut self, ty: Ty, inner: &Expr, map: &[u8]) -> Result<Vec<Value>> {
         let mut lanes = self.expr(inner)?;
-        let original = lanes[0];
+        let zero_arm = self.layout.zero_arm(inner.ty);
+        let original = self.discriminant(lanes[0], zero_arm);
+        if zero_arm.is_some() {
+            lanes.insert(0, original);
+        }
         let invalid = self.fb.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             original,
@@ -31,6 +45,12 @@ impl Body<'_, '_> {
             let matches = self.fb.ins().icmp_imm_s(IntCC::Equal, original, i as i64);
             let new = self.fb.ins().iconst(I64, i64::from(*new));
             tag = self.fb.ins().select(matches, new, tag);
+        }
+        if let Some(empty) = self.layout.zero_arm(ty) {
+            let is_empty = self.fb.ins().icmp_imm_u(IntCC::Equal, tag, i64::from(empty));
+            let zero = self.constant(0);
+            let word = lanes.get(1).copied().unwrap_or(zero);
+            return Ok(vec![self.fb.ins().select(is_empty, zero, word)]);
         }
         lanes[0] = tag;
         let size = self.layout.lanes(ty)? as usize;
@@ -87,10 +107,16 @@ impl Body<'_, '_> {
         } else {
             None
         };
-        let tag = match reference {
+        let ty = match value.ty {
+            Ty::Borrow { pointee, .. } => pointee.ty(),
+            ty => ty,
+        };
+        let zero_arm = self.layout.zero_arm(ty);
+        let word = match reference {
             Some(addr) => self.load_word(addr),
             None => lanes[0],
         };
+        let tag = self.discriminant(word, zero_arm);
         let blocks = arms
             .iter()
             .map(|_| self.fb.create_block())
@@ -122,10 +148,12 @@ impl Body<'_, '_> {
             self.switch_to(block);
             if let Some(local) = arm.binding {
                 if let Some(addr) = reference {
-                    let payload = self.fb.ins().iadd_imm_s(addr, i64::from(LANE_BYTES));
+                    let payload = if zero_arm.is_some() { addr } else {
+                        self.fb.ins().iadd_imm_s(addr, i64::from(LANE_BYTES))
+                    };
                     self.set(local, &[payload])?;
                 } else {
-                    let payload = self.unpack_arm(arm.payload, &lanes[1..])?;
+                    let payload = self.unpack_arm(arm.payload, if zero_arm.is_some() { &lanes } else { &lanes[1..] })?;
                     self.set(local, &payload)?;
                 }
             }

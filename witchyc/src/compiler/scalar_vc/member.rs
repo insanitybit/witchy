@@ -70,7 +70,7 @@ impl Context<'_> {
         self.body("the input loan belongs to this recursive footprint", equal(member_stamp, root_stamp))?;
         let (address, _) = self.pointer_parts(edge)?;
         self.body("an enclosing loan needs a nonnull stored link", Prop::Compare("≠", address, Math::Literal(0)))?;
-        let outer = self.leaf((root, join(&walk[..at], &join(&edge_field, &[BOX_ADDRESS]))), Ty::Unsigned(super::super::scalar::Scalar::U32));
+        let outer = self.leaf((root, join(&walk[..at], &join(&edge_field, &[BOX_ADDRESS]))), Ty::U64);
         self.body("the outer focus ends at a null link", equal(outer, Math::Literal(0)))?;
 
         let contract = scalar_contract(f).ok_or_else(|| error("the local focus needs a verified source contract"))?;

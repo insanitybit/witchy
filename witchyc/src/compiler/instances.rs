@@ -12,7 +12,6 @@ pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instan
     /// Bodies nothing reaches: not emitted, but held to the limits their types decide (concrete.rs).
     pub unreached:Vec<Instance>}
 fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
-    let n=functions.len();
     let edges:Vec<Vec<usize>>=functions.iter().map(|f|f.calls.iter().map(|e|e.definition.0 as usize).collect()).collect();
     // A call is recursive exactly when caller and callee are in one strongly connected component.
     let component=super::call_graph::components(&edges);
@@ -24,16 +23,34 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
         }
     }}
     for f in functions.iter_mut(){let mut unique=vec![];for t in &f.element_limits{if !unique.contains(t){unique.push(*t);}}f.element_limits=unique;if f.element_limits.len()+f.type_parameters.len()>4096{return Err(error("generic constraint state limit"));}}
-    loop {let mut changed=false;
-        for i in 0..n {let edges=functions[i].calls.clone();for edge in edges {
-            let required=functions[edge.definition.0 as usize].element_limits.clone();
-            for t in required{let t=types.substitute(t,edge.definition,&edge.substitutions)?;
-                if !functions[i].element_limits.contains(&t){functions[i].element_limits.push(t);changed=true;}
+    // A callee's requirements only grow. Each call edge has already substituted
+    // the ones before its cursor. Keep declaration and call order for diagnostics.
+    let mut carried: Vec<Vec<usize>> = functions.iter().map(|f| vec![0; f.calls.len()]).collect();
+    loop {
+        let mut changed = false;
+        for (caller, calls) in carried.iter_mut().enumerate() {
+            for (call, propagated) in calls.iter_mut().enumerate() {
+                let callee = functions[caller].calls[call].definition;
+                let end = functions[callee.0 as usize].element_limits.len();
+                for requirement in *propagated..end {
+                    let ty = functions[callee.0 as usize].element_limits[requirement];
+                    let args = &functions[caller].calls[call].substitutions;
+                    let ty = types.substitute(ty, callee, args)?;
+                    let limits = &mut functions[caller].element_limits;
+                    if !limits.contains(&ty) {
+                        limits.push(ty);
+                        changed = true;
+                    }
+                }
+                *propagated = end;
+                let function = &functions[caller];
+                if function.element_limits.len() + function.type_parameters.len() > 4096 {
+                    return Err(error("generic constraint state limit"));
+                }
             }
-            if functions[i].element_limits.len()+functions[i].type_parameters.len()>4096{return Err(error("generic constraint state limit"));}
-        }}
-        if !changed{break;}
-    }Ok(())
+        }
+        if !changed { return Ok(()); }
+    }
 }
 struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
 struct Builder {functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>}
@@ -94,7 +111,11 @@ impl Builder {
             Value::Discard(v)=>Value::Discard(Box::new(self.expr(*v,owner,args)?)),
             Value::Aggregate(v)=>Value::Aggregate(v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Float(op,v)=>Value::Float(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
-            Value::BoxOp(op,id,v)=>Value::BoxOp(op,self.buffer(id,owner,args)?,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
+            Value::BoxOp(op, id, operands) => {
+                // Minting a position does not name a storage element.
+                let id = if op == super::operations::BoxOp::FreshPosition { 0 } else { self.buffer(id, owner, args)? };
+                Value::BoxOp(op, id, operands.into_iter().map(|value| self.expr(value, owner, args)).collect::<Result<_>>()?)
+            },
             Value::Bits(op,v)=>Value::Bits(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Signed(op,v)=>Value::Signed(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Sum{arm,payload}=>Value::Sum{arm,payload:Box::new(self.expr(*payload,owner,args)?)},
@@ -142,7 +163,7 @@ impl Builder {
                 }
                 let instance=self.register(call.definition,call.substitutions.clone())?;call.instance=Some(instance);self.expand(instance)?;Value::Call(call)
             },
-            Value::TryAlloc{allocator,capacity,type_id,prefix_only}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1,prefix_only},
+            Value::TryAlloc{allocator,capacity,type_id,direct}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1,direct},
             Value::Capacity(v,id)=>Value::Capacity(Box::new(self.expr(*v,owner,args)?),self.buffer(id-1,owner,args)?+1),
             Value::AllocationKey(v,id)=>Value::AllocationKey(Box::new(self.expr(*v,owner,args)?),self.buffer(id-1,owner,args)?+1),
             Value::TryRelease(v,id)=>Value::TryRelease(Box::new(self.expr(*v,owner,args)?),self.buffer(id-1,owner,args)?+1),
@@ -188,6 +209,5 @@ pub(super) fn plan(mut p:Program)->Result<Plan>{
     b.types.validate_reference_storage()?;
     let unreached=b.pending.split_off(reached).into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
     let instances=b.pending.into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
-    b.types.validate_reference_storage()?;
     Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached})
 }

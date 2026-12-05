@@ -27,7 +27,7 @@ type FlightState:
 
 pub sealed type PendingFlight:
     length: U64
-    state: Boxed<FlightState>
+    state: Box<FlightState>
 
 pub sealed type AuthenticatedKeys:
     material: Application
@@ -37,11 +37,8 @@ impl PendingFlight:
         return (*self).length
 
     pub fn server_keys(self: &PendingFlight) -> Result<RecordKeys, CryptoError>:
-        match memory.box_ref(&(*self).state):
-            Ok(state):
-                return (*state).handshake.keys(Server)
-            Err:
-                return Err(Failed)
+        let state = memory.box_ref(&(*self).state)
+        return (*state).handshake.keys(Server)
 
     pub fn close(self: PendingFlight):
         let PendingFlight(length, state) = move self
@@ -96,7 +93,7 @@ pub fn encode(allocator: &Allocator, signer: &TlsSigner, chain: &CertificateChai
     transcript.close()
     match hashed:
         Ok(digest):
-            let allocated: Result<Boxed<FlightState>, FlightState> = memory.try_box(allocator, FlightState(*handshake, digest))
+            let allocated: Result<Box<FlightState>, FlightState> = memory.try_box(allocator, FlightState(*handshake, digest))
             match move allocated:
                 Ok(state):
                     return Ok(PendingFlight(prefix + count, move state))
@@ -144,9 +141,7 @@ fn copy_bytes(target: &mut [U8], source: &[U8]):
 // after reading an authenticated, transcript-bound client Finished.
 pub fn confirm(pending: PendingFlight, socket: &Socket, allocator: &Allocator, plaintext: &mut [U8], frame: &mut [U8]) -> Result<AuthenticatedKeys, AuthenticationError>:
     let PendingFlight(length, owner) = move pending
-    let unpacked = memory.unbox(move owner)
-    let Ok(state): FlightState = unpacked else Err:
-        return Err(AuthenticationCryptoFailed)
+    let state = memory.unbox(move owner)
     let Ok(key): RecordKeys = state.handshake.keys(Client) else Err(reason):
         return Err(AuthenticationCryptoFailed)
     let Ok(made): ReadEpoch = tls_record.reader(allocator, key) else Err(reason):

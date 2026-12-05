@@ -1,0 +1,10 @@
+fn release<T: Any>(storage: Allocation<T>, capacity: U64):
+    requires capacity == memory.capacity(storage)
+    ensures memory.released(old(storage))
+    proof:
+        auto
+    memory.release_allocation(move storage, capacity)
+    return
+
+fn main():
+    return

@@ -27,13 +27,13 @@ fn refuse(at: &Range<usize>, message: &str) -> Diagnostic { Diagnostic::new("W01
 /// `U64`) would be taken for it (review of nested generators: `#generator U64` made every `U64`
 /// local a generator, and the compiler recursed without end).
 pub(super) fn built_in(name: &str) -> bool {
-    matches!(name, "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Buffer" | "PrefixBuffer" | "Allocator"
+    matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Buffer" | "Allocation" | "Allocator"
         | "Clock" | "Console" | "Read" | "Write" | "Env" | "Args" | "Exec" | "File" | "Dir" | "Group" | "Listener" | "Socket" | "Net" | "Rand"
         | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Brand" | "Fresh")
 }
 /// What a local of a generator may be: a value the record can hold and copy.
 pub(super) fn scalar(ty: &Type) -> bool {
-    matches!(ty, Type::Named(name, args) if args.is_empty() && matches!(name.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool"))
+    matches!(ty, Type::Named(name, args) if args.is_empty() && matches!(name.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool"))
 }
 fn default(ty: &Type, span: &Range<usize>, results: &std::collections::BTreeMap<String, Option<Type>>) -> Expr {
     // A generator of numbers kept as a local: one made by its function from default arguments,
@@ -113,7 +113,7 @@ impl Flattener {
                 // A number type's conversions: `U8.to_u64(b)` is a U64, `U8.truncate(n)` a U8
                 // (a gen fn local held them only with the type written out).
                 Expression::Field(receiver, method) => match &receiver.kind {
-                    Expression::Name(ty) if matches!(ty.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "F64")
+                    Expression::Name(ty) if matches!(ty.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64")
                         && !self.locals.iter().any(|(n, _)| n == ty) && !self.parameters.contains(ty) => match method.as_str() {
                         "to_u64" => named("U64"),
                         "to_i64" => named("I64"),

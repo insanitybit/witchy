@@ -1,4 +1,4 @@
-import vec
+import buffer
 
 fn keep_original(input: Buffer<U8>, allocator: &Allocator) -> Result<Buffer<U8>, Buffer<U8>>:
     ensures match result:

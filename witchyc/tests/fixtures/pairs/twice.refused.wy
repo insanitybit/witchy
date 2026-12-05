@@ -1,5 +1,5 @@
 // Refused by Lean: one cell is initialized twice.
-import vec
+import buffer
 sealed type Pairs<T>:
     keys: Buffer<T>
     values: Buffer<T>

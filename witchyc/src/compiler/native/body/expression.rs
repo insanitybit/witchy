@@ -19,12 +19,12 @@ impl Body<'_, '_> {
                 allocator,
                 capacity,
                 type_id,
-                prefix_only,
+                direct,
             } => {
-                return self.allocation(expr.ty, allocator, capacity, *type_id, *prefix_only);
+                return self.allocation(expr.ty, allocator, capacity, *type_id, *direct);
             }
             Logical::Capacity(value, type_id) => self.capacity(value, *type_id)?,
-            Logical::AllocationKey(value, type_id) => { self.not_dense(Ty::Buffer(type_id.checked_sub(1).ok_or_else(|| error("missing native buffer type"))?))?; self.handle(value)? }
+            Logical::AllocationKey(value, type_id) => { self.require_slot_buffer(Ty::Buffer(type_id.checked_sub(1).ok_or_else(|| error("missing native buffer type"))?))?; self.handle(value)? }
             Logical::TryRelease(value, type_id) => return self.release(expr.ty, value, *type_id),
             Logical::Storage {
                 op,

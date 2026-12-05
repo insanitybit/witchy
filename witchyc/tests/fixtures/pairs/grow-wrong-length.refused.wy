@@ -1,5 +1,5 @@
 // Refused by Lean: grow claims one more element than it keeps.
-import vec
+import buffer
 import console
 sealed type Pairs<T>:
     keys: Buffer<T>

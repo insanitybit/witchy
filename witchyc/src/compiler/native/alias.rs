@@ -13,7 +13,7 @@
 //! The regions here come from the loan rule. A `&mut` parameter's storage is reached through
 //! no other parameter while the call runs, and a `&` parameter's storage is not written while
 //! it is lent. Only parameters whose type is a record (or a fixed array) of plain data and
-//! dense buffers of plain data are trusted. A dense buffer issues no key, link or weak
+//! direct allocations of plain data are trusted. A direct allocation issues no key, link or weak
 //! reference (`body/storage.rs`), so its owner field is the only way to it. Everything such a
 //! parameter reaches is then one hop away: the record itself, and the header and payload of
 //! each buffer its owner fields name.
@@ -65,7 +65,7 @@ pub(super) fn enabled() -> bool {
     std::env::var_os("WITCHY_NATIVE_ALIAS").is_none_or(|value| value != "0")
 }
 
-/// A parameter whose storage the loan rule describes: the byte offsets of its dense owner fields.
+/// A parameter whose storage the loan rule describes: the byte offsets of its direct allocation fields.
 #[derive(Clone, Debug)]
 pub(super) struct Root {
     pub mutable: bool,
@@ -97,7 +97,7 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
     let heap = heap_symbols(function);
     let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
     let group = |index: u32, root: &Root| if root.mutable { Group::Unique(index) } else { Group::Shared };
-    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg: &cfg, domtree: &domtree, same: &same, heap: &heap, tested: Default::default() };
+    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg: &cfg, domtree: &domtree, same: &same, heap: &heap, roots: &roots, tested: Default::default() };
 
     let mut tagged = Vec::new();
     for block in function.layout.blocks() {
@@ -137,6 +137,7 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
                     Some(&(index, root)) => Region::Record(group(index, root)),
                     None => return Err(format!("{inst}: a parameter the loan rule does not describe")),
                 },
+                Base::Allocation(group) => Region::Payload(group),
                 Base::Buffer(handle) => {
                     // The handle is a word read from `owner + load_offset`.
                     let (handle, at) = handle;
@@ -227,6 +228,7 @@ enum Base {
     Frame,
     /// A buffer's pointer, read from the slot the given handle names (used in that block).
     Buffer((Value, ir::Block)),
+    Allocation(Group),
     Unknown(String),
 }
 
@@ -238,6 +240,7 @@ struct Analysis<'a> {
     domtree: &'a DominatorTree,
     same: &'a BTreeMap<Value, Join>,
     heap: &'a BTreeSet<ir::GlobalValue>,
+    roots: &'a BTreeMap<Value, (u32, &'a Root)>,
     /// For a tagged join's lane: the blocks where the tag has been tested (computed once).
     tested: std::cell::RefCell<BTreeMap<Value, BTreeSet<ir::Block>>>,
 }
@@ -420,7 +423,17 @@ impl Analysis<'_> {
                     let Some(slot) = self.pointer(arg, here) else {
                         return Base::Unknown("a loaded pointer with no single base".into());
                     };
-                    if !matches!(self.base(slot.base, slot.at), Base::Heap) || i32::from(offset) != 0 || slot.constant != 0 || !slot.variable {
+                    let origin = self.base(slot.base, slot.at);
+                    if let Base::Param(param) = origin {
+                        let field = slot.constant + i64::from(i32::from(offset));
+                        if !slot.variable && dfg.value_type(value) == ir::types::I64
+                            && let Some(&(index, root)) = self.roots.get(&param)
+                            && root.owners.contains(&field)
+                        {
+                            return Base::Allocation(if root.mutable { Group::Unique(index) } else { Group::Shared });
+                        }
+                    }
+                    if !matches!(origin, Base::Heap) || i32::from(offset) != 0 || slot.constant != 0 || !slot.variable {
                         return Base::Unknown("a loaded pointer that is not a buffer's".into());
                     }
                     match self.handle(arg, here) {

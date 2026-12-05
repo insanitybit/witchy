@@ -89,18 +89,17 @@ fn a_variant_the_helper_built_is_known_and_one_it_did_not_build_is_not(){
 /// A sealed type whose invariant reads storage through a method (`cell.pointer()`), as the
 /// pointer-backed list's does, in one file with the library it uses.
 fn holder(rest:&str)->Result<(),Diagnostic>{
-    let cell=include_str!("../../library/wasm-cell.wy").replace("import \"wasm-link.wy\"\n","");
+    let cell=include_str!("../../library/wasm-cell.wy");
     // The option library alone, with the trait its file imports declared in place.
     let option=include_str!("../../library/wasm-option.wy").replace("import \"wasm-discard-core.wy\"\n","pub trait Discard:\n    fn discard(self: Self)\n");
     assert!(option.contains("pub trait Discard:"));
-    let source=format!("{}{cell}{option}sealed type Holder<T>:\n    mark: Weak<T>\n    held: Option<OccupiedCell<T>>\n    invariant when Some(cell) = held:\n        same_target(mark, cell.pointer())\n    invariant when None = held:\n        !has_address(mark)\n\n{rest}\nfn main():\n    return\n",
-        include_str!("../../library/wasm-link.wy"));
+    let source=format!("{cell}{option}sealed type Holder<T>:\n    mark: *const T\n    held: Option<OccupiedCell<T>>\n    invariant when Some(cell) = held:\n        same_target(mark, cell.pointer())\n    invariant when None = held:\n        !has_address(mark)\n\n{rest}\nfn main():\n    return\n");
     let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::source_vc::prepare(&logical)?;super::concrete::program(logical)?;Ok(())
 }
 const VIEW:&str="to change storage named by a shared view invariant";
 #[test]
 fn a_field_under_a_view_invariant_is_lent_only_to_a_call_that_cannot_keep_the_reference(){
-    let pull=|body:&str|format!("impl<T: Any> Holder<T>:\n    fn pull(holder: &mut Holder<T>) -> Option<OccupiedCell<T>>:\n{body}        (*holder).mark = memory.null_weak()\n        return move cell\n");
+    let pull=|body:&str|format!("impl<T: Any> Holder<T>:\n    fn pull(holder: &mut Holder<T>) -> Option<OccupiedCell<T>>:\n{body}        (*holder).mark = memory.null_ptr()\n        return move cell\n");
     // The library's `take`: its result and parameters hold no reference.
     holder(&pull("        let cell = (*holder).held.take()\n")).unwrap();
     holder(&pull("        let cell = Option.take(&mut (*holder).held)\n")).unwrap();

@@ -1,0 +1,86 @@
+sealed type Row<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 3, 3)
+
+fn make<T>(allocator: &Allocator, first: T, second: T, third: T) -> Result<Row<T>, U64>:
+    ensures match result:
+        Ok(row):
+            memory.capacity(row.data) == 3
+        Err(code):
+            true
+    proof:
+        auto
+    let storage: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 3)
+    match move storage:
+        Err(code):
+            return Err(code)
+        Ok(empty):
+            var data = move empty
+            memory.init_unchecked(&mut data, 0, first)
+            memory.init_unchecked(&mut data, 1, second)
+            memory.init_unchecked(&mut data, 2, third)
+            return Ok(Row(move data))
+
+impl<T: Any> Row<T>:
+    fn shared(row: &Row<T>, index: U64) -> &T:
+        requires index < 3
+        ensures memory.cell(row.data, index, result)
+        proof:
+            auto
+        return memory.ref_unchecked(&(*row).data, index)
+
+    fn unique(row: &mut Row<T>, index: U64) -> &mut T:
+        requires index < 3
+        ensures memory.same_allocation(row.data, old(row.data))
+        proof:
+            auto
+        return memory.mut_unchecked(&mut (*row).data, index)
+
+    fn read(row: &Row<T>, index: U64) -> &T:
+        requires index < 3
+        ensures memory.pointer_bits(row.data) == old(memory.pointer_bits(row.data))
+        proof:
+            auto
+        let base: *const T = memory.as_ptr(&(*row).data)
+        if index == 2:
+            let before_start = memory.wrapping_add(base, 18446744073709551615)
+            let pointer = memory.wrapping_add(before_start, 3)
+            return memory.raw_ref(row.shared(index), pointer)
+        let from_one = memory.wrapping_add(base, 1)
+        let pointer = memory.wrapping_add(from_one, index)
+        let element = index + 1
+        return memory.raw_ref(row.shared(element), pointer)
+
+    fn write(row: &mut Row<T>, index: U64) -> &mut T:
+        requires index < 3
+        ensures memory.pointer_bits(row.data) == old(memory.pointer_bits(row.data))
+        proof:
+            auto
+        let base: *mut T = memory.as_mut_ptr(row.unique(0))
+        let pointer = memory.wrapping_add(base, index)
+        return memory.raw_mut(row.unique(index), pointer)
+
+impl<T> Row<T>:
+    fn finish(row: Row<T>):
+        ensures memory.released(old(row.data))
+        proof:
+            auto
+        var data = move row.data
+        let first = memory.take_unchecked(&mut data, 0)
+        let second = memory.take_unchecked(&mut data, 1)
+        let third = memory.take_unchecked(&mut data, 2)
+        memory.release_allocation(move data, 3)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Row<U64> = make(&allocator, 10, 20, 30) else Err(code):
+        return
+    var row = move made
+    let first = *row.read(0)
+    console.print_int(first)
+    let slot = row.write(2)
+    *slot = 52
+    let second = *row.read(1)
+    console.print_int(second)
+    let wrapped = *row.read(2)
+    console.print_int(wrapped)
+    row.finish()

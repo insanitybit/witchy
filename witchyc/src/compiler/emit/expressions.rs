@@ -16,10 +16,13 @@ impl Emitter<'_> {
             }
             Value::Bool(b) => out.extend([0x41, u8::from(*b)]),
             Value::EntryAllocator => call(out, self.indices.authorize.expect("typed allocator entry import")),
-            Value::TryAlloc { allocator, capacity, type_id, prefix_only } => {
+            Value::TryAlloc { allocator, capacity, type_id, direct } => {
                 self.expr(out, allocator); Self::memory(out, Ty::Allocator, false);
-                let kind = if *prefix_only { crate::compiler::allocator::PREFIX_TYPE } else { 0 };
-                out.push(0x42); signed(out, (u64::from(*type_id) | kind) as i64);
+                let request = if *direct {
+                    let layout = &self.layouts.buffers()[(*type_id - 1) as usize];
+                    crate::compiler::allocator::direct_layout(layout.stride, layout.alignment)
+                } else { u64::from(*type_id) };
+                out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
             Value::AllocationKey(value, type_id) => {
@@ -72,7 +75,7 @@ impl Emitter<'_> {
                 let sum = self.layouts.sum(expr.ty).expect("checked Result constructor").clone();
                 if let Some(zero) = sum.zero_arm {
                     self.expr(out, payload);
-                    if *arm == zero { out.extend([0x42, 0]); }
+                    if *arm == zero { Self::zero_carrier(out, sum.carriers[0]); }
                     return;
                 }
                 Self::i32_const(out, *arm as u32);
@@ -91,14 +94,17 @@ impl Emitter<'_> {
                 let source = self.capture(out, value);
                 let tag = self.temporary(Ty::Tag);
                 for (old, new) in map.iter().enumerate() {
-                    get(out, source); Self::variant_tag(out, from.zero_arm); Self::i32_const(out, old as u32);
+                    get(out, source); Self::variant_tag(out, &from); Self::i32_const(out, old as u32);
                     out.extend([0x46, 0x04, 0x40]);
                     Self::i32_const(out, *new as u32); indexed(out, 0x21, tag);
                     out.push(0x0b);
                 }
                 if let Some(zero) = to.zero_arm {
-                    get(out, tag); Self::i32_const(out, u32::from(zero)); out.extend([0x46, 0x04, 0x7e, 0x42, 0, 0x05]);
-                    if let Some(old) = map.iter().position(|new| *new != zero) { get(out, source + from.starts[old]); } else { out.extend([0x42, 0]); }
+                    let carrier = to.carriers[0];
+                    get(out, tag); Self::i32_const(out, u32::from(zero)); out.extend([0x46, 0x04, valtype(carrier)]);
+                    Self::zero_carrier(out, carrier);
+                    out.push(0x05);
+                    if let Some(old) = map.iter().position(|new| *new != zero) { get(out, source + from.starts[old]); } else { Self::zero_carrier(out, carrier); }
                     out.push(0x0b);
                     return;
                 }
@@ -367,20 +373,32 @@ impl Emitter<'_> {
             // Whether a task is running: its place is not 0.
             Value::InTask => { indexed(out, 0x23, TASK); out.push(0x45); out.push(0x45); }
             Value::TaskStatus(task) => {
-                self.expr(out, task); Self::memory(out, Ty::Host(crate::compiler::host::Host::Task), false);
-                let token = self.temporary(Ty::U64); indexed(out, 0x21, token);
-                let base = self.task_base(out, token);
-                Self::heap_address(out, base, STATUS as u64); out.extend([0x28, 2, 0, 0xad]);
-            }
-            Value::TaskFinish(task, buffer) => {
-                // Only a finished task's memory goes back: a paused one's frames are in it.
                 self.expr(out, task);
-                let token = self.temporary(Ty::U64); indexed(out, 0x21, token);
-                let base = self.task_base(out, token);
-                Self::heap_address(out, base, STATUS as u64); out.extend([0x28, 2, 0]);
-                Self::i32_const(out, 2); out.push(0x47); trap_if(out);
-                get(out, token); out.push(0x42); signed(out, *buffer as i64); call(out, self.indices.try_release);
-                out.push(0x1a); trap_if(out);
+                Self::memory(out, Ty::Host(crate::compiler::host::Host::Task), false);
+                let base = self.temporary(Ty::U64);
+                indexed(out, 0x21, base);
+                Self::heap_address(out, base, STATUS as u64);
+                out.extend([0x28, 2, 0, 0xad]);
+            }
+            Value::TaskFinish(task) => {
+                // The finished task's owned address and the stored end of its
+                // stack identify the exact byte extent of the allocation.
+                let base = self.capture(out, task);
+                Self::heap_address(out, base, STATUS as u64);
+                out.extend([0x28, 2, 0]);
+                Self::i32_const(out, 2);
+                out.push(0x47);
+                trap_if(out);
+                get(out, base);
+                Self::heap_address(out, base, STACK_HIGH as u64);
+                out.extend([0x28, 2, 0, 0xad]);
+                get(out, base);
+                out.extend([0x7d, 0x42]);
+                signed(out, crate::compiler::allocator::DIRECT_STORAGE as i64);
+                out.push(0x84);
+                call(out, self.indices.try_release);
+                out.push(0x1a);
+                trap_if(out);
             }
             Value::Read(receiver, run) => {
                 self.read_place(out, receiver); // the grant, read through the checked shared permission

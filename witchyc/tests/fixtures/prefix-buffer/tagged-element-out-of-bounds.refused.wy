@@ -1,0 +1,16 @@
+type Slot<T>:
+    Filled(T)
+    Vacant
+
+sealed type Full<T>:
+    slots: Allocation<Slot<T>>
+    invariant memory.prefix(slots, 1, 1)
+
+fn outside<T>(owner: &mut Full<T>) -> &mut Slot<T>:
+    ensures memory.same_allocation(owner.slots, old(owner.slots))
+    proof:
+        auto
+    return memory.mut_unchecked(&mut (*owner).slots, 1)
+
+fn main():
+    return

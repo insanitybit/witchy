@@ -10,7 +10,7 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
             _ => None,
         };
         if name.is_some_and(|name| crate::compiler::sum::reserved(name)) {
-            return Err(error("Result, Ok, Err, discard, Buffer, PrefixBuffer, Boxed, Weak and Allocator are reserved selected declaration names"));
+            return Err(error("Result, Ok, Err, discard, Buffer, Allocation, Boxed, Weak and Allocator are reserved selected declaration names"));
         }
     }
     let mut layouts = Types::new(program)?;

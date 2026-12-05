@@ -1,0 +1,21 @@
+sealed type Pair<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 2, 2)
+
+impl<T: Any> Pair<T>:
+    fn second(pair: &Pair<T>) -> &T:
+        ensures memory.cell(pair.data, 1, result)
+        proof:
+            auto
+        return memory.ref_unchecked(&(*pair).data, 1)
+
+    fn recover(pair: &Pair<T>) -> &T:
+        ensures memory.pointer_bits(pair.data) == old(memory.pointer_bits(pair.data))
+        proof:
+            auto
+        let base: *const T = memory.as_ptr(&(*pair).data)
+        let wrong = memory.wrapping_add(base, 2)
+        return memory.raw_ref(pair.second(), wrong)
+
+fn main():
+    return

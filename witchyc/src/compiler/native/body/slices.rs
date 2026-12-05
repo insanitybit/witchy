@@ -49,6 +49,7 @@ impl Body<'_, '_> {
     }
 
     pub(super) fn offset(&mut self, address: Value, index: Value, stride: u32) -> Value {
+        if stride == 0 { return address; }
         // SSA operands already account for rebinding and effects in the index.
         let block = self.fb.current_block().expect("offset in a native block");
         let key = (block, address, index, stride);

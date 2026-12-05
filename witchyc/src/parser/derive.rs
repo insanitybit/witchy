@@ -5,7 +5,7 @@ use crate::ast::Type;
 /// Number types compared with the operators; every other field through its own trait's method,
 /// so a field whose type lacks the trait is refused as a call to a missing method would be.
 fn number(ty: &Type) -> bool {
-    matches!(ty, Type::Named(name, arguments) if arguments.is_empty() && matches!(name.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "F64"))
+    matches!(ty, Type::Named(name, arguments) if arguments.is_empty() && matches!(name.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64"))
 }
 
 pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)], traits: &[String]) -> String {

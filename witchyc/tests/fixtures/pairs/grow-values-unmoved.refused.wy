@@ -1,5 +1,5 @@
 // Refused by Lean: grow releases the old values without moving them.
-import vec
+import buffer
 import console
 sealed type Pairs<T>:
     keys: Buffer<T>

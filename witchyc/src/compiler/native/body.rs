@@ -64,6 +64,7 @@ struct Body<'a, 'b> {
     return_slot: Option<Value>,
     entry_grants: Option<Value>,
     frame_bytes: u32,
+    check_allocations: bool,
     requires_aws_lc: bool,
     steps: &'b BTreeSet<u32>,
     shared_params: BTreeSet<u32>,
@@ -117,6 +118,7 @@ pub(super) fn lower(
         return_slot,
         entry_grants: None,
         frame_bytes: 0,
+        check_allocations: super::checked() || cells::observed(),
         requires_aws_lc: false,
         steps: &function.steps,
         shared_params: function
@@ -202,7 +204,7 @@ pub(super) fn lower(
 }
 
 /// A parameter `alias.rs` may trust: a borrow of a record or fixed array whose fields are plain
-/// data or dense buffers of plain data, with the byte offsets of those buffers' owner fields.
+/// data or direct allocations of plain data, with the byte offsets of those buffers' owner fields.
 fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
     let Ty::Borrow { mutable, pointee: crate::compiler::logical_body::Pointee::Aggregate(id) } = ty else {
         return Ok(None);
@@ -215,7 +217,7 @@ fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
         match field.ty {
             Ty::Buffer(buffer) => {
                 let Some(described) = layout.types.buffers().get(buffer as usize) else { return Ok(None) };
-                if !described.dense || !layout.is_plain_data(described.element) {
+                if !described.direct || !layout.is_plain_data(described.element) {
                     return Ok(None);
                 }
                 owners.insert(i64::from(field.byte_offset));

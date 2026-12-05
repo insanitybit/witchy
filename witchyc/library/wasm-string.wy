@@ -379,7 +379,7 @@ fn utf8_room(bytes: &mut Vec<U8>, allocator: &Allocator, more: U64) -> Result<()
     ensures memory.equal_prefix(bytes.data, old(bytes.data), bytes.length)
     proof:
         auto
-    let capacity = (*bytes).capacity
+    let capacity: U64 = (*bytes).capacity
     if more <= capacity - (*bytes).length:
         return Ok(())
     if capacity > 9223372036854775805:

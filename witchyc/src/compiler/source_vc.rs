@@ -8,13 +8,19 @@ pub(super) fn prepare_with_sites(program:&Program)->Result<super::proof_body::Pr
     // models run beside them on one more. Each reads the program only. Results are taken in
     // the order they always were, so the goals, and the first refusal, are as before.
     let(storage,memory,scalar,record)=std::thread::scope(|scope|{
-        let others=super::parallel::spawn(scope,||(super::storage_vc::prepare(program),super::memory_model::prepare_proved(program),super::scalar_vc::prepare(program)));
+        let others=super::parallel::spawn(scope,||{
+            let storage = super::storage_vc::prepare(program);
+            let memory = super::memory_model::prepare_proved(program);
+            let no_sites = Default::default();
+            let scalar = super::scalar_vc::prepare(program, memory.as_ref().map_or(&no_sites, |(_, _, sites)| sites));
+            (storage, memory, scalar)
+        });
         // On a thread of its own too, so every model runs with the same stack (`parallel::STACK`).
         let bodies=super::parallel::spawn(scope,||super::record_model::bodies(program)).join().unwrap_or_else(|panic|std::panic::resume_unwind(panic));
         let(storage,memory,scalar)=others.join().unwrap_or_else(|panic|std::panic::resume_unwind(panic));
         (storage,memory,scalar,bodies)
     });
-    let(memory,shown)=match memory{Ok((goals,shown))=>(Ok(goals),shown),Err(refusal)=>(Err(refusal),Default::default())};
+    let(memory,shown)=match memory{Ok((goals,shown,_))=>(Ok(goals),shown),Err(refusal)=>(Err(refusal),Default::default())};
     let mut prepared=super::record_model::finish(program,record,&memory)?;let mut goals=std::mem::take(&mut prepared.goals);goals.extend(storage?);goals.extend(memory?);
     let(scalar,proved)=scalar?;goals.extend(scalar);prepared.goals=goals;prepared.proved_arithmetic.extend(proved);prepared.proved_arithmetic.extend(shown);Ok(prepared)
 }

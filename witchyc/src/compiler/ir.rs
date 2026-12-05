@@ -18,7 +18,9 @@ pub(super) enum Ty {
     /// `Dir<Read>`, `File<Write>` and the rest: a handle the host issued (host.rs).
     Host(super::host::Host),
     Buffer(u32),
+    Allocation(u32),
     Boxed,
+    OwnedBox,
     Aggregate(u32),
     Sum(u32),
     /// Private physical tag carrier; never a source Bool or initialized payload.
@@ -51,7 +53,7 @@ pub(super) enum Value {
     /// One of `main`'s host capabilities: a directory with one right, the clock, randomness;
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
     EntryHost(super::host::Host, u64),
-    TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32, prefix_only: bool },
+    TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32, direct: bool },
     Capacity(Box<Expr>, u32),
     /// Read the incarnation-bearing token as inert data, under a shared loan.
     AllocationKey(Box<Expr>, u32),
@@ -119,7 +121,7 @@ pub(super) enum Value {
     /// Whether code is running inside a task (`memory.in_task()`).
     InTask,
     /// Give back a finished task's memory; one that has not finished traps.
-    TaskFinish(Box<Expr>, u32),
+    TaskFinish(Box<Expr>),
     /// End this step of the running task, waiting for `token`.
     Pause(Box<Expr>),
 }

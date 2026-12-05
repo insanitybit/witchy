@@ -1,7 +1,30 @@
 //! Type and ownership checks for the `memory` namespace primitives.
 use super::*;
+use crate::compiler::logical_body::PointerKind;
 
 impl Checker<'_> {
+    fn follow_cell(&mut self, args: &[a::Expr], op: crate::compiler::operations::BoxOp, raw: bool) -> Result<(Ty, Value)> {
+        let [witness, address] = args else { return Err(error("following a pointer takes an initialized element loan and a pointer")); };
+        if !self.scalar_proof { return Err(self.proof_required("following a pointer requires a proof of its live allocation")); }
+        let (saved, mark) = (self.loans.clone(), self.carried.len());
+        let witness = self.expr(witness)?;
+        let Ty::Borrow { mutable, pointee } = witness.ty else { return Err(error("following a pointer requires an element loan")); };
+        if mutable != (op == crate::compiler::operations::BoxOp::FollowLoanMut) { return Err(error("pointer access requires compatible loan mutability")); }
+        let address = self.expr(address)?;
+        let Ty::Pointer(kind, id) = address.ty else { return Err(error("following a pointer requires a typed pointer")); };
+        let compatible = match kind {
+            PointerKind::Mut => raw,
+            PointerKind::Const => raw && !mutable,
+            PointerKind::Weak => !raw,
+        };
+        if !compatible || self.layouts.buffers()[id as usize].element != pointee.ty() {
+            return Err(error("pointer and loan must have matching element type and compatible mutability"));
+        }
+        let result = witness.ty;
+        self.keep(saved, mark, result);
+        Ok((result, Value::BoxOp(op, id, vec![witness, address])))
+    }
+
     pub(super) fn memory_call(
         &mut self,
         method: &str,
@@ -18,29 +41,52 @@ impl Checker<'_> {
             return Ok((self.layouts.str_borrow(), Value::ProofUtf8(Box::new(source))));
         }
         self.layouts.enable_heap();
-        // A PrefixBuffer is storage whose owner alone names it and whose full cells are its
-        // first ones: it issues no key, link or weak reference, and has no cell-by-cell state
-        // to ask about. The type says so, whatever helper the buffer has been passed through.
+        // Direct storage carries no runtime key, length, or initialization bitmap.
         let identity = matches!(method, "allocation_key" | "buffer_pointer" | "ref_link" | "mut_link");
         if identity || matches!(method, "initialized" | "init" | "read" | "take" | "swap" | "ref" | "mut" | "try_init") {
             if let Some(Ok(id)) = args.first().map(|arg| self.buffer_argument(arg)) {
-                if self.layouts.buffers()[id as usize].dense {
-                    return Err(error(if identity { format!("memory.{method} names an allocation, and a PrefixBuffer issues no key, link or weak reference: use a Buffer") }
-                        else { format!("memory.{method} asks about one cell, and a PrefixBuffer's full cells are its first ones: use a Buffer") }));
+                if self.layouts.buffers()[id as usize].direct {
+                    return Err(error(if identity { format!("memory.{method} requires a Buffer with a runtime allocation key") }
+                        else { format!("memory.{method} requires runtime cell state; access an Allocation with a storage proof") }));
                 }
             }
         }
         Ok(match method {
+            "fresh_position" => {
+                let [allocator] = args else { return Err(error("memory.fresh_position takes an allocator borrow")); };
+                let saved = self.loans.clone();
+                let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
+                self.loans = saved;
+                (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::FreshPosition, 0, vec![allocator?]))
+            }
+            "null_ptr" => {
+                let Some(ty @ Ty::Pointer(PointerKind::Const | PointerKind::Mut, _)) = expected else {
+                    return Err(error("null_ptr requires a raw pointer type"));
+                };
+                if !args.is_empty() { return Err(error("null_ptr takes no arguments")); }
+                (ty, Value::U64(0))
+            }
             "null_weak" => {
-                let Some(ty @ Ty::Weak(_)) = expected else { return Err(error("null_weak requires Weak<T> context")); };
+                let Some(ty @ Ty::Pointer(PointerKind::Weak, _)) = expected else { return Err(error("null_weak requires Weak<T> context")); };
                 if !args.is_empty() { return Err(error("null_weak takes no arguments")); }
                 (ty, Value::U64(0))
             }
-            "weak_bits" => {
-                let [arg] = args else { return Err(error("weak_bits takes a typed weak pointer")); };
+            "wrapping_add" => {
+                let [pointer, count] = args else {
+                    return Err(error("memory.wrapping_add takes a typed raw pointer and an element count"));
+                };
+                let pointer = self.expr_expected(pointer, expected)?;
+                let Ty::Pointer(PointerKind::Const | PointerKind::Mut, id) = pointer.ty else {
+                    return Err(error("memory.wrapping_add requires a typed raw pointer"));
+                };
+                let count = self.expect(count, Ty::U64)?;
+                (pointer.ty, Value::BoxOp(crate::compiler::operations::BoxOp::WrappingAdd, id, vec![pointer, count]))
+            }
+            "ptr_address" | "weak_bits" => {
+                let [arg] = args else { return Err(error(format!("memory.{method} takes one pointer"))); };
                 let weak = self.expr(arg)?;
-                let Ty::Weak(id) = weak.ty else { return Err(error("weak_bits takes a typed weak pointer")); };
-                (Ty::Unsigned(Scalar::U32), Value::BoxOp(crate::compiler::operations::BoxOp::WeakBits, id, vec![weak]))
+                let Ty::Pointer(_, id) = weak.ty else { return Err(error("a pointer address requires a typed pointer")); };
+                (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::WeakBits, id, vec![weak]))
             }
             "null_box" => {
                 let Some(ty @ Ty::Boxed(_)) = expected else { return Err(error("null_box requires Boxed<T> context")); };
@@ -48,9 +94,15 @@ impl Checker<'_> {
                 (ty, Value::U64(0))
             }
             "try_box" => {
-                let Some(ty) = expected else { return Err(error("try_box requires Result<Boxed<T>, T> context")); };
-                let Some([Ty::Boxed(id), item]) = self.layouts.result_sum(ty).map(|s| s.arms) else {
-                    return Err(error("try_box requires Result<Boxed<T>, T> context"));
+                let Some(ty) = expected else { return Err(error("try_box requires a result type such as Result<Box<T>, T>")); };
+                let Some([box_ty, item]) = self.layouts.result_sum(ty).map(|s| s.arms) else {
+                    return Err(error("try_box requires a result type such as Result<Box<T>, T>"));
+                };
+                use crate::compiler::operations::BoxOp;
+                let (id, operation) = match box_ty {
+                    Ty::OwnedBox(id) => (id, BoxOp::AllocateOwned),
+                    Ty::Boxed(id) => (id, BoxOp::New),
+                    _ => return Err(error("try_box requires a box in the success arm")),
                 };
                 if self.layouts.buffers()[id as usize].element != item { return Err(error("try_box returns the original item on failure")); }
                 let [grant, value] = args else { return Err(error("try_box takes an allocator loan and a value")); };
@@ -59,12 +111,17 @@ impl Checker<'_> {
                 let grant = self.argument(grant, Ty::Borrow { mutable: false, pointee: Pointee::Allocator })?;
                 let value = self.expect(value, item)?;
                 self.keep(saved, mark, ty);
-                (ty, Value::BoxOp(crate::compiler::operations::BoxOp::New, id, vec![grant, value]))
+                (ty, Value::BoxOp(operation, id, vec![grant, value]))
             }
             "unbox" | "end_null_box" => {
-                let [arg] = args else { return Err(error("unbox consumes one Boxed<T>")); };
+                let [arg] = args else { return Err(error("a box-consuming operation takes one owner")); };
                 let owner = self.expr(arg)?;
-                let Ty::Boxed(id) = owner.ty else { return Err(error("unbox consumes one Boxed<T>")); };
+                if method == "unbox" && let Ty::OwnedBox(id) = owner.ty {
+                    let element = self.layouts.buffers()[id as usize].element;
+                    self.element_limits.push(element);
+                    return Ok((element, Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, id, vec![owner])));
+                }
+                let Ty::Boxed(id) = owner.ty else { return Err(error("a box-consuming operation takes one owner")); };
                 if method == "end_null_box" {
                     if !self.scalar_proof { return Err(self.proof_required("ending an empty box requires a scalar contract and proof")); }
                     (Ty::Unit, Value::BoxOp(crate::compiler::operations::BoxOp::EndNull, id, vec![owner]))
@@ -75,15 +132,78 @@ impl Checker<'_> {
                     (ty, Value::BoxOp(crate::compiler::operations::BoxOp::Take, id, vec![owner]))
                 }
             }
-            "box_address" | "box_ref" | "box_mut" | "lend_box" | "lend_box_mut" | "weaken_box" | "follow_weak" | "follow_weak_mut" => {
+            "as_ptr" | "as_mut_ptr" | "raw_ref" | "raw_mut" | "box_address" | "box_ref" | "box_mut" | "lend_box" | "lend_box_mut" | "weaken_box" | "follow_weak" | "follow_weak_mut" => {
                 use crate::compiler::operations::BoxOp;
-                let follow = matches!(method, "follow_weak" | "follow_weak_mut");
-                if args.len() != if follow { 2 } else { 1 } { return Err(error("a boxed operation takes its owner loan and, for follow, a weak pointer")); }
+                let follow = matches!(method, "follow_weak" | "follow_weak_mut" | "raw_ref" | "raw_mut");
+                if args.len() != if follow { 2 } else { 1 } { return Err(error("a box operation takes its owner loan and a pointer when recovering a reference")); }
                 let arg = &args[0];
                 let ty = match &arg.kind {
                     a::Expression::Unary("&" | "&mut", target) => self.hint(target),
                     _ => self.hint(arg).and_then(|ty| match ty { Ty::Borrow { pointee, .. } => Some(pointee.ty()), _ => None }),
                 };
+                if matches!(method, "as_ptr" | "as_mut_ptr")
+                    && let Some(Ty::Buffer(id)) = ty
+                {
+                    let mutable = method == "as_mut_ptr";
+                    let kind = if mutable { PointerKind::Mut } else { PointerKind::Const };
+                    let element = self.layouts.buffers()[id as usize].element;
+                    let result = self.layouts.pointer_to(kind, element)?;
+                    let (saved, mark) = (self.loans.clone(), self.carried.len());
+                    let owner = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Buffer(id) })?;
+                    self.keep(saved, mark, result);
+                    return Ok((result, Value::BoxOp(BoxOp::FromBuffer, id, vec![owner])));
+                }
+                if let Some(Ty::OwnedBox(id)) = ty {
+                    let mutable = matches!(method, "box_mut" | "as_mut_ptr" | "raw_mut");
+                    let element = self.layouts.buffers()[id as usize].element;
+                    let pointee = Pointee::from_ty(element).ok_or_else(|| error("box element must be storable"))?;
+                    let loan = Ty::Borrow { mutable, pointee };
+                    let (result, operation) = match method {
+                        "box_ref" => (loan, BoxOp::BorrowOwned),
+                        "box_mut" => (loan, BoxOp::BorrowOwnedMut),
+                        "as_ptr" => (Ty::Pointer(PointerKind::Const, id), BoxOp::Weaken),
+                        "as_mut_ptr" => (Ty::Pointer(PointerKind::Mut, id), BoxOp::Weaken),
+                        "raw_ref" => (loan, BoxOp::Follow),
+                        "raw_mut" => (loan, BoxOp::FollowMut),
+                        _ => return Err(error("unsupported operation on a non-null Box<T>")),
+                    };
+                    if operation.proved() && !self.scalar_proof {
+                        return Err(self.proof_required("raw pointer access requires a proof of its live allocation"));
+                    }
+                    let (saved, mark) = (self.loans.clone(), self.carried.len());
+                    let owner = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::OwnedBox(id) })?;
+                    let mut operands = vec![owner];
+                    if follow {
+                        let pointer = self.expr(&args[1])?;
+                        let Ty::Pointer(kind @ (PointerKind::Const | PointerKind::Mut), target) = pointer.ty else {
+                            return Err(error("raw access requires a typed raw pointer"));
+                        };
+                        if target != id || (mutable && kind != PointerKind::Mut) {
+                            return Err(error("raw pointer element type or mutability does not match this access"));
+                        }
+                        operands.push(pointer);
+                    }
+                    self.keep(saved, mark, result);
+                    return Ok((result, Value::BoxOp(operation, id, operands)));
+                }
+                if matches!(method, "raw_ref" | "raw_mut") {
+                    let op = if method == "raw_mut" { BoxOp::FollowLoanMut } else { BoxOp::FollowLoan };
+                    return self.follow_cell(args, op, true);
+                }
+                if matches!(method, "as_ptr" | "as_mut_ptr") {
+                    let (saved, mark) = (self.loans.clone(), self.carried.len());
+                    let loan = self.expr(arg)?;
+                    let Ty::Borrow { mutable, pointee } = loan.ty else { return Err(error("forming a raw pointer requires a loan")); };
+                    if method == "as_mut_ptr" && !mutable { return Err(error("forming a mutable raw pointer requires an exclusive loan")); }
+                    if matches!(pointee, Pointee::Buffer(_) | Pointee::Boxed(_) | Pointee::Slice(_)) {
+                        return Err(error("forming a raw pointer requires a sized data loan, Box<T>, or Allocation<T>"));
+                    }
+                    let kind = if method == "as_mut_ptr" { PointerKind::Mut } else { PointerKind::Const };
+                    let result = self.layouts.pointer_to(kind, pointee.ty())?;
+                    let Ty::Pointer(_, id) = result else { unreachable!("constructed pointer") };
+                    self.keep(saved, mark, result);
+                    return Ok((result, Value::BoxOp(BoxOp::FromLoan, id, vec![loan])));
+                }
                 let Some(Ty::Boxed(id)) = ty else { return Err(error("a boxed loan requires a Boxed<T> reference")); };
                 let mutable = matches!(method, "box_mut" | "lend_box_mut" | "follow_weak_mut");
                 let op = match method {
@@ -92,7 +212,7 @@ impl Checker<'_> {
                     "box_ref" => BoxOp::Ref, "box_mut" => BoxOp::Mut, _ => BoxOp::Address,
                 };
                 if op.proved() && !self.scalar_proof { return Err(self.proof_required("a direct box loan requires a scalar contract and proof")); }
-                let result = if op == BoxOp::Weaken { Ty::Weak(id) } else if op == BoxOp::Address { Ty::Unsigned(Scalar::U32) } else {
+                let result = if op == BoxOp::Weaken { Ty::Pointer(PointerKind::Weak, id) } else if op == BoxOp::Address { Ty::U64 } else {
                     let pointee = Pointee::from_ty(self.layouts.buffers()[id as usize].element).ok_or_else(|| error("box element must be storable"))?;
                     let loan = Ty::Borrow { mutable, pointee };
                     if op.proved() { loan } else { self.layouts.result([loan, Ty::Unit])? }
@@ -100,11 +220,11 @@ impl Checker<'_> {
                 let (saved, mark) = (self.loans.clone(), self.carried.len());
                 let owner = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Boxed(id) })?;
                 let mut operands = vec![owner];
-                if follow { operands.push(self.expect(&args[1], Ty::Weak(id))?); }
+                if follow { operands.push(self.expect(&args[1], Ty::Pointer(PointerKind::Weak, id))?); }
                 self.keep(saved, mark, result);
                 (result, Value::BoxOp(op, id, operands))
             }
-            "try_alloc" | "try_alloc_prefix" => {
+            "try_alloc" | "try_allocate" => {
                 let ty = expected.ok_or_else(|| error("try_alloc requires Result<Buffer<T>, U64> context"))?;
                 let arms = self.layouts.result_sum(ty).ok_or_else(|| error("try_alloc requires Result<Buffer<T>, U64> context"))?.arms;
                 let [Ty::Buffer(buffer), error_ty] = arms else { return Err(error("try_alloc requires Result<Buffer<T>, U64> context")); };
@@ -115,15 +235,12 @@ impl Checker<'_> {
                 let result = allocator.and_then(|allocator| Ok((allocator, self.expect(capacity, Ty::U64)?)));
                 self.loans = saved;
                 let (allocator, capacity) = result?;
-                // The type says which storage is asked for, in any module: what kept prefix
-                // storage to the standard Vec was the cell-by-cell operations, and a
-                // PrefixBuffer is refused those above.
-                let prefix_only = self.layouts.buffers()[buffer as usize].dense;
-                if prefix_only != (method == "try_alloc_prefix") {
-                    return Err(error(if prefix_only { "memory.try_alloc makes a Buffer; a PrefixBuffer is made by memory.try_alloc_prefix" }
-                        else { "memory.try_alloc_prefix makes a PrefixBuffer; a Buffer is made by memory.try_alloc" }));
+                let direct = self.layouts.buffers()[buffer as usize].direct;
+                if direct != (method == "try_allocate") {
+                    return Err(error(if direct { "memory.try_alloc makes a Buffer; an Allocation is made by memory.try_allocate" }
+                        else { "memory.try_allocate makes an Allocation; a Buffer is made by memory.try_alloc" }));
                 }
-                (ty, Value::TryAlloc { allocator: Box::new(allocator), capacity: Box::new(capacity), type_id: buffer + 1, prefix_only })
+                (ty, Value::TryAlloc { allocator: Box::new(allocator), capacity: Box::new(capacity), type_id: buffer + 1, direct })
             }
             "lend_enclosing" => {
                 let [walk, member, edge, focus] = args else { return Err(error("lend_enclosing takes a structural loan, a member, its link and a shared focus")); };
@@ -133,7 +250,7 @@ impl Checker<'_> {
                 let Ty::Borrow { mutable: false, pointee } = walk.ty else { return Err(error("the structural witness must be a shared loan")); };
                 let member = self.expect(member, walk.ty)?;
                 let edge = self.expr(edge)?;
-                let Ty::Weak(id) = edge.ty else { return Err(error("the member link must be a typed weak pointer")); };
+                let Ty::Pointer(PointerKind::Const | PointerKind::Weak, id) = edge.ty else { return Err(error("the member link must be a shared pointer to the node")); };
                 if self.layouts.buffers()[id as usize].element != pointee.ty() { return Err(error("member and link must designate the same element type")); }
                 let focus = self.expect(focus, walk.ty)?;
                 let result = walk.ty;
@@ -141,19 +258,9 @@ impl Checker<'_> {
                 (result, Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, id, vec![walk, member, edge, focus]))
             }
             "follow_loan" | "follow_loan_mut" => {
-                let [witness, link] = args else { return Err(error("follow_loan takes a shared element loan and a typed weak pointer")); };
-                if !self.scalar_proof { return Err(self.proof_required("following a weak pointer requires a proof")); }
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
-                let witness = self.expr(witness)?;
-                let Ty::Borrow { mutable, pointee } = witness.ty else { return Err(error("following a pointer requires an element loan")); };
-                if mutable != (method == "follow_loan_mut") { return Err(error("weak access requires compatible loan mutability")); }
-                let link = self.expr(link)?;
-                let Ty::Weak(id) = link.ty else { return Err(error("follow_loan needs a typed weak pointer")); };
-                if self.layouts.buffers()[id as usize].element != pointee.ty() { return Err(error("weak pointer and loan have different element types")); }
-                let result = witness.ty;
-                self.keep(saved, mark, result);
-                let op = if mutable { crate::compiler::operations::BoxOp::FollowLoanMut } else { crate::compiler::operations::BoxOp::FollowLoan };
-                (result, Value::BoxOp(op, id, vec![witness, link]))
+                use crate::compiler::operations::BoxOp;
+                let op = if method == "follow_loan_mut" { BoxOp::FollowLoanMut } else { BoxOp::FollowLoan };
+                return self.follow_cell(args, op, false);
             }
             "buffer_pointer" => {
                 let [arg] = args else { return Err(error("buffer_pointer takes one shared Buffer reference")); };
@@ -161,11 +268,12 @@ impl Checker<'_> {
                 let saved = self.loans.clone();
                 let owner = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(id) });
                 self.loans = saved;
-                (Ty::Weak(id), Value::BoxOp(crate::compiler::operations::BoxOp::FromBuffer, id, vec![owner?]))
+                (Ty::Pointer(PointerKind::Weak, id), Value::BoxOp(crate::compiler::operations::BoxOp::FromBuffer, id, vec![owner?]))
             }
             "capacity" | "allocation_key" => {
                 let [arg] = args else { return Err(error("a buffer query takes one shared Buffer reference")); };
                 let buffer = self.buffer_argument(arg)?;
+                if self.layouts.buffers()[buffer as usize].direct { return Err(error("an Allocation carries its capacity only in proofs")); }
                 let saved = self.loans.clone();
                 let value = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) });
                 self.loans = saved;
@@ -240,10 +348,20 @@ impl Checker<'_> {
                 (ty, value)
             }
             "release" => return Err(error("memory.release was replaced by memory.try_release")),
+            "release_allocation" => {
+                let [owner, capacity] = args else { return Err(error("release_allocation takes an owned Allocation and its capacity")); };
+                let owner = self.expr(owner)?;
+                let Ty::Buffer(id) = owner.ty else { return Err(error("release_allocation requires an owned Allocation")); };
+                if !self.layouts.buffers()[id as usize].direct { return Err(error("release_allocation requires an owned Allocation")); }
+                let capacity = self.expect(capacity, Ty::U64)?;
+                (Ty::Unit, Value::Storage { op: StorageOp::ReleaseAllocation,
+                    receiver: Box::new(owner), index: Box::new(capacity), value: None, buffer: id })
+            }
             "try_release" => {
                 let [arg] = args else { return Err(error("try_release consumes one Buffer")); };
                 let value = self.expr(arg)?;
                 let Ty::Buffer(buffer) = value.ty else { return Err(error("try_release consumes an owned Buffer value")); };
+                if self.layouts.buffers()[buffer as usize].direct { return Err(error("release an Allocation with memory.release_allocation and its capacity")); }
                 let ty = self.layouts.result([Ty::Unit, value.ty])?;
                 (ty, Value::TryRelease(Box::new(value), buffer + 1))
             }
@@ -364,6 +482,27 @@ impl Checker<'_> {
                 let (source, target, count) = checked?;
                 (Ty::Unit, Value::Storage { op: StorageOp::MovePrefixUnchecked, receiver: Box::new(source),
                     index: Box::new(count), value: Some(Box::new(target)), buffer })
+            }
+            "discard_range_unchecked" => {
+                let [arg, from, to] = args else {
+                    return Err(error("memory.discard_range_unchecked takes an exclusive Allocation reference and a start and end"));
+                };
+                let buffer = self.buffer_argument(arg)?;
+                let storage = &self.layouts.buffers()[buffer as usize];
+                if !storage.direct || !self.layouts.properties(storage.element).copy {
+                    return Err(error("memory.discard_range_unchecked requires an Allocation of Copy elements"));
+                }
+                let saved = self.loans.clone();
+                let checked = (|| {
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let from = self.expect(from, Ty::U64)?;
+                    let to = self.expect(to, Ty::U64)?;
+                    Ok((receiver, from, to))
+                })();
+                self.loans = saved;
+                let (receiver, from, to) = checked?;
+                (Ty::Unit, Value::Storage { op: StorageOp::DiscardRangeUnchecked, receiver: Box::new(receiver),
+                    index: Box::new(from), value: Some(Box::new(to)), buffer })
             }
             "take_prefix_unchecked" => {
                 let [arg, count] = args else {

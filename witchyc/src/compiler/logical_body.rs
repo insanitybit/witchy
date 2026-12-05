@@ -3,6 +3,13 @@ use super::{scalar::Scalar, logical_place::Place};
 use std::collections::BTreeSet;
 pub(super) use super::operations::{Binary, Bits, Float, Signed, StorageOp};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum PointerKind {
+    Const,
+    Mut,
+    Weak,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Ty {
     Unit,
     Param { owner: FunctionId, index: u32 },
@@ -19,7 +26,8 @@ pub(super) enum Ty {
     Host(super::host::Host),
     Buffer(u32),
     Boxed(u32),
-    Weak(u32),
+    OwnedBox(u32),
+    Pointer(PointerKind, u32),
     Aggregate(u32),
     Sum(u32),
     /// `[T]`: a run of initialized elements, only ever behind a reference (`&[T]`); the
@@ -29,6 +37,10 @@ pub(super) enum Ty {
 }
 impl Ty {
     pub const U64: Self = Self::Unsigned(Scalar::U64);
+
+    pub fn is_count(self) -> bool {
+        matches!(self, Self::Unsigned(s) if s == Scalar::U64 || s.is_size())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +63,7 @@ pub(super) enum Value {
     /// One of `main`'s host capabilities: a directory with one right, the clock, randomness;
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
     EntryHost(super::host::Host, u64),
-    TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32, prefix_only: bool },
+    TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32, direct: bool },
     Capacity(Box<Expr>, u32),
     /// Read the incarnation-bearing token as inert data, under a shared loan.
     AllocationKey(Box<Expr>, u32),
@@ -266,6 +278,7 @@ pub(super) struct Program {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pointee {
+    Unit,
     Param(FunctionId, u32),
     Unsigned(Scalar),
     I64,
@@ -278,7 +291,8 @@ pub(super) enum Pointee {
     Host(super::host::Host),
     Buffer(u32),
     Boxed(u32),
-    Weak(u32),
+    OwnedBox(u32),
+    Pointer(PointerKind, u32),
     Aggregate(u32),
     Sum(u32),
     Slice(u32),
@@ -286,6 +300,7 @@ pub(super) enum Pointee {
 impl Pointee {
     pub fn from_ty(ty: Ty) -> Option<Self> {
         match ty {
+            Ty::Unit => Some(Self::Unit),
             Ty::Param { owner, index } => Some(Self::Param(owner,index)),
             Ty::Unsigned(s) => Some(Self::Unsigned(s)),
             Ty::I64 => Some(Self::I64),
@@ -295,7 +310,8 @@ impl Pointee {
             Ty::Input => Some(Self::Input),
             Ty::Allocator => Some(Self::Allocator),
             Ty::Host(h) => Some(Self::Host(h)),
-            Ty::Weak(id) => Some(Self::Weak(id)),
+            Ty::Pointer(kind, id) => Some(Self::Pointer(kind, id)),
+            Ty::OwnedBox(id) => Some(Self::OwnedBox(id)),
             Ty::Boxed(id) => Some(Self::Boxed(id)),
             Ty::Buffer(id) => Some(Self::Buffer(id)),
             Ty::Aggregate(index) => Some(Self::Aggregate(index)),
@@ -305,7 +321,7 @@ impl Pointee {
         }
     }
     pub fn ty(self) -> Ty {
-        match self { Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Buffer(id) => Ty::Buffer(id), Self::Boxed(id) => Ty::Boxed(id), Self::Weak(id) => Ty::Weak(id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index) }
+        match self { Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Buffer(id) => Ty::Buffer(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Boxed(id) => Ty::Boxed(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index) }
     }
 }
 

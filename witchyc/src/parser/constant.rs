@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 /// Take the top-level `let` lines out of `tokens` and evaluate them.
 /// Types every program can name without declaring them.
-pub(super) const BUILT_IN_TYPES: &[&str] = &["U8", "U16", "U32", "U64", "I64", "Bool", "Console", "Allocator", "Buffer", "PrefixBuffer", "Dir", "File",
+pub(super) const BUILT_IN_TYPES: &[&str] = &["U8", "U16", "U32", "U64", "Usize", "I64", "Bool", "Console", "Allocator", "Buffer", "Allocation", "Dir", "File",
     "Clock", "Rand", "Env", "Args", "Net", "Socket", "Listener", "Group", "Task", "Exec", "Run", "Secret", "SecretStore", "Result"];
 
 pub(super) fn lift(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>, BTreeMap<String, Expression>), Diagnostic> {

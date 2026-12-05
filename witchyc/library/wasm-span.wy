@@ -254,24 +254,7 @@ fn span_is(view: Span, key: &String) -> Bool:
 // `get_by_span(&counts, word)`. The same probe as `find`; Err as `find`'s. (Functions, as an
 // impl block is for every instance of a type or for one.)
 pub fn find_by_span<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<U64, U64>:
-    let capacity = memory.capacity(&(*map).cells)
-    if capacity == 0:
-        return Err(0)
-    var index = span_hash(key) % capacity
-    var step: U64 = 0
-    while step < capacity:
-        match memory.ref(&(*map).cells, index):
-            Ok(entry):
-                if span_is(key, &(*entry).key):
-                    return Ok(index)
-            Err(code):
-                return Err(index)
-        // The next cell, wrapping at the end: no division a step.
-        index += 1
-        if index == capacity:
-            index = 0
-        step += 1
-    return Err(capacity)
+    return map.find_by(&key)
 
 // Whether a map keyed by String has a key with these bytes, without copying them into a String.
 pub fn contains_span<V: Any>(map: &HashMap<String, V>, key: Span) -> Bool:

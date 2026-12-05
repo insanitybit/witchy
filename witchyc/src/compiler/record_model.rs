@@ -1,5 +1,6 @@
 //! One generic record-body proposition, with shared terms and guarded obligations.
 use super::{logical_body::*,semantic_types::Types,record_contract::{RecordContract,Path,Root,Term,Predicate},record_state::State,record_value::Symbol,record_focus::Focus,record_caller::Caller,proof::{Goal,SourceIdentity},storage_contract::error};
+use super::record_contract::opaque_element;
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap,BTreeSet};
 type Result<T> = std::result::Result<T,Diagnostic>;
@@ -7,7 +8,7 @@ pub(super) const MODEL:&str="witchy.checked-storage-record.v5";
 pub(super) const OPTION_MODEL:&str="witchy.checked-record-option-values.v1";
 #[derive(Clone)]
 pub(super) struct Check {pub path:Vec<(String,bool)>,pub text:String,pub index:bool}
-struct Prefix {length:String,full:String,empty:String}
+struct Prefix {cells:String,length:String,full:String,empty:String}
 pub(super) struct Model<'a> {
     pub(super) types:&'a Types,pub(super) contract:Option<&'a RecordContract>,pub(super) entry:BTreeMap<u32,Symbol>,
     key_encoding:Option<String>,
@@ -69,16 +70,27 @@ impl Model<'_> {
         match value {
             Symbol::Element(v)=>Ok(format!("some {v}")),
             // A fixed element type is a bounded number; its stored form is the same option.
-            Symbol::Nat(v) if self.contract.is_some_and(|c|!matches!(c.element,Ty::Param{..}))=>Ok(format!("some {v}")),
+            Symbol::Nat(v) if self.contract.is_some_and(|c|!opaque_element(c.element))=>Ok(format!("some {v}")),
             Symbol::Stored(slot) if s.path.iter().any(|(p,b)|*b&&*p==format!("{slot} ≠ none"))=>Ok(slot.clone()),
             _=>Err(error("record element requires known nonempty optional-value history")),
         }
     }
     pub fn payload(&mut self,s:&State,e:&Expr,element:Ty)->Result<(String,Option<String>)>{
         if e.ty!=element{return Err(error("record Init payload element type mismatch"));}
+        if element == Ty::Unit && matches!(e.kind, Value::Unit) {
+            // A unit literal initializes a logical element despite producing no bytes.
+            return Ok((format!("some {}", self.ghost("α")?), None));
+        }
+        if self.element() == Some(element)
+            && matches!(&e.kind, Value::Sum { payload, .. } if matches!(payload.kind, Value::Unit))
+        {
+            // The typed constructor produces an initialized value. Its tag and
+            // any equalities between constructor results are opaque to this proof.
+            return Ok((format!("some {}", self.ghost("α")?), None));
+        }
         let value=match &e.kind{Value::ReadPlace(p)|Value::Move{place:p,..}=>super::record_state::read(s,p)?,Value::U64(_)|Value::Bool(_) if self.is_caller()=>Symbol::Unit,_=>return Err(error(if self.is_caller(){"record Init payload requires a typed nontrapping Copy read or caller literal"}else{"record contracts Init payload requires a nontrapping Copy parameter or field"}))};
         if matches!(value, Symbol::Element(_) | Symbol::Stored(_))
-            || matches!(value, Symbol::Nat(_)) && self.contract.is_some_and(|c| !matches!(c.element, Ty::Param { .. }))
+            || matches!(value, Symbol::Nat(_)) && self.contract.is_some_and(|c| !opaque_element(c.element))
         {
             return Ok((self.element_option(s, &value)?, None));
         }
@@ -174,6 +186,7 @@ impl Model<'_> {
         Ty::Unsigned(width)=>{let name=self.ghost("Nat")?;if t==Ty::U64{self.ranges.push(name.clone());}else{self.validity.push(format!("{name} ≤ {}",width.layout().maximum()));}Symbol::Nat(name)},
         Ty::Bool=>Symbol::Prop(self.ghost("Prop")?),Ty::Unit=>Symbol::Unit,
         Ty::Param{..}=>Symbol::Element(self.ghost("α")?),
+        t if self.element()==Some(t) && opaque_element(t)=>Symbol::Element(self.ghost("α")?),
         Ty::Borrow{mutable:false,pointee:Pointee::Allocator}=>Symbol::Permission,
         Ty::Borrow{mutable:true,pointee} if matches!(pointee.ty(),Ty::Buffer(_) | Ty::Aggregate(_))=>self.entry_value(pointee.ty(),s)?,
         Ty::Borrow{mutable:false,pointee:Pointee::Slice(_)}=>Symbol::SliceLength(self.ranged_ghost()?),
@@ -266,8 +279,9 @@ impl Model<'_> {
         if let Predicate::Binary("∧",a,b)=p {self.requirements(a,s)?;return self.requirements(b,s);}
         let first=self.requires.len();let parts=self.flat(p,s,None)?;
         for(text,_)in parts{self.requires.push(self.bounded(text)?);}
-        if let Predicate::Prefix(_,n,_)=p {
-            let length=self.term(n,s,None)?;self.prefixes.push(Prefix{length,full:format!("hr{}",first+2),empty:format!("hr{}",first+3)});
+        if let Predicate::Prefix(buffer,n,_)=p {
+            let cells=self.cells(buffer,s,None)?;
+            let length=self.term(n,s,None)?;self.prefixes.push(Prefix{cells,length,full:format!("hr{}",first+2),empty:format!("hr{}",first+3)});
         }Ok(())
     }
     /// The invariant clauses read against the locals of `s`.
@@ -338,6 +352,58 @@ pub(super) fn mentions(text:&str,name:&str)->bool{
 /// `mentions(text, name)` is whether it is among them.
 fn named<'t>(text:&'t str,names:&'t BTreeSet<&str>)->impl Iterator<Item=&'t str>{text.split(|c:char|!word(c)).filter(|w|names.contains(w))}
 fn append(out:&mut String,text:&str)->Result<()> {if out.len().saturating_add(text.len())>super::MAX_SOURCE_BYTES{return Err(error("record contracts generated statement/proof budget exceeded"));}out.push_str(text);Ok(())}
+
+pub(super) fn direct_leaf(text: &str) -> Option<&'static str> {
+    fn ungroup(mut text: &str) -> &str {
+        while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            let mut depth = 0usize;
+            let mut wraps_whole_term = true;
+            for byte in inner.bytes() {
+                match byte {
+                    b'(' => depth += 1,
+                    b')' if depth == 0 => { wraps_whole_term = false; break; }
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if !wraps_whole_term || depth != 0 { break; }
+            text = inner;
+        }
+        text
+    }
+    fn reflexive(text: &str) -> bool {
+        ungroup(text).split_once(" = ").is_some_and(|(left, right)| ungroup(left) == ungroup(right))
+    }
+    if let Some(body) = text.strip_prefix("∀ j : Nat, ") {
+        return (!body.contains(" → ") && reflexive(body)).then_some("(fun _ => rfl)");
+    }
+    match ungroup(text) {
+        "True" => Some("True.intro"),
+        "¬ False" => Some("False.elim"),
+        cell if cell.strip_suffix(" ≠ none").and_then(|value| ungroup(value).strip_prefix("some "))
+            .is_some_and(|item| !item.is_empty() && item.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')) => Some("(Option.some_ne_none _)"),
+        _ if reflexive(text) => Some("rfl"),
+        _ => None,
+    }
+}
+
+impl Model<'_> {
+    fn empty_prefix_proof(&self, check: &Check) -> Option<String> {
+        let (_, goal) = check.text.strip_prefix("∀ j : Nat, j < ")?.split_once(" → ")?;
+        for prefix in &self.prefixes {
+            if goal != format!("{} j = none", prefix.cells) { continue; }
+            let zero = format!("({} = (0 : Nat))", prefix.length);
+            let nonzero = format!("({} ≠ (0 : Nat))", prefix.length);
+            if check.path.iter().any(|(guard, positive)| {
+                let expected = if *positive { &zero } else { &nonzero };
+                guard == expected || self.terms.iter().any(|(name, ty, term, _)| name == guard && ty == "Prop" && term == expected)
+            }) {
+                return Some(format!("intro j hj\n    exact {} j (by witchy_arith_omega)\n", prefix.empty));
+            }
+        }
+        None
+    }
+}
 fn build_body<'a>(f:&Function,c:&'a RecordContract,types:&'a Types,functions:Option<&'a[Function]>)->Result<(Goal,super::record_post::OwnedPost,BTreeSet<(u32,u32)>,(bool,bool))> {
     let mut m=Model::new(types,Some(c),None,c.nodes);m.functions=functions;m.function=Some(f.definition);m.result_type=Some(f.result);
     // Legacy sealed reuse requires one entry owner and an owner in both arms.
@@ -417,6 +483,11 @@ impl<'a> Model<'a>{
     let occupancy_requires=m.requires.iter().enumerate().filter_map(|(i,p)|m.occupancy.get(p).map(|c|(i,c.iter().filter(|c|!term_names.contains(*c)).cloned().collect::<BTreeSet<_>>()))).collect::<Vec<_>>();
     let unfold_all=if unfold.is_empty(){String::new()}else{format!("(try dsimp only [{unfold}] at *) <;> ")};
     append(&mut prover,"  refine ⟨")?;for _ in &groups{append(&mut prover,"?_, ")?;}append(&mut prover,"True.intro⟩\n")?;
+    let point_indexes: Vec<_> = m.indexes.iter().map(String::as_str).collect();
+    let mut quantified_indexes = point_indexes.clone();
+    if let Err(at) = quantified_indexes.binary_search(&"j") {
+        quantified_indexes.insert(at, "j");
+    }
     for(path,leaves)in &groups{
         append(&mut prover,"  · ")?;let names=(0..path.len()).map(|i|format!("h{i}")).collect::<Vec<_>>();
         if !names.is_empty(){append(&mut prover,&format!("intros {}\n    ",names.join(" ")))?;}
@@ -430,23 +501,51 @@ impl<'a> Model<'a>{
         for(i,n)in m.ranges.iter().enumerate(){if idle_ghost(n){idle.push(format!("hb{i}"));}}
         for(i,named_ghosts)in validity_ghosts.iter().enumerate(){if !named_ghosts.is_empty()&&named_ghosts.iter().all(|n|idle_ghost(n)){idle.push(format!("hv{i}"));}}
         if !idle.is_empty(){append(&mut prover,&format!("clear {}\n    ",idle.join(" ")))?;}
-        if leaves.len()>1{append(&mut prover,"refine ⟨")?;for _ in leaves{append(&mut prover,"?_, ")?;}append(&mut prover,"True.intro⟩\n")?;}
+        let direct = |check: &Check| {
+            direct_leaf(&check.text).map(str::to_owned).or_else(|| {
+                m.requires.iter().position(|fact| fact == &check.text).map(|i| format!("hr{i}"))
+            })
+        };
+        let mut remaining = Vec::new();
+        if leaves.len() > 1 {
+            append(&mut prover, "refine ⟨")?;
+            for check in leaves {
+                if let Some(term) = direct(check) {
+                    append(&mut prover, &format!("{term}, "))?;
+                } else {
+                    append(&mut prover, "?_, ")?;
+                    remaining.push(*check);
+                }
+            }
+            append(&mut prover, "True.intro⟩\n")?;
+        } else if let Some(term) = direct(leaves[0]) {
+            append(&mut prover, &format!("exact {term}\n"))?;
+        } else {
+            remaining.push(leaves[0]);
+        }
         let mut steps=vec![];
         let mirrored=mirrors(path);
-        let names=names.into_iter().enumerate().filter(|(i,_)|!mirrored.contains(i)).map(|(_,n)|n).collect::<Vec<_>>();
-        for check in leaves{let mut step=String::new();let names=names.clone();
+        let names = names.into_iter().enumerate()
+            .filter(|(i, _)| !mirrored.contains(i))
+            .map(|(_, name)| name).collect::<Vec<_>>();
+        let point_rewrites = names.join(", ");
+        let quantified_rewrites = names.iter().cloned()
+            .chain((0..m.writes.len()).map(|i| format!("hj{i}")))
+            .collect::<Vec<_>>().join(", ");
+        for check in &remaining{let mut step=String::new();
         // What is to be shown is often a premise word for word: a type invariant carried through unchanged.
         if m.requires.contains(&check.text)||path.iter().enumerate().any(|(i,(guard,positive))|*positive&&!mirrored.contains(&i)&&*guard==check.text){steps.push("assumption\n".to_string());continue;}
+        if let Some(tactic) = m.empty_prefix_proof(check) { steps.push(tactic); continue; }
         let prefix_equality = check.text.starts_with("∀ j : Nat, j < ") && check.text.contains(" j = ");
         if check.index{append(&mut step,"intro j\n    ")?;
             // A clause instance at `j` applies once its bound is shown from the goal's.
             if prefix_equality || !occupancy_requires.is_empty(){append(&mut step,"try intro hjbound\n    ")?;}
             for(r,_)in &occupancy_requires{append(&mut step,&format!("have hqj{r} := hr{r} j\n    try replace hqj{r} := hqj{r} (by witchy_inline_omega)\n    "))?;}}
-        let mut indexes=m.indexes.clone();if check.index{indexes.insert("j".into());}
+        let indexes = if check.index { &quantified_indexes } else { &point_indexes };
         for(p,prefix)in m.prefixes.iter().enumerate(){for(i,index)in indexes.iter().enumerate(){append(&mut step,&format!("have hf{p}_{i} := {} {index}\n    have he{p}_{i} := {} {index}\n    ",prefix.full,prefix.empty))?;}}
         for (p,(guard,_)) in check.path.iter().enumerate(){
             if guard.starts_with("∀ j : Nat,"){for(i,index)in indexes.iter().enumerate(){append(&mut step,&format!("have hp{p}_{i} := h{p} {index}\n    "))?;
-                if prefix_equality && index == "j" {
+                if prefix_equality && *index == "j" {
                     append(&mut step,&format!("try have hpeq{p} := hp{p}_{i} (by witchy_inline_omega)\n    "))?;
                 }
             }}
@@ -463,15 +562,15 @@ impl<'a> Model<'a>{
         // Splitting twice on one proposition only doubles the work.
         let mut split=BTreeSet::new();cases.retain(|case|split.insert(case.split_once(" : ").map(|(_,p)|p.to_string()).unwrap_or_else(||case.clone())));
         let branches=1usize.checked_shl(cases.len() as u32).unwrap_or(usize::MAX);if branches>4096{return Err(error("record contracts proof case complexity limit"));}
-        for _ in 0..branches{m.nodes=m.nodes.saturating_add(1);}if m.nodes>4096{return Err(error("record contracts proof case complexity limit"));}
+        m.nodes = m.nodes.saturating_add(branches);if m.nodes>4096{return Err(error("record contracts proof case complexity limit"));}
         if !cases.is_empty(){append(&mut step,&format!("{}\n    all_goals\n      ",cases.join(" <;> ")))?;}
         // Explicit path-name rewrites can contain both orientations of the same
         // owned-post equality. Let simp_all orient the local context consistently.
         let owned=m.owned_paths.iter().any(|path|check.path.starts_with(path));
-        let mut rewrite=names;rewrite.extend((0..m.writes.len()).filter(|_|check.index).map(|i|format!("hj{i}")));
+        let rewrite = if check.index { &quantified_rewrites } else { &point_rewrites };
         let occupancy=!occupancy_requires.is_empty()||m.occupancy.contains_key(&check.text);
         let close=if owned{"(first | assumption | witchy_close)".to_string()}
-            else if !rewrite.is_empty(){format!("(try simp only [{}]) <;> witchy_close",rewrite.join(", "))}
+            else if !rewrite.is_empty(){format!("(try simp only [{rewrite}]) <;> witchy_close")}
             else{"witchy_close".to_string()};
         let close=if !occupancy{close}else if check.index{
             // With the cell's occupancy and the written indexes decided, the goal and the clause's
@@ -479,7 +578,7 @@ impl<'a> Model<'a>{
             let facts=cases.iter().filter_map(|c|c.strip_prefix("by_cases ").and_then(|c|c.split_once(" : ")).map(|(n,_)|n.to_string())).collect::<Vec<_>>();
             let mut instances=occupancy_requires.iter().map(|(r,_)|format!("hqj{r}")).collect::<Vec<_>>();
             // The path's own cell facts, put to use at `j`.
-            if let Some(at)=indexes.iter().position(|n|n=="j"){for(p,(guard,_))in check.path.iter().enumerate(){if guard.starts_with("∀ j : Nat,"){instances.push(format!("hp{p}_{at}"));}}}
+            if let Some(at)=indexes.iter().position(|n|*n=="j"){for(p,(guard,_))in check.path.iter().enumerate(){if guard.starts_with("∀ j : Nat,"){instances.push(format!("hp{p}_{at}"));}}}
             let instances=instances.join(" ");
             let simp=if facts.is_empty(){super::memory_model::RECORD_OCCUPANCY_SIMP.to_string()}else{format!("{}, {}",facts.join(", "),super::memory_model::RECORD_OCCUPANCY_SIMP)};
             {
@@ -490,7 +589,7 @@ impl<'a> Model<'a>{
             format!("{unfold_all}first | ({places}(try simp only [{simp}]) <;> witchy_inline_omega) | ({close}) | (simp_all <;> witchy_inline_omega)")}
         }else{
             // A fact about one cell follows from a clause instance once that cell's occupancy is known.
-            let splits=indexes.iter().filter(|n|mentions(&check.text,n)||check.path.iter().any(|(g,_)|mentions(g,n))).flat_map(|n|{let n=n.clone();occupancy_requires.iter().flat_map(move |(r,c)|{let n=n.clone();c.iter().map(move |cells|format!("(try have hqd{r} := hr{r} {n} (by witchy_inline_omega)) <;> by_cases hoc : {cells} {n} = none <;> "))})}).collect::<String>();
+            let splits=indexes.iter().filter(|n|mentions(&check.text,n)||check.path.iter().any(|(g,_)|mentions(g,n))).flat_map(|n|{occupancy_requires.iter().flat_map(move |(r,c)|{c.iter().map(move |cells|format!("(try have hqd{r} := hr{r} {n} (by witchy_inline_omega)) <;> by_cases hoc : {cells} {n} = none <;> "))})}).collect::<String>();
             format!("first | ({close}) | ({splits}{unfold_all}witchy_close)")
         };
         // A fact about one cell of a filled prefix follows from the prefix once its bound is
@@ -499,7 +598,7 @@ impl<'a> Model<'a>{
         for(p,_)in m.prefixes.iter().enumerate(){for(i,index)in indexes.iter().enumerate(){
             // In a quantified post, the split on j versus the written cell may
             // establish the prefix bound only here, after introducing j.
-            if check.index && index!="j" {continue;}
+            if check.index && *index!="j" {continue;}
             discharge.push_str(&format!("(try have hfd{p}_{i} := hf{p}_{i} (by witchy_inline_omega)); (try have hed{p}_{i} := he{p}_{i} (by witchy_inline_omega)); "));}}
         let close = if prefix_equality {
             format!("first | ({close}) | (solve_by_elim [Eq.trans])")
@@ -527,11 +626,11 @@ impl<'a> Model<'a>{
             append(&mut prover,"    all_goals\n      first\n")?;
             for step in distinct{append(&mut prover,"      | solve\n        | ")?;append(&mut prover,&step.replace("\n    ","\n          "))?;}
         }else{
-            for step in steps{if leaves.len()==1{append(&mut prover,&step)?;}else{append(&mut prover,"    · ")?;append(&mut prover,&step.replace("\n    ","\n      "))?;}}
+            for step in steps{if remaining.len()==1{if leaves.len()>1{append(&mut prover,"    ")?;}append(&mut prover,&step)?;}else{append(&mut prover,"    · ")?;append(&mut prover,&step.replace("\n    ","\n      "))?;}}
         }
     }
     // With a fixed element type the cells hold numbers; there is no type to abstract over.
-    let (statement,prover)=if m.contract.is_some_and(|c|!matches!(c.element,Ty::Param{..})){
+    let (statement,prover)=if m.contract.is_some_and(|c|!opaque_element(c.element)){
         (statement.replacen("∀ (α Key : Type)","∀ (Key : Type)",1).replace('α',"Nat"),prover.replacen("intros α ","intros ",1))
     }else{(statement,prover)};
     Ok(Goal{source_name:f.name.clone(),statement,nodes:m.nodes,source:Some(identity),prover:Some(prover)})

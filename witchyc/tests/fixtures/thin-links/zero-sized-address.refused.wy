@@ -1,0 +1,11 @@
+fn read(owner: &Box<()>, pointer: *const ()):
+    ensures true
+    proof:
+        auto
+    let current = memory.as_ptr(owner)
+    if memory.ptr_address(current) == memory.ptr_address(pointer):
+        let value = memory.raw_ref(owner, pointer)
+        discard(*value)
+
+fn main():
+    return

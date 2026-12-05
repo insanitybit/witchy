@@ -54,6 +54,8 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             Ok(out)
         },
         Value::Aggregate(es)=>Ok(values(m,s,es,needed_after)?.into_iter().map(|(s,v)|(s,Symbol::Record(v))).collect()),
+        Value::Sum{payload,..} if m.element()==Some(e.ty) && matches!(payload.kind,Value::Unit) =>
+            Ok(vec![(s,Symbol::Element(m.ghost("α")?))]),
         Value::Sum{arm,payload}=>Ok(value(m,s,payload,needed_after)?.into_iter().map(|(s,v)|(s,Symbol::Sum(*arm,Box::new(v)))).collect()),
         Value::Project(v,i)=>{let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let v=v.field(&[*i as usize]).cloned().ok_or_else(||error("record contracts invalid symbolic field"))?;out.push((s,v));}Ok(out)},
         Value::AllocationKey(v,_)=>{
@@ -83,9 +85,16 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                 // actual operands establish no underflow. Never assume this
                 // body's own arithmetic obligation or an authored postcondition.
                 if matches!(op,Binary::Sub){let bound=format!("{b} ≤ {a}");if m.is_caller(){s.path.push((bound,true));}else{m.check(&s,bound,false)?;}}
-                let v=m.bind(if numeric{"Nat"}else{"Prop"},format!("({a} {token} {b})"))?;
+                // A checked conversion to Usize uses the Add path with zero.
+                // Keep the destination-width check, using the same symbolic
+                // number as the allocation capacity and its bounds.
+                let v = if matches!(op, Binary::Add) && b == "(0 : Nat)" {
+                    a.to_owned()
+                } else {
+                    m.bind(if numeric { "Nat" } else { "Prop" }, format!("({a} {token} {b})"))?
+                };
                 // Shown to fit the type the sum is written at: it is emitted with no test and no narrowing.
-                if matches!(op,Binary::Add){if m.is_caller(){s.path.push((format!("{v} ≤ {}",u64::MAX),true));}else{m.check(&s,format!("{v} ≤ {}",match e.ty{Ty::Unsigned(scalar)=>scalar.layout().maximum(),_=>u64::MAX}),false)?;}}
+                if matches!(op,Binary::Add){let max = match e.ty{Ty::Unsigned(scalar)=>scalar.layout().maximum(),_=>u64::MAX}; if m.is_caller(){s.path.push((format!("{v} ≤ {max}"),true));}else{m.check(&s,format!("{v} ≤ {max}"),false)?;}}
                 if matches!(op,Binary::Add|Binary::Sub)&&!m.is_caller(){m.shown_arithmetic.insert(e as *const Expr as usize);}
                 out.push((s,if numeric{Symbol::Nat(v)}else{Symbol::Prop(v)}));
             }}Ok(out)
@@ -184,11 +193,16 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             }Ok(out)
         },
         Value::EntryConsole|Value::EntryInput|Value::EntryAllocator if m.is_caller()=>Ok(vec![(s,Symbol::Permission)]),
-        Value::TryAlloc{allocator,capacity,type_id,..}=>{
+        Value::TryAlloc{allocator,capacity,type_id,direct}=>{
             let after=needed_after||m.needs_value(capacity);let mut out=vec![];for(s,a)in value(m,s,allocator,after)?{if !matches!(a,Symbol::Permission){return Err(error("record caller allocation requires checked Allocator permission"));}for(s,c)in value(m,s,capacity,needed_after)?{
                 let cap=scalar(&c)?.to_string();let choose=m.ghost("Prop")?;let code=m.ranged_ghost()?;
                 out.push((fork(m,&s,choose.clone(),false)?,Symbol::Sum(1,Box::new(Symbol::Nat(code)))));
-                let mut ok=fork(m,&s,choose,true)?;let id=m.allocation(&mut ok,type_id - 1,cap)?;out.push((ok,Symbol::Sum(0,Box::new(Symbol::Buffer(id)))));
+                let mut ok=fork(m,&s,choose,true)?;
+                if *direct && m.types.unsigned("Usize").expect("target word").layout().bits == 32 {
+                    // A successful direct allocation in memory32 fits in a target-word count.
+                    ok.path.push((format!("{cap} ≤ {}", u32::MAX), true));
+                }
+                let id=m.allocation(&mut ok,type_id - 1,cap)?;out.push((ok,Symbol::Sum(0,Box::new(Symbol::Buffer(id)))));
             }}Ok(out)
         },
         Value::Exchange(left, right) => {
@@ -204,6 +218,21 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             after.locals.get_mut(&right.root).and_then(|v| v.store(&right_fields, left_value))
                 .ok_or_else(|| error("record proof exchange requires a modeled right place"))?;
             Ok(vec![(after, Symbol::Unit)])
+        }
+        Value::Storage { op: StorageOp::ReleaseAllocation, receiver, index, .. } if !m.is_caller() => {
+            let mut out = Vec::new();
+            for (s, owner) in value(m, s, receiver, true)? {
+                let Symbol::Buffer(id) = owner else { return Err(error("release requires an owned allocation")); };
+                for (mut s, supplied) in value(m, s, index, true)? {
+                    let f = m.live_focus(&s, id)?;
+                    m.check(&s, format!("{} = {}", scalar(&supplied)?, f.capacity), false)?;
+                    m.check(&s, format!("∀ j : Nat, j < {} → {} j = none", f.capacity, f.cells), true)?;
+                    m.seen_unchecked(e);
+                    s.foci.get_mut(&id).expect("live allocation").live = "False".into();
+                    out.push((s, Symbol::Unit));
+                }
+            }
+            Ok(out)
         }
         Value::TryRelease(v,_) if !m.is_caller()=>{
             let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let Symbol::Buffer(id)=v else{return Err(error("owned release requires tracked Buffer"));};let f=m.live_focus(&s,id)?;m.check(&s,f.live.clone(),false)?;let empty=m.bind("Prop",format!("∀ j : Nat, {} j = none",f.cells))?;
@@ -324,11 +353,14 @@ fn only_numbers(body:&[Stmt])->bool{
         Stmt::If(c,a,b)=>pure(c)&&only_numbers(a)&&only_numbers(b),Stmt::Expire(_)=>true,_=>false})
 }
 pub(super) fn owner_ids(v:&Symbol,out:&mut Vec<u32>){match v{Symbol::Buffer(id)=>out.push(*id),Symbol::Record(fields)=>for field in fields{owner_ids(field,out);},Symbol::Sum(_,payload)=>owner_ids(payload,out),_=>{}}}
-/// Every local a block can write, including the binders of its matches.
+/// Locals a block can change, including the owner behind a direct initialization.
 fn assigned_locals(body:&[Stmt],out:&mut BTreeSet<u32>){for s in body{match s{
     Stmt::Set(id,_)=>{out.insert(*id);},Stmt::Replace(_,p,_)|Stmt::StorePlace(p,_,_)=>{out.insert(p.root);},
     Stmt::If(_,a,b)=>{assigned_locals(a,out);assigned_locals(b,out);},Stmt::While(_,a,_)=>assigned_locals(a,out),
     Stmt::Match{arms,..}=>for arm in arms{if let Some(id)=arm.binding{out.insert(id);}assigned_locals(&arm.body,out);},
+    Stmt::Eval(Expr { kind: Value::Storage { op: StorageOp::InitUnchecked, receiver, .. }, .. }) => {
+        if let Value::Address(place) = &receiver.kind { out.insert(place.root); }
+    }
     Stmt::Eval(_)|Stmt::Return(..)|Stmt::Expire(_)|Stmt::Break|Stmt::Trap(_)|Stmt::Continue=>{},
 }}}
 /// Inventory includes inactive paths and every evaluated argument/place descendant.

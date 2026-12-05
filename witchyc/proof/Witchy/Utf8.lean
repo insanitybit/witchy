@@ -20,6 +20,18 @@ inductive Valid : List Nat → Prop where
   | empty : Valid []
   | next {scalar rest : List Nat} : Scalar scalar → Valid rest → Valid (scalar ++ rest)
 
+def bytesAt (byte : Nat → Nat) (start : Nat) : Nat → List Nat
+  | 0 => []
+  | length + 1 => byte start :: bytesAt byte (start + 1) length
+
+/-- An absent cell decodes as 256, which no scalar encoding permits. -/
+def ValidCells (cell : Nat → Option Nat) (start count : Nat) : Prop :=
+  Valid (bytesAt (fun i => (cell i).getD 256) start count)
+
+@[simp] theorem validCells_empty (cell : Nat → Option Nat) (start : Nat) :
+    ValidCells cell start 0 := Valid.empty
+
+-- Proof requests that only name the predicates use the declarations above.
 theorem Valid.append {first second : List Nat}
     (left : Valid first) (right : Valid second) : Valid (first ++ second) := by
   induction left with
@@ -107,17 +119,6 @@ theorem Valid.dropAtBoundary {bytes : List Nat} (valid : Valid bytes) {count : N
 
 /-- Read a half-open range from an indexed sequence. The storage proof
     separately establishes that the cells in the range are initialized. -/
-def bytesAt (byte : Nat → Nat) (start : Nat) : Nat → List Nat
-  | 0 => []
-  | length + 1 => byte start :: bytesAt byte (start + 1) length
-
-/-- An absent cell decodes as 256, which no scalar encoding permits. -/
-def ValidCells (cell : Nat → Option Nat) (start count : Nat) : Prop :=
-  Valid (bytesAt (fun i => (cell i).getD 256) start count)
-
-@[simp] theorem validCells_empty (cell : Nat → Option Nat) (start : Nat) :
-    ValidCells cell start 0 := Valid.empty
-
 theorem ValidCells.ascii {cell : Nat → Option Nat} {start byte : Nat}
     (stored : cell start = some byte) (ascii : byte < 128) :
     ValidCells cell start 1 := by

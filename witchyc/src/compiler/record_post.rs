@@ -58,7 +58,7 @@ impl OwnedPost {
 }
 fn number(t: &Term) -> bool { match t {
     Term::Literal(_) | Term::Capacity(_) => true,
-    Term::Path(p) => p.ty == Ty::U64,
+    Term::Path(p) => p.ty.is_count(),
     Term::Bound => false,
     Term::Add(a,b) => number(a) && number(b),
 }}

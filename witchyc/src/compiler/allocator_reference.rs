@@ -99,7 +99,7 @@ pub(super) fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
         (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
     let mut c = Code::new(17);
     c.get(0); c.i32(HANDLE); c.op(0x47); c.trap_if();
-    if boxed { c.get(1); c.i64(!BOX_TYPE); c.op(AND); c.set(word); }
+    if boxed { c.get(1); c.i64(!DIRECT_STORAGE); c.op(AND); c.set(word); }
     type_lookup(&mut c, types, if boxed {word} else {1}, stride, align);
     c.get(2); c.i64(h.heap_bytes()); c.get(stride); c.op(DIV); c.op(GT);
     c.if_(|c| allocation_error(c, 1)); // before multiplication, widened capacity arithmetic
@@ -164,7 +164,7 @@ pub(super) fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
         });
         };
         if boxed {
-            c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ);
+            c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ);
             c.if_else(ordinary, |c| {
                 // Congruence makes the metadata slot recoverable from a live owning
                 // address at release, without adding a back-pointer to each allocation.
@@ -208,7 +208,7 @@ pub(super) fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
     c.if_else(|c| c.store_at(h.hints() + FRESH_SLOT, |c| { c.get(slot); c.i64(1); c.op(ADD); }, 0x37, 3),
         |c| c.store_at(h.hints() + FREE_SLOT, |c| c.load(entry, NEXT, 0x29, 3), 0x37, 3));
     c.get(quanta); c.op(EQZ); c.op(0x45);
-    if boxed { c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ); c.op(0x71); }
+    if boxed { c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.op(0x71); }
     c.if_(|c| {
         // If the run we took began at the first free quantum seen, nothing below its end is free.
         c.get(lowest); c.get(first); c.op(EQ);
@@ -224,7 +224,7 @@ pub(super) fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
     c.store(entry, FIRST, |c| c.get(first), 0x37, 3);
     c.store(entry, LIVE, |c| c.i64(1), 0x3e, 2);
     if boxed {
-        c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ); c.op(0x45);
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.op(0x45);
         c.if_(|c| { c.i32(0); c.get(base); c.i64(0); c.op(RETURN); });
     }
     // Generation, slot, first quantum; plus one, so that no token is zero.
@@ -245,7 +245,7 @@ pub(super) fn try_release(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8>
     let (entry, quanta, first, remaining, address) = (2, 3, 4, 5, 6);
     let mut c = Code::new(15);
     if boxed {
-        c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ); c.op(0x45);
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.op(0x45);
         c.if_(|c| {
             c.get(0); c.i64(HEAP_LOW); c.op(LT); c.trap_if();
             c.get(0); c.i64(h.heap_high()); c.op(GE); c.trap_if();
@@ -259,7 +259,7 @@ pub(super) fn try_release(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8>
         });
     }
     validated(&mut c, h, 0, 1, entry, 7);
-    if boxed { c.get(1); c.i64(!BOX_TYPE); c.op(AND); c.set(1); }
+    if boxed { c.get(1); c.i64(!DIRECT_STORAGE); c.op(AND); c.set(1); }
     audit(&mut c, h, types, 1, entry, 8); // all validation BEFORE mutation
     c.load(entry, COUNT, 0x29, 3); c.i64(0); c.op(GT);
     c.if_(|c| { c.i32(1); c.get(0); c.op(RETURN); }); // exact owner, no writes on Err

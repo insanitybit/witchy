@@ -9,24 +9,22 @@ statements, before emission. The [native targets](docs/native-backend.md) compil
 smaller subset to macOS and Linux ARM64 executables. Both install a sandbox
 before entering Witchy code, with runtime grants from the checked entry point.
 
-The central foundation is a small proof-required memory layer. Generic
-`memory.get_unchecked` returns a CopyStorage element only inside an explicit
-Witchy contract and `proof: auto` context whose actual bounds, initialization
-and declared postconditions are kernel-checked. The ordinary safe `vec_get`
-checks logical length, actual capacity and occupancy before calling it.
-`memory.init_unchecked` additionally requires an exclusive mutable borrow, proven
-bounds and an empty slot; `vec_push_spare_mut` establishes those facts before
-initializing and advancing length. Users
-write Witchy, not companion Lean. See [proof-required memory](docs/wasm-proof-memory.md).
+`Box<T>` and references to sized values occupy one target pointer. A slice
+carries a pointer and a count. Typed raw pointers retain their allocation
+provenance, and turning one back into a reference requires a live loan of the
+same place. [Pointer memory](docs/pointer-memory.md) specifies the layout,
+ownership, lifetime and initialization rules.
 
-These are bounded typed-buffer operations, not arbitrary unsafe pointers. Ordinary
-generic Vec and UTF-8 String source lives in `library/wasm-vec.wy` and
-`library/wasm-string.wy`. Vec is a sealed type with a stated invariant
-(`memory.prefix(data, length, capacity)`); every Vec and String function that uses
-an unchecked operation carries a kernel-checked contract, elements may be owners
-(a `Vec<String>` works), and functions that only borrow a Vec are proved from its
-methods' contracts (`docs/wasm-scalar-proofs.md`). Not proved: termination, and
-anything about the compiler, allocator or runtime themselves.
+`Vec<T>` owns a contiguous allocation. Its sealed invariant ties the length and
+capacity to the initialized prefix. A read checks the logical length, then
+borrows the element directly. Extending that prefix requires exclusive access
+to an in-bounds cell that is still empty. Witchy contracts express these
+conditions, and Lean checks the generated proof obligations. The compiler,
+allocator and runtime remain in the trusted base. See [proof-required memory](docs/wasm-proof-memory.md).
+
+The generic vector and UTF-8 string live in `library/wasm-vec.wy` and
+`library/wasm-string.wy`. Collections can hold other owners, as in
+`Vec<String>`.
 [The Witchy Book](book/README.md) is a guided introduction.
 [`docs/language.md`](docs/language.md) has a syntax tour and [feature index](docs/language.md#feature-index)
 with links to language guides and runnable fixtures. [`docs/progress.md`](docs/progress.md) is the current account of what works, what is

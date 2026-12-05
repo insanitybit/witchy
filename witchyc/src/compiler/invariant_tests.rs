@@ -115,7 +115,9 @@ fn a_proved_body_shows_what_its_proved_callees_require(){
     let moved=goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="memory_move_prefix"&&s.kind=="function_body")).unwrap();
     assert!(moved.source.as_ref().unwrap().memory);assert!(moved.statement.contains("cells1"));
     // A callee that calls itself is still never assumed: the unreachable arm must be shown unreachable.
-    assert!(body(&goals,"prefix_release_empty").contains("→ False)"),"{}",body(&goals,"prefix_release_empty"));
+    let checked = prepared(include_str!("../../library/wasm-buffer.wy"), "fn main():\n    return\n").unwrap();
+    let release = body(&checked,"memory_release_empty");
+    assert!(release.contains("→ False)"),"{release}");
 }
 #[test]
 fn an_invariant_outside_the_vocabulary_is_refused_once_at_its_clause_saying_what_it_is(){

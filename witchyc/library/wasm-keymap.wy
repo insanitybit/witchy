@@ -11,14 +11,14 @@ import "wasm-discard-core.wy"
 // growth hashes the key's whole input (`HashKey`) under it. Generated from `HashMap` above with
 // only that changed; `HashMap` itself is unchanged.
 pub sealed type KeyMap<K, V>:
-    cells: Buffer<Entry<K, V>>
+    cells: Buckets<Entry<K, V>>
     count: U64
     policy: Policy
 
 impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // An empty map of `capacity` cells. Err: no room.
     pub fn new(allocator: &Allocator, capacity: U64, policy: Policy) -> Result<KeyMap<K, V>, U64>:
-        let allocation: Result<Buffer<Entry<K, V>>, U64> = memory.try_alloc(allocator, capacity)
+        let allocation: Result<Buckets<Entry<K, V>>, U64> = Buckets.new(allocator, capacity)
         match move allocation:
             Ok(buffer):
                 return Ok(KeyMap(move buffer, 0, policy))
@@ -39,18 +39,18 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
 
     // How many cells it has.
     pub fn capacity(map: &KeyMap<K, V>) -> U64:
-        return memory.capacity(&(*map).cells)
+        return (*map).cells.capacity()
 
     // Ok: the cell that holds this key. Err: the empty cell where it would go,
     // or the capacity when every cell is full.
     pub fn find(map: &KeyMap<K, V>, key: &K) -> Result<U64, U64>:
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         var index = hash_key(key, (*map).policy) % capacity
         var step: U64 = 0
         while step < capacity:
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if (*entry).key.eq(key):
                         return Ok(index)
@@ -66,13 +66,13 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // `find` for a key of any type that compares with keys and hashes as they do
     // (`Equivalent<K>`): a Text literal finds a String key without making a String.
     pub fn find_by<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<U64, U64>:
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         var index = hash_key(key, (*map).policy) % capacity
         var step: U64 = 0
         while step < capacity:
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(index)
@@ -97,13 +97,13 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // The same probe as `find`, handing back the cell it stops at rather than
     // looking it up a second time. Err: as `find`'s.
     pub fn get<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<&V, U64>:
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         var index = hash_key(key, (*map).policy) % capacity
         var step: U64 = 0
         while step < capacity:
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&(*entry).value)
@@ -120,13 +120,13 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // The map and the key stay lent while the reference is used.
     pub fn get_mut<Q: Any + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<&mut V, U64>:
         // One probe that hands back the cell it stops at, as HashMap's.
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         var index = hash_key(key, (*map).policy) % capacity
         var step: U64 = 0
         while step < capacity:
-            match memory.mut(&mut (*map).cells, index):
+            match (*map).cells.unique(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&mut (*entry).value)
@@ -142,18 +142,18 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // The entry in one cell, for walking the map in time proportional to its capacity:
     // `for slot in 0..map.capacity():` and skip the cells that answer Err (empty).
     pub fn entry(map: &KeyMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>:
-        let entry = memory.ref(&(*map).cells, slot)?
+        let entry = (*map).cells.shared(slot)?
         return Ok(entry)
 
     // For `for entry in &map:`. The next entry at or after cell `cursor`, which
     // moves past it. Err(1): there is no further entry. The order is the order
     // of the cells, which is not the order of insertion.
     pub fn next(map: &KeyMap<K, V>, cursor: &mut U64) -> Result<&Entry<K, V>, U64>:
-        let cells = memory.capacity(&(*map).cells)
+        let cells = (*map).cells.capacity()
         while *cursor < cells:
             let slot = *cursor
             *cursor += 1
-            match memory.ref(&(*map).cells, slot):
+            match (*map).cells.shared(slot):
                 Ok(entry):
                     return Ok(entry)
                 Err(empty):
@@ -170,7 +170,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
             Ok(index):
                 return Err(move entry)
             Err(index):
-                match memory.try_init(&mut (*map).cells, index, move entry):
+                match (*map).cells.try_init(index, move entry):
                     Ok:
                         (*map).count += 1
                         return Ok(())
@@ -181,7 +181,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // so that every remaining key is still found from its own starting cell.
     pub fn remove<Q: Any + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>:
         let found = map.find_by(key)?
-        let taken = memory.take(&mut (*map).cells, found)?
+        let taken = (*map).cells.take(found)?
         (*map).count -= 1
         map.close_hole(found)
         return Ok(move taken)
@@ -193,7 +193,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // stays (Astra's selective backward shift, 2026-11-18: 44.2 -> 20.1 ms on remove/insert churn
     // at 75% load; the earlier repair took and re-placed every follower). Stops at an empty cell.
     fn close_hole(map: &mut KeyMap<K, V>, start: U64):
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return
         var hole = start
@@ -201,7 +201,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
         var step: U64 = 1
         while step < capacity:
             var home: U64 = 0
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(entry):
                     home = hash_key(&(*entry).key, (*map).policy) % capacity
                 Err(code):
@@ -212,9 +212,9 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
             else:
                 crosses = home <= hole && home > index
             if crosses:
-                match memory.take(&mut (*map).cells, index):
+                match (*map).cells.take(index):
                     Ok(moved):
-                        match memory.try_init(&mut (*map).cells, hole, move moved):
+                        match (*map).cells.try_init(hole, move moved):
                             Ok:
                                 hole = index
                             Err(back):
@@ -234,13 +234,13 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
         // Its key is in no cell here (the caller moves entries out of another map of distinct
         // keys), so no key is compared: the first empty cell from its home is its place (Astra,
         // 2026-11-18: the growth transfer need not search for an equal key).
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             unreachable
         var index = hash_key(&entry.key, (*map).policy) % capacity
         var step: U64 = 0
         while step < capacity:
-            match memory.ref(&(*map).cells, index):
+            match (*map).cells.shared(index):
                 Ok(occupied):
                     // The next cell, wrapping at the end: no division a step.
                     index += 1
@@ -248,7 +248,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
                         index = 0
                     step += 1
                 Err(empty):
-                    match memory.try_init(&mut (*map).cells, index, move entry):
+                    match (*map).cells.try_init(index, move entry):
                         Ok:
                             (*map).count += 1
                             return
@@ -260,10 +260,10 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // the hole is closed as `remove` closes one, so every entry left is found (Astra, 2026-11-18:
     // keys 0 and 8 in eight cells, one taken, and `get(8)` missed the one left).
     pub fn take_any(map: &mut KeyMap<K, V>) -> Result<Entry<K, V>, U64>:
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         var index: U64 = 0
         while index < capacity:
-            match memory.take(&mut (*map).cells, index):
+            match (*map).cells.take(index):
                 Ok(entry):
                     (*map).count -= 1
                     map.close_hole(index)
@@ -279,13 +279,13 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // entry into it) and goes back to 0 at the end while entries remain (a probe run that wraps
     // around can move one behind it). Err(1): the map is empty.
     pub fn take_next(map: &mut KeyMap<K, V>, cursor: &mut U64) -> Result<Entry<K, V>, U64>:
-        let capacity = memory.capacity(&(*map).cells)
+        let capacity = (*map).cells.capacity()
         // Each step moves the cursor or takes an entry; past twice the cells there is none.
         var steps: U64 = 0
         while (*map).count > 0 && steps < 2 * capacity + 2:
             if *cursor >= capacity:
                 *cursor = 0
-            match memory.take(&mut (*map).cells, *cursor):
+            match (*map).cells.take(*cursor):
                 Ok(entry):
                     (*map).count -= 1
                     map.close_hole(*cursor)
@@ -298,9 +298,9 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // Move every entry into an empty map with more cells than this one has entries.
     // Keys in one map are distinct, so each finds a cell.
     fn pour(source: &mut KeyMap<K, V>, target: &mut KeyMap<K, V>):
-        let capacity = memory.capacity(&(*source).cells)
+        let capacity = (*source).cells.capacity()
         for index in 0..capacity:
-            match memory.take(&mut (*source).cells, index):
+            match (*source).cells.take(index):
                 Ok(entry):
                     (*source).count -= 1
                     target.settle(move entry)
@@ -344,7 +344,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
         let count = input.count
         let policy = input.policy
         let buffer = move input.cells
-        match memory.try_release(move buffer):
+        match buffer.try_release():
             Ok:
                 return Ok(())
             Err(remainder):
@@ -361,9 +361,9 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
 
 // Empties each cell once, in order, and discards the key and value it held.
 fn keymap_discard_entries<K: Any + HashKey + Eq + Discard, V: Any + Discard>(map: &mut KeyMap<K, V>):
-    let capacity = memory.capacity(&(*map).cells)
+    let capacity = (*map).cells.capacity()
     for index in 0..capacity:
-        match memory.take(&mut (*map).cells, index):
+        match (*map).cells.take(index):
             Ok(entry):
                 (*map).count -= 1
                 entry.discard()

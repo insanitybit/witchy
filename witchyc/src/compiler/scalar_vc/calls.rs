@@ -12,7 +12,9 @@ impl Context<'_> {
         let claims = match &callee.contract {
             Some(contract) => match (&contract.record, &contract.memory, &contract.storage) {
                 (Some(record), _, _) => Claims::record(record),
-                (_, Some(memory), _) => Claims::memory(memory),
+                (_, Some(memory), _) => {
+                    Claims::memory(memory, super::proves_memory_requirements(self.function, callee, memory))?
+                },
                 (None, None, None) => Claims::scalar(functions, callee, contract)?,
                 _ => Claims::default(),
             },
@@ -137,9 +139,21 @@ impl Context<'_> {
         }
         // What the call does to elements is read from its contract, after its facts (elements.rs).
         let lent_elements = self.elements_before(&arguments);
+        let cell_loan = self.cell_loan_call(call, true, 0)
+            .or_else(|| self.direct_element_call(call, true).map(|(owner, _)| owner));
+        let identity = cell_loan.as_ref().map(|(root, path)| {
+            [BOX_ADDRESS, BOX_ID].map(|field| {
+                let key = (*root, join(path, &[field]));
+                let value = self.leaf(key.clone(), Ty::U64);
+                (key, value)
+            })
+        });
         self.element_guard = true;
         for argument in &arguments { if let Argument::Place { root, path, changed: true } = argument { self.forget(*root, path); } }
         self.element_guard = false;
+        // A direct element reborrow cannot replace the owner. Discard all other
+        // observations as for any exclusive call.
+        if let Some(identity) = identity { for (key, value) in identity { self.remember(key, value); } }
         let sum = self.types.sum(call.result).is_some();
         let mut result = tracked(call.result).then(|| self.fresh(call.result));
         if let Some(summary) = &moves {
@@ -212,7 +226,10 @@ impl Context<'_> {
             self.elements_after(call, lent_elements, &claims, &resolved, &arguments, &mut outcome)?;
         }
         self.excused = self.cell_lent(call, &arguments);
-        let kept = self.lend_result(call, callee);
+        let kept = if let Some((root, path)) = cell_loan {
+            self.lend_under(root, join(&path, &[BOX_VALUE]));
+            Ok(())
+        } else { self.lend_result(call, callee) };
         self.excused = false;
         kept?;
         Ok((result, outcome))

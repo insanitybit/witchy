@@ -1,5 +1,5 @@
 // Refused by Lean: push grows to the same capacity, so the write may fail.
-import vec
+import buffer
 import console
 sealed type Pairs<T>:
     keys: Buffer<T>

@@ -104,6 +104,24 @@ fn read_write_read(src_is: usize, dst_is: usize) -> (ir::Function, Vec<Value>) {
 }
 
 #[test]
+fn direct_allocations_forward_reads_across_writes_to_a_separate_owner() {
+    let (mut f, block, _) = function(2);
+    let params = f.dfg.block_params(block).to_vec();
+    let mut pos = FuncCursor::new(&mut f);
+    pos.goto_bottom(block);
+    let shared = pos.ins().load(I64, MemFlagsData::new(), params[0], 0);
+    let first = pos.ins().load(I64, MemFlagsData::new(), shared, 0);
+    let unique = pos.ins().load(I64, MemFlagsData::new(), params[1], 0);
+    pos.ins().store(MemFlagsData::new(), first, unique, 0);
+    let second = pos.ins().load(I64, MemFlagsData::new(), shared, 0);
+    let result = pos.ins().iadd(first, second);
+    pos.ins().return_(&[result]);
+    let (original, _) = loads(&optimize(f.clone()));
+    assert_eq!(annotate(&mut f, &[(params[0], root(false)), (params[1], root(true))]), Ok(5));
+    assert!(loads(&optimize(f)).0 < original);
+}
+
+#[test]
 fn a_read_of_one_parameter_survives_a_store_to_another() {
     let (mut function, params) = read_write_read(0, 1);
     let (plain, _) = loads(&optimize(function.clone()));

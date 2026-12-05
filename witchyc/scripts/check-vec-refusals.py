@@ -3,13 +3,14 @@
 
 Each case edits one place in a copy of the library so that a proved function no
 longer keeps its contract or the Vec invariant, and builds a client of the copy.
-The build must fail with a proof failure that names the function.
+The build must fail with the expected proof or proof-context diagnostic.
 
     scripts/check-vec-refusals.py --compiler PATH --binding READY-BINDING [--work DIR] [FIRST [LAST]]
 
-About four minutes for all cases. The library in the repository is not changed.
+Each run reuses kernel-checked evidence for unchanged obligations. The library in
+the repository is not changed.
 """
-import argparse, os, subprocess, sys, tempfile
+import argparse, os, re, subprocess, sys, tempfile
 
 CLIENT = '''import "wasm-vec.wy"
 
@@ -32,7 +33,7 @@ cases=[
  ('memory_move_prefix', '    requires count <= memory.capacity(source)\n', ''),
  ('Vec.reserve', 'memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length)', 'memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length + 1)'),
  ('Vec.reserve', '                memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length)\n', ''),
- ('memory_release_empty', '    requires memory.empty_all(input)\n', ''),
+ ('prefix_release_empty', '    requires memory.empty_all(input)\n', ''),
  ('Vec.push_spare', '            vector.length = index + 1\n            return Ok(move vector)', '            return Ok(move vector)'),
  ('Vec.push_spare', '            vector.length = index + 1\n            return Ok(move vector)', '            vector.length = index + 2\n            return Ok(move vector)'),
  ('Vec.push_spare_mut', '            (*vector).length = index + 1\n', '            (*vector).length = index\n'),
@@ -41,32 +42,49 @@ cases=[
  ('Vec.take_last_mut', '        let item = memory.take_unchecked(&mut (*vector).data, index)', '        let item = memory.take_unchecked(&mut (*vector).data, length)'),
  ('Vec.take_last', '                out.vector.length + 1 == old(input.length)', '                out.vector.length + 2 == old(input.length)'),
  ('Vec.take_last', 'memory.cell(old(input.data), out.vector.length, out.item)', 'memory.cell(old(input.data), out.vector.length + 1, out.item)'),
- ('Vec.new', 'return Ok(Vec(move buffer, 0, requested))', 'return Ok(Vec(move buffer, 1, requested))'),
- ('Vec.reserve', 'return Ok(Vec(move new_buffer, logical_length, requested))', 'return Ok(Vec(move new_buffer, logical_length, requested + 1))'),
+ ('Vec.new', 'return Ok(Vec(move buffer, 0, Usize.checked(requested)))', 'return Ok(Vec(move buffer, 1, Usize.checked(requested)))'),
+ ('Vec.reserve', 'return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested)))', 'return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested + 1)))'),
  ('Vec.get', '        if index < (*value).length:\n            return Ok(memory.get_unchecked', '        if index <= (*value).length:\n            return Ok(memory.get_unchecked'),
- ('Vec.take_last', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == old(input.length)', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 1'),
+ ('Vec.take_last', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 0\n                back.length == old(input.length)', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 1'),
  ('Vec.take_last', '            Ok(item):\n                return Ok(VecTaken(move vector, move item))\n            Err(code):\n                return Err(move vector)', '            Ok(item):\n                vector.length = vector.length + 1\n                return Ok(VecTaken(move vector, move item))\n            Err(code):\n                return Err(move vector)'),
  ('Vec.push_spare_mut', '                vector.length == old(vector.length) + 1\n                memory.cell(vector.data, old(vector.length), item)', '                vector.length == old(vector.length) + 2\n                memory.cell(vector.data, old(vector.length), item)'),
  ('Vec.push_spare_mut', 'memory.cell(vector.data, old(vector.length), item)', 'memory.cell(vector.data, old(vector.length) + 1, item)'),
  ('Vec.push_spare_mut', '                old(vector.length) == old(vector.capacity)\n', '                old(vector.length) == 0\n'),
  ('Vec.take_last_mut', '                code == 2\n                old(vector.length) == 0', '                code == 3\n                old(vector.length) == 0'),
  ('Vec.take_last_mut', 'memory.cell(old(vector.data), vector.length, item)', 'memory.cell(old(vector.data), vector.length + 1, item)'),
- ('Vec.take_last', 'memory.unchanged_except(vector.data, old(vector.data), vector.length)', 'memory.unchanged_except(vector.data, old(vector.data), 0)'),
+ ('Vec.take_last_mut', 'memory.unchanged_except(vector.data, old(vector.data), vector.length)', 'memory.unchanged_except(vector.data, old(vector.data), 0)', '`Vec.take_last`'),
  ('Vec.at', '        if index < (*value).length:\n            return Ok(memory.ref_unchecked', '        if index <= (*value).length:\n            return Ok(memory.ref_unchecked'),
  ('Vec.at', '                index < value.length\n                memory.cell(value.data, index, item)', '                index < value.length\n                memory.cell(value.data, index + 1, item)'),
  ('Vec.at', '        if index < (*value).length:\n            return Ok(memory.ref_unchecked(&(*value).data, index))\n        return Err(1)', '        return Ok(memory.ref_unchecked(&(*value).data, index))'),
  ('Vec.replace_mut', '        if index < (*vector).length:\n            let before', '        if index <= (*vector).length:\n            let before'),
- ('Vec.replace_mut', 'memory_init_unchecked(&mut (*vector).data, index, move item)\n            return Ok(move before)', 'memory_init_unchecked(&mut (*vector).data, index + 1, move item)\n            return Ok(move before)'),
+ ('Vec.replace_mut', 'memory.replace_unchecked(&mut (*vector).data, index, move item)\n            return Ok(move before)', 'memory.replace_unchecked(&mut (*vector).data, index + 1, move item)\n            return Ok(move before)'),
  ('Vec.replace_mut', '                memory.cell(old(vector.data), index, taken)\n                memory.cell(vector.data, index, item)', '                memory.cell(old(vector.data), index, taken)\n                memory.cell(vector.data, index, taken)'),
  ('Vec.replace_mut', '        ensures vector.length == old(vector.length)\n        ensures match result:\n            Ok(taken):', '        ensures vector.length == old(vector.length) + 1\n        ensures match result:\n            Ok(taken):'),
  ('Vec.replace_mut', '                index >= vector.length\n                memory.unchanged(vector.data, old(vector.data))\n        proof:\n            auto\n        if index < (*vector).length:\n            let before', '                index > vector.length\n                memory.unchanged(vector.data, old(vector.data))\n        proof:\n            auto\n        if index < (*vector).length:\n            let before'),
  ('Vec.at_mut', '        if index < (*value).length:\n            return Ok(memory.mut_unchecked', '        if index <= (*value).length:\n            return Ok(memory.mut_unchecked'),
- ('Vec.at_mut', '        if index < (*value).length:\n            return Ok(memory.mut_unchecked(&mut (*value).data, index))\n        return Err(1)', '        return Ok(memory.mut_unchecked(&mut (*value).data, index))'),
+ ('Vec.at_mut', '        if index < (*value).length:\n            return Ok(memory.mut_unchecked(&mut (*value).data, index))\n        return Err(1)', '        return Ok(memory.mut_unchecked(&mut (*value).data, index))', 'the body changes the buffer in a way that is not followed'),
  ('Vec.at_mut', '            Ok(item):\n                index < value.length\n            Err(code):\n                code == 1', '            Ok(item):\n                index < value.length\n                memory.cell(old(value.data), index, item)\n            Err(code):\n                code == 1'),
  ('Vec.at_mut', '            Ok(item):\n                index < value.length\n            Err(code):\n                code == 1', '            Ok(item):\n                index < value.length\n                memory.unchanged(value.data, old(value.data))\n            Err(code):\n                code == 1'),
  ('Vec.at_mut', '        ensures value.length == old(value.length)\n        ensures value.capacity == old(value.capacity)\n        ensures match result:\n            Ok(item):\n                index < value.length\n            Err(code):', '        ensures value.length == old(value.length) + 1\n        ensures value.capacity == old(value.capacity)\n        ensures match result:\n            Ok(item):\n                index < value.length\n            Err(code):'),
- ('Vec.at_mut', 'return Ok(memory.mut_unchecked(&mut (*value).data, index))', 'return Ok(memory.mut_unchecked(&mut (*value).data, index + 1))'),
+ ('Vec.at_mut', 'return Ok(memory.mut_unchecked(&mut (*value).data, index))', 'return Ok(memory.mut_unchecked(&mut (*value).data, index + 1))', 'the body changes the buffer in a way that is not followed'),
 ]
+
+
+def mutate(library, function, old, new):
+    name = function.rsplit('.', 1)[-1]
+    indent = '    ' if '.' in function else ''
+    header = rf'(?m)^{indent}(?:pub )?(?:nopanic )?fn {re.escape(name)}[<(][^\n]*\n'
+    matches = []
+    for match in re.finditer(header, library):
+        boundary = re.compile(rf'(?m)^ {{0,{len(indent)}}}[^ \t\n]').search(library, match.end())
+        end = boundary.start() if boundary else len(library)
+        body = library[match.start():end]
+        if body.count(old) == 1:
+            matches.append((match.start(), end, body.replace(old, new, 1)))
+    if len(matches) == 1:
+        start, end, body = matches[0]
+        return library[:start] + body + library[end:]
+    return None
 
 
 def main():
@@ -83,18 +101,36 @@ def main():
     os.makedirs(work, exist_ok=True)
     open(os.path.join(work, 'v.wy'), 'w').write(CLIENT)
     env = dict(os.environ, WITCHY_WASM_READY_BINDING=args.binding)
-    env.pop('WITCHY_PROOF_CACHE', None)
+    cache = os.path.join(work, 'proof-cache')
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    env['WITCHY_PROOF_CACHE'] = os.path.realpath(cache)
+    library_path = os.path.join(work, 'wasm-vec.wy')
+    output_path = os.path.join(work, 'v.wasm')
+    command = [args.compiler, 'wasm-measure', os.path.join(work, 'v.wy'), '-o', output_path]
+    with open(library_path, 'w') as library_file:
+        library_file.write(lib)
+    baseline = subprocess.run(command, capture_output=True, text=True, env=env)
+    if baseline.returncode:
+        sys.exit(baseline.stderr)
+    with open(output_path, 'rb') as output_file:
+        verified = output_file.read()
+
     bad = 0
-    for fn, old, new in cases[args.first:args.last]:
-        if lib.count(old) != 1:
+    for fn, old, new, *diagnostic in cases[args.first:args.last]:
+        changed = mutate(lib, fn, old, new)
+        if changed is None:
             print('STALE CASE', fn, '|', old[:60].replace('\n', ' '))
             bad += 1
             continue
-        open(os.path.join(work, 'wasm-vec.wy'), 'w').write(lib.replace(old, new))
-        r = subprocess.run([args.compiler, 'wasm-measure', os.path.join(work, 'v.wy'), '-o', os.path.join(work, 'v.wasm')],
-                           capture_output=True, text=True, env=env)
+        with open(library_path, 'w') as library_file:
+            library_file.write(changed)
+        r = subprocess.run(command, capture_output=True, text=True, env=env)
+        with open(output_path, 'rb') as output_file:
+            if output_file.read() != verified:
+                sys.exit(f'{fn}: mutated library replaced the verified executable')
         lines = [l for l in r.stderr.split('\n') if 'proof failed' in l or 'not proved' in l or l.startswith('W04') or ': W04' in l]
-        ok = r.returncode != 0 and any(f'`{fn}`' in l for l in lines)
+        expected = diagnostic[0] if diagnostic else f'`{fn}`'
+        ok = r.returncode != 0 and any(expected in line for line in lines)
         bad += not ok
         print('refused' if ok else 'NOT REFUSED', fn, '|', ' / '.join(l.strip()[-150:] for l in lines[:2]), flush=True)
     print('cases', len(cases[args.first:args.last]), 'bad', bad)

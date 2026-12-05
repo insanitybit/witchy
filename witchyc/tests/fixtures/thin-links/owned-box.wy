@@ -1,0 +1,90 @@
+type Pair:
+    first: U8
+    second: U64
+
+type MaybePair:
+    Absent
+    Present(Box<Pair>)
+
+fn read(pair: &MaybePair) -> U64:
+    match pair:
+        Absent:
+            return 0
+        Present(owner):
+            let shared = memory.box_ref(owner)
+            return (*shared).second
+
+type Adjacent:
+    choice: MaybePair
+    marker: U32
+
+fn empty_next_to_data() -> U64:
+    let row = Adjacent(Absent, U32.truncate(17))
+    let observed = read(&row.choice)
+    let marker = U32.to_u64(row.marker)
+    match move row.choice:
+        Absent:
+            return observed + marker
+        Present(box):
+            let value = memory.unbox(move box)
+            return value.second
+
+type Row:
+    data: [U64; 12]
+    number: U64
+
+fn many(console: &Console<Write>, allocator: &Allocator):
+    let outer: Result<Buffer<Box<Row>>, U64> = memory.try_alloc(allocator, 80)
+    match move outer:
+        Err(code):
+            console.print_int(code)
+        Ok(container):
+            var boxes = move container
+            for i in 0..80:
+                let row = Row([11; 12], i)
+                let allocation: Result<Box<Row>, Row> = memory.try_box(allocator, row)
+                match move allocation:
+                    Err(back):
+                        console.print_int(back.number)
+                    Ok(held):
+                        match memory.try_init(&mut boxes, i, move held):
+                            Ok:
+                                continue
+                            Err(back):
+                                let value = memory.unbox(move back)
+                                console.print_int(value.number)
+            var sum: U64 = 0
+            for i in 0..80:
+                match memory.take(&mut boxes, i):
+                    Err(code):
+                        console.print_int(code)
+                    Ok(held):
+                        let value = memory.unbox(move held)
+                        sum += value.number
+            console.print_int(sum)
+            match memory.try_release(move boxes):
+                Err(stuck):
+                    unreachable
+                Ok:
+                    return
+
+fn main(out: Console<Write>, a: Allocator):
+    out.print_int(empty_next_to_data())
+    many(&out, &a)
+    let pair = Pair(U8.truncate(3), 27)
+    let made: Result<Box<Pair>, Pair> = memory.try_box(&a, pair)
+    match move made:
+        Err(original):
+            out.print_int(original.second)
+        Ok(owner):
+            var held = move owner
+            let item = memory.box_mut(&mut held)
+            (*item).second = 43
+            let wrapped = Present(move held)
+            out.print_int(read(&wrapped))
+            match move wrapped:
+                Absent:
+                    out.print_int(0)
+                Present(box):
+                    let value = memory.unbox(move box)
+                    out.print_int(U8.to_u64(value.first))

@@ -1,6 +1,7 @@
 // Refused: a new deque that claims to hold a value it does not.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
+import buffer
 
 sealed type Deque<T>:
     data: Buffer<T>

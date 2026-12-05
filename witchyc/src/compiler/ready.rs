@@ -91,9 +91,12 @@ impl Binding {
         const STARTUP_QUEUE_V2: &str = "674bb49b734b8efd17f3c7708ca8e83020defa51864175f93b4d38a17d90df22";
         const WAVE_QUEUE_V2: &str = "9c8f1a75c86f64320ae1082cb1c1924239cb784c5e48099bd9cbc7927e6e2973";
         const EIGHT_WORKER_V2: &str = "773f4ad05227eb26c93403cec146c5ccd7b5036a6a58b71855100ff94aec89e6";
+        const REUSABLE_MODULES_V2: &str = "0e4fcde802bf4744d1cdf613e0d040f2e92a2703b1dde895eb7f79584c3e860e";
+        const LOCAL_INVENTORY_QUEUE_V2: &str = "9f0d3379e246a7799793ac586998c544ff371fc5337724e877058f9773f369e0";
+        const LOCAL_INVENTORY_EIGHT_WORKER_V2: &str = "01f4d40b730ea927f5b60ca6d9e443afd7a3398f46c24638ecca68a83d368f26";
         let current = digest::bytes(&source).map_err(|_| error("ready helper source identity I/O"))? == v[5];
-        let eight_workers = current || v[5] == EIGHT_WORKER_V2;
-        let queue_waves = eight_workers || v[5] == WAVE_QUEUE_V2;
+        let eight_workers = current || matches!(v[5], EIGHT_WORKER_V2 | REUSABLE_MODULES_V2 | LOCAL_INVENTORY_EIGHT_WORKER_V2);
+        let queue_waves = eight_workers || matches!(v[5], WAVE_QUEUE_V2 | LOCAL_INVENTORY_QUEUE_V2);
         if !queue_waves && v[5] != SERIAL_V2 && v[5] != STARTUP_QUEUE_V2 {
             return Err(error("ready helper source differs from this compiler"));
         }

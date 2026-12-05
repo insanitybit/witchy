@@ -1,0 +1,21 @@
+import cell_list
+
+fn main(console: Console<Write>, allocator: Allocator):
+    var list: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    for i in 0..70:
+        match list.push_back(&allocator, i):
+            Some(failed):
+                console.print_int(failed)
+                list.close()
+                return
+            None:
+                continue
+    var total: U64 = 0
+    for i in 0..70:
+        match list.pop_back():
+            Some(value):
+                total += value
+            None:
+                unreachable
+    list.close()
+    console.print_int(total)

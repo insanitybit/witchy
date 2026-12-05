@@ -142,13 +142,11 @@ private def auditPlan (body scope marker : String) : Option (String × Array (Na
   let entries := String.intercalate ", " (pairs.toList.map fun (g, e) => s!"(`{g}, `{e})")
   let suffix := (((auditTemplate.replace "`WitchyScalar" ("`" ++ scope)).replace "__GOALS__" entries).replace "__MARKER__" marker)
   guard (body.endsWith suffix)
-  -- Check the *final command's* options inside the actual module, just as the
-  -- original audit does. CoreM below receives the completed kernel environment.
-  let optionGuard := "open Lean\n#eval ((do\n  if debug.skipKernelTC.get (← getOptions) then throwError \"kernel type checking disabled\"\n) : Lean.CoreM Unit)\n"
-  return ((body.dropEnd suffix.length).toString ++ optionGuard, pairs)
+  return ((body.dropEnd suffix.length).toString, pairs)
 
 -- Specialize the same audit source used by the standalone Lean entry point.
--- Only the surrounding #eval and the three compiler-filled arguments differ.
+-- Keep the standalone audit intact. A fixed SDK whose imported inventory was
+-- checked at packing time can enumerate just the current module's declarations.
 elab "compile_witchy_audit" : command => do
   let opening := "open Lean\n#eval ((do\n"
   let suffix := ") : Lean.CoreM Unit)\n"
@@ -158,30 +156,37 @@ elab "compile_witchy_audit" : command => do
   let some body := body.dropSuffix? suffix | throwError "unexpected audit trailer"
   let mut body := body.toString
   for (fromText, toText) in [(inventory, ""), ("(`WitchyScalar)", "scope"),
-                              ("m!\"__MARKER__\"", "marker")] do
+      ("m!\"__MARKER__\"", "marker"),
+      ("in env.constants.toList do", "in (if localsOnly then env.constants.map₂.toList else env.constants.toList) do")] do
     unless (body.splitOn fromText).length == 2 do throwError "unexpected audit argument {fromText}"
     body := body.replace fromText toText
   let text := "private def compiledAudit (scope : Name) (selected : Array (Name × Name)) " ++
-              "(marker : String) : CoreM Unit := do\n" ++ body
+              "(marker : String) (localsOnly : Bool) : CoreM Unit := do\n" ++ body
   let stx ← ofExcept <| Parser.runParserCategory (← getEnv) `command text
   Elab.Command.elabCommand stx
 
 compile_witchy_audit
 
-private def installInventory (env : Environment) (scope : String) : Bool := Id.run do
+private def installInventory (env : Environment) (scope : String) (localsOnly : Bool) : Bool := Id.run do
   let ns := Name.str .anonymous scope
   let expected := Name.str ns "expected_0"
   let goal := Name.str ns "goal_0"
   let some (.defnInfo d) := env.find? expected | return false
   let some (.thmInfo t) := env.find? goal | return false
   if d.type != mkSort .zero || t.type != mkConst expected then return false
-  for (name, info) in env.constants.toList do
+  for (name, info) in (if localsOnly then env.constants.map₂.toList else env.constants.toList) do
     if ns.isPrefixOf name then
       match info with
       | .axiomInfo _ => return false
       | .thmInfo _ => if name != goal then return false
       | _ => pure ()
   return true
+
+private def reservedImport (env : Environment) : Bool :=
+  env.constants.fold (init := false) fun found name _ =>
+    found || match name.getRoot with
+    | .str .anonymous root => root == "WitchyScalar" || root.startsWith "WitchyBody_"
+    | _ => false
 
 private unsafe def fixedImports (root : String) : IO Environment := do
   searchPathRef.set [System.FilePath.mk (root ++ "/lib/lean")]
@@ -245,11 +250,14 @@ unsafe def saveHeader (root dest : String) (reuseModules : Bool) : IO UInt32 := 
   let env ← withImporting <| finalizeImport (unpack modules region) requested options 0
     (leakEnv := true) (loadExts := true)
   require (env.header.trustLevel == 0) "nonzero fixed import trust"
+  require (!reservedImport env) "fixed imports use a reserved proof namespace"
   -- Own the one mapping for process lifetime. Each part in the reconstructed
   -- import table borrows it. Never call Environment.freeRegions on this env.
   let h : ImportedHeader := { env, initModules := getRegularInitAttrModIdxs env }
   let writer ← CompactedRegion.save dest `WitchyFixedHeader h #[region] none (allowClosures := true)
   Runtime.forget writer
+  -- The compiler includes this marker and the checked image in both fingerprints.
+  IO.FS.writeFile ((System.FilePath.mk dest).withExtension "inventory-v1") ""
   return 0
 
 private def readModule (input : IO.FS.Stream) (r : Request) (scope : String) : IO String := do
@@ -263,17 +271,22 @@ private def readModule (input : IO.FS.Stream) (r : Request) (scope : String) : I
   return body
 
 private def elaborate (base : Environment) (nonce : String) (seq : Nat)
-    (scope marker body : String) : IO (Environment × MessageLog) := do
+    (scope marker body : String) (localsOnly : Bool) : IO (Environment × MessageLog) := do
   let mainModule := Name.str .anonymous s!"Resident_{nonce}_{seq}"
   let plan := auditPlan body scope marker
   let inputBody := (plan.map Prod.fst).getD body
-  let (env, messages) ← Elab.process inputBody (base.setMainModule mainModule) options
-    (some s!"resident_{nonce}_{seq}.lean")
-  let mut messages := messages
+  let input := Parser.mkInputContext inputBody s!"resident_{nonce}_{seq}.lean"
+  let parsed ← Elab.IO.processCommands input {} (Elab.Command.mkState (base.setMainModule mainModule) {} options)
+  let state := parsed.commandState
+  let env := state.env
+  let mut messages := state.messages
   if let some (_, pairs) := plan then
     if !messages.hasErrors then
-      let ctx : Core.Context := { fileName := "<witchy-audit>", fileMap := default, options := options }
-      let (_, state) ← (compiledAudit (.str .anonymous scope) pairs marker).run ctx { env := env } |>.toIO (fun _ => IO.userError "kernel inventory audit refused")
+      -- This is the same innermost command scope the inline audit reads via
+      -- `getOptions`. Read its actual options without generating a #eval.
+      let some finalScope := state.scopes.head? | throw (IO.userError "missing final command scope")
+      let ctx : Core.Context := { fileName := "<witchy-audit>", fileMap := default, options := finalScope.opts }
+      let (_, state) ← (compiledAudit (.str .anonymous scope) pairs marker localsOnly).run ctx { env := env } |>.toIO (fun _ => IO.userError "kernel inventory audit refused")
       messages := messages ++ state.messages
   return (env, messages)
 
@@ -287,7 +300,9 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   let load ← request input binding nonce 0
   require (load.op == "LOAD" && emptyPayload load) "LOAD required"
   let file := System.FilePath.mk root / "fixed-header.snap"
-  let imported ← if ← useFixedHeader then do
+  let fixed ← useFixedHeader
+  let localsOnly ← if fixed then (file.withExtension "inventory-v1").pathExists else pure false
+  let imported ← if fixed then do
     searchPathRef.set [System.FilePath.mk (root ++ "/lib/lean")]
     enableInitializersExecution
     let (_, modules) ← CompactedRegion.read (α := Array PackedModule) (file.withExtension "modules") #[]
@@ -313,7 +328,7 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
       let ticket := r
       let start ← IO.monoMsNow
       let task ← IO.asTask do
-        let result ← elaborate imported nonce ticket.seq "WitchyScalar" ticket.marker body
+        let result ← elaborate imported nonce ticket.seq "WitchyScalar" ticket.marker body localsOnly
         require ((← IO.monoMsNow) - start ≤ 10000) "queued check deadline"
         return result
       queued := queued.push (ticket, body, task)
@@ -343,9 +358,9 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
     let (env, messages) ← if let some (q, original, task) := queued[seq - queueStart]? then do
       require ({q with op := "CHECK"} == r && original == body) "queued check identity mismatch"
       IO.ofExcept task.get
-    else elaborate base nonce seq scope r.marker body
+    else elaborate base nonce seq scope r.marker body localsOnly
     let okay ← auditMessages messages scope r.marker isInstall
-    let okay := okay && env.header.trustLevel == 0 && (!isInstall || installInventory env scope)
+    let okay := okay && env.header.trustLevel == 0 && (!isInstall || installInventory env scope localsOnly)
     reply binding nonce r (if okay then "ok" else "error")
     if seq + 1 == queueStart + queued.size then queued := #[]
     deadline (if queued.isEmpty then 0 else 10)

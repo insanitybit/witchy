@@ -1,0 +1,9 @@
+fn invalid(owner: &mut Box<U64>, address: *const U64):
+    ensures true
+    proof:
+        auto
+    let place = memory.raw_mut(owner, address)
+    *place = 0
+
+fn main():
+    return

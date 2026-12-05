@@ -396,17 +396,15 @@ changed proof. The refused request left the previous executable intact.
 
 ### Boxes and weak links
 
-Native `Boxed<T>` owns one typed allocation. `Weak<T>` holds its slot number
-and generation without owning anything. The runtime checks the current
-generation, element type, and initialized cell before resolving a link
-to a machine address. The compiler still requires the same ownership,
-loan, and proof evidence as on Wasm.
+Native `Box<T>` owns a non-null pointer to its payload. The legacy
+`Boxed<T>` uses the same pointer representation and permits null.
+A `Weak<T>` carries the address. Following it requires a live loan
+and proof of allocation identity, including when the allocator reuses an address.
 
-`memory.box_address` and `memory.weak_bits` expose the native slot number
-as `U32`, with zero for null. These diagnostics are target-relative.
-Wasm exposes a linear-memory offset instead. The native debug formatter
-prints the slot number. Neither formatter promises a stable identifier
-across reuse.
+`memory.box_address` and `memory.weak_bits` return the address as a `U64`,
+with zero for null. Wasm zero-extends a linear-memory address. On native
+targets the value is the full machine address. See the [pointer memory
+contract](pointer-memory.md).
 
 ## Native startup sandbox
 
@@ -571,20 +569,7 @@ allocations it asked for.
 
 ## Buffer values and the three builds
 
-Every buffer value (a sparse `Buffer`, a `PrefixBuffer`, a `Boxed`, a `Weak`) is a slot
-number with a generation in the high word, and every access looks the slot up and compares
-the generation, in compiled code or in the runtime. Whether a buffer is dense is its static
-type. A default build writes proved accesses in line and keeps, for a `PrefixBuffer`, the
-slot and generation test, the prefix rule and its bookkeeping. `WITCHY_NATIVE_CHECKED=1`
-sends every access a proof admitted through the runtime's tests. `WITCHY_NATIVE_OBSERVED=1`
-emits the default build's inline code and before each dense access calls `witchy_observe`,
-which judges the access (type, capacity, prefix rule) and returns the address the inline
-code must arrive at. The table of what each build tests is in `docs/decisions.md` (the
-entry that restores slot and generation for prefix buffers in every build).
-`scripts/native-checked.py` builds every fixture all three ways;
-`scripts/native-vec-fuzz.py` runs random `Vec` operations on all three (and, with `--guard`,
-the default build under libgmalloc) against a model. `WITCHY_REPORT_LIVE=1` with
-`WITCHY_HEAP_AUDIT=1` prints the bytes still allocated when a run ends.
+A native `Allocation<T>` stores a direct pointer. A proved element access computes its address from that pointer and the element stride. The default build emits the load or store directly. Checked and observed builds track allocation bounds and initialization in separate instrumentation and compare the independently computed address. The legacy `Buffer<T>` still uses a slot, generation and occupancy bitmap for dynamic queries.
 
 ## Full native qualification on macOS ARM64
 

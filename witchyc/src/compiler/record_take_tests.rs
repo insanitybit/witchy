@@ -42,9 +42,9 @@ fn opaque_caller_init_payload_does_not_invent_an_entry_assumption() {
 }
 #[test]
 fn concrete_u64_returned_payload_cannot_be_reinterpreted_as_nat() {
-    let library=&include_str!("../../library/wasm-vec.wy").replace("PrefixBuffer<","Buffer<").replace("try_alloc_prefix","try_alloc"); // checked cell operations are a Buffer's
-    let declarations=&library[..library.find("impl<T: Any> Vec<T>:").unwrap()].replace("    invariant memory.prefix(data, length, capacity)\n","");
+    // These controls use the legacy checked Buffer and its U64 counters from the fixture.
     let checked=include_str!("../../tests/fixtures/ready-vec.wy");
+    let declarations = &checked[..checked.find("type Pair:").unwrap()];
     let body=&checked[checked.find("fn vec_push_spare").unwrap()..checked.find("fn close<").unwrap()];
     let (signature,body)=body.split_once('\n').unwrap();
     let (_,body)=body.split_once("        auto\n").unwrap();
@@ -123,7 +123,7 @@ fn checked_take_does_not_skip_unsupported_index_effects(){
 
 #[test]
 fn actual_vec_pop_reuses_proved_take_and_sub_without_name_rules() {
-    let library=&include_str!("../../library/wasm-vec.wy").replace("PrefixBuffer<","Buffer<").replace("try_alloc_prefix","try_alloc"); // checked cell operations are a Buffer's
+    let library = include_str!("../../library/wasm-vec.wy");
     let source=format!("{library}fn main():\n    return\n");
     let original=stack_prepared(&source).unwrap();
     let renamed=source.replace("Vec","Parcel").replace("vec_","parcel_").replace(".data",".storage").replace("    data:","    storage:").replace("prefix(data, ","prefix(storage, ");

@@ -2,12 +2,80 @@
 // node. From there, the "outward" permissions lead away from the cursor.
 // The two directional links in each node always name the actual neighbors.
 import "wasm-cell.wy"
-import "wasm-link.wy"
 import "wasm-option.wy"
 
+// Positions are copyable identities. They can be compared after removal, and
+// reaching a node still requires lending its owner.
+pub sealed type Position<T>:
+    word: U64
+
+impl<T: Any> Position<T>:
+    fn none() -> Position<T>:
+        return Position(0)
+
+    pub fn identity(position: &Position<T>) -> U64:
+        return (*position).word
+
+    pub fn same(a: Position<T>, b: Position<T>) -> Bool:
+        return a.word == b.word
+
+type VacantCursorCell<T>:
+    data: VacantCell<T>
+    position: Position<T>
+
+type CursorCell<T>:
+    data: OccupiedCell<T>
+    position: Position<T>
+
+type TakenCursorCell<T>:
+    vacant: VacantCursorCell<T>
+    value: T
+
+impl<T: Any> VacantCursorCell<T>:
+    fn new(allocator: &Allocator) -> Result<VacantCursorCell<T>, U64>:
+        let word = memory.fresh_position(allocator)
+        if word == 0:
+            return Err(1)
+        let allocation: Result<VacantCell<T>, U64> = VacantCell.new(allocator)
+        match move allocation:
+            Ok(data):
+                return Ok(VacantCursorCell(move data, Position(word)))
+            Err(code):
+                return Err(code)
+
+    fn link(cell: &VacantCursorCell<T>) -> Position<T>:
+        return (*cell).position
+
+    fn fill(empty: VacantCursorCell<T>, item: T) -> CursorCell<T>:
+        let VacantCursorCell(data, position) = move empty
+        return CursorCell(data.fill(move item), position)
+
+    fn close(empty: VacantCursorCell<T>):
+        let VacantCursorCell(data, position) = move empty
+        data.close()
+
+impl<T: Any> CursorCell<T>:
+    fn link(cell: &CursorCell<T>) -> Position<T>:
+        return (*cell).position
+
+    fn borrow(cell: &CursorCell<T>, target: Position<T>) -> Result<&T, U64>:
+        if !(*cell).position.same(target):
+            return Err(1)
+        return Ok((*cell).data.read())
+
+    fn borrow_mut(cell: &mut CursorCell<T>, target: Position<T>) -> Result<&mut T, U64>:
+        if !(*cell).position.same(target):
+            return Err(1)
+        return Ok((*cell).data.write())
+
+    fn extract(full: CursorCell<T>) -> TakenCursorCell<T>:
+        let CursorCell(data, position) = move full
+        let TakenCell(empty, item) = data.extract()
+        return TakenCursorCell(VacantCursorCell(move empty, position), move item)
+
 type Neighbors<T>:
-    prev: Link<T>
-    next: Link<T>
+    prev: Position<T>
+    next: Position<T>
 
 impl<T: Any> Neighbors<T>:
     fn previous_id(edges: &Neighbors<T>) -> U64:
@@ -18,12 +86,12 @@ impl<T: Any> Neighbors<T>:
 
 type ListNode<T>:
     edges: Neighbors<ListNode<T>>
-    outward: Option<OccupiedCell<ListNode<T>>>
+    outward: Option<CursorCell<ListNode<T>>>
     item: T
 
 type Side<T>:
-    top: Link<ListNode<T>>
-    owner: Option<OccupiedCell<ListNode<T>>>
+    top: Position<ListNode<T>>
+    owner: Option<CursorCell<ListNode<T>>>
 
 impl<T: Any> Side<T>:
     fn top_id(side: &Side<T>) -> U64:
@@ -43,7 +111,7 @@ pub sealed type DoublyLinkedList<T>:
     back: Neighbors<ListNode<T>>
 
 fn empty_side<T: Any>() -> Side<T>:
-    let nil: Link<ListNode<T>> = Link.none()
+    let nil: Position<ListNode<T>> = Position.none()
     return Side(nil, None)
 
 fn replace_owner<T: Any>(place: &mut T, incoming: T) -> T:
@@ -53,7 +121,7 @@ fn replace_owner<T: Any>(place: &mut T, incoming: T) -> T:
 
 // Select the neighbor named by the removed node (or the end sentinel for a
 // null link). Resolving a nonnull link borrows its own live allocation.
-fn header<T: Any>(owners: &mut Option<OccupiedCell<ListNode<T>>>, target: Link<ListNode<T>>, end: &mut Neighbors<ListNode<T>>) -> &mut Neighbors<ListNode<T>>:
+fn header<T: Any>(owners: &mut Option<CursorCell<ListNode<T>>>, target: Position<ListNode<T>>, end: &mut Neighbors<ListNode<T>>) -> &mut Neighbors<ListNode<T>>:
     match owners:
         Some(cell):
             match cell.borrow_mut(target):
@@ -86,7 +154,7 @@ fn connect<T: Any>(list: &mut DoublyLinkedList<T>, targets: Neighbors<ListNode<T
 // Releasing the victim at this call site requires both neighbor fields to
 // agree with the edges taken from the victim. A missing repair cannot discharge
 // the call, including when the neighbor is the head or tail sentinel.
-fn retire<T: Any>(vacant: VacantCell<ListNode<T>>, left: &Neighbors<ListNode<T>>, right: &Neighbors<ListNode<T>>, removed: Neighbors<ListNode<T>>):
+fn retire<T: Any>(vacant: VacantCursorCell<ListNode<T>>, left: &Neighbors<ListNode<T>>, right: &Neighbors<ListNode<T>>, removed: Neighbors<ListNode<T>>):
     requires left.next_id() == removed.next_id()
     requires right.previous_id() == removed.previous_id()
     ensures true
@@ -132,7 +200,7 @@ fn cross<T: Any>(source: &mut Side<T>, dest: &mut Side<T>, forward: Bool) -> Boo
 
 impl<T: Any> DoublyLinkedList<T>:
     pub fn new() -> DoublyLinkedList<T>:
-        let nil: Link<ListNode<T>> = Link.none()
+        let nil: Position<ListNode<T>> = Position.none()
         return DoublyLinkedList(empty_side(), empty_side(), Neighbors(nil, nil), Neighbors(nil, nil))
 
     pub fn move_next(list: &mut DoublyLinkedList<T>) -> Bool:
@@ -143,13 +211,13 @@ impl<T: Any> DoublyLinkedList<T>:
 
     // A copyable position for identity comparisons. Its target type is private.
     // An empty position has identity zero.
-    pub fn position(list: &DoublyLinkedList<T>) -> Link<ListNode<T>>:
+    pub fn position(list: &DoublyLinkedList<T>) -> Position<ListNode<T>>:
         return (*list).right.top
 
-    pub fn first_position(list: &DoublyLinkedList<T>) -> Link<ListNode<T>>:
+    pub fn first_position(list: &DoublyLinkedList<T>) -> Position<ListNode<T>>:
         return (*list).front.next
 
-    pub fn last_position(list: &DoublyLinkedList<T>) -> Link<ListNode<T>>:
+    pub fn last_position(list: &DoublyLinkedList<T>) -> Position<ListNode<T>>:
         return (*list).back.prev
 
     pub fn current(list: &DoublyLinkedList<T>) -> Option<&T>:
@@ -167,7 +235,7 @@ impl<T: Any> DoublyLinkedList<T>:
     // Add just before the cursor. A failed allocation returns the original item
     // and leaves the list as it was.
     pub fn insert(list: &mut DoublyLinkedList<T>, a: &Allocator, item: T) -> Result<(), T>:
-        let result: Result<VacantCell<ListNode<T>>, U64> = VacantCell.new(a)
+        let result: Result<VacantCursorCell<ListNode<T>>, U64> = VacantCursorCell.new(a)
         match move result:
             Err(code):
                 return Err(move item)
@@ -194,7 +262,7 @@ impl<T: Any> DoublyLinkedList<T>:
                 if !owner.link().same((*list).right.top):
                     unreachable
                 let taken = owner.extract()
-                let TakenCell(vacant, node) = move taken
+                let TakenCursorCell(vacant, node) = move taken
                 let ListNode(edges, outward, item) = move node
                 match replace_owner(&mut (*list).right.owner, move outward):
                     Some(unexpected):

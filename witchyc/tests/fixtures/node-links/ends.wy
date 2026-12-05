@@ -34,7 +34,7 @@ fn check(list: &mut DoublyLinkedList<U64>, a: &Allocator, out: &Console<Write>):
                 return
     list.move_prev()
     let last = list.position()
-    if !last.same(list.last_position()):
+    if !last.same(list.last_position()) || last.same(first):
         unreachable
     match list.remove():
         Some(value):

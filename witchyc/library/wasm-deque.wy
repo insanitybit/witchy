@@ -8,10 +8,10 @@ import "wasm-result.wy"
 import "wasm-discard-core.wy"
 
 pub sealed type Deque<T>:
-    data: Buffer<T>
-    head: U64
-    length: U64
-    capacity: U64
+    data: Allocation<T>
+    head: Usize
+    length: Usize
+    capacity: Usize
     invariant capacity == memory.capacity(data)
     invariant length <= capacity
     invariant head < capacity || head == 0
@@ -38,17 +38,17 @@ impl<T: Any> Deque<T>:
                 old(deque.length) == old(deque.capacity)
         proof:
             auto
-        let length = (*deque).length
+        let length: U64 = (*deque).length
         let capacity = (*deque).capacity
         if length < capacity:
-            let room = capacity - (*deque).head
+            let room: U64 = capacity - (*deque).head
             var at: U64 = 0
             if length < room:
                 at = (*deque).head + length
             else:
                 at = length - room
             memory.init_unchecked(&mut (*deque).data, at, move item)
-            (*deque).length = length + 1
+            (*deque).length = Usize.checked(length + 1)
             return Ok(())
         return Err(move item)
 
@@ -64,7 +64,7 @@ impl<T: Any> Deque<T>:
                 old(deque.length) == old(deque.capacity)
         proof:
             auto
-        let length = (*deque).length
+        let length: U64 = (*deque).length
         let capacity = (*deque).capacity
         if length < capacity:
             var at: U64 = 0
@@ -73,8 +73,8 @@ impl<T: Any> Deque<T>:
             else:
                 at = (*deque).head - 1
             memory.init_unchecked(&mut (*deque).data, at, move item)
-            (*deque).head = at
-            (*deque).length = length + 1
+            (*deque).head = Usize.checked(at)
+            (*deque).length = Usize.checked(length + 1)
             return Ok(())
         return Err(move item)
 
@@ -90,16 +90,16 @@ impl<T: Any> Deque<T>:
                 old(deque.length) == 0
         proof:
             auto
-        let length = (*deque).length
+        let length: U64 = (*deque).length
         if length == 0:
             return Err(2)
-        let at = (*deque).head
+        let at: U64 = (*deque).head
         let item = memory.take_unchecked(&mut (*deque).data, at)
         if at + 1 < (*deque).capacity:
-            (*deque).head = at + 1
+            (*deque).head = Usize.checked(at + 1)
         else:
             (*deque).head = 0
-        (*deque).length = length - 1
+        (*deque).length = Usize.checked(length - 1)
         return Ok(move item)
 
     // Take the back element out. Err(2): the deque is empty.
@@ -114,18 +114,18 @@ impl<T: Any> Deque<T>:
                 old(deque.length) == 0
         proof:
             auto
-        let length = (*deque).length
+        let length: U64 = (*deque).length
         if length == 0:
             return Err(2)
         let last = length - 1
-        let room = (*deque).capacity - (*deque).head
+        let room: U64 = (*deque).capacity - (*deque).head
         var at: U64 = 0
         if last < room:
             at = (*deque).head + last
         else:
             at = last - room
         let item = memory.take_unchecked(&mut (*deque).data, at)
-        (*deque).length = last
+        (*deque).length = Usize.checked(last)
         return Ok(move item)
 
 impl<T> Deque<T>:
@@ -141,7 +141,7 @@ impl<T> Deque<T>:
         proof:
             auto
         if index < (*deque).length:
-            let room = (*deque).capacity - (*deque).head
+            let room: U64 = (*deque).capacity - (*deque).head
             var at: U64 = 0
             if index < room:
                 at = (*deque).head + index
@@ -163,7 +163,7 @@ impl<T: Any> Deque<T>:
         proof:
             auto
         if index < (*deque).length:
-            let room = (*deque).capacity - (*deque).head
+            let room: U64 = (*deque).capacity - (*deque).head
             var at: U64 = 0
             if index < room:
                 at = (*deque).head + index
@@ -183,10 +183,10 @@ impl<T: Any> Deque<T>:
                 true
         proof:
             auto
-        let allocation: Result<Buffer<T>, U64> = memory.try_alloc(allocator, requested)
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match move allocation:
             Ok(buffer):
-                return Ok(Deque(move buffer, 0, 0, requested))
+                return Ok(Deque(move buffer, 0, 0, Usize.checked(requested)))
             Err(allocation_error):
                 return Err(allocation_error)
 
@@ -203,14 +203,11 @@ impl<T: Any> Deque<T>:
                 back.capacity == old(input.capacity)
         proof:
             auto
-        let head = input.head
-        let length = input.length
+        if input.length != 0:
+            return Err(move input)
         let capacity = input.capacity
-        match memory.try_release(move input.data):
-            Ok:
-                return Ok(())
-            Err(remainder):
-                return Err(Deque(move remainder, head, length, capacity))
+        memory.release_allocation(move input.data, capacity)
+        return Ok(())
 
     // Room for at least `requested` values, in a new allocation if this one is smaller.
     // The values move across one by one, front first, through the proved operations.
@@ -304,26 +301,20 @@ impl<T: Any> Deque<T>:
         return deque.push_front_mut(move item)
 
 // Empty the `length` cells that start at `head` and run on round the end.
-fn memory_take_wrapped<T>(buffer: &mut Buffer<T>, head: U64, length: U64):
+fn memory_take_wrapped<T>(buffer: &mut Allocation<T>, head: U64, length: U64, capacity: U64):
+    requires capacity == memory.capacity(buffer)
     requires length <= memory.capacity(buffer)
     requires head < memory.capacity(buffer) || head == 0
     requires forall j in (0, memory.capacity(buffer)): memory.initialized(buffer, j) == (head <= j && j < head + length || head <= j + memory.capacity(buffer) && j + memory.capacity(buffer) < head + length)
     ensures memory.empty_all(buffer)
     proof:
         auto
-    let capacity = memory.capacity(buffer)
-    var at = head
-    var remaining = length
-    while remaining > 0:
-        invariant remaining <= capacity
-        invariant at < capacity || at == 0
-        invariant forall j in (0, capacity): memory.initialized(buffer, j) == (at <= j && j < at + remaining || at <= j + capacity && j + capacity < at + remaining)
-        memory.take_unchecked(buffer, at)
-        remaining -= 1
-        if at + 1 < capacity:
-            at = at + 1
-        else:
-            at = 0
+    let room: U64 = capacity - head
+    if length <= room:
+        memory.discard_range_unchecked(buffer, head, head + length)
+    else:
+        memory.discard_range_unchecked(buffer, head, capacity)
+        memory.discard_range_unchecked(buffer, 0, length - room)
     return
 
 impl<T> Deque<T>:
@@ -334,9 +325,10 @@ impl<T> Deque<T>:
             auto
         let head = input.head
         let length = input.length
+        let capacity = input.capacity
         var buffer = move input.data
-        memory_take_wrapped(&mut buffer, head, length)
-        memory_release_empty(move buffer)
+        memory_take_wrapped(&mut buffer, head, length, capacity)
+        memory.release_allocation(move buffer, capacity)
 
 // A deque of owners: each value is taken off the front and discarded, then the
 // empty deque is released.

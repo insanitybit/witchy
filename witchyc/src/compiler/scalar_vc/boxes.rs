@@ -1,20 +1,29 @@
 use super::*;
 
+pub(super) enum ElementIndex<'e> {
+    Literal(u64),
+    Expression(&'e Expr),
+}
+
 impl Context<'_> {
     /// The value of an unsigned or Bool expression.
     pub(super) fn pointer_parts(&mut self, owner: &Expr) -> Result<(Math, Math)> {
-        let kind = Ty::Unsigned(crate::compiler::scalar::Scalar::U32);
-        if matches!(owner.ty, Ty::Boxed(_) | Ty::Weak(_)) && matches!(owner.kind, Value::U64(0)) {
+        let kind = Ty::U64;
+        if matches!(owner.ty, Ty::Boxed(_) | Ty::Pointer(_, _)) && matches!(owner.kind, Value::U64(0)) {
             return Ok((Math::Literal(0), Math::Literal(0)));
         }
-        if let Some(place) = box_place(owner) && let Some(path) = fields(place) {
+        let (address, incarnation) = if let Some(place) = box_place(owner) && let Some(path) = fields(place) {
             self.place(place)?;
-            let address = self.leaf((place.root, join(&path, &[BOX_ADDRESS])), kind);
-            let incarnation = self.leaf((place.root, join(&path, &[BOX_ID])), Ty::U64);
-            return Ok((address, incarnation));
+            (self.leaf((place.root, join(&path, &[BOX_ADDRESS])), kind),
+             self.leaf((place.root, join(&path, &[BOX_ID])), Ty::U64))
+        } else {
+            self.effects(owner)?;
+            (self.fresh(kind), self.fresh(Ty::U64))
+        };
+        if matches!(owner.ty, Ty::OwnedBox(_) | Ty::Borrow { pointee: Pointee::OwnedBox(_), .. }) {
+            self.hypotheses.push(Prop::Compare(">", address.clone(), Math::Literal(0)));
         }
-        self.effects(owner)?;
-        Ok((self.fresh(kind), self.fresh(Ty::U64)))
+        Ok((address, incarnation))
     }
     /// Recover the live allocation behind an element loan at index zero. Follow
     /// only fixed field projections of matching mutability and transparent returns.
@@ -45,18 +54,100 @@ impl Context<'_> {
                 let buffer = box_place(receiver)?;
                 buffer.projections.iter().all(|p| matches!(p, Projection::Field { .. })).then(|| (buffer.root, prefix(buffer)))
             }
-            Value::Call(call) => {
-                let callee = self.functions.get(call.definition.0 as usize)?;
-                let [argument] = call.args.as_slice() else { return None };
-                let [Ty::Borrow { mutable: arg_mut, .. }] = callee.params.as_slice() else { return None };
-                if *arg_mut != mutable { return None; }
-                let [Stmt::Return(result, _, _)] = callee.body.as_slice() else { return None };
-                let (0, projection) = self.loan_base(result, depth + 1)? else { return None };
-                let base = box_place(argument)?;
-                base.projections.iter().all(|p| matches!(p, Projection::Field { .. })).then(|| (base.root, join(&prefix(base), &projection)))
-            }
+            Value::Call(call) => self.cell_loan_call(call, mutable, depth),
             _ => None,
         }
+    }
+    /// A getter that does nothing except reborrow cell zero of a fixed owner field.
+    /// Inspect the body at each step so a wrapper that replaces the allocation cannot qualify.
+    pub(super) fn cell_loan_call(&self, call: &InstanceCall, mutable: bool, depth: usize) -> Option<Key> {
+        if depth > 32 || !matches!(call.result, Ty::Borrow { mutable: m, .. } if m == mutable) { return None; }
+        let callee = self.functions.get(call.definition.0 as usize)?;
+        let [argument] = call.args.as_slice() else { return None };
+        let [Ty::Borrow { mutable: arg_mut, .. }] = callee.params.as_slice() else { return None };
+        if *arg_mut != mutable { return None; }
+        let [Stmt::Return(result, _, _)] = callee.body.as_slice() else { return None };
+        let (0, projection) = self.loan_base(result, depth + 1)? else { return None };
+        let base = box_place(argument)?;
+        base.projections.iter().all(|p| matches!(p, Projection::Field { .. }))
+            .then(|| (base.root, join(&prefix(base), &projection)))
+    }
+    /// A direct allocation and the index read by an initialized element loan.
+    /// Evaluate only literals and fixed reads here: the ordinary walk still visits
+    /// the loan, so interpreting an effectful index twice would be unsound.
+    pub(super) fn direct_element_loan<'e>(&self, loan: &'e Expr) -> Option<(Key, ElementIndex<'e>)> {
+        let Ty::Borrow { mutable, .. } = loan.ty else { return None };
+        if let Some((owner, place, index)) = self.direct_element(loan, mutable) {
+            return Some(((owner, prefix(place)), ElementIndex::Expression(index)));
+        }
+        let Value::Call(call) = &loan.kind else { return None };
+        self.direct_element_call(call, mutable)
+    }
+
+    pub(super) fn direct_element_call<'e>(&self, call: &'e InstanceCall, mutable: bool) -> Option<(Key, ElementIndex<'e>)> {
+        if !matches!(call.result, Ty::Borrow { mutable: actual, .. } if actual == mutable) {
+            return None;
+        }
+        let callee = self.functions.get(call.definition.0 as usize)?;
+        let [Stmt::Return(result, _, _)] = callee.body.as_slice() else { return None };
+        let (0, projection, index) = self.direct_element(result, mutable)? else { return None };
+        let (owner_arg, element_index) = match (call.args.as_slice(), callee.params.as_slice(), &index.kind) {
+            ([owner], [Ty::Borrow { mutable: arg_mut, .. }], Value::U64(index)) if *arg_mut == mutable =>
+                (owner, ElementIndex::Literal(*index)),
+            ([owner, argument], [Ty::Borrow { mutable: arg_mut, .. }, Ty::U64], Value::ReadPlace(index))
+                if *arg_mut == mutable && index.root == 1 && !index.pointer && index.projections.is_empty()
+                    && Self::stable_index(argument) => (owner, ElementIndex::Expression(argument)),
+            _ => return None,
+        };
+        let owner = box_place(owner_arg)?;
+        owner.projections.iter().all(|p| matches!(p, Projection::Field { .. }))
+            .then(|| ((owner.root, join(&prefix(owner), &prefix(projection))), element_index))
+    }
+
+    pub(super) fn element_index(&mut self, index: ElementIndex<'_>) -> Result<Math> {
+        match index {
+            ElementIndex::Literal(index) => Ok(Math::Literal(index)),
+            ElementIndex::Expression(index) => self.number(index),
+        }
+    }
+
+    fn direct_element<'e>(&self, loan: &'e Expr, mutable: bool) -> Option<(u32, &'e Place, &'e Expr)> {
+        let Value::Storage { op, receiver, index, buffer, .. } = &loan.kind else { return None };
+        if !self.types.buffers()[*buffer as usize].direct || !Self::stable_index(index)
+            || !matches!((op, mutable), (StorageOp::RefUnchecked, false) | (StorageOp::MutUnchecked, true)) { return None; }
+        let owner = box_place(receiver)?;
+        owner.projections.iter().all(|p| matches!(p, Projection::Field { .. })).then_some((owner.root, owner, index))
+    }
+
+    fn stable_index(index: &Expr) -> bool {
+        matches!(index.kind, Value::U64(_)) || matches!(&index.kind, Value::ReadPlace(p)
+            if p.projections.iter().all(|step| matches!(step, Projection::Field { .. })))
+    }
+
+    pub(super) fn raw_index(&self, pointer: &Expr) -> Option<Math> {
+        let place = box_place(pointer)?;
+        let key = (place.root, join(&fields(place)?, &[RAW_INDEX]));
+        if self.unfollowed(&key) { return None; }
+        self.state.get(&key).cloned()
+    }
+    /// The incoming reference binding is immutable. A fixed field stays at the same
+    /// offset in its allocation for the duration of that parameter's loan.
+    pub(super) fn parameter_pointer(&mut self, loan: &Expr) -> Option<(Math, Math)> {
+        let place = box_place(loan)?;
+        if !matches!(self.function.params.get(place.root as usize), Some(Ty::Borrow { .. })) { return None; }
+        let path = match &loan.kind {
+            Value::Address(_) if place.pointer && place.projections.iter().all(|p| matches!(p, Projection::Field { .. })) => prefix(place),
+            Value::ReadPlace(_) | Value::Move { .. } if !place.pointer && place.projections.is_empty() => Vec::new(),
+            _ => return None,
+        };
+        let mut entry_word = |fields| {
+            let key = (place.root, fields);
+            if let Some(value) = self.entry.get(&key) { return value.clone(); }
+            let value = self.fresh(Ty::U64);
+            self.entry.insert(key, value.clone());
+            value
+        };
+        Some((entry_word(join(&path, &[REFERENCE_ADDRESS])), entry_word(vec![REFERENCE_ID])))
     }
     pub(super) fn box_contents(&self, owner: &Expr) -> Vec<(Vec<u32>, Math)> {
         let Some(place) = box_place(owner) else { return Vec::new() };
@@ -101,11 +192,11 @@ impl Context<'_> {
         } else {
             self.gather(RESULT, &[], input, &mut fields, &mut None)?;
         }
-        // A successful allocation of one storable T has a nonzero heap base.
-        let word = self.fresh(Ty::Unsigned(crate::compiler::scalar::Scalar::U32));
         let mut out = Outcome::default();
+        let word = self.fresh(Ty::U64);
         out.values.insert((Some(0), vec![BOX_ADDRESS]), word.clone());
         out.values.insert((Some(0), vec![BOX_ID]), self.fresh(Ty::U64));
+        out.facts.push((0, Prop::Compare(">", word, Math::Literal(0))));
         for ((_, path), value) in fields {
             // Retain the fields of this payload, excluding cached contents of further
             // boxes. Proof state stays bounded for recursively boxed data.
@@ -115,7 +206,6 @@ impl Context<'_> {
             out.values.insert((Some(0), join(&[BOX_VALUE], &path)), value.clone());
             out.values.insert((Some(1), path), value);
         }
-        out.facts.push((0, Prop::Compare(">", word, Math::Literal(0))));
         Ok(out)
     }
 }

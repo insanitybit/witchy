@@ -62,20 +62,20 @@ fn allocated_buffers_transfer_and_release() {
                 }
             }
         }
-        // A dense buffer is named by slot and generation in every build: after
+        // A legacy checked buffer is named by slot and generation. After
         // its release, a buffer made at the same address is not reached through the old name.
-        let mut old = witchy_allocate(2, 1 | PREFIX, 8, 4);
+        let mut old = witchy_allocate(2, 1, 8, 4);
         let mut reused = false;
         for _ in 0..64 {
             let address = live(old) as usize;
             assert_eq!(witchy_release(old, 1), 0);
-            let next = witchy_allocate(2, 1 | PREFIX, 8, 4);
+            let next = witchy_allocate(2, 1, 8, 4);
             let again = live(next) as usize == address;
             if again {
                 reused = true;
                 assert_ne!(next, old);
                 assert!((&*(&raw const HEAP)).slots.get(old).is_none(), "a stale handle names the new buffer");
-                assert_eq!(witchy_observe(next, 1, 0, 0, u64::from(READ)) as usize, address + size_of::<Buffer>());
+                assert_eq!(witchy_read_range(next, 1, 0, 0) as usize, address + size_of::<Buffer>());
             }
             old = next;
             if again {
@@ -93,7 +93,6 @@ unsafe extern "C" {
     fn free(address: *mut c_void);
 }
 
-const PREFIX: u64 = 1 << 29;
 const INIT: u8 = 0;
 const TAKE: u8 = 1;
 const READ: u8 = 2;
@@ -170,7 +169,6 @@ const _: () = {
     assert!(core::mem::offset_of!(Buffer, occupied) == 24);
     assert!(core::mem::offset_of!(Buffer, prefix) == 28);
     assert!(core::mem::offset_of!(Buffer, kind) == 32);
-    assert!(PREFIX == 1 << 29);
     assert!(core::mem::offset_of!(Heap, slots) == 0);
     assert!(super::heap_slots::SLOT_BYTES == 16 && super::heap_slots::SLOT_GENERATION == 8);
     #[cfg(not(kani))]
@@ -196,10 +194,6 @@ fn trap() -> ! {
 }
 
 impl Buffer {
-    fn dense(&self) -> bool {
-        self.kind & PREFIX != 0
-    }
-
     // The metadata reference ends at the header. Derive payload and bitmap
     // pointers from the original malloc pointer to retain allocation provenance.
     unsafe fn payload(buffer: *mut Self) -> *mut u8 {
@@ -208,12 +202,8 @@ impl Buffer {
 
     unsafe fn permits(buffer: *mut Self, from: usize, end: usize, mode: u8) -> bool {
         let header = unsafe { &*buffer };
-        let bitmap = if header.dense() {
-            None
-        } else {
-            let start = unsafe { Self::payload(buffer).add(header.capacity * header.stride) };
-            Some(unsafe { slice::from_raw_parts(start, header.capacity.div_ceil(8)) })
-        };
+        let start = unsafe { Self::payload(buffer).add(header.capacity * header.stride) };
+        let bitmap = unsafe { slice::from_raw_parts(start, header.capacity.div_ceil(8)) };
         heap_range::permits(bitmap, header.prefix as usize, from, end, mode)
     }
 
@@ -222,12 +212,8 @@ impl Buffer {
             return;
         }
         let header = unsafe { &*buffer };
-        let bitmap = if header.dense() {
-            None
-        } else {
-            let start = unsafe { Self::payload(buffer).add(header.capacity * header.stride) };
-            Some(unsafe { slice::from_raw_parts_mut(start, header.capacity.div_ceil(8)) })
-        };
+        let start = unsafe { Self::payload(buffer).add(header.capacity * header.stride) };
+        let bitmap = unsafe { slice::from_raw_parts_mut(start, header.capacity.div_ceil(8)) };
         let Some((prefix, occupied)) = heap_range::mark(
             bitmap,
             header.prefix,
@@ -253,8 +239,7 @@ impl Buffer {
             trap();
         }
         let offset = from * header.stride;
-        if !header.dense()
-            && mode == READ
+        if mode == READ
             && from <= header.prefix as usize
             && end > header.prefix as usize
         {
@@ -291,7 +276,7 @@ fn admitted_sparse_read_stays_in_payload() {
         bitmap,
     };
     kani::assume(heap_range::permits(
-        Some(&[bitmap]),
+        &[bitmap],
         fixture.header.prefix as usize,
         from as usize,
         end as usize,
@@ -329,23 +314,9 @@ fn audit(buffer: *mut Buffer) {
         }
     }
     let header = unsafe { &*buffer };
-    if header.dense() {
-        if header.prefix as usize > header.capacity || header.occupied != 0 {
-            trap();
-        }
-        return;
-    }
     let start = unsafe { Buffer::payload(buffer).add(header.capacity * header.stride) };
     let bitmap = unsafe { slice::from_raw_parts(start, header.capacity.div_ceil(8)) };
-    let mut occupied = 0u32;
-    let mut leading = 0usize;
-    let mut run = true;
-    for index in 0..header.capacity {
-        let full = bitmap[index / 8] & (1 << (index % 8)) != 0;
-        occupied += u32::from(full);
-        if run && full { leading += 1 } else { run = false }
-    }
-    if occupied != header.occupied || header.prefix as usize > leading {
+    if !heap_range::audit(bitmap, header.capacity, header.occupied, header.prefix as usize) {
         trap();
     }
 }
@@ -359,7 +330,7 @@ fn live(handle: u64) -> *mut Buffer {
 
 fn typed(handle: u64, kind: u64) -> *mut Buffer {
     let buffer = live(handle);
-    if unsafe { (*buffer).kind } & !PREFIX != kind {
+    if unsafe { (*buffer).kind } != kind {
         trap();
     }
     buffer
@@ -370,17 +341,130 @@ pub(super) extern "C" fn witchy_allow_allocator() {
     unsafe { HEAP.granted = true };
 }
 
+/// Issue a checked position identity. Zero is reserved for exhaustion.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_fresh_position(grant: u64) -> u64 {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static LAST_POSITION: AtomicU64 = AtomicU64::new(0);
+    if grant != 2 || unsafe { !HEAP.granted } {
+        trap();
+    }
+    LAST_POSITION.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| last.checked_add(1))
+        .map_or(0, |last| last + 1)
+}
+
+/// Allocate uninitialized storage with the guest's allocator capability and byte budget.
+/// The caller supplies the target layout. All current guest alignments fit malloc's alignment.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
+    allocate_bytes(grant, bytes, align, 0)
+}
+
+fn allocate_bytes(grant: u64, bytes: usize, align: usize, overhead: usize) -> *mut u8 {
+    let heap = unsafe { &mut *(&raw mut HEAP) };
+    if !heap.granted || grant != 2 || !align.is_power_of_two() || align > 8 {
+        trap();
+    }
+    if bytes == 0 {
+        return ptr::without_provenance_mut(align);
+    }
+    unsafe { ALLOCATIONS += 1 };
+    if bytes > heap_layout::BYTE_LIMIT as usize - heap.bytes {
+        return ptr::null_mut();
+    }
+    let Some(actual) = bytes.checked_add(overhead) else { return ptr::null_mut() };
+    let data = unsafe { malloc(actual) }.cast::<u8>();
+    if !data.is_null() {
+        heap.bytes += bytes;
+    }
+    data
+}
+
+/// Allocate contiguous element storage. Overflow follows the ordinary out-of-space path.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_allocate_array(grant: u64, count: usize, stride: usize, align: usize) -> *mut u8 {
+    witchy_allocate_bytes(grant, count.saturating_mul(stride), align)
+}
+
+/// Checked builds keep independent initialization bits behind the same thin-pointer interface.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_checked_allocate_array(grant: u64, count: usize, stride: usize, align: usize) -> *mut u8 {
+    let bytes = count.saturating_mul(stride);
+    let bitmap = count.div_ceil(8);
+    // An empty array uses a sentinel. A nonempty array with zero stride
+    // still needs one checked initialization bit per logical element.
+    if count == 0 { return allocate_bytes(grant, 0, align, 0); }
+    if count > u32::MAX as usize { return ptr::null_mut(); }
+    let overhead = size_of::<Buffer>() + bitmap;
+    let allocation = if bytes == 0 {
+        // Charge the instrumentation against the budget in checked mode.
+        allocate_bytes(grant, overhead, align, 0)
+    } else {
+        allocate_bytes(grant, bytes, align, overhead)
+    };
+    if allocation.is_null() {
+        return allocation;
+    }
+    unsafe {
+        let header = allocation.cast::<Buffer>();
+        header.write(Buffer { capacity: count, stride, bytes, occupied: 0, prefix: 0, kind: 1 });
+        let data = Buffer::payload(header);
+        data.add(bytes).write_bytes(0, bitmap);
+        data
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_checked_array_range(data: *mut u8, index: usize, count: usize, mode: u8) -> *mut u8 {
+    if data.addr() <= 8 {
+        if data.is_null() || index != 0 || count != 0 { trap() }
+        return data;
+    }
+    unsafe {
+        let header = data.cast::<Buffer>().sub(1);
+        let address = Buffer::range(header, index, count, mode);
+        Buffer::mark(header, index, index + count, mode);
+        address
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, count: usize, stride: usize) {
+    if data.addr() <= 8 {
+        if data.is_null() || count != 0 { trap() }
+        return;
+    }
+    unsafe {
+        let header = data.cast::<Buffer>().sub(1);
+        audit(header);
+        if (*header).capacity != count || (*header).stride != stride || (*header).occupied != 0 { trap() }
+        let charged = if stride == 0 { size_of::<Buffer>() + count.div_ceil(8) } else { (*header).bytes };
+        witchy_release_bytes(header.cast(), charged);
+    }
+}
+
+/// The consuming operation supplies the exact live allocation and its original size.
+/// For an empty layout, the pointer is an aligned sentinel and owns no bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
+    if bytes != 0 {
+        unsafe {
+            HEAP.bytes -= bytes;
+            free(data.cast());
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_allocate(grant: u64, kind: u64, stride: u64, count: u64) -> u64 {
     unsafe { ALLOCATIONS += 1 };
     let heap = unsafe { &mut *(&raw mut HEAP) };
-    if !heap.granted || grant != 2 || kind & !PREFIX == 0 || stride == 0 || stride > 2048 {
+    if !heap.granted || grant != 2 || kind == 0 || stride == 0 || stride > 2048 {
         trap();
     }
     let Some(layout) = heap_layout::layout(
         stride,
         count,
-        kind & PREFIX != 0,
         size_of::<Buffer>() as u64,
     ) else {
         return 1;
@@ -465,22 +549,6 @@ extern "C" fn witchy_read_range(handle: u64, kind: u64, from: usize, count: usiz
     unsafe { Buffer::range(typed(handle, kind), from, count, READ).expose_provenance() as u64 }
 }
 
-/// What a proved access written into compiled code must come to (an observed build,
-/// src/compiler/native/body/cells.rs): the runtime's own judgement of the access, made before
-/// the compiled code marks it, and the address the compiled code must have reached.
-#[unsafe(no_mangle)]
-extern "C" fn witchy_observe(handle: u64, kind: u64, from: usize, count: usize, mode: u64) -> u64 {
-    let buffer = typed(handle, kind);
-    let Some(end) = from.checked_add(count) else {
-        trap()
-    };
-    let header = unsafe { &*buffer };
-    if mode > u64::from(READ) || end > header.capacity || !unsafe { Buffer::permits(buffer, from, end, mode as u8) } {
-        trap();
-    }
-    unsafe { Buffer::payload(buffer).add(from * header.stride).expose_provenance() as u64 }
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn witchy_take_prefix(handle: u64, kind: u64, count: usize) {
     let buffer = typed(handle, kind);
@@ -517,8 +585,6 @@ unsafe fn transfer_buffers(
     take: bool,
 ) {
     unsafe {
-        // A move must admit the removal as well as the read. Dense
-        // storage cannot represent a hole before an initialized suffix.
         let from = Buffer::range(src, 0, count, if take { TAKE } else { READ });
         let to = Buffer::range(dst, at, count, INIT);
         ptr::copy(from, to, count * stride);
@@ -527,26 +593,6 @@ unsafe fn transfer_buffers(
             Buffer::mark(src, 0, count, TAKE);
         }
     }
-}
-
-#[cfg(kani)]
-#[kani::proof]
-fn dense_transfer_admits_only_empty_or_whole_prefix_moves() {
-    let prefix: u32 = kani::any();
-    let count: u32 = kani::any();
-    let capacity: u32 = kani::any();
-    kani::assume(prefix <= capacity && count <= capacity);
-    let mut header = Buffer {
-        capacity: capacity as usize,
-        stride: 1,
-        bytes: 0,
-        occupied: 0,
-        prefix,
-        kind: PREFIX | 1,
-    };
-    // Dense admission reads only the header. No payload pointer is formed.
-    let allowed = unsafe { Buffer::permits(&raw mut header, 0, count as usize, TAKE) };
-    assert_eq!(allowed, count == 0 || count == prefix);
 }
 
 #[cfg(kani)]
@@ -626,29 +672,29 @@ unsafe fn fill_buffer(buffer: *mut Buffer, count: usize, element: *const u8) {
     let stride = unsafe { (*buffer).stride };
     unsafe {
         let base = Buffer::range(buffer, 0, count, INIT);
-        // A small element is copied out first (it may lie in the destination), so the cells
-        // can be written without a call each: all zero bytes at once, a word as a word.
-        let mut held = [0u8; 16];
-        if stride <= held.len() {
-            ptr::copy(element, held.as_mut_ptr(), stride);
-            if held.iter().all(|byte| *byte == 0) {
-                ptr::write_bytes(base, 0, count * stride);
-            } else if stride == 8 {
-                let word = u64::from_ne_bytes(held[..8].try_into().unwrap());
-                for index in 0..count {
-                    base.add(index * 8).cast::<u64>().write_unaligned(word);
-                }
-            } else {
-                for index in 0..count {
-                    ptr::copy_nonoverlapping(held.as_ptr(), base.add(index * stride), stride);
-                }
-            }
-        } else {
-            for index in 0..count {
-                ptr::copy(element, base.add(index * stride), stride);
-            }
-        }
+        witchy_fill_array(base, count, stride, element);
         Buffer::mark(buffer, 0, count, INIT);
+    }
+}
+
+/// Initialize a proved vacant range with copies of a live element.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_fill_array(base: *mut u8, count: usize, stride: usize, element: *const u8) {
+    if count == 0 || stride == 0 { return; }
+    unsafe {
+        if stride == 1 {
+            ptr::write_bytes(base, element.read(), count);
+            return;
+        }
+        // Copy the complete representation, including any uninitialized padding.
+        // The source may overlap the destination. Take its value before extending the run.
+        ptr::copy(element, base, stride);
+        let mut filled = 1;
+        while filled < count {
+            let more = filled.min(count - filled);
+            ptr::copy_nonoverlapping(base, base.add(filled * stride), more * stride);
+            filled += more;
+        }
     }
 }
 
@@ -994,16 +1040,9 @@ fn slice_copy_preserves_bytes_outside_destination() {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_box_loan(handle: u64, element_type: u64) -> u64 {
-    let buffer = live(handle);
-    let header = unsafe { &*buffer };
-    if header.kind & !(PREFIX | (1 << 30)) != element_type
-        || header.capacity == 0
-        || !unsafe { Buffer::permits(buffer, 0, 1, READ) }
-    {
-        trap();
-    }
-    unsafe { Buffer::payload(buffer).expose_provenance() as u64 }
+extern "C" fn witchy_buffer_pointer(handle: u64, kind: u64) -> *mut u8 {
+    // Merely forming a pointer to the start of a buffer also works for an empty allocation.
+    unsafe { Buffer::payload(typed(handle, kind)) }
 }
 
 #[cfg(kani)]
@@ -1014,11 +1053,10 @@ fn scalar_cells_end_before_occupancy_bitmap() {
     let stride = 1u64 << shift;
     let count: u32 = kani::any();
     let index: u32 = kani::any();
-    let dense: bool = kani::any();
     kani::assume(index < count);
     let index = u64::from(index);
     let header = size_of::<Buffer>() as u64;
-    if let Some(layout) = heap_layout::layout(stride, u64::from(count), dense, header) {
+    if let Some(layout) = heap_layout::layout(stride, u64::from(count), header) {
         let start = header + index * stride;
         assert!(start > 2);
         assert!(start + stride <= layout.total - layout.bitmap);

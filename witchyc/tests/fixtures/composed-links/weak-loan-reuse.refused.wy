@@ -18,7 +18,7 @@ fn invalid(a: &Allocator, out: &Console<Write>):
                 Ok(replacement):
                     let live = replacement.fill(23)
                     let fresh = live.pointer()
-                    if memory.weak_bits(old) == memory.weak_bits(fresh):
+                    if memory.ptr_address(old) == memory.ptr_address(fresh):
                         let bad = live.read_at(old)
                         out.print_int(*bad)
                     let TakenCell(vacant, value) = live.extract()

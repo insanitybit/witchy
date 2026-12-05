@@ -1,0 +1,12 @@
+fn bad(owner: &Box<U64>, saved: *const U64) -> U64:
+    ensures true
+    proof:
+        auto
+    let current: *const U64 = memory.as_ptr(owner)
+    if memory.ptr_address(current) == memory.ptr_address(saved):
+        let value = memory.raw_ref(owner, saved)
+        return *value
+    return 0
+
+fn main():
+    return

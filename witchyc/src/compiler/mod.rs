@@ -332,7 +332,7 @@ fn compile_gated(source: &str, modules: &[usize], mut session: Option<&mut proof
         })
         .collect::<Vec<_>>()
         .join(",");
-    let layouts = scalar::Scalar::ALL.into_iter().map(|scalar| {
+    let layouts = scalar::Scalar::ALL.into_iter().chain([scalar::Scalar::Size32]).map(|scalar| {
         let layout = scalar.layout();
         format!("{{\"name\":\"{}\",\"bits\":{},\"storage_bytes\":{},\"alignment\":{},\"carrier\":\"i64\"}}", layout.name, layout.bits, layout.size, layout.alignment)
     }).collect::<Vec<_>>().join(",");

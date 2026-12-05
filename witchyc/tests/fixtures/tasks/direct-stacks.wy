@@ -1,0 +1,30 @@
+import tasks
+import vec
+
+fn finish_immediately(input: U64) suspends:
+    return
+
+fn fill(allocator: &Allocator) -> Vec<Task>:
+    let Ok(empty): Vec<Task> = Vec.new(allocator, 65) else Err(code):
+        unreachable
+    var workers = move empty
+    for index in 0..65:
+        let Ok(worker): Task = Task.spawn(allocator, 1024, finish_immediately, index) else Err(input):
+            unreachable
+        if let Err(back) = workers.push_spare_mut(move worker):
+            back.close()
+            unreachable
+    return move workers
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for run in 0..2:
+        var workers = fill(&allocator)
+        console.print_int(workers.len())
+        for index in 0..workers.len():
+            let task = &mut workers[index]
+            match task.step():
+                Ok:
+                    continue
+                Err(token):
+                    unreachable
+        workers.close_all()

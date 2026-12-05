@@ -947,6 +947,16 @@ fn typed_allocator_factory_capacity_try_release_and_exact_indices_are_recorded()
 }
 
 #[test]
+fn boxes_use_a_wasm_heap_without_generation_slots_or_cell_bits() {
+    let source = "fn main(out: Console<Write>, arena: Allocator):\n    let r: Result<Box<U64>, U64> = memory.try_box(&arena, 37)\n    match move r:\n        Ok(owner):\n            out.print_int(memory.unbox(move owner))\n        Err(value):\n            out.print_int(value)\n";
+    let (_, report) = witchy_two::wasm::compile_report(source).unwrap();
+    assert!(report.contains("\"metadata_slots\":0,"));
+    assert!(report.contains("\"generation_max\":0,"));
+    // The default heap has 3072 quanta. Its private extent map ends at byte 3136.
+    assert!(report.contains("\"initialization_bitmap_low\":3136,\"initialization_bitmap_high\":3136,"));
+}
+
+#[test]
 fn allocator_only_empty_type_table_and_nonheap_buffer_borrows_remain_distinct() {
     let (bytes, report) = witchy_two::wasm::compile_report("fn main(arena: Allocator):\n    return\n").unwrap();
     // Allocator state has its own memory (2026-11-14).

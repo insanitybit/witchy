@@ -11,6 +11,27 @@ impl Namespace<'_> {
     }
 }
 pub(super) struct Emitted { pub text: String, entries: Vec<String>, namespace: String }
+fn utf8_support(goals: &[&Goal]) -> Result<Option<&'static str>> {
+    const UTF8: &str = include_str!("../../proof/Witchy/Utf8.lean");
+    const PREDICATES_END: &str = "-- Proof requests that only name the predicates use the declarations above.\n";
+    let mut needs_predicates = false;
+    for source in goals.iter().flat_map(|goal| [Some(goal.statement.as_str()), goal.prover.as_deref()]).flatten() {
+        for (at, prefix) in source.match_indices("Witchy.Utf8.") {
+            let reference = &source[at + prefix.len()..];
+            let identifier = reference.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '\'' | '.'))).next();
+            match identifier {
+                Some("Continuation" | "ValidCells") => needs_predicates = true,
+                _ => {
+                    let all = UTF8.strip_prefix("import Init\n").and_then(|source| source.strip_suffix("end Witchy.Utf8\n")).ok_or_else(error)?;
+                    return Ok(Some(all));
+                }
+            }
+        }
+    }
+    if !needs_predicates { return Ok(None); }
+    let (predicates, _) = UTF8.strip_prefix("import Init\n").and_then(|source| source.split_once(PREDICATES_END)).ok_or_else(error)?;
+    Ok(Some(predicates))
+}
 impl Emitted {
     pub(super) fn audited(mut self, marker: &str) -> Result<String> {
         if marker.is_empty() || marker.len() > 512 || !marker.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':') { return Err(error()); }
@@ -30,12 +51,10 @@ pub(super) fn emit(namespace: Namespace<'_>, goals: &[&Goal], application: Optio
     let mut text = String::from(IMPORTS);
     if matches!(namespace, Namespace::Current) { text.push_str(prelude); }
     else { text.push_str(&prelude.replace("namespace WitchyScalar\n", &format!("namespace {name}\n"))); }
-    if goals.iter().any(|goal| goal.statement.contains("Witchy.Utf8.")
-        || goal.prover.as_deref().is_some_and(|body| body.contains("Witchy.Utf8.")))
-    {
-        let utf8 = include_str!("../../proof/Witchy/Utf8.lean");
+    if let Some(utf8) = utf8_support(goals)? {
         text.push_str(&format!("end {name}\n"));
-        text.push_str(utf8.strip_prefix("import Init\n").ok_or_else(error)?);
+        text.push_str(utf8);
+        text.push_str("end Witchy.Utf8\n");
         text.push_str(&format!("namespace {name}\n"));
     }
 
@@ -66,5 +85,18 @@ mod tests {
         let body = emit(Namespace::Body(&key), &[&goal], None).unwrap().audited("BODY:1").unwrap();
         assert!(!body.contains("WitchyScalar")); assert!(body.contains(&format!("(`WitchyBody_{}.goal_0", key.as_str())));
         assert!(emit(Namespace::Current, &[&goal], Some((0,&key))).is_err());
+    }
+
+    #[test]
+    fn utf8_predicate_only_requests_omit_unused_proofs() {
+        let mut goal = Goal { source_name: "valid".into(),
+            statement: "∀ cells, Witchy.Utf8.ValidCells cells 0 0".into(),
+            nodes: 1, source: None, prover: None };
+        let text = emit(Namespace::Current, &[&goal], None).unwrap().text;
+        assert!(text.contains("@[simp] theorem validCells_empty"));
+        assert!(!text.contains("theorem ValidCells.asciiRange"));
+        goal.prover = Some("  exact Witchy.Utf8.ValidCells.asciiRange\n".into());
+        let text = emit(Namespace::Current, &[&goal], None).unwrap().text;
+        assert!(text.contains("theorem ValidCells.asciiRange"));
     }
 }

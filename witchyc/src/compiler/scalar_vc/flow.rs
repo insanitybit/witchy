@@ -287,7 +287,7 @@ impl Context<'_> {
         };
         let outcome = match &value.kind {
             Value::BoxOp(op @ (crate::compiler::operations::BoxOp::Ref | crate::compiler::operations::BoxOp::Mut | crate::compiler::operations::BoxOp::Take), _, args) => self.box_variant(*op, &args[0])?,
-            Value::BoxOp(crate::compiler::operations::BoxOp::New, _, args) => self.new_box(args)?,
+            Value::BoxOp(crate::compiler::operations::BoxOp::New | crate::compiler::operations::BoxOp::AllocateOwned, _, args) => self.new_box(args)?,
             Value::Call(call) => self.call(call)?.1,
             Value::Move { place, .. } | Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer => self.pending.remove(&place.root).unwrap_or_default(),
             _ => { self.effects(value)?; Outcome::default() }

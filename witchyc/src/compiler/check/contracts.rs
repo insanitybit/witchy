@@ -89,9 +89,9 @@ impl Checker<'_> {
                 }
                 ty = match sig.result {
                     Ty::Borrow { mutable: false, pointee } => { shared = true; substitute(pointee.ty())? }
-                    Ty::Weak(id) => {
+                    Ty::Pointer(kind, id) => {
                         let item = substitute(self.layouts.buffers()[id as usize].element)?;
-                        Ty::Weak(self.layouts.buffers().iter().position(|b| b.element == item)? as u32)
+                        Ty::Pointer(kind, self.layouts.buffers().iter().position(|b| b.element == item)? as u32)
                     }
                     _ => return None,
                 };
@@ -103,10 +103,10 @@ impl Checker<'_> {
                 ty = Ty::U64;
                 continue;
             }
-            if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::Boxed(_) | Ty::Weak(_) | Ty::Buffer(_)) {
+            if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Boxed(_) | Ty::Pointer(_, _) | Ty::Buffer(_)) {
                 let identity = *name == "#incarnation";
                 path.push(if identity { crate::compiler::scalar_vc::BOX_ID } else { crate::compiler::scalar_vc::BOX_ADDRESS });
-                ty = if identity { Ty::U64 } else { Ty::Unsigned(Scalar::U32) };
+                ty = Ty::U64;
                 continue;
             }
             let (home,name)=crate::compiler::spec_expand::member_scope(name);

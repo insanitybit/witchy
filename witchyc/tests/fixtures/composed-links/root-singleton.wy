@@ -2,7 +2,7 @@ import cell
 
 sealed type Root<T>:
     owner: OccupiedCell<T>
-    alias: Weak<T>
+    alias: *const T
     invariant memory.box_id(alias) == memory.box_id(owner.pointer())
     invariant memory.pointer_bits(alias) == memory.pointer_bits(owner.pointer())
 
@@ -18,7 +18,7 @@ impl<T: Any> Root<T>:
         ensures true
         proof:
             auto
-        return memory.follow_loan((*root).owner.read(), (*root).alias)
+        return memory.raw_ref((*root).owner.read(), (*root).alias)
 
     nopanic fn take(root: Root<T>) -> T:
         ensures true

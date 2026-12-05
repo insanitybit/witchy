@@ -22,6 +22,9 @@ impl Checker<'_> {
     }
     pub(super) fn expect(&mut self, expr: &a::Expr, expected: Ty) -> Result<Expr> {
         let value = self.expr_expected(expr, Some(expected))?;
+        if expected == Ty::U64 && matches!(value.ty, Ty::Unsigned(s) if s.is_size()) {
+            return Ok(Expr { ty: expected, kind: Value::Widen(Box::new(value)) });
+        }
         // More authority stands in for less: a full `Dir` is a `Dir<Read>` or a `Dir<Write>`, by
         // value or by shared reference. The handle is the same; the type allows fewer operations.
         if crate::compiler::host::narrows(value.ty, expected) { return Ok(Expr { ty: expected, kind: value.kind }); }
@@ -154,7 +157,7 @@ impl Checker<'_> {
                     match method.as_str() { "from_bits" => Some(Ty::I64), "bits" => Some(Ty::U64), _ => None },
                 a::Expression::Field(_, method) if method == "to_u64" => Some(Ty::U64),
                 a::Expression::Field(receiver, method) if method == "truncate" => match &receiver.kind {
-                    a::Expression::Name(name) => Scalar::named(name).map(Ty::Unsigned),
+                    a::Expression::Name(name) => self.layouts.unsigned(name).map(Ty::Unsigned),
                     _ => None,
                 },
                 _ => None,
@@ -501,11 +504,12 @@ impl Checker<'_> {
                 },
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory")&&!self.scope.contains_key("memory")=>{
                     match method.as_str(){
-                        "try_alloc"|"try_alloc_prefix"|"null_box"|"null_weak"|"try_box"|"buffer_pointer"=>expected,"box_address"|"weak_bits"=>Some(Ty::Unsigned(Scalar::U32)),"capacity"|"allocation_key"=>Some(Ty::U64),"initialized"=>Some(Ty::Bool),
+                        "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
+                        "try_alloc"|"try_allocate"|"null_box"|"null_weak"|"null_ptr"|"try_box"|"buffer_pointer"=>expected,"box_address"|"weak_bits"|"ptr_address"|"fresh_position"|"capacity"|"allocation_key"=>Some(Ty::U64),"initialized"=>Some(Ty::Bool),
                         "get_unchecked"|"take_unchecked"=>if let Some(arg)=args.first(){self.buffer_argument(arg).ok().map(|id|self.layouts.buffers()[id as usize].element)}else{None},
                         "init"=>Some(self.layouts.result([Ty::Unit,Ty::U64])?),
                         "try_init"=>if let Some(arg)=args.first(){if let Ok(id)=self.buffer_argument(arg){let t=self.layouts.buffers()[id as usize].element;Some(self.layouts.result([Ty::Unit,t])?)}else{None}}else{None},
-                        "init_unchecked"|"exchange"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
+                        "init_unchecked"|"exchange"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
                         "read_word_unchecked"=>Some(Ty::U64),
                         "read"|"take"|"swap"=>if let Some(arg)=args.first(){let id=self.buffer_argument(arg).ok();
                             if let Some(id)=id{let t=self.layouts.buffers()[id as usize].element;Some(self.layouts.result([t,Ty::U64])?)}else{None}}else{None},
@@ -514,8 +518,15 @@ impl Checker<'_> {
                 },
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="U64") && !self.scope.contains_key("U64") && Bits::word_method(method).is_some()=>Some(self.word_method_types(Bits::word_method(method).unwrap().0)?.1),
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="I64")&&!self.scope.contains_key("I64")=>match method.as_str(){"from_bits"=>Some(Ty::I64),"bits"=>Some(Ty::U64),_=>None},
+                a::Expression::Field(receiver, method)
+                    if matches!(&receiver.kind, a::Expression::Name(name) if name == "Usize") && !self.scope.contains_key("Usize") =>
+                    match method.as_str() {
+                        "checked" => self.layouts.unsigned("Usize").map(Ty::Unsigned),
+                        "max" | "to_u64" => Some(Ty::U64),
+                        _ => None,
+                    },
                 a::Expression::Field(_,method) if method=="to_u64"=>Some(Ty::U64),
-                a::Expression::Field(receiver,method) if method=="truncate"=>match &receiver.kind{a::Expression::Name(name)=>Scalar::named(name).map(Ty::Unsigned),_=>None},
+                a::Expression::Field(receiver,method) if method=="truncate"=>match &receiver.kind{a::Expression::Name(name)=>self.layouts.unsigned(name).map(Ty::Unsigned),_=>None},
                 a::Expression::Field(_,method) if method=="print_int"||method=="print_byte"||method=="print_word"=>Some(Ty::Unit),
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="provider")&&!self.scope.contains_key("provider")&&crate::compiler::host::HostOp::public(method).is_some()=>Some(Ty::U64),
                 a::Expression::Field(receiver,method) if method.starts_with("raw_")||matches!(method.as_str(),"now_ms"|"next_u64")=>{

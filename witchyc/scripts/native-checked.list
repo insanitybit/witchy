@@ -30,7 +30,6 @@ fs/more.wy launch-refused usage: executable
 fs/swap-during-run.wy launch-refused native I/O requires valid resolvable endpoint or directory grants
 fs/ungranted.traps.wy launch-refused usage: executable
 fs/write-read.wy launch-refused usage: executable
-hashmap/grouped-no-slot.wy differs the Wasm build is given --slots=64; the native runtime has 262,144 slots, so the map's index finds one
 host/args-over.traps.wy launch-refused Args requires --args=COUNT:BYTES
 host/args-ungranted.traps.wy launch-refused usage: executable
 host/args-unimported.traps.wy launch-refused Args requires --args=COUNT:BYTES
@@ -84,7 +83,6 @@ host/ungranted-clock.traps.wy launch-refused Clock requires --clock
 net/greet-server.wy skipped no client connects: whether `accept` gives up before the native launcher's deadline ends the run varies from run to run
 net/https-origin-refusals.wy build-refused macos-arm64 native target: native P-384 agreement requires
 net/write-stalled.wy killed SIGALRM (the peer never reads; the native launcher's deadline ends the run)
-node-links/exhaustion.wy differs the Wasm build is given --slots=64; the native runtime has 262,144 slots
 packages/config-app.wy launch-refused usage: executable
 packages/httpd-app.wy launch-refused usage: executable
 programs/fileserver.wy killed SIGALRM (no client connects, and the native launcher's deadline ends the wait)

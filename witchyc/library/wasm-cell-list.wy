@@ -6,7 +6,7 @@ import "wasm-discard-core.wy"
 pub sealed type Node<T>:
     value: T
     prev: Option<OwnedNode<T>>
-    next: Weak<Node<T>>
+    next: *const Node<T>
 
 // Folding the owner checks the actual successor stored in its optional child.
 // The child itself was already folded before it could be moved into this node.
@@ -31,7 +31,7 @@ impl<T: Any> OwnedNode<T>:
             None:
                 return &(*owner).cell
 
-    fn retarget(owned: OwnedNode<T>, target: Weak<Node<T>>) -> OwnedNode<T>:
+    fn retarget(owned: OwnedNode<T>, target: *const Node<T>) -> OwnedNode<T>:
         ensures same_target(result.first().pointer(), old(owned.first().pointer()))
         ensures same_target(result.cell.read().next, old(target))
         ensures same_target(result.cell.pointer(), old(owned.cell.pointer()))
@@ -50,7 +50,7 @@ impl<T: Any> OwnedNode<T>:
         vacant.close()
         return move node
 
-    fn install(vacant: VacantCell<Node<T>>, value: T, previous: Option<OwnedNode<T>>, next: Weak<Node<T>>) -> OwnedNode<T>:
+    fn install(vacant: VacantCell<Node<T>>, value: T, previous: Option<OwnedNode<T>>, next: *const Node<T>) -> OwnedNode<T>:
         requires when Some(prev) = previous:
             same_target(prev.cell.read().next, vacant.pointer())
         ensures when None = old(previous):
@@ -65,9 +65,9 @@ impl<T: Any> OwnedNode<T>:
 
 type Attached<T>:
     owner: OwnedNode<T>
-    head: Weak<Node<T>>
+    head: *const Node<T>
 
-fn attach<T: Any>(vacant: VacantCell<Node<T>>, value: T, previous: Option<OwnedNode<T>>, next: Weak<Node<T>>, head: Weak<Node<T>>) -> Attached<T>:
+fn attach<T: Any>(vacant: VacantCell<Node<T>>, value: T, previous: Option<OwnedNode<T>>, next: *const Node<T>, head: *const Node<T>) -> Attached<T>:
     requires when Some(prev) = previous:
         has_address(head)
         same_target(head, prev.first().pointer())
@@ -89,7 +89,7 @@ fn attach<T: Any>(vacant: VacantCell<Node<T>>, value: T, previous: Option<OwnedN
             return Attached(move node, head)
 
 pub sealed type DoublyLinkedList<T>:
-    head: Weak<Node<T>>
+    head: *const Node<T>
     tail: Option<OwnedNode<T>>
     invariant when Some(last) = tail:
         has_address(head)
@@ -120,7 +120,7 @@ impl<T: Any> DoublyLinkedList<T>:
     pub nopanic fn new() -> DoublyLinkedList<T>:
         ensures when Some = result.tail:
             false
-        let nil: Weak<Node<T>> = memory.null_weak()
+        let nil: *const Node<T> = memory.null_ptr()
         return DoublyLinkedList(nil, None)
 
     pub nopanic fn front(list: &DoublyLinkedList<T>) -> Option<&Node<T>>:
@@ -130,7 +130,7 @@ impl<T: Any> DoublyLinkedList<T>:
             None:
                 return None
             Some(owner):
-                return Some(memory.follow_loan(owner.first().read(), (*list).head))
+                return Some(memory.raw_ref(owner.first().read(), (*list).head))
 
     pub nopanic fn next(list: &DoublyLinkedList<T>, from: &Node<T>) -> Option<&Node<T>>:
         requires member_of(from, list)
@@ -140,7 +140,7 @@ impl<T: Any> DoublyLinkedList<T>:
             None:
                 return None
             Some(owner):
-                if memory.weak_bits((*from).next) == 0:
+                if memory.ptr_address((*from).next) == 0:
                     return None
                 return Some(memory.lend_enclosing(owner.first().read(), from, (*from).next, owner.focus()))
 
@@ -151,12 +151,12 @@ impl<T: Any> DoublyLinkedList<T>:
             Some(cell):
                 return Some((*cell).cell.read())
 
-    pub nopanic fn tail_address(list: &DoublyLinkedList<T>) -> U32:
+    pub nopanic fn tail_address(list: &DoublyLinkedList<T>) -> U64:
         match &(*list).tail:
             None:
                 return 0
             Some(cell):
-                return memory.weak_bits((*cell).cell.pointer())
+                return memory.ptr_address((*cell).cell.pointer())
 
     pub nopanic fn push_back(list: &mut DoublyLinkedList<T>, a: &Allocator, value: T) -> Option<T>:
         let allocation: Result<VacantCell<Node<T>>, U64> = VacantCell.new(a)
@@ -165,7 +165,7 @@ impl<T: Any> DoublyLinkedList<T>:
                 return Some(move value)
             Ok(vacant):
                 let previous = (*list).tail.take()
-                let nil: Weak<Node<T>> = memory.null_weak()
+                let nil: *const Node<T> = memory.null_ptr()
                 let Attached(node, first) = attach(move vacant, move value, move previous, nil, (*list).head)
                 (*list).head = first
                 (*list).tail = Some(move node)
@@ -179,7 +179,7 @@ impl<T: Any> DoublyLinkedList<T>:
             Some(owner):
                 let node = owner.remove()
                 let Node(value, prev, next) = move node
-                let nil: Weak<Node<T>> = memory.null_weak()
+                let nil: *const Node<T> = memory.null_ptr()
                 match move prev:
                     None:
                         (*list).head = nil
@@ -225,11 +225,11 @@ impl<T: Any + Discard> DoublyLinkedList<T>:
         unreachable
 
 type Unlinked<T>:
-    head: Weak<Node<T>>
+    head: *const Node<T>
     right: OwnedNode<T>
     removed: Option<T>
 
-fn unlink_before<T: Any>(head: Weak<Node<T>>, right: OwnedNode<T>) -> Unlinked<T>:
+fn unlink_before<T: Any>(head: *const Node<T>, right: OwnedNode<T>) -> Unlinked<T>:
     requires has_address(head)
     requires same_target(head, right.first().pointer())
     ensures same_target(result.head, result.right.first().pointer())

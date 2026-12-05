@@ -28,3 +28,26 @@ pub fn vec_buffer_close<T>(input: Buffer<T>):
             return
         Err(remainder):
             vec_buffer_close(move remainder)
+
+pub fn memory_init_unchecked<T: Any>(buffer: &mut Buffer<T>, index: U64, item: T):
+    requires index < memory.capacity(buffer)
+    requires memory.empty(buffer, index)
+    ensures memory.cell(buffer, index, item)
+    ensures memory.same_allocation(buffer, old(buffer))
+    ensures memory.capacity(buffer) == memory.capacity(old(buffer))
+    ensures memory.unchanged_except(buffer, old(buffer), index)
+    proof:
+        auto
+    memory.init_unchecked(buffer, index, move item)
+    return
+
+pub fn memory_release_empty<T: Any>(input: Buffer<T>):
+    requires memory.empty_all(input)
+    ensures memory.released(old(input))
+    proof:
+        auto
+    match memory.try_release(move input):
+        Ok:
+            return
+        Err(remainder):
+            memory_release_empty(move remainder)

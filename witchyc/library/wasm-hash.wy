@@ -73,19 +73,24 @@ pub fn hash_bytes(bytes: &[U8]) -> U64:
         wide = wide * 33 + U8.to_u64(bytes[index + 5])
         hash = wide % 4294967291
         index += 6
-    // At most five bytes remain. The same six-byte bound lets this tail
-    // accumulate into one word before reducing it.
-    if index == n:
+    // At most five bytes remain. Exit when the last byte is folded, so each
+    // arithmetic step has one predecessor and the tail reduces only once.
+    let remaining = n - index
+    if remaining == 0:
         return hash
     var tail = hash * 33 + U8.to_u64(bytes[index])
-    if n - index > 1:
-        tail = tail * 33 + U8.to_u64(bytes[index + 1])
-    if n - index > 2:
-        tail = tail * 33 + U8.to_u64(bytes[index + 2])
-    if n - index > 3:
-        tail = tail * 33 + U8.to_u64(bytes[index + 3])
-    if n - index > 4:
-        tail = tail * 33 + U8.to_u64(bytes[index + 4])
+    if remaining == 1:
+        return tail % 4294967291
+    tail = tail * 33 + U8.to_u64(bytes[index + 1])
+    if remaining == 2:
+        return tail % 4294967291
+    tail = tail * 33 + U8.to_u64(bytes[index + 2])
+    if remaining == 3:
+        return tail % 4294967291
+    tail = tail * 33 + U8.to_u64(bytes[index + 3])
+    if remaining == 4:
+        return tail % 4294967291
+    tail = tail * 33 + U8.to_u64(bytes[index + 4])
     return tail % 4294967291
 
 impl U64:

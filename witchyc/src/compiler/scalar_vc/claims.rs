@@ -109,7 +109,7 @@ impl Claims {
         for (arm, predicate) in &contract.ensures {
             if let record::Predicate::Same(a,b) = predicate {
                 // A live allocation keeps its address across a transfer of its owner.
-                for (step,ty) in [(BOX_ID,Ty::U64),(BOX_ADDRESS,Ty::Unsigned(Scalar::U32))] {
+                for (step,ty) in [(BOX_ID,Ty::U64),(BOX_ADDRESS,Ty::U64)] {
                     let part = |p: &record::Path| {
                         let parameter = match p.root { record::Root::Parameter(id) => Some(id), record::Root::Arm(_) => None, _ => return None };
                         Some(Leaf { parameter, fields: p.fields.iter().map(|i| *i as u32).chain([step]).collect(), ty, before:p.before })
@@ -143,7 +143,7 @@ impl Claims {
         claims
     }
     /// A memory contract's comparisons of numbers, likewise.
-    pub(super) fn memory(contract: &memory::MemoryContract) -> Self {
+    pub(super) fn memory(contract: &memory::MemoryContract, prove_requires: bool) -> Result<Self> {
         fn path(claims: &mut Claims, p: &memory::Path, result: Ty) -> Math {
             // `result.len()` of a returned slice: its length, as a slice local's is keyed.
             if p.root == u32::MAX && p.fields.is_empty() && matches!(result, Ty::Slice(_)) {
@@ -170,6 +170,13 @@ impl Claims {
             })
         }
         let mut claims = Self::default();
+        if prove_requires {
+            for predicate in &contract.requires {
+                let value = clause(&mut claims, predicate, contract.result)
+                    .ok_or_else(|| super::error("memory precondition has no scalar representation"))?;
+                claims.requires.push(value);
+            }
+        }
         for (arm, predicate) in &contract.ensures {
             if let Some(value) = clause(&mut claims, predicate, contract.result) { claims.ensures.push((*arm, value)); }
             // What Lean showed of the cells: the same buffer of one parameter, after and before.
@@ -193,6 +200,6 @@ impl Claims {
                 claims.elements.push(ElementClaim { parameter, buffer, arm: *arm, effect, index });
             }
         }
-        claims
+        Ok(claims)
     }
 }

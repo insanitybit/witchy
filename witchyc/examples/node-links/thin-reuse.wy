@@ -16,7 +16,7 @@ fn main(out: Console<Write>, a: Allocator):
     if third_failure.is_some():
         list.close()
         return
-    out.print_int(U32.to_u64(old))
-    out.print_int(U32.to_u64(list.tail_address()))
+    out.print_int(old)
+    out.print_int(list.tail_address())
     out.print_int(list.pop_back().unwrap_or(0))
     list.close()

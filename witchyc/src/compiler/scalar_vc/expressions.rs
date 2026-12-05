@@ -6,6 +6,11 @@ impl Context<'_> {
         if let Value::Project(..) = &e.kind && let Some(part) = self.element_part(e)? { return Ok(part); }
         Ok(match &e.kind {
             Value::BoxOp(crate::compiler::operations::BoxOp::Address | crate::compiler::operations::BoxOp::WeakBits, _, args) => self.box_address(&args[0])?,
+            Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, _, args) => {
+                let payload = self.box_contents(&args[0]).into_iter().find(|(path, _)| path.is_empty());
+                self.walk(e)?;
+                payload.map(|(_, value)| value).unwrap_or_else(|| self.fresh(e.ty))
+            }
             Value::U64(n) => Math::Literal(*n),
             Value::Bool(b) => Math::Literal(u64::from(*b)),
             // The whole path, an element at a literal index included (`fields`).
@@ -263,7 +268,7 @@ impl Context<'_> {
         if self.types.sum(e.ty).is_none() { return Ok(None); }
         match &e.kind {
             Value::BoxOp(op @ (crate::compiler::operations::BoxOp::Ref | crate::compiler::operations::BoxOp::Mut | crate::compiler::operations::BoxOp::Take), _, args) => Ok(Some(self.box_variant(*op, &args[0])?)),
-            Value::BoxOp(crate::compiler::operations::BoxOp::New, _, args) => Ok(Some(self.new_box(args)?)),
+            Value::BoxOp(crate::compiler::operations::BoxOp::New | crate::compiler::operations::BoxOp::AllocateOwned, _, args) => Ok(Some(self.new_box(args)?)),
             Value::Call(call) => Ok(Some(self.call(call)?.1)),
             Value::Move { place, .. } | Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer => Ok(self.pending.remove(&place.root)),
             _ => Ok(None),
@@ -285,15 +290,37 @@ impl Context<'_> {
             }
             Value::BoxOp(crate::compiler::operations::BoxOp::FollowLoan | crate::compiler::operations::BoxOp::FollowLoanMut, _, args) => {
                 if !self.proving { return Err(error("following a loan requires its own scalar proof")); }
-                let (root, path) = self.loan_base(&args[0], 0)
-                    .ok_or_else(|| error("weak access requires an initialized element loan with a known allocation origin"))?;
-                if !fields_known(&args[1]) { return Err(error("weak access requires a named pointer or fixed field")); }
-                let base = self.leaf((root, join(&path, &[BOX_ADDRESS])), Ty::Unsigned(crate::compiler::scalar::Scalar::U32));
-                let identity = self.leaf((root, join(&path, &[BOX_ID])), Ty::U64);
+                let raw = matches!(args[1].ty, Ty::Pointer(super::super::logical_body::PointerKind::Const | super::super::logical_body::PointerKind::Mut, _));
+                if !fields_known(&args[1]) { return Err(error("pointer access requires a named pointer or fixed field")); }
+                if raw && let Some(((root, path), index)) = self.direct_element_loan(&args[0])
+                    && let Some(pointer_index) = self.raw_index(&args[1])
+                {
+                    let index = self.element_index(index)?;
+                    let identity = self.leaf((root, join(&path, &[BOX_ID])), Ty::U64);
+                    let (_, pointer_identity) = self.pointer_parts(&args[1])?;
+                    self.effects(&args[0])?;
+                    if matches!(e.ty, Ty::Borrow { mutable: true, .. }) {
+                        self.lend_under(root, join(&path, &[BOX_VALUE]));
+                    }
+                    self.body("raw pointer must designate the borrowed element allocation", equal(identity, pointer_identity))?;
+                    self.body("raw pointer must designate the borrowed element index", equal(index, pointer_index))?;
+                    self.covered.insert(e as *const Expr as usize | BOX_NODE);
+                    return Ok(());
+                }
+                let origin = self.loan_base(&args[0], 0);
+                let (base, identity) = if let Some((root, path)) = &origin {
+                    (self.leaf((*root, join(path, &[BOX_ADDRESS])), Ty::U64),
+                     self.leaf((*root, join(path, &[BOX_ID])), Ty::U64))
+                } else if let Some(parts) = raw.then(|| self.parameter_pointer(&args[0])).flatten() { parts }
+                else { return Err(error("pointer access requires an initialized element loan with a known allocation origin")); };
                 let (address, target) = self.pointer_parts(&args[1])?;
                 self.effects(&args[0])?;
-                self.body("weak address must designate the borrowed element", equal(address, base))?;
-                self.body("weak allocation must be the borrowed incarnation", equal(target, identity))?;
+                if matches!(e.ty, Ty::Borrow { mutable: true, .. }) {
+                    if let Some((root, path)) = origin { self.lend_under(root, join(&path, &[BOX_VALUE])); }
+                    else if let Some(place) = box_place(&args[0]) { self.lend_under(place.root, prefix(place)); }
+                }
+                self.body(if raw { "raw pointer must designate the borrowed element address" } else { "weak address must designate the borrowed element" }, equal(address, base))?;
+                self.body(if raw { "raw pointer must designate the borrowed element allocation" } else { "weak allocation must be the borrowed incarnation" }, equal(target, identity))?;
                 self.covered.insert(e as *const Expr as usize | BOX_NODE);
             }
             Value::BoxOp(op, _, args) if op.proved() => {
@@ -307,16 +334,32 @@ impl Context<'_> {
                     let weak = &args[1];
                     if !box_place(weak).is_some_and(|p| fields(p).is_some()) { return Err(error("following a weak pointer requires a named pointer or fixed field")); }
                     let (pointer, target) = self.pointer_parts(weak)?;
-                    self.body("following a weak pointer of another allocation", equal(target, incarnation))?;
-                    self.body("following a weak pointer of another address", equal(pointer, word.clone()))?;
+                    let raw = matches!(weak.ty, Ty::Pointer(super::super::logical_body::PointerKind::Const | super::super::logical_body::PointerKind::Mut, _));
+                    self.body(if raw { "raw pointer must designate the owner's live allocation" } else { "following a weak pointer of another allocation" }, equal(target, incarnation))?;
+                    self.body(if raw { "raw pointer must designate the owner's payload address" } else { "following a weak pointer of another address" }, equal(pointer, word.clone()))?;
                 }
                 let empty = *op == crate::compiler::operations::BoxOp::EndNull;
-                self.body(if empty { "ending a box that may own a value" } else { "lending a box that may be null" },
+                if !matches!(owner.ty, Ty::Borrow { pointee: super::super::logical_body::Pointee::OwnedBox(_), .. }) {
+                    self.body(if empty { "ending a box that may own a value" } else { "lending a box that may be null" },
                     Prop::Compare(if empty { "=" } else { ">" }, word, Math::Literal(0)))?;
+                }
                 self.covered.insert(e as *const Expr as usize | BOX_NODE);
                 if matches!(op, crate::compiler::operations::BoxOp::LendMut | crate::compiler::operations::BoxOp::FollowMut) {
                     self.forget_box_contents(owner);
                 }
+            }
+            Value::BoxOp(op @ (crate::compiler::operations::BoxOp::BorrowOwned
+                | crate::compiler::operations::BoxOp::BorrowOwnedMut), _, args) => {
+                // The temporary borrow of the holder yields a payload reference.
+                // Mutation through that reference cannot replace the holder's pointer.
+                self.pointer_parts(&args[0])?;
+                if *op == crate::compiler::operations::BoxOp::BorrowOwnedMut {
+                    self.forget_box_contents(&args[0]);
+                }
+            }
+            Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, _, args) => {
+                self.effects(&args[0])?;
+                self.forget_box_contents(&args[0]);
             }
             Value::BoxOp(crate::compiler::operations::BoxOp::Ref | crate::compiler::operations::BoxOp::Mut, _, args) => {
                 // These lend the separately allocated payload. The reference can

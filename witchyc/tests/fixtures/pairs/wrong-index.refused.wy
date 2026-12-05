@@ -1,5 +1,5 @@
 // Refused by Lean: a value goes one past the new length, into the keys.
-import vec
+import buffer
 sealed type Pairs<T>:
     keys: Buffer<T>
     values: Buffer<T>

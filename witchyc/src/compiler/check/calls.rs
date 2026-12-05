@@ -278,6 +278,26 @@ impl Checker<'_> {
                 let value = self.expect(arg, input)?;
                 self.float(op, vec![value])?
             }
+            a::Expression::Field(receiver, method)
+                if matches!(&receiver.kind, a::Expression::Name(name) if name == "Usize")
+                    && !self.scope.contains_key("Usize") && matches!(method.as_str(), "checked" | "max") =>
+            {
+                let scalar = self.layouts.unsigned("Usize").expect("target word");
+                if method == "max" {
+                    if !args.is_empty() { return Err(error("Usize.max takes no arguments")); }
+                    (Ty::U64, Value::U64(scalar.layout().maximum()))
+                } else {
+                    let [arg] = args else { return Err(error("Usize.checked takes a U64")); };
+                    let value = self.expect(arg, Ty::U64)?;
+                    if scalar.layout().bits == 64 {
+                        (Ty::Unsigned(scalar), Value::Widen(Box::new(value)))
+                    } else {
+                        // Use the checked unsigned arithmetic path, including its proof rule.
+                        let zero = Expr { ty: Ty::U64, kind: Value::U64(0) };
+                        (Ty::Unsigned(scalar), Value::Binary(Binary::Add, Box::new(value), Box::new(zero)))
+                    }
+                }
+            }
             // `U8.truncate(value)` keeps the low bits: value modulo 2^width. Total, no trap.
             a::Expression::Field(receiver, method) if method == "truncate" => {
                 let a::Expression::Name(name) = &receiver.kind else {
@@ -307,7 +327,7 @@ impl Checker<'_> {
                 if name == "F64" {
                     return Err(error("`F64.to_u64` does not exist: `F64.to_i64(x)` truncates toward zero (and traps on NaN or outside I64), then `.to_u64()` gives a Result, Err when it is negative"));
                 }
-                let scalar = Scalar::named(name)
+                let scalar = self.layouts.unsigned(name)
                     .ok_or_else(|| error(format!("`{name}.to_u64` widens an unsigned type (U8, U16, U32); `{name}` is not one")))?;
                 let [arg] = args else {
                     return Err(error("widening conversion takes one scalar"));

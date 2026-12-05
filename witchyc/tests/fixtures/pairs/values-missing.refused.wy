@@ -1,5 +1,5 @@
 // Refused by Lean: the values are never written, so the second invariant fails.
-import vec
+import buffer
 sealed type Pairs<T>:
     keys: Buffer<T>
     values: Buffer<T>

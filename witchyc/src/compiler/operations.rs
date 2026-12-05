@@ -158,6 +158,8 @@ pub(super) enum StorageOp { Init, Read, Take, Swap, GetUnchecked, RefUnchecked, 
     Ref,
     /// Checked at run time: fill an empty cell, or hand the value back.
     TryInit, InitUnchecked, TakeUnchecked,
+    /// Consume a direct owner after proving the original capacity and absence of live elements.
+    ReleaseAllocation,
     /// Replace one proved full cell, returning its previous owner without changing occupancy.
     ReplaceUnchecked,
     /// Proved: cells `from..to` (index, then value) all hold values and `to <= capacity`; the
@@ -176,6 +178,8 @@ pub(super) enum StorageOp { Init, Read, Take, Swap, GetUnchecked, RefUnchecked, 
     /// empty, the rest unchanged. Only a Copy element allows it (nothing is lost). `index` is the
     /// count (docs/proposal-cell-ranges.md).
     TakePrefixUnchecked,
+    /// Proved: a direct array's initialized Copy cells in `from..to` become vacant.
+    DiscardRangeUnchecked,
     /// Proved: the receiver's cells `0..count` are all empty and `count` fits it; afterwards each
     /// holds `value`, the rest unchanged. Only a Copy element allows it (one value, many cells).
     /// `index` is the count (docs/proposal-cell-ranges.md).
@@ -198,9 +202,9 @@ impl StorageOp {
     /// range operations were missing from the lists this replaced and were accepted unproved).
     pub(super) fn proof_admitted(self) -> bool {
         match self {
-            StorageOp::RefLink | StorageOp::MutLink | StorageOp::GetUnchecked | StorageOp::RefUnchecked | StorageOp::MutUnchecked | StorageOp::InitUnchecked
+            StorageOp::ReleaseAllocation | StorageOp::RefLink | StorageOp::MutLink | StorageOp::GetUnchecked | StorageOp::RefUnchecked | StorageOp::MutUnchecked | StorageOp::InitUnchecked
             | StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked | StorageOp::SliceUnchecked | StorageOp::MovePrefixUnchecked
-            | StorageOp::CopyIntoUnchecked | StorageOp::TakePrefixUnchecked | StorageOp::FillUnchecked
+            | StorageOp::CopyIntoUnchecked | StorageOp::TakePrefixUnchecked | StorageOp::DiscardRangeUnchecked | StorageOp::FillUnchecked
             | StorageOp::InitWordUnchecked | StorageOp::InitSliceUnchecked | StorageOp::ReadWordUnchecked => true,
             StorageOp::Init | StorageOp::Read | StorageOp::Take | StorageOp::Swap | StorageOp::Initialized
             | StorageOp::Ref | StorageOp::TryInit => false,
@@ -209,9 +213,9 @@ impl StorageOp {
 }
 
 
-/// A nullable owning pointer. Only allocation creates a non-null owner.
+/// Owning and raw pointer operations, and checked position identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BoxOp { New, Address, Ref, Mut, Take, EndNull, Lend, LendMut, Weaken, FromBuffer, WeakBits, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing }
+pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, New, Address, Ref, Mut, Take, EndNull, Lend, LendMut, Weaken, FromBuffer, FromLoan, WrappingAdd, WeakBits, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing }
 impl BoxOp {
     pub fn proved(self) -> bool { matches!(self, Self::EndNull | Self::Lend | Self::LendMut | Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) }
 }

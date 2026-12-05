@@ -39,6 +39,9 @@ impl Emitter<'_> {
     /// The range modes of the `cell` helper (6: mark `count` empty cells full, 7: full cells
     /// empty), from cell `index`. Returns the local holding the first cell's address.
     fn cell_range(&mut self, out: &mut Vec<u8>, token: u32, index: u32, count: u32, buffer: u32, mode: u8) -> u32 {
+        if self.layouts.buffers()[buffer as usize].direct {
+            return self.proved_cell(out, token, index, buffer);
+        }
         get(out, token); out.push(0x42); signed(out, buffer as i64 + 1); get(out, index);
         out.extend([0x42, mode]);
         get(out, count);
@@ -58,8 +61,9 @@ impl Emitter<'_> {
         out.push(0x42); signed(out, crate::compiler::allocator::HEAP_LOW as i64); out.push(0x7c);
     }
     pub(super) fn proved_cell(&mut self, out: &mut Vec<u8>, token: u32, index: u32, buffer: u32) -> u32 {
-        let stride = self.layouts.buffers()[buffer as usize].stride;
-        Self::allocation_base(out, token);
+        let descriptor = &self.layouts.buffers()[buffer as usize];
+        let stride = descriptor.stride;
+        if descriptor.direct { get(out, token); } else { Self::allocation_base(out, token); }
         get(out, index); out.push(0x42); signed(out, stride as i64); out.extend([0x7e, 0x7c]);
         let address = self.temporary(Ty::U64);
         indexed(out, 0x21, address);
@@ -72,7 +76,26 @@ impl Emitter<'_> {
     pub(super) fn storage(&mut self, out: &mut Vec<u8>, result: Ty, op: StorageOp, receiver: &Expr,
         index: &Expr, value: Option<&Expr>, buffer: u32) {
         let element = self.layouts.buffers()[buffer as usize].element;
+        let descriptor = &self.layouts.buffers()[buffer as usize];
+        let direct = descriptor.direct;
+        let stride = descriptor.stride;
+        let word = if direct { Ty::Allocation(buffer) } else { Ty::Buffer(buffer) };
         self.expr(out, receiver);
+        if op == StorageOp::DiscardRangeUnchecked {
+            debug_assert!(direct);
+            out.push(0x1a);
+            self.expr(out, index); out.push(0x1a);
+            self.expr(out, value.expect("discard range end")); out.push(0x1a);
+            return;
+        }
+        if op == StorageOp::ReleaseAllocation {
+            self.expr(out, index);
+            out.push(0x42); signed(out, stride as i64); out.push(0x7e);
+            out.push(0x42); signed(out, crate::compiler::allocator::DIRECT_STORAGE as i64); out.push(0x84);
+            call(out, self.indices.try_release);
+            out.extend([0x1a, 0x1a]);
+            return;
+        }
         if matches!(op, StorageOp::RefLink | StorageOp::MutLink) {
             // Evaluate the permission expression in source order. The proof identifies
             // the supplied link with that owner's token and admits its first cell.
@@ -82,7 +105,7 @@ impl Emitter<'_> {
             out.push(0xa7); // program-memory address of cell zero
             return;
         }
-        Self::memory(out, Ty::Buffer(buffer), false); // permission load, never owner Copy
+        Self::memory(out, word, false); // permission load, never owner Copy
         let token = self.temporary(Ty::U64); indexed(out, 0x21, token);
         let index = self.capture(out, index); // exactly once, after receiver and before state guard
         // A value that is handed back on failure, or stored on a proof's word, is evaluated up front.
@@ -94,7 +117,7 @@ impl Emitter<'_> {
         // kernel VC. The helper still validates token and type; it makes no index or state test.
         match op {
             StorageOp::InitUnchecked => {
-                let (_, address) = self.cell(out, token, index, buffer, 3);
+                let address = if direct { self.proved_cell(out, token, index, buffer) } else { self.cell(out, token, index, buffer, 3).1 };
                 let incoming = incoming.expect("typed unchecked init payload");
                 Self::store_cells(out, &cells, &guards, address, incoming);
                 return;
@@ -106,7 +129,7 @@ impl Emitter<'_> {
                 return;
             }
             StorageOp::TakeUnchecked | StorageOp::GetUnchecked => {
-                let address = if op == StorageOp::TakeUnchecked { self.cell(out, token, index, buffer, 4).1 } else { self.proved_cell(out, token, index, buffer) };
+                let address = if !direct && op == StorageOp::TakeUnchecked { self.cell(out, token, index, buffer, 4).1 } else { self.proved_cell(out, token, index, buffer) };
                 Self::load_cells(out, &cells, &guards, address, None);
                 return;
             }
@@ -115,7 +138,7 @@ impl Emitter<'_> {
                 // without running anything, so the order cannot be seen.
                 let target = value.expect("a range move's target");
                 self.expr(out, target);
-                Self::memory(out, Ty::Buffer(buffer), false);
+                Self::memory(out, word, false);
                 let target_token = self.temporary(Ty::U64); indexed(out, 0x21, target_token);
                 let zero = self.temporary(Ty::U64); out.extend([0x42, 0]); indexed(out, 0x21, zero);
                 // The helper checks each whole range before it marks anything: the target's cells
@@ -125,6 +148,7 @@ impl Emitter<'_> {
                 self.copy_bytes(out, to, from, index, buffer);
                 return;
             }
+            StorageOp::TakePrefixUnchecked if direct => return,
             StorageOp::TakePrefixUnchecked => {
                 // Copy elements: one helper call checks every cell full and marks the run empty;
                 // no payload moves.
@@ -181,6 +205,8 @@ impl Emitter<'_> {
                 return;
             }
             StorageOp::FillUnchecked => {
+                // Arguments have already been evaluated. Zero-stride cells have no bytes to fill.
+                if stride == 0 { return; }
                 // One helper call checks every cell empty and marks the run full; the item is then
                 // stored in each, one stride apart, in program memory.
                 let incoming = incoming.expect("a fill's item");
@@ -226,7 +252,7 @@ impl Emitter<'_> {
                 let Some(Expr { kind: Value::Aggregate(parts), .. }) = value else { unreachable!("checked: (target, at)") };
                 let [target, at] = parts.as_slice() else { unreachable!("checked: (target, at)") };
                 self.expr(out, target);
-                Self::memory(out, Ty::Buffer(buffer), false);
+                Self::memory(out, word, false);
                 let target_token = self.temporary(Ty::U64); indexed(out, 0x21, target_token);
                 let at = self.capture(out, at);
                 // The target's run is checked empty and marked full once; the source's first cell

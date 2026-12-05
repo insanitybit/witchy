@@ -39,7 +39,7 @@ pub(super) struct RecordContract {pub requires:Vec<Predicate>,pub ensures:Vec<(O
 fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usize> {
     *visits+=1;if depth>16||*visits>4096{return None;}
     match t {
-        Ty::U64=>Some(0),t if t==element=>Some(0),
+        ty if ty.is_count()=>Some(0),t if t==element=>Some(0),
         Ty::Buffer(i) if types.buffers()[i as usize].element==element=>Some(1),
         Ty::Aggregate(_)=>{let r=types.get(t)?;if !matches!(r.kind,Kind::Record(_)){return None;}
             // A record of any number of allocations is one owner here: it is moved whole.
@@ -47,18 +47,54 @@ fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usi
         _=>None,
     }
 }
-/// The element type of a function's allocations. A generic function stores its
-/// parameter. A non-generic one must use a single unsigned type narrower than U64,
-/// so stored values can never be confused with lengths and indices.
+/// The element type of a function's allocations. Direct allocations of the
+/// same tagged element can model the whole element as an opaque value.
 pub(super) fn element(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,types:&Types)->Option<Ty> {
-    if generics==1{return Some(Ty::Param{owner,index:0});}if generics!=0{return None;}
-    fn leaves(t:Ty,types:&Types,depth:usize,out:&mut Vec<Ty>){if depth>16||out.len()>64{return;}match t{
-        Ty::Buffer(i)=>out.push(types.buffers()[i as usize].element),
-        Ty::Aggregate(_)=>if let Some(r)=types.get(t){for f in &r.fields{leaves(f.ty,types,depth+1,out);}},
-        Ty::Sum(_)=>if let Some(s)=types.result_sum(t){for arm in s.arms{leaves(arm,types,depth+1,out);}},
-        Ty::Borrow{pointee,..}=>leaves(pointee.ty(),types,depth+1,out),_=>{}}}
-    let mut found=vec![];for p in params{leaves(*p,types,0,&mut found);}leaves(result,types,0,&mut found);
-    let first=*found.first()?;(found.iter().all(|t|*t==first)&&matches!(first,Ty::Unsigned(_))&&first!=Ty::U64).then_some(first)
+    const MAX_VISITS: usize = 4096;
+    const MAX_ALLOCATIONS: usize = 64;
+    if generics > 1 { return None; }
+    let parameter = (generics == 1).then_some(Ty::Param { owner, index: 0 });
+    if parameter.is_some() && !types.buffers().iter().any(|buffer| buffer.direct && matches!(buffer.element, Ty::Sum(_))) {
+        return parameter;
+    }
+    fn allocations(ty: Ty, types: &Types, depth: usize, visits: &mut usize, out: &mut Vec<(Ty, bool)>) {
+        *visits += 1;
+        if depth > 16 { *visits = MAX_VISITS + 1; }
+        if out.len() > MAX_ALLOCATIONS || *visits > MAX_VISITS { return; }
+        match ty {
+            Ty::Buffer(id) => {
+                let buffer = &types.buffers()[id as usize];
+                out.push((buffer.element, buffer.direct));
+            }
+            Ty::Aggregate(_) => if let Some(record) = types.get(ty) {
+                for field in &record.fields { allocations(field.ty, types, depth + 1, visits, out); }
+            },
+            Ty::Sum(_) => if let Some(sum) = types.result_sum(ty) {
+                for arm in sum.arms { allocations(arm, types, depth + 1, visits, out); }
+            },
+            Ty::Borrow { pointee, .. } => allocations(pointee.ty(), types, depth + 1, visits, out),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    let mut visits = 0;
+    for ty in params.iter().copied().chain(std::iter::once(result)) {
+        allocations(ty, types, 0, &mut visits, &mut found);
+    }
+    if visits > MAX_VISITS || found.len() > MAX_ALLOCATIONS { return parameter; }
+    let Some(&(first, direct)) = found.first() else { return parameter; };
+    if direct && matches!(first, Ty::Sum(_)) && found.iter().all(|leaf| *leaf == (first, true)) {
+        return Some(first);
+    }
+    // Distinguish a fixed numerical element from the numeric metadata.
+    parameter.or_else(|| {
+        (found.iter().all(|(ty, _)| *ty == first)
+            && (first == Ty::Unit || matches!(first, Ty::Unsigned(_)) && first != Ty::U64))
+            .then_some(first)
+    })
+}
+pub(super) fn opaque_element(element: Ty) -> bool {
+    matches!(element, Ty::Param { .. } | Ty::Sum(_))
 }
 pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,types:&Types)->bool {
     let Some(t)=element(owner,generics,params,result,types) else{return false;};let mut owners=0;let mut visits=0;let mut mutable_owner=false;
@@ -72,7 +108,7 @@ pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,ty
         },
         // A shared borrow is only ever handed to read-only helpers; it owns nothing here.
         Ty::Borrow{mutable:false,..}=>{},
-        p if p==Ty::U64||p==t=>{},_=>return false,
+        p if p.is_count()||p==t=>{},_=>return false,
     }}
     if owners>1{return false;}
     if result==Ty::Unit{return owners==1;}
@@ -151,11 +187,16 @@ impl Resolve<'_> {
             a::Expression::Name(n) if self.bound.as_deref()==Some(n.as_str())=>(Term::Bound,Ty::U64),
             a::Expression::Binary("+",a,b)=>(Term::Add(Box::new(self.number(a,d+1)?),Box::new(self.number(b,d+1)?)),Ty::U64),
             _=>if let Some(("capacity",[v]))=super::storage_contract::method(e){(Term::Capacity(self.buffer(v,d+1)?),Ty::U64)}else{
-                let p=self.path(e,d+1)?;if p.ty!=Ty::U64&&p.ty!=self.element{return Err(error("record contracts term requires U64 or the generic Copy element"));}let t=p.ty;(Term::Path(p),t)
+                let path = self.path(e, d + 1)?;
+                let ty = path.ty;
+                if !ty.is_count() && ty != self.element {
+                    return Err(error("record contracts term requires U64, Usize or the allocation's element type"));
+                }
+                (Term::Path(path), ty)
             },
         })
     }
-    fn number(&mut self,e:&a::Expr,d:usize)->Result<Term>{let(t,ty)=self.term(e,d)?;if ty!=Ty::U64{return Err(error("record contracts numeric term requires U64"));}Ok(t)}
+    fn number(&mut self,e:&a::Expr,d:usize)->Result<Term>{let(t,ty)=self.term(e,d)?;if !ty.is_count(){return Err(error("record contracts numeric term requires U64 or Usize"));}Ok(t)}
     fn predicate(&mut self,e:&a::Expr,d:usize)->Result<Predicate> {
         self.count(d)?;Ok(match &e.kind {
             a::Expression::Bool(b)=>Predicate::Bool(*b),a::Expression::Unary("!",p)=>Predicate::Not(Box::new(self.predicate(p,d+1)?)),
@@ -174,7 +215,7 @@ impl Resolve<'_> {
                 Predicate::Forall(lo,hi,Box::new(body))
             },
             a::Expression::Binary(op@("=="|"!="|"<"|"<="|">"|">="),p,q)=>{let(p,t)=self.term(p,d+1)?;let(q,u)=self.term(q,d+1)?;
-                if t!=u||(t!=Ty::U64&&!matches!(*op,"=="|"!=")){return Err(error("record contracts comparison type mismatch"));}
+                if !(t.is_count() && u.is_count() || t == u && matches!(*op, "==" | "!=")) { return Err(error("record contracts comparison type mismatch")); }
                 Predicate::Compare(match *op{"=="=>"=","!="=>"≠","<"=>"<","<="=>"≤",">"=>">",_=>"≥"},p,q)},
             _=>match super::storage_contract::method(e) {
                 Some(("prefix",[v,n,c]))=>Predicate::Prefix(self.buffer(v,d+1)?,self.number(n,d+1)?,self.number(c,d+1)?),

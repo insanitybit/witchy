@@ -1,6 +1,6 @@
 import cell
 
-fn claim_same<T: Any>(first: Weak<T>, second: Weak<T>):
+fn claim_same<T: Any>(first: *const T, second: *const T):
     requires memory.box_id(first) == memory.box_id(second)
     ensures true
     proof:
@@ -24,7 +24,7 @@ fn invalid(a: &Allocator):
                     return
                 Ok(replacement):
                     let fresh = replacement.pointer()
-                    if memory.weak_bits(old) == memory.weak_bits(fresh):
+                    if memory.ptr_address(old) == memory.ptr_address(fresh):
                         claim_same(old, fresh)
                     replacement.close()
 

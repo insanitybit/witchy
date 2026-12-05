@@ -90,8 +90,7 @@ impl Emitter<'_> {
                     // scrutinee has no stored tag that could be invalid.
                     let address = self.box_word(out, *op, &args[0]);
                     if *op != BoxOp::Take && self.tracked.is_none() && self.returns_nullable_borrow(arms) {
-                        // In the null arm the inactive pointer carrier is already zero.
-                        get(out, address); out.push(0x50);
+                        // The result uses the borrowed pointer itself in both variants.
                         get(out, address); out.push(0xa7);
                         self.restore(out);
                         out.push(0x0f);
@@ -125,7 +124,7 @@ impl Emitter<'_> {
                     // if tag == 0 { arm 0 } else if tag == 1 { arm 1 } ... else unreachable
                     for (tag, arm) in arms.iter().enumerate() {
                         get(out, source);
-                        Self::variant_tag(out, sum.zero_arm);
+                        Self::variant_tag(out, &sum);
                         Self::i32_const(out, tag as u32);
                         out.extend([0x46, 0x04, 0x40]);
                         self.labels += 1;
@@ -140,15 +139,15 @@ impl Emitter<'_> {
                 Stmt::MatchRef { value, offsets, arms, tag: kept } => {
                     let address = self.capture(out, value);
                     let Ty::Borrow { pointee: crate::compiler::borrow::Pointee::Sum(id), .. } = value.ty else { unreachable!("typed match") };
-                    let zero = self.layouts.sum(Ty::Sum(id)).expect("borrowed sum").zero_arm;
+                    let sum = self.layouts.sum(Ty::Sum(id)).expect("borrowed sum").clone();
                     // Read once while running; going back in, the local holds what was read.
                     if let Some(kept) = kept {
                         indexed(out, 0x23, STATE); out.extend([0x45, 0x04, 0x40]);
-                        Self::stored_tag(out, address, zero); indexed(out, 0x21, *kept);
+                        Self::stored_tag(out, address, &sum); indexed(out, 0x21, *kept);
                         out.push(0x0b);
                     }
                     for (tag, arm) in arms.iter().enumerate() {
-                        match kept { Some(kept) => get(out, *kept), None => Self::stored_tag(out, address, zero) }
+                        match kept { Some(kept) => get(out, *kept), None => Self::stored_tag(out, address, &sum) }
                         Self::i32_const(out, tag as u32);
                         out.extend([0x46, 0x04, 0x40]);
                         self.labels += 1;
@@ -187,23 +186,23 @@ impl Emitter<'_> {
         let ([Stmt::Return(some, _)], [Stmt::Return(none, _)]) = (live.body.as_slice(), empty.body.as_slice()) else { return false };
         let (Value::Sum { arm: 0, payload }, Value::Sum { arm: 1, payload: unit }) = (&some.kind, &none.kind) else { return false };
         let Some(sum) = self.layouts.sum(some.ty) else { return false };
-        if some.ty != none.ty || sum.arms.as_slice() != [live.payload, Ty::Unit]
+        if some.ty != none.ty || sum.zero_arm != Some(1) || sum.arms.as_slice() != [live.payload, Ty::Unit]
             || !matches!(live.payload, Ty::Borrow { .. }) || !matches!(unit.kind, Value::Unit) { return false; }
         let (Value::ReadPlace(place) | Value::Move { place, .. }) = &payload.kind else { return false };
         Some(place.root) == live.binding && !place.pointer && place.projections.is_empty()
     }
 
     /// Convert the representation on the stack to its logical variant index.
-    pub(super) fn variant_tag(out: &mut Vec<u8>, zero_arm: Option<u8>) {
-        if let Some(zero) = zero_arm {
-            out.push(0x50); // i64.eqz
+    pub(super) fn variant_tag(out: &mut Vec<u8>, sum: &crate::compiler::sum::Sum) {
+        if let Some(zero) = sum.zero_arm {
+            out.push(if valtype(sum.carriers[0]) == 0x7f { 0x45 } else { 0x50 });
             if zero == 0 { out.push(0x45); }
         }
     }
-    fn stored_tag(out: &mut Vec<u8>, address: u32, zero: Option<u8>) {
+    fn stored_tag(out: &mut Vec<u8>, address: u32, sum: &crate::compiler::sum::Sum) {
         get(out, address);
-        if zero.is_some() { out.extend([0x29, 3, 0]); } else { out.extend([0x28, 2, 0]); }
-        Self::variant_tag(out, zero);
+        Self::memory(out, sum.carriers[0], false);
+        Self::variant_tag(out, sum);
     }
 
     fn active_arm(&mut self, out: &mut Vec<u8>, arm: &crate::compiler::match_arm::Arm, payload: u32) {
@@ -219,7 +218,7 @@ impl Emitter<'_> {
         // Physical ABI padding ONLY: no Expr/source value/owner for inactive arms.
         match ty {
             Ty::Bool | Ty::Console | Ty::Allocator | Ty::Tag | Ty::Borrow { .. } => out.extend([0x41, 0]),
-            Ty::Unsigned(_) | Ty::I64 | Ty::Boxed | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => out.extend([0x42, 0]),
+            Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Boxed | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => out.extend([0x42, 0]),
             Ty::F64 => { out.push(0x44); out.extend(0f64.to_le_bytes()); }
             _ => unreachable!("Result payload carriers were flattened and checked"),
         }

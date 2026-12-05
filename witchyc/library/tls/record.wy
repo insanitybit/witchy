@@ -27,14 +27,14 @@ type EpochState:
     closed: Bool
 
 pub sealed type ReadEpoch:
-    state: Boxed<EpochState>
+    state: Box<EpochState>
 
 pub sealed type WriteEpoch:
-    state: Boxed<EpochState>
+    state: Box<EpochState>
 
 // Install each directional traffic key once per key epoch. The boxed owner
 // prevents copying active state and restarting its sequence.
-fn allocate(allocator: &Allocator, keys: RecordKeys) -> Result<Boxed<EpochState>, EpochState>:
+fn allocate(allocator: &Allocator, keys: RecordKeys) -> Result<Box<EpochState>, EpochState>:
     return memory.try_box(allocator, EpochState(move keys, 0, false))
 
 pub fn reader(allocator: &Allocator, keys: RecordKeys) -> Result<ReadEpoch, RecordError>:
@@ -102,8 +102,7 @@ impl ReadEpoch:
     // `frame` holds one complete wire record. Use only the returned content
     // prefix of the scratch buffer, and only after a successful result.
     pub fn open(self: &mut ReadEpoch, frame: &[U8], plaintext: &mut [U8]) -> Result<RecordInfo, RecordError>:
-        let Ok(state): &mut EpochState = memory.box_mut(&mut (*self).state) else Err:
-            return Err(ClosedEpoch)
+        let state: &mut EpochState = memory.box_mut(&mut (*self).state)
         if (*state).closed:
             return Err(ClosedEpoch)
         if (*state).sequence == 18446744073709551615:
@@ -151,8 +150,7 @@ impl WriteEpoch:
     // Seals one unpadded record. The caller holds the encrypted bytes until
     // the full record is written, including when a socket write is partial.
     pub fn seal(self: &mut WriteEpoch, kind: Content, content: &[U8], scratch: &mut [U8], frame: &mut [U8]) -> Result<U64, RecordError>:
-        let Ok(state): &mut EpochState = memory.box_mut(&mut (*self).state) else Err:
-            return Err(ClosedEpoch)
+        let state: &mut EpochState = memory.box_mut(&mut (*self).state)
         if (*state).closed:
             return Err(ClosedEpoch)
         if (*state).sequence >= 16777216:
@@ -198,20 +196,17 @@ impl ReadEpoch:
     // The caller authenticates the KeyUpdate under the old key before
     // installing fresh keys and resetting this direction's sequence.
     pub fn install(self: &mut ReadEpoch, keys: RecordKeys) -> Result<(), RecordError>:
-        let Ok(state): &mut EpochState = memory.box_mut(&mut (*self).state) else Err:
-            return Err(ClosedEpoch)
+        let state: &mut EpochState = memory.box_mut(&mut (*self).state)
         return install(state, keys)
 
 impl WriteEpoch:
     pub fn install(self: &mut WriteEpoch, keys: RecordKeys) -> Result<(), RecordError>:
-        let Ok(state): &mut EpochState = memory.box_mut(&mut (*self).state) else Err:
-            return Err(ClosedEpoch)
+        let state: &mut EpochState = memory.box_mut(&mut (*self).state)
         return install(state, keys)
 
     // Reserve the last record under this key for KeyUpdate.
     pub fn update_due(self: &WriteEpoch) -> Result<Bool, RecordError>:
-        let Ok(state): &EpochState = memory.box_ref(&(*self).state) else Err:
-            return Err(ClosedEpoch)
+        let state: &EpochState = memory.box_ref(&(*self).state)
         if (*state).closed:
             return Err(ClosedEpoch)
         return Ok((*state).sequence >= 16777215)

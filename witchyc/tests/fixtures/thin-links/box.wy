@@ -6,7 +6,7 @@ fn main(out: Console<Write>, a: Allocator):
             out.print_int(original)
         Ok(owner):
             var x = move owner
-            out.print_int(U32.to_u64(memory.box_address(&x)))
+            out.print_int(memory.box_address(&x))
             match memory.box_mut(&mut x):
                 Ok(ref):
                     *ref = 43

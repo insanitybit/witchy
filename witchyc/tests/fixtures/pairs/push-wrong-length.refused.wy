@@ -1,5 +1,5 @@
 // Refused by Lean: push claims two more elements.
-import vec
+import buffer
 import console
 sealed type Pairs<T>:
     keys: Buffer<T>

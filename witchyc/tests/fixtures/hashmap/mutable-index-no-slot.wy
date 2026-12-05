@@ -1,4 +1,4 @@
-// The entries take the last slot. A long probe must still insert and find every key.
+// Direct entry and control storage can handle long probe chains with all legacy slots occupied.
 import console
 import hashmap
 import discard
@@ -32,4 +32,4 @@ fn check(allocator: &Allocator, remaining: U64) -> U64:
     return checksum
 
 fn main(console: Console<Write>, allocator: Allocator):
-    console.print_int(check(&allocator, 63))
+    console.print_int(check(&allocator, 64))

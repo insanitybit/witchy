@@ -76,7 +76,7 @@ impl Vec<U8>:
             Ok:
                 return Ok(())
             Err(code):
-                let capacity = (*vector).capacity
+                let capacity: U64 = (*vector).capacity
                 let count = source.len()
                 if capacity > 9223372036854775807:
                     return Err(1)

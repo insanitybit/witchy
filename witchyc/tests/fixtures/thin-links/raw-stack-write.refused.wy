@@ -1,0 +1,11 @@
+fn change(value: &mut U64):
+    requires *value == 7
+    ensures *value == 7
+    proof:
+        auto
+    let address: *mut U64 = memory.as_mut_ptr(value)
+    let loan = memory.raw_mut(value, address)
+    *loan = 99
+
+fn main():
+    return

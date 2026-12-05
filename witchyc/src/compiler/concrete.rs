@@ -9,7 +9,7 @@ struct Lower<'a> { types:&'a Types, layouts:Layouts, mapping:HashMap<s::Ty,c::Ty
     /// Buffers whose element type is laid out once the type naming them is complete,
     /// so that a type may hold itself behind a Buffer.
     waiting:Vec<(c::Ty,s::Ty)>, depth:usize,
-    /// The Buffer<U64> type a task's block is allocated as, once one is.
+    /// The direct allocation layout used for task stacks.
     tasks:Option<u32>,
     /// The locals of the function being lowered that are indexed in place (`a[i]`): they live
     /// in the frame, so an element is reached at its address instead of chosen among locals.
@@ -30,10 +30,11 @@ impl Lower<'_> {
             s::Ty::Borrow{mutable,pointee}=>{ let t=self.ty(pointee.ty())?;
                 c::Ty::Borrow{mutable,pointee:Pointee::from_ty(t).ok_or_else(|| error("unsupported concrete borrow pointee"))?} },
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
-            s::Ty::Weak(_)=>c::Ty::Unsigned(super::scalar::Scalar::U32),
+            s::Ty::Pointer(_, _)=>c::Ty::Unsigned(super::scalar::Scalar::U32),
+            s::Ty::OwnedBox(_)=>c::Ty::OwnedBox,
             s::Ty::Boxed(_)=>c::Ty::Boxed,
             s::Ty::Buffer(i)=>{ let element=self.types.buffers()[i as usize].element; let name=self.types.type_name(element)?;
-                let buffer=self.layouts.buffer(name)?; self.waiting.push((buffer,element)); buffer },
+                let buffer=self.layouts.buffer(name, self.types.buffers()[i as usize].direct)?; self.waiting.push((buffer,element)); buffer },
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 let kind=a.kind.clone(); let fields=a.fields.clone();
                 let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
@@ -49,14 +50,30 @@ impl Lower<'_> {
         let c::Ty::Borrow{pointee:Pointee::Slice(id),..}=self.ty(slice)? else { return Err(error("a slice operation takes a slice")) };
         u32::try_from(self.layouts.slice_element(id).1).map_err(|_| error("slice element stride limit"))
     }
-    /// The type id (buffer index + 1) a task's block is allocated with: a Buffer of words that
-    /// no source type names, so nothing but the task operations reaches its cells.
+    /// The private word layout for the task header and stack.
     fn task_buffer(&mut self)->Result<u32> {
-        if let Some(id)=self.tasks { return Ok(id); }
-        let buffer=self.layouts.buffer("#Task".into())?; self.layouts.buffer_element(buffer,c::Ty::U64)?;
-        let c::Ty::Buffer(index)=buffer else { unreachable!() }; self.tasks=Some(index+1); Ok(index+1)
+        if let Some(id) = self.tasks { return Ok(id); }
+        self.layouts.direct_operations = true;
+        let buffer = self.layouts.buffer("#Task".into(), true)?;
+        self.layouts.buffer_element(buffer, c::Ty::U64)?;
+        let c::Ty::Allocation(index) = buffer else { unreachable!() };
+        let id = index + 1;
+        self.tasks = Some(id);
+        Ok(id)
     }
-    fn buffer(&mut self,id:u32)->Result<u32> { let c::Ty::Buffer(id)=self.ty(s::Ty::Buffer(id))? else { unreachable!() }; Ok(id) }
+    fn element_layout(&mut self, id: u32) -> Result<u32> {
+        let (c::Ty::Buffer(id) | c::Ty::Allocation(id)) = self.ty(s::Ty::Buffer(id))? else { unreachable!() };
+        Ok(id)
+    }
+    fn buffer(&mut self, id: u32) -> Result<u32> {
+        let id = self.element_layout(id)?;
+        if self.layouts.buffers()[id as usize].direct {
+            self.layouts.direct_operations = true;
+        } else {
+            self.layouts.slot_operations = true;
+        }
+        Ok(id)
+    }
     fn place(&mut self,p:logical_place::Place,locals:&[u32])->Result<Place> {
         let root_ty=self.ty(p.root_ty)?; let ty=self.ty(p.ty)?; let mut current=p.root_ty; let mut projections=vec![];
         for projection in p.projections { match projection {
@@ -117,8 +134,11 @@ impl Lower<'_> {
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::BoxOp(op, id, vs) => {
                 use super::operations::BoxOp;
-                self.layouts.boxed_operations |= matches!(op, BoxOp::New | BoxOp::Take);
-                let element = self.buffer(id)?;
+                self.layouts.direct_operations |= matches!(op, BoxOp::New | BoxOp::Take | BoxOp::AllocateOwned | BoxOp::IntoInner);
+                let element = if op == BoxOp::FreshPosition {
+                    self.layouts.position_ids = true;
+                    0
+                } else { self.element_layout(id)? };
                 let args = vs.into_iter().map(|v| self.expr(v, locals)).collect::<Result<_>>()?;
                 c::Value::BoxOp(op, element, args)
             },
@@ -139,9 +159,12 @@ impl Lower<'_> {
                 c::Value::TaskSpawn{allocator:Box::new(self.expr(*allocator,locals)?),bytes:Box::new(self.expr(*bytes,locals)?),entry:Box::new(self.expr(*entry,locals)?),buffer} },
             s::Value::TaskStatus(task)=>c::Value::TaskStatus(Box::new(self.expr(*task,locals)?)),
             s::Value::TaskStep(task,word)=>c::Value::TaskStep(Box::new(self.expr(*task,locals)?),Box::new(self.expr(*word,locals)?)),
-            s::Value::TaskFinish(task)=>{ let buffer=self.task_buffer()?; c::Value::TaskFinish(Box::new(self.expr(*task,locals)?),buffer) },
+            s::Value::TaskFinish(task) => {
+                self.layouts.direct_operations = true;
+                c::Value::TaskFinish(Box::new(self.expr(*task, locals)?))
+            },
             s::Value::Pause(token)=>c::Value::Pause(Box::new(self.expr(*token,locals)?)),
-            s::Value::TryAlloc{allocator,capacity,type_id,prefix_only}=>c::Value::TryAlloc{allocator:Box::new(self.expr(*allocator,locals)?),capacity:Box::new(self.expr(*capacity,locals)?),type_id:self.buffer(type_id-1)?+1,prefix_only},
+            s::Value::TryAlloc{allocator,capacity,type_id,direct}=>c::Value::TryAlloc{allocator:Box::new(self.expr(*allocator,locals)?),capacity:Box::new(self.expr(*capacity,locals)?),type_id:self.buffer(type_id-1)?+1,direct},
             s::Value::Capacity(v,id)=>c::Value::Capacity(Box::new(self.expr(*v,locals)?),self.buffer(id-1)?+1),
             s::Value::AllocationKey(v,id)=>c::Value::AllocationKey(Box::new(self.expr(*v,locals)?),self.buffer(id-1)?+1),
             s::Value::TryRelease(v,id)=>c::Value::TryRelease(Box::new(self.expr(*v,locals)?),self.buffer(id-1)?+1),
@@ -312,7 +335,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
             Diagnostic::new(e.code,at.unwrap_or(0..0),message)
         } else { e })
     }).collect::<Result<_>>()?;
-    lower.layouts.heap(allocator, heap || lower.layouts.boxed_operations);
+    lower.layouts.heap(allocator, heap || lower.layouts.direct_operations || lower.layouts.slot_operations || lower.layouts.position_ids);
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.

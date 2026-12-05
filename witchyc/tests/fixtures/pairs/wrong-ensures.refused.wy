@@ -1,5 +1,5 @@
 // Refused by Lean: claims success when full.
-import vec
+import buffer
 sealed type Pairs<T>:
     keys: Buffer<T>
     values: Buffer<T>

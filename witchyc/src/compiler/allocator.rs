@@ -11,7 +11,7 @@ use std::cell::Cell;
 pub struct Heap {
     /// Pages of program memory; the heap is what lies above `HEAP_LOW`.
     pub pages: u32,
-    /// Allocations that can be live at once. A power of two.
+    /// Legacy allocation slots. A configured power of two, or zero in a module using only direct storage.
     pub slots: u64,
     /// Bytes of call frames.
     pub stack: u32,
@@ -39,12 +39,12 @@ impl Heap {
     /// generation gets what the other two leave, at most 32 bits, as the entry stores it.
     fn generation_bits(self) -> u64 { (63 - self.slot_bits() - self.quantum_bits()).min(32) }
     /// A slot whose generation reaches this is never used again.
-    pub fn generation_max(self) -> u64 { (1u64 << self.generation_bits()) - 1 }
+    pub fn generation_max(self) -> u64 { if self.slots == 0 { 0 } else { (1u64 << self.generation_bits()) - 1 } }
     /// Head of the released-slot list, lowest quantum that may be free, count of slots ever used.
     pub fn hints(self) -> u64 { self.slots * ENTRY_BYTES }
     pub fn occupancy(self) -> u64 { self.hints() + 64 }
     pub fn bitmap_low(self) -> u64 { (self.occupancy() + self.quanta() + 7) & !7 }
-    pub fn bitmap_high(self) -> u64 { self.bitmap_low() + self.heap_bytes() / 8 }
+    pub fn bitmap_high(self) -> u64 { self.bitmap_low() + if self.slots == 0 { 0 } else { self.heap_bytes() / 8 } }
     pub fn metadata_pages(self) -> u32 { self.bitmap_high().div_ceil(65_536) as u32 }
 }
 static CHOSEN: std::sync::OnceLock<Heap> = std::sync::OnceLock::new();
@@ -72,11 +72,19 @@ pub(super) const METADATA_MEMORY: u8 = 1;
 /// The helpers are the last defined functions of a module that has a heap.
 pub(super) const HELPERS: u32 = 7;
 pub(super) const ELEMENT_CARRIERS: usize = 30;
-/// Private discriminator on the allocator type argument. A boxed allocation is always
-/// one initialized T. It has no source Buffer handle or individually mutable cell bitmap.
-pub(super) const BOX_TYPE: u64 = 1 << 30;
-/// Allocation flag for dense storage. COUNT is the initialized length.
-pub(super) const PREFIX_TYPE: u64 = 1 << 29;
+/// A direct allocation receives an element layout and count. Release receives its byte size.
+/// The flag is outside the wasm32 address range and every compiled layout identifier.
+pub(super) const DIRECT_STORAGE: u64 = 1 << 62;
+const DIRECT_ALIGNMENT_SHIFT: u64 = 32;
+const DIRECT_STRIDE_MASK: u64 = u32::MAX as u64;
+pub(super) fn direct_layout(stride: u64, alignment: u64) -> u64 {
+    debug_assert!(alignment.is_power_of_two() && alignment <= 8);
+    // A stride above wasm32's address space can only succeed for an empty allocation.
+    DIRECT_STORAGE | (u64::from(alignment.trailing_zeros()) << DIRECT_ALIGNMENT_SHIFT)
+        | stride.min(DIRECT_STRIDE_MASK)
+}
+/// A checked position request uses the allocator grant without allocating a cell.
+pub(super) const POSITION_REQUEST: u64 = 1 << 63;
 const LIVE: u64 = 0;
 const GENERATION: u64 = 4;
 const TYPE: u64 = 8;
@@ -105,8 +113,12 @@ const FREE_QUANTUM: u64 = 8;
 /// again. The audit never was a defence against a false proof: the same write could set LIVE.)
 const AUDITED_TOKEN: u64 = 24;
 const AUDITED_TYPE: u64 = 32;
+const LAST_POSITION: u64 = 40;
 /// Eight occupied quanta, read or written as one word.
 const OCCUPIED: u64 = 0x0101_0101_0101_0101;
+// Allocation boundaries in the allocator's private quantum map for direct pointers.
+const DIRECT_START: u64 = 2;
+const DIRECT_CONTINUATION: u64 = 3;
 // i64 opcodes used below.
 const EQZ: u8 = 0x50; const EQ: u8 = 0x51; const NE: u8 = 0x52; const LT: u8 = 0x54; const GT: u8 = 0x56;
 const LE: u8 = 0x58; const GE: u8 = 0x5a; const ADD: u8 = 0x7c; const SUB: u8 = 0x7d; const MUL: u8 = 0x7e;
@@ -114,8 +126,14 @@ const DIV: u8 = 0x80; const REM: u8 = 0x82; const AND: u8 = 0x83; const OR: u8 =
 const SHL: u8 = 0x86; const SHR: u8 = 0x88;
 const RETURN: u8 = 0x0f;
 
+/// Reserve the slot table and cell bitmap only for operations emitted in this module.
+pub(super) fn module_heap(program: &Program) -> Heap {
+    let mut h = heap();
+    if !program.layouts.slot_operations { h.slots = 0; }
+    h
+}
 pub(super) fn receipt(program: &Program, indices: &Indices) -> String {
-    let h = heap();
+    let h = module_heap(program);
     let print = indices.print.map(|i| i.to_string()).unwrap_or_else(|| "null".into());
     let authorize = indices.authorize.expect("heap authorizer import");
     let types = program.layouts.buffers().iter().enumerate().map(|(id, buffer)| {
@@ -128,9 +146,18 @@ pub(super) fn receipt(program: &Program, indices: &Indices) -> String {
         indices.type_info, indices.validate, indices.try_alloc, indices.capacity, indices.try_release, indices.slot_prepare)
 }
 pub(super) fn bodies(program: &Program) -> Vec<Vec<u8>> {
-    let h = heap();
-    let types: Vec<(u64, u64)> = program.layouts.buffers().iter().map(|buffer| (buffer.stride, buffer.alignment)).collect();
-    vec![type_info(program), validate(h), try_alloc(h, &types, program.layouts.boxed_operations), capacity(h), try_release(h, &types, program.layouts.boxed_operations), cell(h), range(h)]
+    let h = module_heap(program);
+    let direct = program.layouts.direct_operations;
+    let positions = program.layouts.position_ids;
+    if !direct && !positions && h.slots == 0 { return vec![vec![0, 0x00, 0x0b]; HELPERS as usize]; }
+    let types: Vec<(u64, u64)> = if h.slots == 0 { Vec::new() } else {
+        program.layouts.buffers().iter().map(|buffer| (buffer.stride, buffer.alignment)).collect()
+    };
+    // The host reserves the final seven function indices for private allocator access.
+    let slot_body = |emit: fn(Heap) -> Vec<u8>| if h.slots == 0 { vec![0, 0x00, 0x0b] } else { emit(h) };
+    let info = if h.slots == 0 { vec![0, 0x00, 0x0b] } else { type_info(program) };
+    vec![info, slot_body(validate), try_alloc(h, &types, direct, positions), slot_body(capacity),
+        try_release(h, &types, direct), slot_body(cell), slot_body(range)]
 }
 /// `type_info` written in place: the stride and alignment of type `type_`, or a trap for an
 /// unknown one. A call to the helper on every allocation and release cost measurable time.
@@ -177,7 +204,7 @@ fn entry_audit(c: &mut Code, h: Heap, type_: u32, entry: u32, decoded: u32) {
     // The place the token names is the place the entry holds: emitted code forms the address
     // of a proved cell from the token alone.
     c.load(entry, FIRST, 0x29, 3); c.get(decoded); c.i64((1u64 << h.quantum_bits()) - 1); c.op(AND); c.op(NE); c.trap_if();
-    c.load(entry, TYPE, 0x35, 2); c.i64(!PREFIX_TYPE); c.op(AND); c.get(type_); c.op(NE); c.trap_if();
+    c.load(entry, TYPE, 0x35, 2); c.get(type_); c.op(NE); c.trap_if();
 }
 /// `validated` for an access (not a release): the same zero test and decode; the entry audit
 /// unless this token and type are the pair that last passed it with no allocation or release
@@ -264,40 +291,81 @@ fn audit(c: &mut Code, h: Heap, types: &[(u64, u64)], type_: u32, entry: u32, l:
 fn allocation_error(c: &mut Code, error: u64) {
     c.i32(1); c.i64(0); c.i64(error); c.op(RETURN);
 }
-fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
+fn try_alloc(h: Heap, types: &[(u64, u64)], direct: bool, positions: bool) -> Vec<u8> {
     // params handle0,type1,capacity2; locals stride3,align4,requested5,quanta6,slot7,entry8,
     // oldGeneration9,first10,start11,cursor12,base13,newGeneration14,address15,remaining16,word17,lowest18.
     let (stride, align, requested, quanta, slot, entry, old, first, start, cursor, base, new, address, remaining, word, lowest, head) =
         (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
     let mut c = Code::new(17);
     c.get(0); c.i32(HANDLE); c.op(0x47); c.trap_if();
-    let allocation_flags = PREFIX_TYPE | if boxed { BOX_TYPE } else { 0 };
-    c.get(1); c.i64(!allocation_flags); c.op(AND); c.set(word);
-    type_lookup(&mut c, types, word, stride, align);
+    if positions {
+        c.get(1); c.i64(POSITION_REQUEST); c.op(EQ);
+        c.if_(|c| {
+            let last = h.hints() + LAST_POSITION;
+            c.load_at(last, 0x29, 3); c.set(word);
+            c.get(word); c.i64(u64::MAX); c.op(EQ);
+            c.if_(|c| allocation_error(c, 1));
+            c.get(word); c.i64(1); c.op(ADD); c.set(word);
+            c.store_at(last, |c| c.get(word), 0x37, 3);
+            c.i32(0); c.get(word); c.i64(0); c.op(RETURN);
+        });
+    }
+    let load_direct_layout = |c: &mut Code| {
+        c.get(1); c.i64(DIRECT_STRIDE_MASK); c.op(AND); c.set(stride);
+        c.get(stride); c.op(EQZ); c.get(2); c.op(EQZ); c.op(0x72); // i32.or
+        c.if_(|c| {
+            // A count remains representable in a wasm32 slice even when its byte extent is zero.
+            c.get(2); c.i64(u64::from(u32::MAX)); c.op(GT);
+            c.if_(|c| allocation_error(c, 1));
+            // Zero bytes need only an aligned, non-null sentinel.
+            c.i32(0); c.i64(1); c.get(1); c.i64(DIRECT_ALIGNMENT_SHIFT); c.op(SHR);
+            c.i64(3); c.op(AND); c.op(SHL); c.i64(0); c.op(RETURN);
+        });
+    };
+    if h.slots == 0 {
+        if !direct {
+            c.op(0x00);
+            return c.finish();
+        }
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.trap_if();
+        load_direct_layout(&mut c);
+    } else if direct {
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ);
+        c.if_else(|c| type_lookup(c, types, 1, stride, align), load_direct_layout);
+    } else {
+        type_lookup(&mut c, types, 1, stride, align);
+    }
     c.get(2); c.i64(h.heap_bytes()); c.get(stride); c.op(DIV); c.op(GT);
     c.if_(|c| allocation_error(c, 1)); // before multiplication, widened capacity arithmetic
     c.get(2); c.get(stride); c.op(MUL); c.set(requested);
     c.get(requested); c.i64(QUANTUM - 1); c.op(ADD); c.i64(5); c.op(SHR); c.set(quanta);
-    // READ-ONLY plan. A released slot if there is one, else the next never-used slot. Only
-    // try_release puts a slot on the list, and only one whose generation can still advance;
-    // an entry that is live or terminal here means the metadata is not the allocator's own.
-    c.load_at(h.hints() + FREE_SLOT, 0x29, 3); c.set(head);
-    c.get(head); c.op(EQZ);
-    c.if_else(|c| {
-        c.load_at(h.hints() + FRESH_SLOT, 0x29, 3); c.set(slot);
-        c.get(slot); c.i64(h.slots); c.op(GE);
-        c.if_(|c| allocation_error(c, 3)); // metadata failure precedes fragmentation
-    }, |c| {
-        c.get(head); c.i64(h.slots); c.op(GT); c.trap_if();
-        c.get(head); c.i64(1); c.op(SUB); c.set(slot);
-    });
-    c.get(slot); c.i64(6); c.op(SHL); c.set(entry);
-    c.load(entry, LIVE, 0x35, 2); c.i64(0); c.op(NE); c.trap_if();
-    c.load(entry, GENERATION, 0x35, 2); c.set(old);
-    c.get(old); c.i64(h.generation_max()); c.op(GE); c.trap_if();
+    let plan_slot = |c: &mut Code| {
+        // READ-ONLY plan. A released slot if there is one, else the next never-used slot. Only
+        // try_release puts a slot on the list, and only one whose generation can still advance;
+        // an entry that is live or terminal here means the metadata is not the allocator's own.
+        c.load_at(h.hints() + FREE_SLOT, 0x29, 3); c.set(head);
+        c.get(head); c.op(EQZ);
+        c.if_else(|c| {
+            c.load_at(h.hints() + FRESH_SLOT, 0x29, 3); c.set(slot);
+            c.get(slot); c.i64(h.slots); c.op(GE);
+            c.if_(|c| allocation_error(c, 3)); // metadata failure precedes fragmentation
+        }, |c| {
+            c.get(head); c.i64(h.slots); c.op(GT); c.trap_if();
+            c.get(head); c.i64(1); c.op(SUB); c.set(slot);
+        });
+        c.get(slot); c.i64(6); c.op(SHL); c.set(entry);
+        c.load(entry, LIVE, 0x35, 2); c.i64(0); c.op(NE); c.trap_if();
+        c.load(entry, GENERATION, 0x35, 2); c.set(old);
+        c.get(old); c.i64(h.generation_max()); c.op(GE); c.trap_if();
+    };
+    if h.slots != 0 && direct {
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ);
+        c.if_(plan_slot);
+    } else if h.slots != 0 {
+        plan_slot(&mut c);
+    }
     c.get(quanta); c.op(EQZ);
     c.if_else(|c| { c.i64(0); c.set(base); c.i64(0); c.set(first); }, |c| {
-        let ordinary = |c: &mut Code| {
         // First fit. No quantum below the hint is free, so no run starts below it.
         // `start` is where the current free run began; `lowest` the first free quantum seen.
         c.i64(h.quanta()); c.set(first); c.i64(h.quanta()); c.set(lowest);
@@ -335,33 +403,32 @@ fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
             }, |c| { c.get(cursor); c.i64(1); c.op(ADD); c.set(cursor); c.get(cursor); c.set(start); });
             c.branch(0);
         });
-        };
-        if boxed {
-            c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ);
-            c.if_else(ordinary, |c| {
-                // Congruence makes the metadata slot recoverable from a live owning
-                // address at release, without adding a back-pointer to each allocation.
-                c.get(slot); c.set(start);
-                c.i64(h.quanta()); c.set(first);
-                c.loop_(|c| {
-                    c.get(start); c.get(quanta); c.op(ADD); c.i64(h.quanta()); c.op(GT); c.branch_if(1);
-                    c.i64(0); c.set(cursor);
-                    c.loop_(|c| {
-                        c.get(cursor); c.get(quanta); c.op(EQ); c.branch_if(1);
-                        c.i64(h.occupancy()); c.get(start); c.op(ADD); c.get(cursor); c.op(ADD); c.set(address);
-                        c.load(address, 0, 0x31, 0); c.i64(0); c.op(NE); c.branch_if(1);
-                        c.get(cursor); c.i64(1); c.op(ADD); c.set(cursor); c.branch(0);
-                    });
-                    c.get(cursor); c.get(quanta); c.op(EQ);
-                    c.if_(|c| { c.get(start); c.set(first); c.branch(2); });
-                    c.get(start); c.i64(h.slots); c.op(ADD); c.set(start); c.branch(0);
-                });
-            });
-        } else { ordinary(c); }
         c.get(first); c.i64(h.quanta()); c.op(EQ);
         c.if_(|c| allocation_error(c, 2));
         c.i64(HEAP_LOW); c.get(first); c.i64(5); c.op(SHL); c.op(ADD); c.set(base);
     });
+    c.get(quanta); c.op(EQZ); c.op(0x45);
+    c.if_(|c| {
+        // If the run we took began at the first free quantum seen, nothing below its end is free.
+        c.get(lowest); c.get(first); c.op(EQ);
+        c.if_else(|c| c.store_at(h.hints() + FREE_QUANTUM, |c| { c.get(first); c.get(quanta); c.op(ADD); }, 0x37, 3),
+            |c| c.store_at(h.hints() + FREE_QUANTUM, |c| c.get(lowest), 0x37, 3));
+    });
+    if direct {
+        let commit = |c: &mut Code| {
+            c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address);
+            c.store(address, 0, |c| c.i64(DIRECT_START), 0x3c, 0);
+            c.get(address); c.i64(1); c.op(ADD); c.set(address);
+            c.get(quanta); c.i64(1); c.op(SUB); c.set(remaining);
+            span(c, address, remaining,
+                |c| c.store(address, 0, |c| c.i64(OCCUPIED * DIRECT_CONTINUATION), 0x37, 0),
+                |c| c.store(address, 0, |c| c.i64(DIRECT_CONTINUATION), 0x3c, 0));
+            c.i32(0); c.get(base); c.i64(0); c.op(RETURN);
+        };
+        if h.slots == 0 { commit(&mut c); return c.finish(); }
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.op(0x45);
+        c.if_(commit);
+    }
     c.get(slot); c.i64(6); c.op(SHL); c.set(entry);
     c.get(old); c.i64(1); c.op(ADD); c.set(new);
     // COMMIT: all addresses/counts proven bounded above; no Err, call or callback below.
@@ -370,27 +437,16 @@ fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
     span(&mut c, address, remaining,
         |c| c.store(address, 0, |c| c.i64(OCCUPIED), 0x37, 0),
         |c| c.store(address, 0, |c| c.i64(1), 0x3c, 0));
-    c.get(1); c.i64(PREFIX_TYPE); c.op(AND); c.op(EQZ);
-    c.if_(|c| {
-        // A sparse allocation starts with a clear bitmap. Quanta isolate bitmap bytes.
-        c.i64(h.bitmap_low()); c.get(first); c.i64(2); c.op(SHL); c.op(ADD); c.set(address);
-        c.get(quanta); c.i64(2); c.op(SHL); c.set(remaining);
-        span(c, address, remaining,
-            |c| c.store(address, 0, |c| c.i64(0), 0x37, 0),
-            |c| c.store(address, 0, |c| c.i64(0), 0x3c, 0));
-    });
+    // A sparse allocation starts with a clear bitmap. Quanta isolate bitmap bytes.
+    c.i64(h.bitmap_low()); c.get(first); c.i64(2); c.op(SHL); c.op(ADD); c.set(address);
+    c.get(quanta); c.i64(2); c.op(SHL); c.set(remaining);
+    span(&mut c, address, remaining,
+        |c| c.store(address, 0, |c| c.i64(0), 0x37, 0),
+        |c| c.store(address, 0, |c| c.i64(0), 0x3c, 0));
     // Take the slot off the list it came from.
     c.get(head); c.op(EQZ);
     c.if_else(|c| c.store_at(h.hints() + FRESH_SLOT, |c| { c.get(slot); c.i64(1); c.op(ADD); }, 0x37, 3),
         |c| c.store_at(h.hints() + FREE_SLOT, |c| c.load(entry, NEXT, 0x29, 3), 0x37, 3));
-    c.get(quanta); c.op(EQZ); c.op(0x45);
-    if boxed { c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ); c.op(0x71); }
-    c.if_(|c| {
-        // If the run we took began at the first free quantum seen, nothing below its end is free.
-        c.get(lowest); c.get(first); c.op(EQ);
-        c.if_else(|c| c.store_at(h.hints() + FREE_QUANTUM, |c| { c.get(first); c.get(quanta); c.op(ADD); }, 0x37, 3),
-            |c| c.store_at(h.hints() + FREE_QUANTUM, |c| c.get(lowest), 0x37, 3));
-    });
     for (offset, local) in [(GENERATION, new), (TYPE, 1), (BASE, base), (REQUESTED, requested), (EXTENT, quanta)] {
         c.store(entry, offset, |c| c.get(local), 0x3e, 2);
     }
@@ -399,10 +455,6 @@ fn try_alloc(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
     c.store(entry, COUNT, |c| c.i64(0), 0x37, 3);
     c.store(entry, FIRST, |c| c.get(first), 0x37, 3);
     c.store(entry, LIVE, |c| c.i64(1), 0x3e, 2);
-    if boxed {
-        c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ); c.op(0x45);
-        c.if_(|c| { c.i32(0); c.get(base); c.i64(0); c.op(RETURN); });
-    }
     // Generation, slot, first quantum; plus one, so that no token is zero.
     c.i32(0);
     c.get(old); c.i64(h.slot_bits()); c.op(SHL); c.get(slot); c.op(ADD);
@@ -416,26 +468,49 @@ fn capacity(h: Heap) -> Vec<u8> {
     c.load(2, CAPACITY, 0x29, 3);
     c.finish()
 }
-fn try_release(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
+/// Return a validated allocation extent to the free-quantum search.
+fn free_quanta(c: &mut Code, h: Heap, first: u32, quanta: u32, address: u32, remaining: u32) {
+    c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address); c.get(quanta); c.set(remaining);
+    span(c, address, remaining,
+        |c| c.store(address, 0, |c| c.i64(0), 0x37, 0),
+        |c| c.store(address, 0, |c| c.i64(0), 0x3c, 0));
+    c.get(first); c.load_at(h.hints() + FREE_QUANTUM, 0x29, 3); c.op(LT);
+    c.if_(|c| c.store_at(h.hints() + FREE_QUANTUM, |c| c.get(first), 0x37, 3));
+}
+fn try_release(h: Heap, types: &[(u64, u64)], direct: bool) -> Vec<u8> {
     // params token0/type1; entry2,quanta3,first4,remaining5,address6,decoded7; audit locals 8..17
     let (entry, quanta, first, remaining, address) = (2, 3, 4, 5, 6);
     let mut c = Code::new(15);
-    if boxed {
-        c.get(1); c.i64(BOX_TYPE); c.op(AND); c.op(EQZ); c.op(0x45);
-        c.if_(|c| {
+    if direct {
+        let release = |c: &mut Code| {
+            let size = 8;
+            c.get(1); c.i64(!DIRECT_STORAGE); c.op(AND); c.set(size);
+            c.get(size); c.i64(h.heap_bytes()); c.op(GT); c.trap_if();
+            c.get(size); c.op(EQZ);
+            c.if_(|c| { c.i32(0); c.i64(0); c.op(RETURN); });
             c.get(0); c.i64(HEAP_LOW); c.op(LT); c.trap_if();
             c.get(0); c.i64(h.heap_high()); c.op(GE); c.trap_if();
             c.get(0); c.i64(QUANTUM - 1); c.op(AND); c.i64(0); c.op(NE); c.trap_if();
             c.get(0); c.i64(HEAP_LOW); c.op(SUB); c.i64(5); c.op(SHR); c.set(first);
-            c.get(first); c.i64(h.slots - 1); c.op(AND); c.set(7);
-            c.get(7); c.i64(6); c.op(SHL); c.set(entry);
-            c.load(entry, GENERATION, 0x35, 2); c.i64(1); c.op(SUB);
-            c.i64(h.slot_bits()); c.op(SHL); c.get(7); c.op(ADD);
-            c.i64(h.quantum_bits()); c.op(SHL); c.get(first); c.op(ADD); c.i64(1); c.op(ADD); c.set(0);
-        });
+            c.get(size); c.i64(QUANTUM - 1); c.op(ADD); c.i64(5); c.op(SHR); c.set(quanta);
+            c.get(first); c.get(quanta); c.op(ADD); c.i64(h.quanta()); c.op(GT); c.trap_if();
+            c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address);
+            c.load(address, 0, 0x31, 0); c.i64(DIRECT_START); c.op(NE); c.trap_if();
+            c.get(address); c.i64(1); c.op(ADD); c.set(address);
+            c.get(quanta); c.i64(1); c.op(SUB); c.set(remaining);
+            span(c, address, remaining,
+                |c| { c.load(address, 0, 0x29, 0); c.i64(OCCUPIED * DIRECT_CONTINUATION); c.op(NE); c.trap_if(); },
+                |c| { c.load(address, 0, 0x31, 0); c.i64(DIRECT_CONTINUATION); c.op(NE); c.trap_if(); });
+            c.get(first); c.get(quanta); c.op(ADD); c.i64(h.quanta()); c.op(LT);
+            c.if_(|c| { c.load(address, 0, 0x31, 0); c.i64(DIRECT_CONTINUATION); c.op(EQ); c.trap_if(); });
+            free_quanta(c, h, first, quanta, address, remaining);
+            c.i32(0); c.i64(0); c.op(RETURN);
+        };
+        c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ);
+        if h.slots == 0 { c.trap_if(); release(&mut c); return c.finish(); }
+        c.op(0x45); c.if_(release);
     }
     validated(&mut c, h, 0, 1, entry, 7);
-    if boxed { c.get(1); c.i64(!BOX_TYPE); c.op(AND); c.set(1); }
     audit(&mut c, h, types, 1, entry, 8); // all validation BEFORE mutation
     c.load(entry, COUNT, 0x29, 3); c.i64(0); c.op(GT);
     c.if_(|c| { c.i32(1); c.get(0); c.op(RETURN); }); // exact owner, no writes on Err
@@ -443,12 +518,7 @@ fn try_release(h: Heap, types: &[(u64, u64)], boxed: bool) -> Vec<u8> {
     c.get(quanta); c.i64(0); c.op(GT);
     c.if_(|c| {
         c.load(entry, BASE, 0x35, 2); c.i64(HEAP_LOW); c.op(SUB); c.i64(5); c.op(SHR); c.set(first);
-        c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address); c.get(quanta); c.set(remaining);
-        span(c, address, remaining,
-            |c| c.store(address, 0, |c| c.i64(0), 0x37, 0),
-            |c| c.store(address, 0, |c| c.i64(0), 0x3c, 0));
-        c.get(first); c.load_at(h.hints() + FREE_QUANTUM, 0x29, 3); c.op(LT);
-        c.if_(|c| c.store_at(h.hints() + FREE_QUANTUM, |c| c.get(first), 0x37, 3));
+        free_quanta(c, h, first, quanta, address, remaining);
     });
     // A slot at its last generation is never used again, so it stays off the list.
     c.load(entry, GENERATION, 0x35, 2); c.i64(h.generation_max()); c.op(LT);
@@ -555,9 +625,6 @@ fn range_walk(c: &mut Code, h: Heap, commit: bool, (element, step, stride, bit, 
         c.branch(0);
     });
 }
-fn is_prefix(c: &mut Code, entry: u32) {
-    c.load(entry, TYPE, 0x35, 2); c.i64(PREFIX_TYPE); c.op(AND); c.i64(0); c.op(NE);
-}
 /// The range modes, 6 and 7, of the `cell` helper's interface: the same parameters, the cells
 /// `index..index + cells` all empty and marked full (6) or all full and marked empty (7).
 fn range(h: Heap) -> Vec<u8> {
@@ -588,19 +655,6 @@ fn range(h: Heap) -> Vec<u8> {
         c.get(3); c.i64(6); c.op(EQ);
         c.if_else(|c| { c.get(4); c.get(capacity); c.get(count); c.op(SUB); c.op(GT); c.trap_if(); },
             |c| { c.get(4); c.get(count); c.op(GT); c.trap_if(); });
-        is_prefix(c, entry);
-        c.if_(|c| {
-            c.get(4); c.op(EQZ); c.if_(|c| { c.i64(0); c.get(element); c.op(RETURN); });
-            c.get(3); c.i64(6); c.op(EQ);
-            c.if_else(|c| {
-                c.get(2); c.get(count); c.op(NE); c.trap_if();
-                c.store(entry, COUNT, |c| { c.get(count); c.get(4); c.op(ADD); }, 0x37, 3);
-            }, |c| {
-                c.get(2); c.get(4); c.op(ADD); c.get(count); c.op(NE); c.trap_if();
-                c.store(entry, COUNT, |c| c.get(2), 0x37, 3);
-            });
-            c.i64(0); c.get(element); c.op(RETURN);
-        });
         // Check: each cell's start bit is clear (6) or set (7). Then COMMIT: set (6) or clear (7)
         // each, then the count once. For one-byte cells the run's bits are consecutive, so an
         // aligned bitmap word (64 cells) or byte (8) is checked and written whole: the same test
@@ -663,18 +717,6 @@ fn cell(h: Heap) -> Vec<u8> {
         c.if_(|c| {
             c.get(0); c.i64(1); c.op(SUB); c.i64(h.quantum_bits()); c.op(SHR); c.i64(h.slots - 1); c.op(AND); c.i64(6); c.op(SHL); c.set(entry);
             c.load(entry, BASE, 0x35, 2); c.get(2); c.load(entry, STRIDE, 0x29, 3); c.op(MUL); c.op(ADD); c.set(element);
-            is_prefix(c, entry);
-            c.if_(|c| {
-                c.get(2); c.load(entry, CAPACITY, 0x29, 3); c.op(GE); c.trap_if();
-                c.load(entry, COUNT, 0x29, 3); c.get(2);
-                if !full { c.i64(1); c.op(ADD); }
-                c.op(NE); c.trap_if();
-                c.store(entry, COUNT, |c| {
-                    c.get(2);
-                    if full { c.i64(1); c.op(ADD); }
-                }, 0x37, 3);
-                c.i64(0); c.get(element); c.op(RETURN);
-            });
             c.get(element); c.i64(HEAP_LOW); c.op(SUB); c.set(bit);
             c.i64(h.bitmap_low()); c.get(bit); c.i64(3); c.op(SHR); c.op(ADD); c.set(address);
             c.store_to(address, |c| {
@@ -709,24 +751,6 @@ fn cell(h: Heap) -> Vec<u8> {
         c.load(entry, BASE, 0x35, 2); c.get(2); c.load(entry, STRIDE, 0x29, 3); c.op(MUL); c.op(ADD); c.set(element);
         c.get(3); c.i64(5); c.op(EQ);
         c.if_(|c| { c.i64(0); c.get(element); c.op(RETURN); }); // a proved read touches no cell state
-        is_prefix(c, entry);
-        c.if_(|c| {
-            c.load(entry, COUNT, 0x29, 3); c.set(count);
-            c.get(3); c.op(EQZ);
-            c.if_else(|c| {
-                c.get(2); c.get(count); c.op(NE); c.if_(|c| cell_error(c, 2));
-                c.store(entry, COUNT, |c| { c.get(2); c.i64(1); c.op(ADD); }, 0x37, 3);
-            }, |c| {
-                c.get(3); c.i64(1); c.op(EQ);
-                c.if_else(|c| {
-                    c.get(2); c.i64(1); c.op(ADD); c.get(count); c.op(NE); c.if_(|c| cell_error(c, 2));
-                    c.store(entry, COUNT, |c| c.get(2), 0x37, 3);
-                }, |c| {
-                    c.get(2); c.get(count); c.op(GE); c.if_(|c| cell_error(c, 2));
-                });
-            });
-            c.i64(0); c.get(element); c.op(RETURN);
-        });
         c.get(element); c.i64(HEAP_LOW); c.op(SUB); c.set(bit);
         c.i64(h.bitmap_low()); c.get(bit); c.i64(3); c.op(SHR); c.op(ADD); c.set(address);
         c.i64(1); c.get(bit); c.i64(7); c.op(AND); c.op(SHL); c.set(mask);
@@ -764,6 +788,7 @@ mod reference;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Range;
 
     struct Instruction {
         opcode: u8,
@@ -883,6 +908,16 @@ mod tests {
         /// Run a decoded helper on metadata memory, returning `None` for a trap.
         /// The engine admits only the helper instructions below, all on memory 1.
         fn run(&mut self, helper: &DecodedHelper, arguments: &[u64], memory: &mut [u8]) -> Option<&[u64]> {
+            self.run_with_writes(helper, arguments, memory).0
+        }
+
+        fn run_with_writes(&mut self, helper: &DecodedHelper, arguments: &[u64], memory: &mut [u8]) -> (Option<&[u64]>, Range<usize>) {
+            let mut writes = memory.len()..0;
+            let answer = self.execute(helper, arguments, memory, &mut writes);
+            (answer, writes)
+        }
+
+        fn execute(&mut self, helper: &DecodedHelper, arguments: &[u64], memory: &mut [u8], writes: &mut Range<usize>) -> Option<&[u64]> {
             let DecodedHelper { instructions, local_count } = helper;
             let Self { locals, stack } = self;
             locals.clear();
@@ -936,11 +971,13 @@ mod tests {
                         let value = stack.pop().unwrap();
                         let address = stack.pop().unwrap() as usize;
                         let destination = memory.get_mut(address..)?;
-                        match op {
-                            0x37 => *destination.first_chunk_mut::<8>()? = value.to_le_bytes(),
-                            0x3c => *destination.first_mut()? = value as u8,
-                            _ => *destination.first_chunk_mut::<4>()? = (value as u32).to_le_bytes(),
-                        }
+                        let width = match op {
+                            0x37 => { *destination.first_chunk_mut::<8>()? = value.to_le_bytes(); 8 }
+                            0x3c => { *destination.first_mut()? = value as u8; 1 }
+                            _ => { *destination.first_chunk_mut::<4>()? = (value as u32).to_le_bytes(); 4 }
+                        };
+                        writes.start = writes.start.min(address);
+                        writes.end = writes.end.max(address + width);
                     }
                     0x45 | 0x50 => {
                         let top = stack.last_mut().unwrap();
@@ -973,39 +1010,71 @@ mod tests {
         }
     }
     #[test]
-    fn dense_storage_checks_length_and_leaves_the_cell_bitmap_untouched() {
+    fn position_exhaustion_preserves_the_final_identity() {
+        let h = Heap { slots: 0, ..Heap::DEFAULT };
+        let allocate = decode(try_alloc(h, &[], false, true));
+        let mut memory = vec![0; h.metadata_pages() as usize * 65_536];
+        let counter = (h.hints() + LAST_POSITION) as usize;
+        memory[counter..counter + 8].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+        let mut interpreter = Interpreter::default();
+        let request = [u64::from(HANDLE), POSITION_REQUEST, 0];
+        assert_eq!(interpreter.run(&allocate, &request, &mut memory), Some([0, u64::MAX, 0].as_slice()));
+        for _ in 0..2 {
+            assert_eq!(interpreter.run(&allocate, &request, &mut memory), Some([1, 0, 1].as_slice()));
+        }
+        assert_eq!(memory[counter..counter + 8], u64::MAX.to_le_bytes());
+        assert!(memory[counter + 8..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn direct_allocation_decodes_layout_without_nominal_types() {
+        let h = Heap { slots: 0, ..Heap::DEFAULT };
+        let allocate = decode(try_alloc(h, &[], true, false));
+        let mut memory = vec![0; h.metadata_pages() as usize * 65_536];
+        let mut interpreter = Interpreter::default();
+        for (stride, alignment, count, expected) in [
+            (0, 4, u64::from(u32::MAX), [0, 4, 0]),
+            (0, 4, u64::from(u32::MAX) + 1, [1, 0, 1]),
+            (1 << 33, 8, 0, [0, 8, 0]),
+            (1 << 33, 8, 1, [1, 0, 1]),
+            (24, 8, 2, [0, HEAP_LOW, 0]),
+        ] {
+            let request = [u64::from(HANDLE), direct_layout(stride, alignment), count];
+            assert_eq!(interpreter.run(&allocate, &request, &mut memory), Some(expected.as_slice()));
+        }
+        assert!(interpreter.run(&allocate, &[u64::from(HANDLE), 1, 1], &mut memory).is_none());
+    }
+
+    #[test]
+    fn direct_allocations_use_aligned_addresses_and_leave_slot_and_cell_metadata_untouched() {
         let h = Heap::DEFAULT;
-        let types = [(1, 1)];
-        let allocate = decode(try_alloc(h, &types, false));
-        let prepare = decode(cell(h));
-        let prepare_range = decode(range(h));
-        let release = decode(try_release(h, &types, false));
+        let types = [(8, 8)];
+        let allocate = decode(try_alloc(h, &types, true, false));
+        let release = decode(try_release(h, &types, true));
         let mut memory = vec![0; h.metadata_pages() as usize * 65_536];
         let bitmap = h.bitmap_low() as usize..h.bitmap_high() as usize;
         memory[bitmap.clone()].fill(0xa5);
-
         let mut interpreter = Interpreter::default();
-        let result = interpreter.run(&allocate, &[u64::from(HANDLE), 1 | PREFIX_TYPE, 16], &mut memory).unwrap();
-        assert_eq!(result[0], 0);
-        let token = result[1];
-        assert!(interpreter.run(&prepare, &[token, 1, 2, 3, 0], &mut memory).is_none());
-        assert_eq!(interpreter.run(&prepare, &[token, 1, 0, 3, 0], &mut memory), Some([0, HEAP_LOW].as_slice()));
-        assert_eq!(interpreter.run(&prepare_range, &[token, 1, 1, 6, 8], &mut memory), Some([0, HEAP_LOW + 1].as_slice()));
-        assert_eq!(interpreter.run(&prepare, &[token, 1, 9, 2, 0], &mut memory), Some([2, 0].as_slice()));
-        assert!(interpreter.run(&prepare, &[token, 1, 1, 4, 0], &mut memory).is_none());
-        assert_eq!(interpreter.run(&prepare, &[token, 1, 8, 4, 0], &mut memory), Some([0, HEAP_LOW + 8].as_slice()));
-        assert!(interpreter.run(&prepare_range, &[token, 1, 0, 7, 7], &mut memory).is_none());
-        assert_eq!(interpreter.run(&release, &[token, 1], &mut memory), Some([1, token].as_slice()));
-        assert_eq!(interpreter.run(&prepare_range, &[token, 1, 0, 7, 8], &mut memory), Some([0, HEAP_LOW].as_slice()));
-        assert_eq!(interpreter.run(&release, &[token, 1], &mut memory), Some([0, 0].as_slice()));
-        assert!(memory[bitmap].iter().all(|byte| *byte == 0xa5));
-
-        let result = interpreter.run(&allocate, &[u64::from(HANDLE), 1, 16], &mut memory).unwrap();
-        assert_eq!(result[0], 0);
-        let sparse = result[1];
-        assert_ne!(token, sparse);
-        assert_eq!(interpreter.run(&prepare, &[sparse, 1, 7, 0, 0], &mut memory), Some([0, HEAP_LOW + 7].as_slice()));
-        assert_eq!(interpreter.run(&prepare, &[sparse, 1, 0, 2, 0], &mut memory), Some([2, 0].as_slice()));
+        let layout = direct_layout(8, 8);
+        let mut run = |count, memory: &mut [u8]| {
+            let result = interpreter.run(&allocate, &[u64::from(HANDLE), layout, count], memory).unwrap();
+            assert_eq!(result[0], 0);
+            result[1]
+        };
+        assert_eq!(run(0, &mut memory), 8);
+        let owners: Vec<_> = (0..=h.slots).map(|_| run(9, &mut memory)).collect();
+        assert!(owners.iter().all(|p| p.is_multiple_of(8)));
+        assert!(owners.windows(2).all(|pair| pair[1] >= pair[0] + 72));
+        assert!(memory[..(h.slots * ENTRY_BYTES) as usize].iter().all(|b| *b == 0));
+        // A too-short extent must be refused without freeing the following continuation.
+        assert!(interpreter.run(&release, &[owners[0], DIRECT_STORAGE | 32], &mut memory).is_none());
+        for p in owners {
+            assert_eq!(interpreter.run(&release, &[p, DIRECT_STORAGE | 72], &mut memory), Some([0, 0].as_slice()));
+        }
+        assert_eq!(interpreter.run(&release, &[8, DIRECT_STORAGE], &mut memory), Some([0, 0].as_slice()));
+        let again = interpreter.run(&allocate, &[u64::from(HANDLE), layout, 9], &mut memory).unwrap();
+        assert_eq!(again, [0, HEAP_LOW, 0]);
+        assert!(memory[bitmap].iter().all(|b| *b == 0xa5));
     }
 
     /// The helpers written here against the ones of de6ed12b (`allocator_reference.rs`), each on
@@ -1030,12 +1099,27 @@ mod tests {
 
     fn compare_helpers(h: Heap, seed: u64) {
         let types = [(1u64, 1u64), (8, 8), (24, 8)];
-        let new = [validate(h), try_alloc(h, &types, false), capacity(h), try_release(h, &types, false), cell(h), range(h)].map(decode);
+        let new = [validate(h), try_alloc(h, &types, false, false), capacity(h), try_release(h, &types, false), cell(h), range(h)].map(decode);
         let old = [reference::validate(h), reference::try_alloc(h, &types, false), reference::capacity(h), reference::try_release(h, &types, false), reference::cell(h), reference::range(h)].map(decode);
         let bytes = h.metadata_pages() as usize * 65_536;
         let (mut ours, mut theirs) = (vec![0u8; bytes], vec![0u8; bytes]);
         let mut actual = Interpreter::default();
         let mut reference = Interpreter::default();
+        let remembered = (h.hints() + AUDITED_TOKEN) as usize..(h.hints() + AUDITED_TYPE + 8) as usize;
+        // The memories start equal, and intentional corruption is applied to both.
+        // Only bytes stored by one of the interpreters can acquire new differences.
+        let compare_writes = |ours: &[u8], theirs: &[u8], actual: Range<usize>, reference: Range<usize>, call| {
+            assert!(theirs[remembered.clone()].iter().all(|b| *b == 0), "the reference keeps no token");
+            let start = actual.start.min(reference.start);
+            let end = actual.end.max(reference.end);
+            let before = start..end.min(remembered.start);
+            let after = start.max(remembered.end)..end;
+            for changed in [before, after] {
+                if !changed.is_empty() {
+                    assert!(ours[changed.clone()] == theirs[changed], "call {call} left another memory");
+                }
+            }
+        };
         let mut state = seed;
         let mut random = move |below: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % below };
         // Live allocations: token, type, capacity, which cells are full. And tokens no longer live.
@@ -1086,12 +1170,10 @@ mod tests {
                 let wrong = (live[at].2 + random(3)).to_le_bytes();
                 for memory in [&mut ours, &mut theirs] { memory[(entry + COUNT) as usize..(entry + COUNT) as usize + 8].copy_from_slice(&wrong); }
             }
-            let answer = actual.run(&new[helper], &arguments, &mut ours);
-            assert_eq!(answer, reference.run(&old[helper], &arguments, &mut theirs), "call {call}: helper {helper} {arguments:?}");
-            let remembered = (h.hints() + AUDITED_TOKEN) as usize..(h.hints() + AUDITED_TYPE + 8) as usize;
-            assert!(theirs[remembered.clone()].iter().all(|b| *b == 0), "the reference keeps no token");
-            assert!(ours[..remembered.start] == theirs[..remembered.start] && ours[remembered.end..] == theirs[remembered.end..],
-                "call {call}: helper {helper} {arguments:?} left another memory");
+            let (answer, actual_writes) = actual.run_with_writes(&new[helper], &arguments, &mut ours);
+            let (expected, reference_writes) = reference.run_with_writes(&old[helper], &arguments, &mut theirs);
+            assert_eq!(answer, expected, "call {call}: helper {helper} {arguments:?}");
+            compare_writes(&ours, &theirs, actual_writes, reference_writes, call);
             let Some(answer) = answer else { traps += 1; continue };
             hits += 1;
             // The test's own account of what is live and full, from the answers.
@@ -1105,11 +1187,14 @@ mod tests {
             // Keep room: release an emptied allocation now and then.
             if live.len() > 40 { let gone = live.swap_remove(0); stale.push((gone.0, gone.1)); let arguments = [gone.0, gone.1];
                 // It may hold full cells: then both refuse, and it stays live in both.
-                let answer = actual.run(&new[3], &arguments, &mut ours);
-                assert_eq!(answer, reference.run(&old[3], &arguments, &mut theirs));
+                let (answer, actual_writes) = actual.run_with_writes(&new[3], &arguments, &mut ours);
+                let (expected, reference_writes) = reference.run_with_writes(&old[3], &arguments, &mut theirs);
+                assert_eq!(answer, expected);
+                compare_writes(&ours, &theirs, actual_writes, reference_writes, call);
                 if answer.is_some_and(|a| a[0] != 0) { stale.pop(); live.push(gone); if live.len() > 60 { live.swap(0, 50); } }
             }
         }
+        compare_writes(&ours, &theirs, 0..bytes, 0..0, 60_000);
         assert!(traps > 3_000 && hits > 20_000, "{traps} traps, {hits} answers");
     }
     #[test]

@@ -133,6 +133,23 @@ impl Layout<'_> {
             .ok_or_else(|| error("expected fixed array or record"))
     }
 
+    /// The empty arm of a two-variant sum whose other arm is one non-null pointer.
+    pub fn zero_arm(&self, ty: Ty) -> Option<u8> {
+        let (empty, payload) = match self.types.sum(ty)?.arms.as_slice() {
+            [Ty::Unit, payload] => (0, *payload),
+            [payload, Ty::Unit] => (1, *payload),
+            _ => return None,
+        };
+        let nonnull = match payload {
+            Ty::OwnedBox(_) => true,
+            Ty::Buffer(id) => self.types.buffers()[id as usize].direct,
+            Ty::Borrow { pointee, .. } => !matches!(pointee, Pointee::Slice(_) | Pointee::Host(_) |
+                Pointee::Console | Pointee::Input | Pointee::Allocator | Pointee::Param(..)),
+            _ => false,
+        };
+        nonnull.then_some(empty)
+    }
+
     pub fn sum(&self, ty: Ty) -> Result<&Sum> {
         self.types.sum(ty).ok_or_else(|| error("expected sum type"))
     }
@@ -164,7 +181,7 @@ impl Layout<'_> {
             | Ty::Bool
             | Ty::Console
             | Ty::Allocator
-            | Ty::Buffer(_) | Ty::Boxed(_) | Ty::Weak(_) => 1,
+            | Ty::Buffer(_) | Ty::OwnedBox(_) | Ty::Boxed(_) | Ty::Pointer(_, _) => 1,
             Ty::Host(host) | Ty::Borrow { pointee: Pointee::Host(host), .. }
                 if super::host_grant(host).is_some()
                     || (super::BROKERED && matches!(host, crate::compiler::host::Host::Socket | crate::compiler::host::Host::Group | crate::compiler::host::Host::Run))
@@ -194,6 +211,7 @@ impl Layout<'_> {
                         Ok(n + self.lanes(field.ty)?)
                     })?,
             },
+            Ty::Sum(_) if self.zero_arm(ty).is_some() => 1,
             Ty::Sum(_) => {
                 let largest = self
                     .sum(ty)?

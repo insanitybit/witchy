@@ -1,0 +1,40 @@
+type Saved<T>:
+    address: *mut T
+
+fn change(owner: &mut Box<U64>):
+    ensures true
+    proof:
+        auto
+    let address: *mut U64 = memory.as_mut_ptr(owner)
+    let saved = Saved(address)
+    let cell = memory.raw_mut(owner, saved.address)
+    *cell = 55
+
+fn write_field(value: &mut U64):
+    ensures true
+    proof:
+        auto
+    let address: *mut U64 = memory.as_mut_ptr(value)
+    let loan = memory.raw_mut(value, address)
+    *loan = 21
+
+fn read_field(value: &U64) -> U64:
+    ensures true
+    proof:
+        auto
+    let address: *const U64 = memory.as_ptr(value)
+    let loan = memory.raw_ref(value, address)
+    return *loan
+
+fn main(out: Console<Write>, a: Allocator):
+    var local: U64 = 17
+    write_field(&mut local)
+    out.print_int(read_field(&local))
+    let made: Result<Box<U64>, U64> = memory.try_box(&a, 12)
+    match move made:
+        Ok(item):
+            var owner = move item
+            change(&mut owner)
+            out.print_int(memory.unbox(move owner))
+        Err(original):
+            out.print_int(original)

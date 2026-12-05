@@ -113,7 +113,7 @@ fn view_storage(functions: &[Function], view: u32) -> Option<(Vec<u32>, Vec<u32>
     let Value::Storage { op: StorageOp::SliceUnchecked, receiver, index, value: Some(to), .. } = &e.kind else { return None };
     if !matches!(index.kind, Value::U64(0)) { return None; }
     let buffer = box_place(receiver).filter(|place| place.root == 0)?;
-    let Value::ReadPlace(length) = &to.kind else { return None };
+    let Value::ReadPlace(length) = &count_source(to).kind else { return None };
     if length.root != 0 { return None; }
     Some((fields(buffer)?, fields(length)?))
 }

@@ -1,0 +1,6 @@
+fn read(value: &U64) -> U64:
+    return *value
+
+fn main(out: Console<Write>):
+    let word: Usize = 7
+    out.print_int(read(&word))

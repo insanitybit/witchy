@@ -787,7 +787,7 @@ const SEARCHES_PER_REQUEST: usize = 160;
 /// once, so the estimate is loose for such proofs; the deadline still bounds them.
 fn searches(goal: &Goal) -> usize {
     let closers = match &goal.prover {
-        Some(prover) => ["witchy_close", "witchy_omega", "witchy_inline_omega", "simp_all"].iter().map(|tactic| prover.matches(tactic).count()).sum(),
+        Some(prover) => ["witchy_close", "witchy_omega", "witchy_inline_omega", "witchy_arith_omega", "simp_all"].iter().map(|tactic| prover.matches(tactic).count()).sum(),
         // The default proof (`proof_module::emit`) tries omega, then `simp_all`.
         None => if goal.statement == "True" { 0 } else { 2 },
     };

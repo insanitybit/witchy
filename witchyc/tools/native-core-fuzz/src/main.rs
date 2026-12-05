@@ -78,8 +78,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         None
     };
     assert_eq!(budget::parse_limit(data), expected);
-    occupancy_sequence(data, false);
-    occupancy_sequence(data, true);
+    occupancy_sequence(data);
     allocator_sequence(data);
 });
 
@@ -147,7 +146,7 @@ fn allocator_sequence(data: &[u8]) {
     }
 }
 
-fn occupancy_sequence(data: &[u8], dense: bool) {
+fn occupancy_sequence(data: &[u8]) {
     const CELLS: usize = 24;
     let mut model = [false; CELLS];
     let mut bitmap = [0; CELLS / 8];
@@ -157,23 +156,11 @@ fn occupancy_sequence(data: &[u8], dense: bool) {
         let from = usize::from(action[0]) % (CELLS + 1);
         let end = usize::from(action[1]) % (CELLS + 1);
         let mode = action[2] % 4;
-        let head = model.iter().take_while(|&&cell| cell).count();
-        let allowed = if from > end || mode > 2 {
-            false
-        } else if from == end {
-            true
-        } else if dense {
-            match mode {
-                0 => from == head,
-                1 => end == head && from < head,
-                _ => end <= head,
-            }
-        } else {
-            model[from..end].iter().all(|&cell| cell == (mode != 0))
-        };
+        let allowed = from <= end && mode <= 2
+            && model[from..end].iter().all(|&cell| cell == (mode != 0));
         assert_eq!(
             heap_range::permits(
-                (!dense).then_some(&bitmap[..]),
+                &bitmap,
                 prefix as usize,
                 from,
                 end,
@@ -185,7 +172,7 @@ fn occupancy_sequence(data: &[u8], dense: bool) {
             continue;
         }
         (prefix, occupied) = heap_range::mark(
-            (!dense).then_some(&mut bitmap[..]),
+            &mut bitmap,
             prefix,
             occupied,
             from as u32,
@@ -198,18 +185,13 @@ fn occupancy_sequence(data: &[u8], dense: bool) {
             model[from..end].fill(mode == 0);
         }
         let head = model.iter().take_while(|&&cell| cell).count();
-        if dense {
-            assert_eq!(prefix as usize, head);
-            assert_eq!(occupied, 0);
-        } else {
-            assert!(prefix as usize <= head);
-            assert_eq!(
-                occupied as usize,
-                model.iter().filter(|&&cell| cell).count()
-            );
-            for (index, &cell) in model.iter().enumerate() {
-                assert_eq!(bitmap[index / 8] & (1 << (index % 8)) != 0, cell);
-            }
+        assert!(prefix as usize <= head);
+        assert_eq!(
+            occupied as usize,
+            model.iter().filter(|&&cell| cell).count()
+        );
+        for (index, &cell) in model.iter().enumerate() {
+            assert_eq!(bitmap[index / 8] & (1 << (index % 8)) != 0, cell);
         }
     }
 }

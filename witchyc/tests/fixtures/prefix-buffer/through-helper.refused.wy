@@ -1,9 +1,9 @@
-// A helper written for a Buffer does not take a PrefixBuffer, so the key it issues is not had
+// A helper written for a Buffer does not take an Allocation, so the key it issues is not had
 // that way either.
 fn key<T>(buffer: &Buffer<T>) -> U64:
     return memory.allocation_key(buffer)
 
-fn sneak<T>(buffer: &PrefixBuffer<T>) -> U64:
+fn sneak<T>(buffer: &Allocation<T>) -> U64:
     return key(buffer)
 
 fn main(out: Console<Write>):

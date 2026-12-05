@@ -1,12 +1,13 @@
 import "wasm-hash.wy"
 import "wasm-hashmap.wy"
 import "wasm-simd.wy"
+import "wasm-vec.wy"
 
 // A read-only index over an existing map. Moving the map in keeps its slots stable.
 // into_map returns the original keys and values for further mutation.
 pub sealed type GroupedHashMap<K, V>:
     table: HashMap<K, V>
-    controls: Buffer<U8x16>
+    controls: Vec<U8x16>
     indexed: Bool
 
 impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
@@ -40,7 +41,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         var groups: U64 = 0
         if indexed:
             groups = capacity / 16 + (capacity % 16 + 15) / 16
-        let allocation: Result<Buffer<U8x16>, U64> = memory.try_alloc(allocator, groups)
+        let allocation: Result<Vec<U8x16>, U64> = Vec.new(allocator, groups)
         match move allocation:
             Err(code):
                 return Err(move input)
@@ -63,7 +64,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                                     high = high | bits
                             Err(empty):
                                 continue
-                    match memory.try_init(&mut controls, g, U8x16(low, high)):
+                    match controls.push_spare_mut(U8x16(low, high)):
                         Ok:
                             continue
                         Err(back):
@@ -82,7 +83,7 @@ impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
         var index = hash % capacity
         var remaining = capacity
         while remaining > 0:
-            match memory.ref(&(*map).controls, index / 16):
+            match (*map).controls.at(index / 16):
                 Ok(group):
                     let lanes = U8x16((*group).low, (*group).high)
                     var matches = lanes.cmp_eq(wanted).bitmask() >> (index % 16)
@@ -112,15 +113,5 @@ impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
 
     pub fn into_map(input: GroupedHashMap<K, V>) -> HashMap<K, V>:
         let GroupedHashMap(table, storage, indexed) = move input
-        var controls = move storage
-        for i in 0..memory.capacity(&controls):
-            match memory.take(&mut controls, i):
-                Ok(group):
-                    continue
-                Err(code):
-                    unreachable
-        match memory.try_release(move controls):
-            Ok:
-                return move table
-            Err(back):
-                unreachable
+        storage.close()
+        return move table

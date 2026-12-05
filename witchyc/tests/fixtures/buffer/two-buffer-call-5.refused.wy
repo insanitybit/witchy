@@ -1,7 +1,7 @@
 // Refused (review): a sealed method calling a two-buffer move kept the old cells, so a String was popped from both buffers and released twice at run time.
 // Calling a two-&mut-Buffer helper from a proved function: only one buffer's cells are
 // forgotten, so the source keeps its old (full) cells in the caller's model.
-import vec
+import buffer
 import console
 import string
 sealed type Two<T>:

@@ -1,7 +1,7 @@
 pub sealed type Vec<T>:
-    data: PrefixBuffer<T>
-    length: U64
-    capacity: U64
+    data: Allocation<T>
+    length: Usize
+    capacity: Usize
     invariant memory.prefix(data, length, capacity)
 
 pub type VecPushError<T>:
@@ -23,10 +23,10 @@ impl<T: Any> Vec<T>:
                 true
         proof:
             auto
-        let allocation: Result<PrefixBuffer<T>, U64> = memory.try_alloc_prefix(allocator, requested)
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match move allocation:
             Ok(buffer):
-                return Ok(Vec(move buffer, 0, requested))
+                return Ok(Vec(move buffer, 0, Usize.checked(requested)))
             Err(allocation_error):
                 return Err(allocation_error)
 
@@ -101,20 +101,8 @@ impl<T: Any> Vec<T>:
 fn index_past_end():
     unreachable
 
-fn prefix_init_unchecked<T: Any>(buffer: &mut PrefixBuffer<T>, index: U64, item: T):
-    requires index < memory.capacity(buffer)
-    requires memory.empty(buffer, index)
-    ensures memory.cell(buffer, index, item)
-    ensures memory.same_allocation(buffer, old(buffer))
-    ensures memory.capacity(buffer) == memory.capacity(old(buffer))
-    ensures memory.unchanged_except(buffer, old(buffer), index)
-    proof:
-        auto
-    memory.init_unchecked(buffer, index, move item)
-    return
-
 // Empty the first `count` cells, which are the ones that hold a value. Nothing else is touched.
-fn memory_take_prefix<T>(buffer: &mut PrefixBuffer<T>, count: U64):
+fn memory_take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)
@@ -128,7 +116,7 @@ fn memory_take_prefix<T>(buffer: &mut PrefixBuffer<T>, count: U64):
 
 // Write the low `count` bytes of `word`, lowest first, into the empty cells from `at`, in one
 // step. The cells before `at` hold values and keep them; those after the run are unchanged.
-fn memory_init_word(buffer: &mut PrefixBuffer<U8>, at: U64, word: U64, count: U64):
+fn memory_init_word(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64):
     requires count <= 8
     requires at + count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, at)
@@ -146,7 +134,7 @@ fn memory_init_word(buffer: &mut PrefixBuffer<U8>, at: U64, word: U64, count: U6
 // Copy the first `count` values of `source` into the empty cells of `target` from `at`, in one
 // step (docs/proposal-cell-ranges.md, the range copy): the cells before `at` keep their values,
 // those after the run are unchanged.
-fn memory_copy_prefix<T>(source: &PrefixBuffer<T>, target: &mut PrefixBuffer<T>, at: U64, count: U64):
+fn memory_copy_prefix<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
     requires count <= memory.capacity(source)
     requires memory.initialized_range(source, 0, count)
     requires at + count <= memory.capacity(target)
@@ -177,7 +165,7 @@ impl Vec<U8>:
         if count > (*vector).capacity - length:
             return Err(1)
         memory_init_word(&mut (*vector).data, length, word, count)
-        (*vector).length = length + count
+        (*vector).length = Usize.checked(length + count)
         return Ok(())
 
     // Append the `count` bytes of `source` from `at`, at most eight, in one read and one write
@@ -198,7 +186,7 @@ impl Vec<U8>:
                 if at + count <= available:
                     let word = memory.read_word_unchecked(&(*source).data, at, count)
                     memory.init_word_unchecked(&mut (*vector).data, length, word, count)
-                    (*vector).length = length + count
+                    (*vector).length = Usize.checked(length + count)
                     return Ok(())
         return Err(1)
 
@@ -220,7 +208,7 @@ impl Vec<U8>:
         return memory.read_word_unchecked(&(*vector).data, from, take)
 
 // Fill the first `count` cells, which are empty, with copies of `item`. Nothing else is touched.
-fn memory_fill<T>(buffer: &mut PrefixBuffer<T>, count: U64, item: T):
+fn memory_fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
     requires count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, 0, count)
     ensures memory.initialized_range(buffer, 0, count)
@@ -238,9 +226,10 @@ impl<T> Vec<T>:
         proof:
             auto
         let length = input.length
+        let capacity = input.capacity
         var buffer = move input.data
         memory_take_prefix(&mut buffer, length)
-        prefix_release_empty(move buffer)
+        prefix_release_empty(move buffer, capacity)
 
 impl<T: Any> Vec<T>:
     // Release an empty Vec. Err: it is not empty, and comes back.
@@ -254,14 +243,11 @@ impl<T: Any> Vec<T>:
                 back.capacity == old(input.capacity)
         proof:
             auto
-        let logical_length = input.length
-        let claimed_capacity = input.capacity
-        let buffer = move input.data
-        match memory.try_release(move buffer):
-            Ok:
-                return Ok(())
-            Err(remainder):
-                return Err(Vec(move remainder, logical_length, claimed_capacity))
+        if input.length != 0:
+            return Err(move input)
+        let capacity = input.capacity
+        memory.release_allocation(move input.data, capacity)
+        return Ok(())
 
     // Append into room already there, by value. Err: no room left; both come back.
     pub fn push_spare(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
@@ -315,7 +301,7 @@ impl<T: Any> Vec<T>:
 
 // Move the first `count` values of one buffer into the same cells of another.
 // Nothing is copied, so the values may own storage.
-fn memory_move_prefix<T: Any>(source: &mut PrefixBuffer<T>, target: &mut PrefixBuffer<T>, count: U64):
+fn memory_move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(source)
     requires count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)
@@ -332,16 +318,14 @@ fn memory_move_prefix<T: Any>(source: &mut PrefixBuffer<T>, target: &mut PrefixB
     return
 
 // Release a buffer that holds nothing. The failure arm cannot be reached.
-fn prefix_release_empty<T: Any>(input: PrefixBuffer<T>):
+fn prefix_release_empty<T: Any>(input: Allocation<T>, capacity: U64):
     requires memory.empty_all(input)
+    requires capacity == memory.capacity(input)
     ensures memory.released(old(input))
     proof:
         auto
-    match memory.try_release(move input):
-        Ok:
-            return
-        Err(remainder):
-            prefix_release_empty(move remainder)
+    memory.release_allocation(move input, capacity)
+    return
 
 impl<T: Any> Vec<T>:
     // Make room for `requested` elements in all, by value. Err: no room; the Vec comes back unchanged.
@@ -363,14 +347,15 @@ impl<T: Any> Vec<T>:
         let logical_length = input.length
         if requested <= input.capacity:
             return Ok(move input)
-        let allocation: Result<PrefixBuffer<T>, U64> = memory.try_alloc_prefix(allocator, requested)
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match move allocation:
             Ok(fresh):
                 var new_buffer = move fresh
+                let old_capacity = input.capacity
                 var old_buffer = move input.data
                 memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length)
-                prefix_release_empty(move old_buffer)
-                return Ok(Vec(move new_buffer, logical_length, requested))
+                prefix_release_empty(move old_buffer, old_capacity)
+                return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested)))
             Err(allocation_error):
                 return Err(move input)
 
@@ -387,7 +372,7 @@ impl<T: Any> Vec<T>:
         proof:
             auto
         let logical_length = input.length
-        let actual_capacity = input.capacity
+        let actual_capacity: U64 = input.capacity
         if logical_length < actual_capacity:
             return Vec.push_spare(move input, move item)
         // Full: grow to twice the capacity and one more, so an empty vector grows too.
@@ -417,7 +402,7 @@ impl<T: Any> Vec<T>:
             auto
         let index = (*vector).length
         if index < (*vector).capacity:
-            prefix_init_unchecked(&mut (*vector).data, index, move item)
+            memory.init_unchecked(&mut (*vector).data, index, move item)
             (*vector).length = index + 1
             return Ok(())
         return Err(move item)
@@ -513,7 +498,7 @@ impl<T> Vec<T>:
                 let Vec(data, length, capacity) = move empty
                 var buffer = move data
                 memory_fill(&mut buffer, count, item)
-                return Ok(Vec(move buffer, count, count))
+                return Ok(Vec(move buffer, capacity, capacity))
             Err(code):
                 return Err(code)
 
@@ -707,12 +692,12 @@ impl<T: Any> Vec<T>:
                     Ok(grown):
                         var back = move grown
                         memory.exchange(vector, &mut back)
-                        prefix_release_empty(move back.data)
+                        prefix_release_empty(move back.data, 0)
                         return Ok(())
                     Err(original):
                         var back = move original
                         memory.exchange(vector, &mut back)
-                        prefix_release_empty(move back.data)
+                        prefix_release_empty(move back.data, 0)
                         return Err(1)
             Err(code):
                 return Err(1)
@@ -881,7 +866,7 @@ impl<T> Vec<T>:
         memory_take_prefix(&mut (*vector).data, (*vector).length)
         (*vector).length = 0
 
-fn fill_ascii_prefix(buffer: &mut PrefixBuffer<U8>, count: U64, byte: U8):
+fn fill_ascii_prefix(buffer: &mut Allocation<U8>, count: U64, byte: U8):
     requires byte < 128
     requires count <= memory.capacity(buffer)
     requires memory.empty_all(buffer)
@@ -892,7 +877,7 @@ fn fill_ascii_prefix(buffer: &mut PrefixBuffer<U8>, count: U64, byte: U8):
         auto
     memory.fill_unchecked(buffer, count, byte)
 
-fn trim_suffix<T>(buffer: &mut PrefixBuffer<T>, count: U64, kept: U64):
+fn trim_suffix<T>(buffer: &mut Allocation<T>, count: U64, kept: U64):
     requires kept <= count
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
@@ -932,7 +917,7 @@ impl Vec<U8>:
                 let Vec(data, length, capacity) = move empty
                 var buffer = move data
                 fill_ascii_prefix(&mut buffer, count, byte)
-                return Ok(Vec(move buffer, count, count))
+                return Ok(Vec(move buffer, capacity, capacity))
             Err(code):
                 return Err(code)
 
@@ -960,7 +945,7 @@ impl Vec<U8>:
             return
         let count = (*vector).length
         trim_suffix(&mut (*vector).data, count, length)
-        (*vector).length = length
+        (*vector).length = Usize.checked(length)
 
     // Write one ASCII byte into already reserved space.
     pub fn append_ascii_spare(vector: &mut Vec<U8>, byte: U8) -> Result<(), U64>:
@@ -993,7 +978,7 @@ impl Vec<U8>:
         if count > (*vector).capacity - length:
             return Err(1)
         memory.init_slice_unchecked(&mut (*vector).data, length, source.as_bytes())
-        (*vector).length = length + count
+        (*vector).length = Usize.checked(length + count)
         return Ok(())
 
     // Append into vacant cells without allocating. On failure the vector is unchanged.
@@ -1007,7 +992,7 @@ impl Vec<U8>:
         if count > (*vector).capacity - length:
             return Err(1)
         memory.init_slice_unchecked(&mut (*vector).data, length, source)
-        (*vector).length = length + count
+        (*vector).length = Usize.checked(length + count)
         return Ok(())
 
     // Append the bytes of source in order. Grow only if the destination needs more room.
@@ -1018,27 +1003,3 @@ impl Vec<U8>:
             Err(code):
                 vector.reserve_mut(allocator, vector.capacity() * 2 + source.len())?
                 return vector.append_spare_slice(source)
-
-// The same two for a Buffer, which other modules call: a PrefixBuffer does not leave this one.
-pub fn memory_init_unchecked<T: Any>(buffer: &mut Buffer<T>, index: U64, item: T):
-    requires index < memory.capacity(buffer)
-    requires memory.empty(buffer, index)
-    ensures memory.cell(buffer, index, item)
-    ensures memory.same_allocation(buffer, old(buffer))
-    ensures memory.capacity(buffer) == memory.capacity(old(buffer))
-    ensures memory.unchanged_except(buffer, old(buffer), index)
-    proof:
-        auto
-    memory.init_unchecked(buffer, index, move item)
-    return
-
-pub fn memory_release_empty<T: Any>(input: Buffer<T>):
-    requires memory.empty_all(input)
-    ensures memory.released(old(input))
-    proof:
-        auto
-    match memory.try_release(move input):
-        Ok:
-            return
-        Err(remainder):
-            memory_release_empty(move remainder)

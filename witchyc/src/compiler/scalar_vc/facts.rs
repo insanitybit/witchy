@@ -98,8 +98,8 @@ impl Context<'_> {
                 ty = self.types.buffers()[id as usize].element;
                 continue;
             }
-            if *field == BOX_ID && matches!(ty, Ty::Boxed(_) | Ty::Weak(_) | Ty::Buffer(_)) { ty = Ty::U64; continue; }
-            if *field == BOX_ADDRESS && matches!(ty, Ty::Boxed(_) | Ty::Weak(_) | Ty::Buffer(_)) { ty = Ty::Unsigned(crate::compiler::scalar::Scalar::U32); continue; }
+            if *field == BOX_ID && matches!(ty, Ty::OwnedBox(_) | Ty::Boxed(_) | Ty::Pointer(_, _) | Ty::Buffer(_)) { ty = Ty::U64; continue; }
+            if *field == BOX_ADDRESS && matches!(ty, Ty::OwnedBox(_) | Ty::Boxed(_) | Ty::Pointer(_, _) | Ty::Buffer(_)) { ty = Ty::U64; continue; }
             if *field == SLICE_LENGTH { ty = Ty::Unsigned(crate::compiler::scalar::Scalar::U64); continue; }
             ty = if (ARM..OBSERVED_FLOOR).contains(field) { *self.types.sum(ty)?.arms.get((field - ARM) as usize)? }
                 else { self.types.get(ty)?.fields.get(*field as usize)?.ty };
