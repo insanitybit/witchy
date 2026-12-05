@@ -796,13 +796,17 @@ fn searches(goal: &Goal) -> usize {
 /// Contiguous goal ranges whose audited modules fit one request each. One range
 /// when everything fits, so existing programs produce byte-identical requests.
 fn batches(goals: &[Goal]) -> Result<Vec<std::ops::Range<usize>>> {
+    batches_with_budget(goals, SEARCHES_PER_REQUEST)
+}
+
+fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::ops::Range<usize>>> {
     let size = |range: std::ops::Range<usize>| -> Result<usize> {
         let references = goals[range].iter().collect::<Vec<_>>();
         // The marker is a fixed-width hash plus a goal count; reserve its longest form.
         Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&"M".repeat(112))?.len())
     };
     let sequent = |g: &Goal| g.source.as_ref().is_some_and(|s| s.kind == "function_body_sequent");
-    if !goals.iter().any(sequent) && goals.iter().map(searches).sum::<usize>() <= SEARCHES_PER_REQUEST
+    if !goals.iter().any(sequent) && goals.iter().map(searches).sum::<usize>() <= search_budget
         && size(0..goals.len())? <= REQUEST_BYTES { return Ok(vec![0..goals.len()]); }
     let (mut out, mut start) = (Vec::new(), 0);
     while start < goals.len() {
@@ -814,7 +818,7 @@ fn batches(goals: &[Goal]) -> Result<Vec<std::ops::Range<usize>>> {
         while end < goals.len() {
             sequents += usize::from(sequent(&goals[end]));
             search += searches(&goals[end]);
-            if sequents > SEQUENTS_PER_REQUEST || search > SEARCHES_PER_REQUEST || size(start..end + 1)? > REQUEST_BYTES { break; }
+            if sequents > SEQUENTS_PER_REQUEST || search > search_budget || size(start..end + 1)? > REQUEST_BYTES { break; }
             end += 1;
         }
         out.push(start..end);
@@ -934,7 +938,15 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         theorem_for.push(goals.len());
         goals.push(goal.clone());
     }
-    let batches = batches(&goals)?;
+    let mut batches = batches(&goals)?;
+    if let Some(slots) = session.as_deref().and_then(|session| session.packed_check_slots())
+        && batches.len() > slots
+        && batches.len() - slots <= 3
+    {
+        // Slightly larger batches can avoid loading a second checker generation.
+        let packed = batches_with_budget(&goals, 192)?;
+        if packed.len() <= slots { batches = packed; }
+    }
     let mut application = None;
     if let Some(session) = session.as_deref_mut().filter(|s|s.body_enabled() && cache.is_none()) {
         let context = format!("{model_id}:{imports_id}:{audit_id}");

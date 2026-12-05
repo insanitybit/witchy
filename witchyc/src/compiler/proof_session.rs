@@ -453,6 +453,12 @@ impl Session {
     pub(super) fn note_cached_proofs(&mut self) { self.used_cached_proofs = true; }
     pub(super) fn cache_identity(&self) -> Option<&str> { self.ready.as_ref().map(|binding| binding.identity.as_str()) }
     pub(super) fn poisoned(&self) -> bool { self.poisoned }
+    pub(super) fn packed_check_slots(&self) -> Option<usize> {
+        self.ready.as_ref().filter(|binding| binding.fixed_header && binding.queue_waves)?;
+        // Leave the same INSTALL slot as available(), including on a new helper.
+        let used = self.native.as_ref().map_or(0, |native| native.seq);
+        Some((BODY_OPERATIONS - usize::from(self.installed_body.is_none())).saturating_sub(used))
+    }
     pub(super) fn available(&self) -> bool {
         // Reserve a possible INSTALL before planning the next source, plus STOP.
         // This prevents a late first generic body from turning a clean budget end into a protocol refusal.
