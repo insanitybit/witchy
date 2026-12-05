@@ -1,6 +1,6 @@
 // A type whose invariant speaks of the value in a cell may hand out a `&` reference to it.
 sealed type Marked<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     mark: T

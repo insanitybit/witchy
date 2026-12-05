@@ -1,8 +1,7 @@
 // Refused by Lean: claims success when full.
-import buffer
 sealed type Pairs<T>:
-    keys: Buffer<T>
-    values: Buffer<T>
+    keys: Allocation<T>
+    values: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(keys, length, capacity)
@@ -16,8 +15,8 @@ impl<T> Pairs<T>:
             auto
         let index = (*pairs).length
         if index < (*pairs).capacity:
-            memory_init_unchecked(&mut (*pairs).keys, index, key)
-            memory_init_unchecked(&mut (*pairs).values, index, value)
+            memory.init_unchecked(&mut (*pairs).keys, index, key)
+            memory.init_unchecked(&mut (*pairs).values, index, value)
             (*pairs).length = index + 1
             return true
         return false

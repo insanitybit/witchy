@@ -3,7 +3,7 @@
 import console
 
 sealed type Row<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

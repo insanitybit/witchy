@@ -2,7 +2,7 @@
 // let an unproved method break the type's invariant through a plain `&mut U64`.
 import console
 sealed type Arr<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

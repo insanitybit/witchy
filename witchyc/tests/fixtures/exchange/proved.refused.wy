@@ -1,6 +1,6 @@
 // Not yet inside a function whose contract speaks of memory.
 type Held<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
 
 fn trade<T: Any>(held: &mut Held<T>, count: U64):

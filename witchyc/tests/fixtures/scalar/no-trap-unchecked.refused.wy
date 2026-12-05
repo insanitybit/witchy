@@ -3,12 +3,12 @@
 import "../../../library/wasm-console.wy"
 
 sealed type Box:
-    data: Buffer<U64>
+    data: Allocation<U64>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)
 
-fn memory_peek<T>(buffer: &Buffer<T>, index: U64) -> T:
+fn memory_peek<T>(buffer: &Allocation<T>, index: U64) -> T:
     requires index < memory.capacity(buffer)
     requires memory.initialized_range(buffer, index, index + 1)
     ensures memory.unchanged(buffer, old(buffer))

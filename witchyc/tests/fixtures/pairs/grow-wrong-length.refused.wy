@@ -1,9 +1,8 @@
 // Refused by Lean: grow claims one more element than it keeps.
-import buffer
 import console
 sealed type Pairs<T>:
-    keys: Buffer<T>
-    values: Buffer<T>
+    keys: Allocation<T>
+    values: Allocation<T>
     length: U64
     capacity: U64
     invariant memory.prefix(keys, length, capacity)
@@ -17,8 +16,8 @@ impl<T> Pairs<T>:
             auto
         let index = (*pairs).length
         if index < (*pairs).capacity:
-            memory_init_unchecked(&mut (*pairs).keys, index, key)
-            memory_init_unchecked(&mut (*pairs).values, index, value)
+            memory.init_unchecked(&mut (*pairs).keys, index, key)
+            memory.init_unchecked(&mut (*pairs).values, index, value)
             (*pairs).length = index + 1
             return true
         return false
@@ -32,15 +31,15 @@ impl<T> Pairs<T>:
                 true
         proof:
             auto
-        let first: Result<Buffer<T>, U64> = memory.try_alloc(allocator, capacity)
+        let first: Result<Allocation<T>, U64> = memory.try_allocate(allocator, capacity)
         match move first:
             Ok(keys):
-                let second: Result<Buffer<T>, U64> = memory.try_alloc(allocator, capacity)
+                let second: Result<Allocation<T>, U64> = memory.try_allocate(allocator, capacity)
                 match move second:
                     Ok(values):
                         return Ok(Pairs(move keys, move values, 0, capacity))
                     Err(code):
-                        memory_release_empty(move keys)
+                        memory.release_allocation(move keys, capacity)
                         return Err(code)
             Err(code):
                 return Err(code)
@@ -86,10 +85,10 @@ impl<T> Pairs<T>:
         let length = input.length
         if requested <= input.capacity:
             return Ok(move input)
-        let first: Result<Buffer<T>, U64> = memory.try_alloc(allocator, requested)
+        let first: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match move first:
             Ok(keys):
-                let second: Result<Buffer<T>, U64> = memory.try_alloc(allocator, requested)
+                let second: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
                 match move second:
                     Ok(values):
                         let Pairs(old_keys, old_values, count, capacity) = move input
@@ -99,11 +98,11 @@ impl<T> Pairs<T>:
                         var to_values = move values
                         move_prefix(&mut from_keys, &mut to_keys, count)
                         move_prefix(&mut from_values, &mut to_values, count)
-                        memory_release_empty(move from_keys)
-                        memory_release_empty(move from_values)
+                        memory.release_allocation(move from_keys, capacity)
+                        memory.release_allocation(move from_values, capacity)
                         return Ok(Pairs(move to_keys, move to_values, count, requested))
                     Err(code):
-                        memory_release_empty(move keys)
+                        memory.release_allocation(move keys, requested)
                         return Err(move input)
             Err(code):
                 return Err(move input)
@@ -119,11 +118,11 @@ impl<T> Pairs<T>:
         var second = move values
         take_prefix(&mut first, length)
         take_prefix(&mut second, length)
-        memory_release_empty(move first)
-        memory_release_empty(move second)
+        memory.release_allocation(move first, capacity)
+        memory.release_allocation(move second, capacity)
 
 // Empty the first `count` cells (as in wasm-vec.wy).
-fn take_prefix<T>(buffer: &mut Buffer<T>, count: U64):
+fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)
@@ -156,7 +155,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.print_int(code)
 
-fn move_prefix<T: Any>(source: &mut Buffer<T>, target: &mut Buffer<T>, count: U64):
+fn move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(source)
     requires count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)

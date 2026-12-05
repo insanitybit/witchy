@@ -2,7 +2,7 @@
 // so storable as an owner would be, but it is a capability.
 import fs
 
-fn keep(files: Buffer<File<Write>>) -> Buffer<File<Write>>:
+fn keep(files: Allocation<File<Write>>) -> Allocation<File<Write>>:
     return move files
 
 fn main(dir: Dir<Write>):

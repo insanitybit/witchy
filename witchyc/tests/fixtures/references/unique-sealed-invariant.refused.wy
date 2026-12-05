@@ -1,6 +1,6 @@
 // A type with an invariant lends no field for writing, in its own file either.
 sealed type Box:
-    data: Buffer<U64>
+    data: Allocation<U64>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)

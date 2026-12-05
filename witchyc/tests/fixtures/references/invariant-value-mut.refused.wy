@@ -2,7 +2,7 @@
 // to it: whoever holds the reference could store another value. The same function with
 // `&` is `invariant-value.wy`.
 sealed type Marked<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
     mark: T

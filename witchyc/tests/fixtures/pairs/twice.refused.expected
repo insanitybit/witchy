@@ -1,1 +1,2 @@
-proof failed: in function `Pairs.push_mut`, a call to `memory_init_unchecked` does not establish the callee's `requires`
+proof failed: function `Pairs.push_mut`
+what `memory.init_unchecked(&mut (*pairs).keys, index, value)` requires of its cells

@@ -1,6 +1,6 @@
 // This memory contract model still refuses an explicit trap.
 type Held<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
 
 fn longer<T: Any>(held: &mut Held<T>, count: U64):
