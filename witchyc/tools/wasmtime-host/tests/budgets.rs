@@ -384,26 +384,44 @@ fn a_trap_in_a_connection_says_where_it_stopped() {
     let _ = std::fs::remove_file(path);
 }
 
-/// Two hundred clients at once, each connected before any sends its request (so the first
-/// instance waits while the rest arrive): every one is answered, none refused or reset, though
-/// the system's own queue (128 on macOS) holds fewer.
+/// Two hundred clients must all be connected before any sends a request.
+/// The engine must hold the waiting sockets beyond the kernel accept queue.
 #[test]
 fn two_hundred_clients_at_once_are_all_answered() {
-    let (child, address, path) = service("many", 201, &[]);
-    let start = std::sync::Arc::new(std::sync::Barrier::new(200));
-    let clients: Vec<_> = (0..200).map(|_| { let (start, address) = (start.clone(), address.clone()); std::thread::spawn(move || {
-        let connected = std::net::TcpStream::connect_timeout(&address.parse().unwrap(), Duration::from_secs(3));
-        start.wait();
-        let Ok(mut stream) = connected else { return b"refused".to_vec() };
-        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        if stream.write_all(b"k").is_err() { return b"reset".to_vec(); }
-        let mut answer = Vec::new();
-        if stream.read_to_end(&mut answer).is_err() { return b"reset".to_vec(); }
-        answer
-    }) }).collect();
+    let (mut child, address, path) = service("many", 201, &[]);
+    let address = address.parse().unwrap();
+    // Complete the handshakes before starting the clients together. A burst
+    // of simultaneous SYNs can be dropped by macOS even with a plain listener.
+    let sockets: std::io::Result<Vec<_>> = (0..200).map(|_| {
+        let stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+        Ok(stream)
+    }).collect();
+    let sockets = sockets.unwrap_or_else(|error| {
+        let _ = child.child.kill();
+        let _ = child.child.wait();
+        let _ = std::fs::remove_file(&path);
+        panic!("prepare all clients: {error}");
+    });
+    let start = std::sync::Arc::new(std::sync::Barrier::new(sockets.len()));
+    let clients: Vec<_> = sockets.into_iter().map(|mut stream| {
+        let start = start.clone();
+        std::thread::spawn(move || {
+            start.wait();
+            if stream.write_all(b"k").is_err() { return b"reset".to_vec(); }
+            let mut answer = Vec::new();
+            if stream.read_to_end(&mut answer).is_err() { return b"reset".to_vec(); }
+            answer
+        })
+    }).collect();
     let answers: Vec<Vec<u8>> = clients.into_iter().map(|client| client.join().unwrap()).collect();
     let answered = answers.iter().filter(|answer| *answer == b"k").count();
-    assert_eq!(answered, 200, "{:?}", answers.iter().filter(|answer| *answer != b"k").map(|answer| String::from_utf8_lossy(answer).into_owned()).collect::<Vec<_>>());
-    let _ = finished(child);
+    if answered != 200 {
+        let _ = child.child.kill();
+        let _ = child.child.wait();
+    } else {
+        let _ = finished(child);
+    }
     let _ = std::fs::remove_file(path);
+    assert_eq!(answered, 200, "{:?}", answers.iter().filter(|answer| *answer != b"k").map(|answer| String::from_utf8_lossy(answer).into_owned()).collect::<Vec<_>>());
 }
