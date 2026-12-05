@@ -1,5 +1,5 @@
 // Refused: after the move the target's first cells hold values, not empty ones.
-fn shift<T: Any>(source: &mut Buffer<T>, target: &mut Buffer<T>, count: U64):
+fn shift<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(source)
     requires count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)

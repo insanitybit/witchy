@@ -1,4 +1,4 @@
-fn seed(target: &mut Buffer<U8>):
+fn seed(target: &mut Allocation<U8>):
     requires 0 < memory.capacity(target)
     requires memory.empty(target, 0)
     ensures memory.utf8(target, 0, 1)

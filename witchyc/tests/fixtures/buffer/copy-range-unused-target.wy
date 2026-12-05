@@ -1,5 +1,5 @@
 // A postcondition that does not mention the target's new cells still proves (the unused update is not an error).
-fn copy<T>(source: &Buffer<T>, target: &mut Buffer<T>, at: U64, count: U64):
+fn copy<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
     requires count <= memory.capacity(source)
     requires at + count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)

@@ -1,4 +1,4 @@
-fn borrow_text(buffer: &Buffer<U8>, count: U64) -> &str:
+fn borrow_text(buffer: &Allocation<U8>, count: U64) -> &str:
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
     ensures result.len() == count

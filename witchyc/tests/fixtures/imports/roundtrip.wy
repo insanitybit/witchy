@@ -1,20 +1,10 @@
 // Clients name their libraries; the compiler bundles each file once.
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-buffer.wy"
+import "../../../library/wasm-cell.wy"
 
 type Padded:
     byte: U8
     word: U64
-
-fn independent_storage<T>(allocator: &Allocator, requested: U64) -> Result<Buffer<T>, U64>:
-    ensures match result:
-        Ok(storage):
-            memory.prefix(storage, 0, requested)
-        Err(code):
-            true
-    proof:
-        auto
-    return memory.try_alloc(allocator, requested)
 
 fn roundtrip<T>(allocator: &Allocator, item: T) -> Result<T, U64>:
     let allocation: Result<Vec<T>, U64> = Vec.new(allocator, 0)
@@ -75,11 +65,13 @@ fn main(console: Console<Write>, allocator: Allocator):
             Vec.close(move vector)
         Err(code):
             console.print_int(2)
-    let storage: Result<Buffer<Bool>, U64> = independent_storage(&allocator, 0)
+    let storage: Result<VacantCell<U64>, U64> = VacantCell.new(&allocator)
     match move storage:
-        Ok(buffer):
-            console.print_int(memory.capacity(&buffer))
-            vec_buffer_close(move buffer)
+        Ok(empty):
+            let full = empty.fill(0)
+            let TakenCell(spare, value) = full.extract()
+            console.print_int(value)
+            spare.close()
         Err(code):
             console.print_int(906)
     var index: U64 = 0

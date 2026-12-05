@@ -1,5 +1,5 @@
 // Refused: the target's run must lie within its capacity.
-fn copy<T>(source: &Buffer<T>, target: &mut Buffer<T>, at: U64, count: U64):
+fn copy<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
     requires count <= memory.capacity(source)
     requires memory.initialized_range(source, 0, count)
     requires memory.empty_range(target, at, at + count)

@@ -1,4 +1,4 @@
-fn copy_twice(left: &mut Buffer<U8>, right: &mut Buffer<U8>, source: &str):
+fn copy_twice(left: &mut Allocation<U8>, right: &mut Allocation<U8>, source: &str):
     requires source.len() <= memory.capacity(left)
     requires source.len() <= memory.capacity(right)
     requires memory.empty_range(left, 0, source.len())

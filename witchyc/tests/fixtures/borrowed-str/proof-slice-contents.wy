@@ -1,4 +1,4 @@
-fn view(buffer: &Buffer<U8>, start: U64, end: U64) -> &[U8]:
+fn view(buffer: &Allocation<U8>, start: U64, end: U64) -> &[U8]:
     requires start <= end
     requires end <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, start, end)
@@ -7,7 +7,7 @@ fn view(buffer: &Buffer<U8>, start: U64, end: U64) -> &[U8]:
         auto
     return memory.slice_unchecked(buffer, start, end)
 
-fn forwarded(buffer: &Buffer<U8>, start: U64, end: U64) -> &[U8]:
+fn forwarded(buffer: &Allocation<U8>, start: U64, end: U64) -> &[U8]:
     requires start <= end
     requires end <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, start, end)

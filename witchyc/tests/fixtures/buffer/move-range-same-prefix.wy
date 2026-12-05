@@ -1,5 +1,5 @@
 // memory.move_prefix_unchecked: the target's first cells are the source's old ones, in order, proved.
-fn shift<T: Any>(source: &mut Buffer<T>, target: &mut Buffer<T>, count: U64):
+fn shift<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(source)
     requires count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)

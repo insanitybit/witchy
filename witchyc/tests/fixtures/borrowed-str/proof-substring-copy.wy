@@ -1,4 +1,4 @@
-fn append_part(target: &mut Buffer<U8>, source: &str, used: U64, lo: U64, hi: U64, count: U64):
+fn append_part(target: &mut Allocation<U8>, source: &str, used: U64, lo: U64, hi: U64, count: U64):
     requires lo + count == hi
     requires hi <= source.len()
     requires used + count <= memory.capacity(target)

@@ -1,5 +1,5 @@
 // Refused: the run is filled, not left empty.
-fn fill<T>(buffer: &mut Buffer<T>, count: U64, item: T):
+fn fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
     requires count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)

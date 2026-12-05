@@ -1,4 +1,4 @@
-fn prefix(source: &Buffer<U8>, count: U64, kept: U64):
+fn prefix(source: &Allocation<U8>, count: U64, kept: U64):
     requires kept <= count
     requires memory.utf8(source, 0, count)
     ensures memory.utf8(source, 0, kept)

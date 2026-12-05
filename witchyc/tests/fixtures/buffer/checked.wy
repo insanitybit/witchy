@@ -1,5 +1,6 @@
-// Checked buffer cells: every operation tests bounds and occupancy at run time, so no proof is needed.
+// Checked cells own their vacancy state and test it along with bounds at run time.
 import "../../../library/wasm-string.wy"
+import "../../../library/wasm-hashmap.wy"
 
 fn text(allocator: &Allocator, scalar: U64) -> Result<String, U64>:
     let empty = String.new(allocator)?
@@ -11,38 +12,38 @@ fn text(allocator: &Allocator, scalar: U64) -> Result<String, U64>:
             return Err(901)
 
 // Fill a cell, or print why not and close the value that came back.
-fn put(console: &Console<Write>, cells: &mut Buffer<String>, index: U64, item: String):
-    match memory.try_init(cells, index, move item):
+fn put(console: &Console<Write>, cells: &mut Buckets<String>, index: U64, item: String):
+    match cells.try_init(index, move item):
         Ok:
             console.print_int(1)
         Err(back):
             console.print_int(back.byte_len())
             back.close()
 
-fn show(console: &Console<Write>, cells: &Buffer<String>, index: U64):
-    match memory.ref(cells, index):
+fn show(console: &Console<Write>, cells: &Buckets<String>, index: U64):
+    match cells.shared(index):
         Ok(name):
             console.print_int(name.byte_len())
         Err(code):
             console.print_int(900 + code)
 
-fn empty(console: &Console<Write>, cells: &mut Buffer<String>, index: U64):
-    match memory.take(cells, index):
+fn empty(console: &Console<Write>, cells: &mut Buckets<String>, index: U64):
+    match cells.take(index):
         Ok(name):
             console.print_int(name.byte_len())
             name.close()
         Err(code):
             console.print_int(900 + code)
 
-fn fill(console: &Console<Write>, allocator: &Allocator, cells: &mut Buffer<String>, index: U64, scalar: U64):
+fn fill(console: &Console<Write>, allocator: &Allocator, cells: &mut Buckets<String>, index: U64, scalar: U64):
     match text(allocator, scalar):
         Ok(name):
             put(console, cells, index, move name)
         Err(code):
             console.print_int(code)
 
-fn finish(console: &Console<Write>, cells: Buffer<String>):
-    match memory.try_release(move cells):
+fn finish(console: &Console<Write>, cells: Buckets<String>):
+    match cells.try_release():
         Ok:
             console.print_int(1)
         Err(stuck):
@@ -50,7 +51,7 @@ fn finish(console: &Console<Write>, cells: Buffer<String>):
             finish(console, move stuck)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Buffer<String>, U64> = memory.try_alloc(&allocator, 4)
+    let made: Result<Buckets<String>, U64> = Buckets.new(&allocator, 4)
     match move made:
         Ok(buffer):
             var cells = move buffer

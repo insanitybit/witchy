@@ -1,4 +1,4 @@
-fn valid_input(buffer: &Buffer<U8>, input: &str):
+fn valid_input(buffer: &Allocation<U8>, input: &str):
     ensures memory.utf8(input, 0, input.len())
     proof:
         auto

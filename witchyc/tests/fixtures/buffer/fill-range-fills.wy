@@ -1,7 +1,7 @@
 // memory.fill_unchecked: a run of empty cells is filled with one Copy value in one step, proved
 // (run through `Vec.filled`, which is this one call).
 
-fn fill<T>(buffer: &mut Buffer<T>, count: U64, item: T):
+fn fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
     requires count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, 0, count)
     ensures memory.initialized_range(buffer, 0, count)

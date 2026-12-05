@@ -1,4 +1,4 @@
-fn fill_bad(target: &mut Buffer<U8>):
+fn fill_bad(target: &mut Allocation<U8>):
     requires 2 <= memory.capacity(target)
     requires memory.empty_range(target, 0, 2)
     ensures memory.utf8(target, 0, 2)

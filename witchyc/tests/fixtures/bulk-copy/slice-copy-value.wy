@@ -1,4 +1,4 @@
-fn copy_byte(target: &mut Buffer<U8>, source: &Buffer<U8>, byte: U8):
+fn copy_byte(target: &mut Allocation<U8>, source: &Allocation<U8>, byte: U8):
     requires 0 < memory.capacity(target)
     requires 0 < memory.capacity(source)
     requires memory.empty(target, 0)

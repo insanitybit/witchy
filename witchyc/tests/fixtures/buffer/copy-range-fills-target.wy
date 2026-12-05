@@ -1,5 +1,5 @@
 // memory.copy_into_unchecked: the target's run at an offset holds values afterwards, proved (the source's cells read from the target's positions, `j - at`).
-fn copy<T>(source: &Buffer<T>, target: &mut Buffer<T>, at: U64, count: U64):
+fn copy<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
     requires count <= memory.capacity(source)
     requires at + count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)

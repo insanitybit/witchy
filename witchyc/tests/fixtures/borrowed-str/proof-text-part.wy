@@ -1,4 +1,4 @@
-fn checked_part(buffer: &Buffer<U8>, source: &str, lo: U64, hi: U64, count: U64) -> &str:
+fn checked_part(buffer: &Allocation<U8>, source: &str, lo: U64, hi: U64, count: U64) -> &str:
     requires lo + count == hi
     requires hi <= source.len()
     ensures result.len() == count
@@ -7,7 +7,7 @@ fn checked_part(buffer: &Buffer<U8>, source: &str, lo: U64, hi: U64, count: U64)
         auto
     return source.part(lo, hi)
 
-fn through_call(buffer: &Buffer<U8>, source: &str, lo: U64, hi: U64, count: U64) -> &str:
+fn through_call(buffer: &Allocation<U8>, source: &str, lo: U64, hi: U64, count: U64) -> &str:
     requires lo + count == hi
     requires hi <= source.len()
     ensures memory.utf8(result, 0, result.len())

@@ -1,4 +1,4 @@
-fn empty_is_utf8(buffer: &Buffer<U8>):
+fn empty_is_utf8(buffer: &Allocation<U8>):
     ensures memory.utf8(buffer, 0, 0)
     proof:
         auto

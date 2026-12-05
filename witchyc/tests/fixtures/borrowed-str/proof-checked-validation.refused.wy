@@ -1,4 +1,4 @@
-fn check(buffer: &Buffer<U8>, bytes: &[U8]) -> Bool:
+fn check(buffer: &Allocation<U8>, bytes: &[U8]) -> Bool:
     ensures memory.utf8(bytes, 0, bytes.len())
     proof:
         auto

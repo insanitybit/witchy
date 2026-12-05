@@ -1,6 +1,6 @@
 // Refused: a copy of an element that holds an owner would be a second owner; a type parameter
 // with `Any` may hold one, so only a plain `<T>` (elements without owners) is copied.
-fn copy<T: Any>(source: &Buffer<T>, target: &mut Buffer<T>, count: U64):
+fn copy<T: Any>(source: &Allocation<T>, target: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(source)
     requires count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)
