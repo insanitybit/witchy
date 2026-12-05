@@ -15,7 +15,7 @@ impl CompilerSession {
     pub(super) fn start(root: &Path, configure: impl FnOnce(&mut Command)) -> Self {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         let socket = root.join("socket");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_witchyc"));
+        let mut command = Command::new(super::compiler_path());
         command
             .arg("compiler-session")
             .arg(&socket)

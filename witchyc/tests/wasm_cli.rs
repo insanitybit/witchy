@@ -1,9 +1,9 @@
 //! Active CLI controls for compiler publication and the native executable.
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{LazyLock, atomic::{AtomicU64, Ordering}},
 };
 
 #[path = "wasm_cli/compiler_session.rs"]
@@ -16,6 +16,19 @@ mod diagnostic_proofs;
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[path = "wasm_cli/vector_object.rs"]
 mod vector_object;
+
+/// Cargo places the compiler in the profile directory above either its deps
+/// directory or MBX's per-unit output directories.
+fn compiler_path() -> &'static Path {
+    static COMPILER: LazyLock<PathBuf> = LazyLock::new(|| {
+        let harness = std::env::current_exe().expect("locate the CLI test executable");
+        let name = format!("witchyc{}", std::env::consts::EXE_SUFFIX);
+        harness.ancestors().skip(1).map(|dir| dir.join(&name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("no compiler alongside the CLI test executable {}", harness.display()))
+    });
+    &COMPILER
+}
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -39,7 +52,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_witchyc"))
+        Command::new(compiler_path())
             .args(args)
             .current_dir(&self.0)
             .env_clear()
@@ -70,8 +83,10 @@ impl Drop for Fixture {
 #[cfg_attr(not(all(target_arch = "aarch64", target_os = "macos")), allow(dead_code))]
 fn share_library_proofs(command: &mut Command) -> fs::File {
     use std::os::unix::fs::DirBuilderExt;
+    let scratch = compiler_path().parent().unwrap().join("witchy-cli");
+    fs::create_dir_all(&scratch).expect("create the CLI test scratch directory");
     let cache = std::env::var_os("WITCHY_PROOF_CACHE").map(PathBuf::from).unwrap_or_else(|| {
-        let cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("witchy-library-proofs");
+        let cache = scratch.join("witchy-library-proofs");
         // Only its owner may write it: whoever can write a proof cache can claim a proof.
         match fs::DirBuilder::new().mode(0o700).create(&cache) {
             Ok(()) => (),
@@ -83,7 +98,7 @@ fn share_library_proofs(command: &mut Command) -> fs::File {
     // The compiler refuses a cache reached through a link (`/tmp` and `/var` on macOS).
     let cache = fs::canonicalize(cache).unwrap();
     let turn = fs::OpenOptions::new().create(true).truncate(false).write(true)
-        .open(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("witchy-library-proofs.lock")).unwrap();
+        .open(scratch.join("witchy-library-proofs.lock")).unwrap();
     turn.lock().unwrap();
     command.env("WITCHY_PROOF_CACHE", cache);
     turn
@@ -210,7 +225,7 @@ fn publishing_session_consumes_multiple_lines_and_reaps_on_eof() {
     use std::process::Stdio;
     let fixture = Fixture::new();
     fs::write(fixture.0.join("input.wy"), "fn main():\n    return\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_witchyc"))
+    let mut child = Command::new(compiler_path())
         .args(["build-session", "input.wy", "-o", "output.wasm"])
         .current_dir(&fixture.0).env_clear().env("PATH", "")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -229,7 +244,7 @@ fn explicit_bad_ready_binding_never_silently_falls_back_or_overwrites() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("input.wy"), "fn main():\n    return\n").unwrap();
     fs::write(fixture.0.join("output.wasm"), "old output").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_witchyc"))
+    let output = Command::new(compiler_path())
         .args(["build", "input.wy", "-o", "output.wasm"])
         .current_dir(&fixture.0).env_clear().env("PATH", "")
         .env("WITCHY_WASM_READY_BINDING", fixture.0.join("missing-binding"))
@@ -317,7 +332,7 @@ fn compiler_session_refuses_a_stale_review_then_builds_an_independent_input() {
 
 #[test]
 fn package_imports_require_the_importing_packages_own_edge() {
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packages");
+    let fixtures = PathBuf::from("tests/fixtures/packages");
     witchy_two::wasm::caps_by_file(&fixtures.join("declared-app.wy")).unwrap();
     let error = witchy_two::wasm::caps_by_file(&fixtures.join("undeclared.refused.wy")).unwrap_err();
     assert!(error.contains("package @chain does not require hello-world"), "{error}");

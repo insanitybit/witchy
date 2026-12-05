@@ -11,7 +11,6 @@ fn linux_relay_sandbox_keeps_only_the_broker_channel() {
     let executable = fixture.0.join("relay-probe");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "-Copt-level=1", "-Cpanic=abort"])
             .arg("tests/fixtures/native-sandbox/linux-relay.rs")
             .arg("-o")
@@ -31,7 +30,6 @@ fn linux_broker_sandbox_limits_filesystem_and_sockets() {
     let executable = fixture.0.join("broker-probe");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "-Copt-level=1", "-Cpanic=abort"])
             .arg("tests/fixtures/native-sandbox/linux-broker.rs")
             .arg("-o")
@@ -51,7 +49,6 @@ fn linux_launch_sources_use_opened_descriptors_and_boundaries() {
     let executable = fixture.0.join("launch-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-plan.rs")
             .arg("-o")
@@ -71,7 +68,6 @@ fn linux_socket_primitives_handle_addresses_and_loopback() {
     let executable = fixture.0.join("socket-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-socket.rs")
             .arg("-o")
@@ -92,7 +88,6 @@ fn linux_broker_transport_checks_frames_and_eof() {
     let executable = fixture.0.join("transport-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-transport.rs")
             .arg("-o")
@@ -113,7 +108,6 @@ fn linux_file_grants_refuse_symlinks_and_hard_links() {
     let executable = fixture.0.join("file-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-file.rs")
             .arg("-o")
@@ -133,7 +127,6 @@ fn linux_directory_broker_protects_files_and_secrets() {
     let executable = fixture.0.join("directory-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-directory.rs")
             .arg("-o")
@@ -158,7 +151,6 @@ fn linux_exec_retains_the_granted_executable_identity() {
     let executable = fixture.0.join("exec-program-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-programs.rs")
             .arg("-o")
@@ -184,7 +176,6 @@ fn linux_endpoints_resolve_numeric_and_localhost_addresses() {
     let executable = fixture.0.join("endpoint-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-endpoint.rs")
             .arg("-o")
@@ -206,7 +197,6 @@ fn linux_deadline_delivers_alarm() {
     let executable = fixture.0.join("deadline-probe");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args([
                 "--edition=2024",
                 "--crate-type=staticlib",
@@ -240,7 +230,6 @@ fn linux_exec_drops_inheritable_as_well_as_effective_capabilities() {
     let executable = fixture.0.join("exec-security-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-security.rs")
             .arg("-o")
@@ -261,7 +250,6 @@ fn linux_exec_process_limits_count_the_real_uid() {
     let executable = fixture.0.join("exec-limits-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-limits.rs")
             .arg("-o")
@@ -286,7 +274,6 @@ fn linux_exec_runner_passes_only_one_owned_descriptor() {
     let executable = fixture.0.join("exec-transport-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-transport.rs")
             .arg("-o")
@@ -311,7 +298,6 @@ fn linux_exec_subreaper_stops_its_children() {
     let executable = fixture.0.join("exec-children-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-children.rs")
             .arg("-o")
@@ -336,7 +322,6 @@ fn linux_exec_captures_output_and_enforces_limits() {
     let executable = fixture.0.join("exec-capture-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-capture.rs")
             .arg("-o")
@@ -361,7 +346,6 @@ fn linux_exec_removes_private_program_copies() {
     let executable = fixture.0.join("exec-temp-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-temp.rs")
             .arg("-o")
@@ -387,7 +371,6 @@ fn linux_exec_handler_runs_a_granted_program() {
     let executable = fixture.0.join("exec-runner-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-runner.rs")
             .arg("-o")
@@ -416,7 +399,6 @@ fn linux_exec_warden_handles_run_and_runner_death() {
     let executable = fixture.0.join("exec-warden-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-exec-runner.rs")
             .arg("-o")
@@ -445,7 +427,6 @@ fn linux_confined_broker_handles_directory_network_and_exec() {
     let executable = fixture.0.join("broker-e2e-tests");
     success(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
             .arg("tests/fixtures/native-sandbox/linux-broker-e2e.rs")
             .arg("-o")
@@ -478,7 +459,7 @@ fn linux_native_build_runs_with_the_checked_grants() {
     )
     .unwrap();
     success(
-        Command::new(env!("CARGO_BIN_EXE_witchyc"))
+        Command::new(super::compiler_path())
             .current_dir(&fixture.0)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -508,7 +489,6 @@ fn linux_native_build_runs_with_the_checked_grants() {
 fn link_runtime_probe(source: &str, executable: &std::path::Path, flags: &[&str]) {
     let object = executable.with_extension("o");
     success(Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["--edition=2024", "--crate-type=lib", "--emit=obj", "-Copt-level=2", "-Cpanic=abort"])
         .args(flags)
         .arg(source)

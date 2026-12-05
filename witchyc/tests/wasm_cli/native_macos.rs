@@ -51,7 +51,6 @@ fn macos_native_net_requires_one_explicit_numeric_grant() {
 fn link_runtime_probe(source: &str, probe: &std::path::Path, flags: &[&str]) {
     let object = probe.with_extension("o");
     let compiled = Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["--edition=2024", "--crate-type=lib", "--emit=obj", "-Copt-level=2", "-Cpanic=abort"])
         .args(flags)
         .arg(source)
@@ -61,7 +60,7 @@ fn link_runtime_probe(source: &str, probe: &std::path::Path, flags: &[&str]) {
         .unwrap();
     assert!(compiled.status.success(), "{compiled:?}");
     let mut linker = Command::new(option_env!("WITCHY_NATIVE_SANITIZER_CLANG").unwrap_or("/usr/bin/clang"));
-    linker.current_dir(env!("CARGO_MANIFEST_DIR"))
+    linker
         .args(["-arch", "arm64", "-Wl,-dead_strip"])
         .args([
             "-O2",
@@ -994,7 +993,7 @@ fn macos_native_build_session_publishes_edits_and_refuses_stale_identity() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
     let fixture = Fixture::new();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_witchyc"))
+    let mut child = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .args(["build-session", "main.wy", "-o", "app", "--target=macos-arm64"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -1030,7 +1029,6 @@ fn macos_worker_setup_bound_and_connection_deadline_rearm_under_seatbelt() {
     let archive = fixture.0.join("setup-deadline.a");
     let probe = fixture.0.join("setup-deadline");
     let compiled = Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["--edition=2024", "--crate-type=staticlib", "-Adead_code", "-Copt-level=1", "-Cpanic=abort"])
         .arg("tests/fixtures/native-sandbox/macos-setup-deadline.rs")
         .arg("-o")
@@ -1452,7 +1450,7 @@ fn macos_native_buffered_file_copy_preserves_the_old_file_until_commit() {
         include_str!("../fixtures/bufio/files.wy"),
     )
     .unwrap();
-    let mut compiler = Command::new(env!("CARGO_BIN_EXE_witchyc"));
+    let mut compiler = Command::new(super::compiler_path());
     if let Some(binding) = binding {
         compiler.env("WITCHY_WASM_READY_BINDING", binding);
     }

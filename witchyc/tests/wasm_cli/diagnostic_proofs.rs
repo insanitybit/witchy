@@ -51,10 +51,10 @@ fn assert_refused_proof_at(source: &str, at: &str, said: &str) {
     let fixture = Fixture::new();
     let root = fs::canonicalize(&fixture.0).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = PathBuf::from("tests/fixtures");
     fs::copy(fixtures.join(source), root.join("case.wy")).unwrap();
     for attempt in 0..=3 {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_witchyc"));
+        let mut command = Command::new(super::compiler_path());
         command
             .args(["build", "case.wy", "-o", "case.wasm"])
             .current_dir(&root)

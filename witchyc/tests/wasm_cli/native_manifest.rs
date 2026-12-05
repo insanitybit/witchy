@@ -286,7 +286,7 @@ fn manifest_changes_cannot_replace_the_prior_executable() {
     // A resident session names the manifest's digest with each request.
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&fixture.0)
+    let mut child = Command::new(super::compiler_path()).current_dir(&fixture.0)
         .args(["build-session", "app.wy", "-o", "app", "--target=macos-arm64", "--manifest=app.grants.toml"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut requests = child.stdin.take().unwrap();
@@ -573,7 +573,7 @@ fn exec_program(steps: &[(&str, &[&str], bool, Option<u32>)]) -> String {
 fn native_exec_command_builder_narrows_only() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/host");
+    let fixtures = Path::new("tests/fixtures/host");
     fs::create_dir(fixture.0.join("bin")).unwrap();
     let bin = fixture.0.join("bin").canonicalize().unwrap();
     for name in ["answer", "nap"] {
@@ -591,7 +591,7 @@ fn native_exec_command_builder_narrows_only() {
     let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"answer\", \"nap\"] }}\n[limits]\nexec-bytes = 4096\ndeadline-ms = 10000\n", bin.display());
     fs::write(fixture.0.join("command.wy"), &source).unwrap();
     fs::write(fixture.0.join("command.grants.toml"), &manifest).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_witchyc"));
+    let mut command = Command::new(super::compiler_path());
     command.args(["build", "command.wy", "-o", "command", "--target=macos-arm64", "--manifest=command.grants.toml"])
         .current_dir(&fixture.0).env("WITCHY_WASM_READY_BINDING", binding);
     if let Some(lean) = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT") { command.env("WITCHY_WASM_LEAN_ROOT", lean); }
@@ -615,7 +615,7 @@ fn native_exec_command_env_and_cwd() {
         return;
     };
     let fixture = Fixture::new();
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/host");
+    let fixtures = Path::new("tests/fixtures/host");
     fs::create_dir_all(fixture.0.join("bin")).unwrap();
     fs::create_dir_all(fixture.0.join("data/sub")).unwrap();
     fs::write(fixture.0.join("data/marker"), "top\n").unwrap();
@@ -629,7 +629,7 @@ fn native_exec_command_env_and_cwd() {
     let build = |name: &str, manifest: String| {
         fs::write(root.join(format!("{name}.wy")), fs::read_to_string(fixtures.join(format!("exec-command-{name}.wy"))).unwrap()).unwrap();
         fs::write(root.join(format!("{name}.grants.toml")), manifest).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_witchyc"));
+        let mut command = Command::new(super::compiler_path());
         command.args(["build", &format!("{name}.wy"), "-o", name, "--target=macos-arm64", &format!("--manifest={name}.grants.toml")])
             .current_dir(&root).env("WITCHY_WASM_READY_BINDING", &binding);
         if let Some(lean) = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT") { command.env("WITCHY_WASM_LEAN_ROOT", lean); }
@@ -705,7 +705,7 @@ fn write_exec_fixture(path: &Path, script: &str) {
 
 fn assert_exec_name_selection() {
     let fixture = Fixture::new();
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/host");
+    let fixtures = Path::new("tests/fixtures/host");
     fs::create_dir(fixture.0.join("bin")).unwrap();
     // Native path grants never follow a link, and the temporary directory is under one.
     let bin = fixture.0.join("bin").canonicalize().unwrap();
@@ -850,7 +850,7 @@ fn native_exec_request_decoder_survives_hostile_requests() {
     #[cfg(witchy_native_sanitized)]
     compiler.args(["-Zsanitizer=address", "-C", concat!("linker=", env!("WITCHY_NATIVE_SANITIZER_CLANG")),
         "-C", "link-arg=--ld-path=/usr/bin/ld"]);
-    let built = compiler.current_dir(env!("CARGO_MANIFEST_DIR"))
+    let built = compiler
         .args(["--edition=2024", "-Copt-level=2", "-C", concat!("link-arg=", env!("OUT_DIR"), "/", env!("WITCHY_NATIVE_ARCHIVE_FILE")),
             "tests/fixtures/native-sandbox/exec-fuzz.rs", "-o"])
         .arg(&driver).output().unwrap();

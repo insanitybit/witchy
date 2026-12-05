@@ -8,7 +8,7 @@ fn linked_pair_add_wraps_each_lane_and_uses_packed_arithmetic() {
     let dir = &fixture.0;
     let object = dir.join("add.o");
     let executable = dir.join("check");
-    let cli = env!("CARGO_BIN_EXE_witchyc");
+    let cli = super::compiler_path();
     let source = dir.join("kernels.wy");
     fs::write(
         &source,

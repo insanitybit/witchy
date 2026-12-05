@@ -93,7 +93,7 @@ fn build_task(fixture: &Fixture) {
     } else {
         "--target=linux-arm64"
     };
-    let built = Command::new(env!("CARGO_BIN_EXE_witchyc"))
+    let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
