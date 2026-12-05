@@ -299,12 +299,14 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   deadline 0
   let mut installed : Option (String × Environment) := none
   let mut queued : Array (Request × String × Task (Except IO.Error (Environment × MessageLog))) := #[]
+  let mut queueStart := 1
   let operationLimit := 16
   for seq in [1:operationLimit + 2] do
-    let mut r ← request input binding nonce seq (some (queued.size + 1))
+    if queued.isEmpty then queueStart := seq
+    let mut r ← request input binding nonce seq (some (queueStart + queued.size))
     while r.op == "QUEUE" do
       deadline 10
-      require ((← useFixedHeader) && seq == 1 && queued.size < 5 &&
+      require ((← useFixedHeader) && seq == queueStart && queued.size < 5 && r.seq ≤ operationLimit &&
         r.context == load.context && r.body == zero && installed.isNone) "queued check state refused"
       let body ← readModule input r "WitchyScalar"
       let ticket := r
@@ -317,11 +319,11 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
       reply binding nonce r "queued"
       -- An unresponsive client must not leave a speculative task running.
       deadline 10
-      r ← request input binding nonce seq (some (queued.size + 1))
+      r ← request input binding nonce seq (some (queueStart + queued.size))
 
     require (r.context == load.context) "context mismatch"
     if r.op == "STOP" then
-      require (emptyPayload r && seq > queued.size) "STOP payload or outstanding checks refused"
+      require (emptyPayload r && queued.isEmpty) "STOP payload or outstanding checks refused"
       reply binding nonce r "closed"
       return 0
     require (seq ≤ operationLimit && (r.op == "INSTALL_BODY" || r.op == "CHECK")) "operation/STOP reservation refused"
@@ -337,14 +339,14 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
     let scope := if isInstall then "WitchyBody_" ++ r.body else "WitchyScalar"
     let body ← readModule input r scope
     reply binding nonce r "begin"
-    let (env, messages) ← if let some (q, original, task) := queued[seq - 1]? then do
+    let (env, messages) ← if let some (q, original, task) := queued[seq - queueStart]? then do
       require ({q with op := "CHECK"} == r && original == body) "queued check identity mismatch"
       IO.ofExcept task.get
     else elaborate base nonce seq scope r.marker body
     let okay ← auditMessages messages scope r.marker isInstall
     let okay := okay && env.header.trustLevel == 0 && (!isInstall || installInventory env scope)
     reply binding nonce r (if okay then "ok" else "error")
-    if seq == queued.size then queued := #[]
+    if seq + 1 == queueStart + queued.size then queued := #[]
     deadline (if queued.isEmpty then 0 else 10)
     if !okay then return 1 -- sticky terminal failure; no later request/fallback
     if isInstall then installed := some (r.body, env)

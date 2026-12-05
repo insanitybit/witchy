@@ -565,14 +565,17 @@ impl Session {
         result
     }
     pub(super) fn request(&mut self, id: &str, source: &str) { self.request = format!("{id}:{source}"); self.source = source.into(); self.selected_body = None; }
-    /// Only the current operator-built helper understands QUEUE. Keep old
-    /// bindings, retained-body checks and already active sessions on CHECK.
-    pub(super) fn queue_independent(&mut self, requests: &[(String, String, usize)]) {
-        if self.native.is_none() && self.pending_body.is_none() && self.selected_body.is_none()
-            && self.ready.as_ref().is_some_and(|b| b.fixed_header) && requests.len() >= 2 {
-            // The helper can queue at most five checks before its first CHECK.
-            self.independent = requests.iter().take(5).map(|(m, k, _)| (m.clone(), k.clone())).collect();
+    /// Queue bounded groups of independent checks. Older packed helpers can
+    /// queue only before their first check.
+    pub(super) fn queue_independent(&mut self, requests: &[(String, String, usize)]) -> usize {
+        let seq = self.native.as_ref().map_or(0, |native| native.seq);
+        let count = requests.len().min(5).min((BODY_OPERATIONS - 1).saturating_sub(seq));
+        if self.pending_body.is_none() && self.selected_body.is_none() && self.installed_body.is_none()
+            && self.ready.as_ref().is_some_and(|b| b.fixed_header && (seq == 0 || b.queue_waves)) && count >= 2 {
+            self.independent = requests.iter().take(count).map(|(m, k, _)| (m.clone(), k.clone())).collect();
+            return count;
         }
+        0
     }
     pub(super) fn run(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements) -> Result<(String, String, String)> {
         // Setup can refuse before creating any evidence for this request.
@@ -676,13 +679,14 @@ impl Session {
                 native.body = self.selected_body.clone().unwrap_or_else(|| super::proof_wire2::ZERO.into());
             }
             if !self.independent.is_empty() {
-                if native.seq != 0 || native.body != super::proof_wire2::ZERO { return Err(error("independent check state refused")); }
+                if native.body != super::proof_wire2::ZERO { return Err(error("independent check state refused")); }
+                let consumed = native.seq;
                 for (ordinal, (text, key)) in std::mem::take(&mut self.independent).into_iter().enumerate() {
-                    native.seq = ordinal + 1;
+                    native.seq = consumed + ordinal + 1;
                     native.exchange("QUEUE", &text, &key, "queued", "")?;
                     native.idle(false)?;
                 }
-                native.seq = 0;
+                native.seq = consumed;
             }
             native.seq += 1;
             let phase = Instant::now();

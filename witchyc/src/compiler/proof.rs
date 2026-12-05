@@ -1000,12 +1000,14 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let (installation_id, dependencies, native_id) = if let Some(session) = session {
         let context = format!("{compiler_id}:{imports_id}:{audit_id}");
         let (mut sdk, mut helper) = (String::new(), String::new());
-        if application.is_none() { session.queue_independent(&requests); }
+        let mut queued_until = 0;
         for (request, (module, marker, count)) in requests.iter().enumerate() {
             // A helper serves a bounded number of requests; a healthy exhausted one is replaced.
             if request > 0 && !session.available() {
                 session.renew_within_build()?;
-                if application.is_none() { session.queue_independent(&requests[request..]); }
+            }
+            if application.is_none() && request >= queued_until {
+                queued_until = request + session.queue_independent(&requests[request..]);
             }
             let output;
             let began = Instant::now();
