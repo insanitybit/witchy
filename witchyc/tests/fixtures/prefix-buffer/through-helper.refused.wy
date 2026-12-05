@@ -1,6 +1,5 @@
-// A helper written for a Buffer does not take an Allocation, so the key it issues is not had
-// that way either.
-fn key<T>(buffer: &Buffer<T>) -> U64:
+// Direct allocations cannot expose an integer identity through a helper.
+fn key<T>(buffer: &Allocation<T>) -> U64:
     return memory.allocation_key(buffer)
 
 fn sneak<T>(buffer: &Allocation<T>) -> U64:

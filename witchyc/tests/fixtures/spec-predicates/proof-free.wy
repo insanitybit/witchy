@@ -1,4 +1,4 @@
-predicate unused_false<T>(buffer: &Buffer<T>):
+predicate unused_false<T>(buffer: &Allocation<T>):
     false
 
 fn main(console: Console<Write>):

@@ -1,12 +1,17 @@
-// The same observer claiming the opposite: the proof is refused, and nothing is built.
+// The opposite claim must fail proof checking.
 pub sealed type Slots<T>:
-    data: Buffer<T>
+    data: Allocation<T>
+    length: U64
+    capacity: U64
+    invariant memory.prefix(data, length, capacity)
 
 fn occupied<T: Any>(slots: &Slots<T>, i: U64) -> Bool:
     ensures result != memory.initialized(slots.data, i)
     proof:
         auto
-    return memory.initialized(&(*slots).data, i)
+    if i < (*slots).length:
+        return true
+    return false
 
 fn main():
     return
