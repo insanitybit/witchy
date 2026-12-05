@@ -2,6 +2,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+case "$#:${1:-}" in
+    0:) ;;
+    1:--incremental) exec t/compiler-cargo build --incremental --bin witchyc ;;
+    *) echo "Usage: t/build [--incremental]" >&2; exit 2 ;;
+esac
+
 export CARGO_TARGET_DIR="$PWD/witchyc/target"
-mise exec -- mbx build --release --locked --manifest-path witchyc/Cargo.toml
+t/compiler-cargo build
 exec mise exec -- mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml

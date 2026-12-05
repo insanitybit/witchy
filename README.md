@@ -24,6 +24,16 @@ tests, pass Cargo test arguments after `t/test rust`. Grimoire picks up the
 binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
 to select a different executable.
 
+For repeated compiler and embedded-library edits, use `t/build --incremental`
+or `t/test rust --incremental`. These keep Cargo's incremental state under
+`witchyc/target/compiler-edit` and compile at release optimization. The first
+build and early edits warm that state. To run Grimoire against the incremental binary
+and an existing Wasmtime host, use:
+
+```sh
+WITCHYC="$PWD/witchyc/target/compiler-edit/release/witchyc" t/test python
+```
+
 On Apple Silicon, `t/bootstrap --proofs` installs the pinned Lean SDK and builds
 the reusable checker. Run it again to refresh the checker after changing its
 sources or updating the SDK. With the checker configured, `t/test` reuses

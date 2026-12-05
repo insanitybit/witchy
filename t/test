@@ -11,7 +11,7 @@ fi
 case "${1:-}" in
     rust|python) suite=$1; shift ;;
     "") suite=all ;;
-    *) echo "Usage: t/test [rust [cargo test options] | python [Grimoire test options]]" >&2; exit 2 ;;
+    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [Grimoire test options]]" >&2; exit 2 ;;
 esac
 
 proof_tools="$(pwd -P)/target/test-proofs"
@@ -28,7 +28,7 @@ status=0
 if [ "$suite" != python ]; then
     (
         unset WITCHY_WASM_READY_BINDING WITCHY_WASM_LEAN_ROOT
-        mise exec -- mbx test --release --locked --manifest-path witchyc/Cargo.toml "$@"
+        t/compiler-cargo test "$@"
     ) || status=$?
     if [ "$#" -eq 0 ]; then
         mise exec -- mbx test --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || status=$?

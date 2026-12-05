@@ -25,7 +25,7 @@ if [ "${1:-}" = "--proofs" ]; then
         *) printf '%s\n' "$lean_bin"; exit 0 ;;
     esac
     export CARGO_TARGET_DIR="$PWD/witchyc/target"
-    mise exec -- mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc
+    t/compiler-cargo build --bin witchyc
 
     # The helper builder requires a fresh output outside the compiler source tree.
     proof_tools="$PWD/target/test-proofs"
