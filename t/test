@@ -14,9 +14,22 @@ case "${1:-}" in
     *) echo "Usage: t/test [rust [cargo test options] | python [Grimoire test options]]" >&2; exit 2 ;;
 esac
 
+proof_tools="$(pwd -P)/target/test-proofs"
+if [ -f "$proof_tools/ready-binding.txt" ]; then
+    export WITCHY_WASM_TEST_READY_BINDING="${WITCHY_WASM_TEST_READY_BINDING:-$proof_tools/ready-binding.txt}"
+fi
+if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}${WITCHY_WASM_READY_BINDING:-}" ] &&
+   [ -z "${WITCHY_PROOF_CACHE:-}" ]; then
+    (umask 077; mkdir -p "$proof_tools/cache")
+    export WITCHY_PROOF_CACHE="$proof_tools/cache"
+fi
+
 status=0
 if [ "$suite" != python ]; then
-    mise exec -- mbx test --release --locked --manifest-path witchyc/Cargo.toml "$@" || status=$?
+    (
+        unset WITCHY_WASM_READY_BINDING WITCHY_WASM_LEAN_ROOT
+        mise exec -- mbx test --release --locked --manifest-path witchyc/Cargo.toml "$@"
+    ) || status=$?
     if [ "$#" -eq 0 ]; then
         mise exec -- mbx test --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || status=$?
     fi
@@ -24,6 +37,9 @@ fi
 if [ "$suite" != rust ]; then
     if [ -n "${WITCHY_WASM_TEST_LEAN_ROOT:-}" ]; then
         export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-$WITCHY_WASM_TEST_LEAN_ROOT}"
+    fi
+    if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}" ]; then
+        export WITCHY_WASM_READY_BINDING="${WITCHY_WASM_READY_BINDING:-$WITCHY_WASM_TEST_READY_BINDING}"
     fi
     cpus=$(getconf _NPROCESSORS_ONLN)
     if [ "$cpus" -gt 16 ]; then cpus=16; fi

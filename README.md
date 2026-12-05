@@ -24,9 +24,16 @@ tests, pass Cargo test arguments after `t/test rust`. Grimoire picks up the
 binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
 to select a different executable.
 
-The proof-bearing tests need Lean. On Apple Silicon, `t/bootstrap --proofs`
-installs the pinned Lean SDK for `t/test` to detect. For a separate Lean
-installation, set `WITCHY_WASM_TEST_LEAN_ROOT`.
+On Apple Silicon, `t/bootstrap --proofs` installs the pinned Lean SDK and builds
+the reusable checker. Run it again to refresh the checker after changing its
+sources or updating the SDK. With the checker configured, `t/test` reuses
+proofs in this worktree's `target/test-proofs/cache`. Rust integration tests
+select the checker individually so tests that exercise missing-checker behavior
+still run in isolation. Grimoire uses the checker for its compiler subprocesses.
+
+Set `WITCHY_WASM_TEST_READY_BINDING` to use an existing checker or
+`WITCHY_PROOF_CACHE` to use a different private cache directory. For a separate
+Lean installation without a reusable checker, set `WITCHY_WASM_TEST_LEAN_ROOT`.
 
 From the repository root, run the additional Grimoire and Coven suites with the same build.
 

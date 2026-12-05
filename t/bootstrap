@@ -18,5 +18,26 @@ command -v mise >/dev/null || {
 mise install
 mise exec -- uv python install --managed-python 3.15.2
 if [ "${1:-}" = "--proofs" ]; then
-    mise exec -- mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh
+    lean_bin=$(mise exec -- mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
+    # The existing checker builder uses the macOS SDK and linker.
+    case "$(uname -sm)" in
+        'Darwin arm64') ;;
+        *) printf '%s\n' "$lean_bin"; exit 0 ;;
+    esac
+    export CARGO_TARGET_DIR="$PWD/witchyc/target"
+    mise exec -- mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc
+
+    # The helper builder requires a fresh output outside the compiler source tree.
+    proof_tools="$PWD/target/test-proofs"
+    mkdir -p "$proof_tools"
+    generation=$(mktemp -d "$proof_tools/checker.XXXXXXXX")
+    rustc=$(mise exec -- rustup which rustc)
+    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+        witchyc/scripts/build-proof-session-helper.py --body-interface \
+        --compiler "$CARGO_TARGET_DIR/release/witchyc" --sdk "$(dirname "$lean_bin")" \
+        --rustc "$rustc" --out "$generation/helper"
+    # Publish only after the new helper and its binding have both been built.
+    cp "$generation/helper/ready-binding.txt" "$generation/ready-binding.txt"
+    mv "$generation/ready-binding.txt" "$proof_tools/ready-binding.txt"
+    printf '%s\n' "$proof_tools/ready-binding.txt"
 fi
