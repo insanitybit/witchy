@@ -569,8 +569,9 @@ impl Session {
     /// bindings, retained-body checks and already active sessions on CHECK.
     pub(super) fn queue_independent(&mut self, requests: &[(String, String, usize)]) {
         if self.native.is_none() && self.pending_body.is_none() && self.selected_body.is_none()
-            && self.ready.as_ref().is_some_and(|b| b.fixed_header) && (2..=5).contains(&requests.len()) {
-            self.independent = requests.iter().map(|(m, k, _)| (m.clone(), k.clone())).collect();
+            && self.ready.as_ref().is_some_and(|b| b.fixed_header) && requests.len() >= 2 {
+            // The helper can queue at most five checks before its first CHECK.
+            self.independent = requests.iter().take(5).map(|(m, k, _)| (m.clone(), k.clone())).collect();
         }
     }
     pub(super) fn run(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements) -> Result<(String, String, String)> {

@@ -1003,7 +1003,10 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         if application.is_none() { session.queue_independent(&requests); }
         for (request, (module, marker, count)) in requests.iter().enumerate() {
             // A helper serves a bounded number of requests; a healthy exhausted one is replaced.
-            if request > 0 && !session.available() { session.renew_within_build()?; }
+            if request > 0 && !session.available() {
+                session.renew_within_build()?;
+                if application.is_none() { session.queue_independent(&requests[request..]); }
+            }
             let output;
             let began = Instant::now();
             (sdk, output, helper) = match session.run(module, marker, &context, &mut measurements) {
