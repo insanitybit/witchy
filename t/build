@@ -3,11 +3,35 @@ set -eu
 cd "$(dirname "$0")/.."
 
 case "$#:${1:-}" in
-    0:) ;;
+    0:) parallel=0 ;;
+    1:--parallel) parallel=1 ;;
     1:--incremental) exec t/compiler-cargo build --incremental --bin witchyc ;;
-    *) echo "Usage: t/build [--incremental]" >&2; exit 2 ;;
+    *) echo "Usage: t/build [--incremental | --parallel]" >&2; exit 2 ;;
 esac
 
 export CARGO_TARGET_DIR="$PWD/witchyc/target"
-t/compiler-cargo build
-exec mise exec -- mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml
+host_target=$CARGO_TARGET_DIR
+if [ "$parallel" -eq 1 ]; then
+    # Cargo locks the artifact directory for the duration of each build.
+    host_target="$PWD/witchyc/tools/wasmtime-host/target"
+    MBX_SCHEDULER_PRIORITY=low mise exec -- mbx build --release --locked \
+        --manifest-path witchyc/tools/wasmtime-host/Cargo.toml --target-dir "$host_target" &
+    host_pid=$!
+    status=0
+    t/compiler-cargo build || status=$?
+    wait "$host_pid" || {
+        host_status=$?
+        if [ "$status" -eq 0 ]; then status=$host_status; fi
+    }
+    if [ "$status" -ne 0 ]; then exit "$status"; fi
+else
+    t/compiler-cargo build
+    mise exec -- mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml
+fi
+
+# MBX restores build-script outputs under OUT_DIR. Publish the macOS library
+# beside the binary, where the host's rpath expects it.
+if [ "$(uname -s)" = Darwin ]; then
+    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+        t/publish-host-library.py "$host_target/release"
+fi

@@ -24,6 +24,13 @@ tests, pass Cargo test arguments after `t/test rust`. Grimoire picks up the
 binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
 to select a different executable.
 
+For a fresh checkout that needs both binaries, `t/build --parallel` overlaps the
+two release builds. The host and its dynamic libraries go under
+`witchyc/tools/wasmtime-host/target/release`. Grimoire discovers that host if
+there is no host in the shared target directory. Set `WITCHY_WASMTIME_HOST`
+to the host's executable path to select it explicitly. Use the default
+`t/build` when you want the compiler to finish first.
+
 For repeated compiler and embedded-library edits, use `t/build --incremental`
 or `t/test rust --incremental`. These keep Cargo's incremental state under
 `witchyc/target/compiler-edit` and compile at release optimization. The first
