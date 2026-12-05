@@ -1,5 +1,5 @@
 // Refused: the cell past the run is unchanged, not emptied.
-fn clear<T>(buffer: &mut Buffer<T>, count: U64):
+fn clear<T>(buffer: &mut Allocation<T>, count: U64):
     requires count < memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count + 1)
     ensures memory.empty_range(buffer, 0, count + 1)

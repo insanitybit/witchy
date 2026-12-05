@@ -1,5 +1,5 @@
 // Refused: the cell after the run is not written.
-fn write(buffer: &mut Buffer<U8>, at: U64, word: U64, count: U64):
+fn write(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64):
     requires count <= 8
     requires at + count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, at, at + count)

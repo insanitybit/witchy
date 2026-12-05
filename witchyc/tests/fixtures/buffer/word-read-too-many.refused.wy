@@ -1,5 +1,5 @@
 // Refused: a word has eight bytes.
-fn read(buffer: &Buffer<U8>, at: U64, count: U64) -> U64:
+fn read(buffer: &Allocation<U8>, at: U64, count: U64) -> U64:
     requires at + count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, at, at + count)
     ensures true

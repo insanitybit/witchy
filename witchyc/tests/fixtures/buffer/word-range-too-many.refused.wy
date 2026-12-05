@@ -1,5 +1,5 @@
 // Refused: a word has eight bytes.
-fn write(buffer: &mut Buffer<U8>, at: U64, word: U64, count: U64):
+fn write(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64):
     requires at + count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, at, at + count)
     requires memory.initialized_range(buffer, 0, at)

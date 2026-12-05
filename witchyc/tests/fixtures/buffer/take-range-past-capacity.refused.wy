@@ -1,5 +1,5 @@
 // Refused: the run must fit the buffer.
-fn clear<T>(buffer: &mut Buffer<T>, count: U64):
+fn clear<T>(buffer: &mut Allocation<T>, count: U64):
     requires memory.initialized_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)
     proof:

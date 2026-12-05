@@ -1,6 +1,4 @@
-import buffer
-
-fn keep_original(input: Buffer<U8>, allocator: &Allocator) -> Result<Buffer<U8>, Buffer<U8>>:
+fn keep_original(input: Allocation<U8>, allocator: &Allocator) -> Result<Allocation<U8>, Allocation<U8>>:
     ensures match result:
         Ok(output):
             memory.same_allocation(output, old(input))
@@ -8,13 +6,13 @@ fn keep_original(input: Buffer<U8>, allocator: &Allocator) -> Result<Buffer<U8>,
             memory.same_allocation(original, old(input))
     proof:
         auto
-    let allocation: Result<Buffer<U8>, U64> = memory.try_alloc(allocator, 0)
+    let allocation: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, 0)
     match move allocation:
         Ok(fresh):
             var left = move input
             var right = move fresh
             memory.exchange(&mut left, &mut right)
-            memory_release_empty(move left)
+            memory.release_allocation(move left, 0)
             return Ok(move right)
         Err(code):
             return Err(move input)

@@ -1,6 +1,6 @@
-// Refused: it writes bytes, so only into a Buffer<U8>.
+// Refused: it writes bytes, so only into a Allocation<U8>.
 // proved; the cells before and after the run are unchanged.
-fn write(buffer: &mut Buffer<U16>, at: U64, word: U64, count: U64):
+fn write(buffer: &mut Allocation<U16>, at: U64, word: U64, count: U64):
     requires count <= 8
     requires at + count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, at, at + count)
