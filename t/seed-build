@@ -21,6 +21,7 @@ host=witchyc/tools/wasmtime-host
 restore() {
     package=$1
     source_target=$2
+    package_name=$3
     destination="$checkout/$package/target"
     # MBX only restores Cargo state into an absent or empty target.
     if [ -d "$destination" ] && [ -n "$(ls -A "$destination")" ]; then
@@ -30,12 +31,16 @@ restore() {
         CARGO_TARGET_DIR="$source_target" mise exec -- mbx cache export --format directory "$scratch/bundle")
     (cd "$checkout/$package" &&
         CARGO_TARGET_DIR="$destination" mise exec -- mbx cache import "$scratch/bundle")
+    # Restored timestamps can be newer than edited destination source files.
+    # Clear this crate's Cargo state so MBX checks its inputs before reuse.
+    mise exec -- cargo clean --release --locked --manifest-path "$package/Cargo.toml" \
+        --target-dir "$destination" --package "$package_name"
 }
 
-restore "$compiler" "$source_root/$compiler/target"
+restore "$compiler" "$source_root/$compiler/target" witchy-two
 host_source_target="$source_root/$host/target"
 if [ ! -x "$host_source_target/release/witchy-wasmtime-host" ]; then
     host_source_target="$source_root/$compiler/target"
 fi
-restore "$host" "$host_source_target"
+restore "$host" "$host_source_target" witchy-wasmtime-host
 t/build --parallel
