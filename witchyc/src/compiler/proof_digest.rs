@@ -131,7 +131,7 @@ pub(super) fn installation_identity(root: &Path) -> io::Result<(&'static str, St
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    stream_identity(root).map(|digest| ("witchy.scalar.lean-installation.v1", digest))
+    tree_identity(root, false)
 }
 
 fn check_cancelled() -> io::Result<()> {
@@ -141,7 +141,7 @@ fn check_cancelled() -> io::Result<()> {
     Ok(())
 }
 
-fn stream_identity(root: &Path) -> io::Result<String> {
+pub(super) fn tree_identity(root: &Path, hash_files: bool) -> io::Result<(&'static str, String)> {
     fn walk(root: &Path, path: &Path, hash: &mut reader::Ordered<'_>, count: &mut usize, size: &mut u64, depth: usize) -> io::Result<()> {
         check_cancelled()?;
         if depth > 32 { return Err(io::Error::other("Lean installation directory depth")); }
@@ -185,12 +185,17 @@ fn stream_identity(root: &Path) -> io::Result<String> {
         Ok(())
     }
     let mut hash = platform::Hash::new()?;
-    hash.update(b"witchy.scalar.lean-installation.v1")?;
-    let mut ordered=reader::Ordered::new(&mut hash)?;
+    let domain = if hash_files {
+        "witchy.scalar.lean-source-sdk.v1"
+    } else {
+        "witchy.scalar.lean-installation.v1"
+    };
+    hash.update(domain.as_bytes())?;
+    let mut ordered = reader::Ordered::new(&mut hash, hash_files)?;
     walk(root, root, &mut ordered, &mut 0, &mut 0, 0)?;
     ordered.finish()?;
     check_cancelled()?;
-    hash.finish()
+    Ok((domain, hash.finish()?))
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
@@ -292,9 +297,9 @@ mod tests {
     #[test]
     fn changed_lengths_and_queued_errors_join_readers_on_repeated_calls(){
         let tree=Tree::new();let path=tree.0.join("file");fs::write(&path,vec![73;65_536*19]).unwrap();
-        for expected in [1,65_536*19+1]{let mut hash=platform::Hash::new().unwrap();let mut reader=super::reader::Ordered::new(&mut hash).unwrap();reader.file(path.clone(),expected).unwrap();assert!(reader.finish().is_err());}
+        for expected in [1,65_536*19+1]{let mut hash=platform::Hash::new().unwrap();let mut reader=super::reader::Ordered::new(&mut hash, false).unwrap();reader.file(path.clone(),expected).unwrap();assert!(reader.finish().is_err());}
         for _ in 0..8{
-            let mut hash=platform::Hash::new().unwrap();let mut reader=super::reader::Ordered::new(&mut hash).unwrap();reader.file(tree.0.join("missing"),1).unwrap();
+            let mut hash=platform::Hash::new().unwrap();let mut reader=super::reader::Ordered::new(&mut hash, false).unwrap();reader.file(tree.0.join("missing"),1).unwrap();
             for _ in 0..3{reader.file(path.clone(),65_536*19).unwrap();}assert!(reader.finish().is_err());
         }
         tree.parity();
@@ -313,7 +318,7 @@ mod tests {
     fn unwinding_drops_and_joins_pending_readers(){
         let tree=Tree::new();let path=tree.0.join("file");fs::write(&path,vec![17;65_536*19]).unwrap();
         let mut hash=platform::Hash::new().unwrap();let unwind=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
-            let mut reader=super::reader::Ordered::new(&mut hash).unwrap();for _ in 0..4{reader.file(path.clone(),65_536*19).unwrap();}panic!("exercise reader cleanup");
+            let mut reader=super::reader::Ordered::new(&mut hash, false).unwrap();for _ in 0..4{reader.file(path.clone(),65_536*19).unwrap();}panic!("exercise reader cleanup");
         }));assert!(unwind.is_err());tree.parity();
     }
     #[test]

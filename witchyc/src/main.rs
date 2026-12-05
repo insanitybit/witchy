@@ -136,8 +136,11 @@ fn run() -> ExitCode {
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };
     }
-    if let [command, root] = args.as_slice() && command == "wasm-toolchain-id" {
-        return match witchy_two::compiler::toolchain_identity(root.as_ref()) {
+    if let [command, root, options @ ..] = args.as_slice()
+        && command == "wasm-toolchain-id"
+        && (options.is_empty() || options == ["--bootstrap-source"])
+    {
+        return match witchy_two::compiler::toolchain_identity(root.as_ref(), !options.is_empty()) {
             Ok(identity) => { println!("{identity}"); ExitCode::SUCCESS },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };

@@ -3,6 +3,8 @@ use super::{check_cancelled, platform::Hash};
 use std::{collections::VecDeque, fs::File, io::{self, Read}, path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender}, thread::{self, JoinHandle}};
 const READERS:usize=4;
+const SOURCE_READERS: usize = 8;
+const SOURCE_CHUNK: usize = 1024 * 1024;
 const CHUNK:usize=65_536;
 const QUEUED_CHUNKS:usize=4;
 const EVENTS:usize=64;
@@ -10,23 +12,41 @@ struct Job {path:PathBuf,length:u64,chunks:SyncSender<io::Result<Vec<u8>>>}
 struct Worker {jobs:Option<SyncSender<Job>>,handle:Option<JoinHandle<()>>}
 enum Event {Bytes(Vec<u8>),File(usize,Receiver<io::Result<Vec<u8>>>) }
 pub(super) struct Ordered<'a>{hash:&'a mut Hash,workers:Vec<Worker>,free:Vec<usize>,events:VecDeque<Event>,metadata:usize}
-fn read(job:&Job)->io::Result<()> {
+fn read(job:&Job, hash_files: bool)->io::Result<()> {
     let mut file=File::open(&job.path)?;let mut remaining=job.length;
-    while remaining>0 {
-        let mut bytes=vec![0;CHUNK.min(remaining as usize)];let n=file.read(&mut bytes)?;
-        if n==0{return Err(io::Error::other("Lean installation changed while reading"));}
-        bytes.truncate(n);remaining-=n as u64;
-        if job.chunks.send(Ok(bytes)).is_err(){return Ok(());}
+    let mut digest = hash_files.then(Hash::new).transpose()?;
+    let mut buffer = Vec::new();
+    let chunk_size = if hash_files { SOURCE_CHUNK } else { CHUNK };
+    while remaining > 0 {
+        check_cancelled()?;
+        let limit = remaining.min(chunk_size as u64) as usize;
+        buffer.resize(limit, 0);
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            return Err(io::Error::other("Lean installation changed while reading"));
+        }
+        remaining -= n as u64;
+        buffer.truncate(n);
+        if let Some(digest) = &mut digest {
+            digest.update(&buffer)?;
+        } else if job.chunks.send(Ok(std::mem::take(&mut buffer))).is_err() {
+            return Ok(());
+        }
     }
-    if file.read(&mut [0u8;1])?!=0{return Err(io::Error::other("Lean installation grew while reading"));}Ok(())
+    if file.read(&mut [0u8;1])?!=0{return Err(io::Error::other("Lean installation grew while reading"));}
+    if let Some(digest) = digest {
+        let _ = job.chunks.send(Ok(digest.finish()?.into_bytes()));
+    }
+    Ok(())
 }
 impl<'a> Ordered<'a>{
-    pub fn new(hash:&'a mut Hash)->io::Result<Self>{
+    pub fn new(hash:&'a mut Hash, hash_files: bool)->io::Result<Self>{
         let mut pool=Self{hash,workers:vec![],free:vec![],events:VecDeque::new(),metadata:0};
-        for id in 0..READERS {
+        let readers = if hash_files { SOURCE_READERS } else { READERS };
+        for id in 0..readers {
             let(tx,rx)=mpsc::sync_channel::<Job>(0);
             let handle=thread::Builder::new().name(format!("proof-reader-{id}")).spawn(move||{
-                while let Ok(job)=rx.recv(){let result=read(&job);if job.chunks.send(result.map(|()|vec![])).is_err(){continue;}}
+                while let Ok(job)=rx.recv(){let result=read(&job, hash_files);if job.chunks.send(result.map(|()|vec![])).is_err(){continue;}}
             })?;
             pool.workers.push(Worker{jobs:Some(tx),handle:Some(handle)});pool.free.push(id);
         }Ok(pool)

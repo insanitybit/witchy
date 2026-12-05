@@ -116,9 +116,16 @@ def run(argv, label, timeout=120):
     if row['exit'] != 0: raise RuntimeError('command failed: ' + label)
     return result.decode('utf-8')
 
+sdk_identity_command = [compiler, 'wasm-toolchain-id', sdk]
+sdk_identity_domain = 'witchy.scalar.lean-installation.v1'
+# The local bootstrap builds the compiler before invoking this script.
+if args.reuse_binding:
+    sdk_identity_command.append('--bootstrap-source')
+    sdk_identity_domain = 'witchy.scalar.lean-source-sdk.v1'
+
 def identity(label):
-    value = json.loads(run([compiler, 'wasm-toolchain-id', sdk], label))
-    if set(value) != {'algorithm', 'domain', 'hex'} or value['algorithm'] != 'sha256' or value['domain'] != 'witchy.scalar.lean-installation.v1':
+    value = json.loads(run(sdk_identity_command, label))
+    if set(value) != {'algorithm', 'domain', 'hex'} or value['algorithm'] != 'sha256' or value['domain'] != sdk_identity_domain:
         raise RuntimeError('unexpected SDK identity schema')
     if not isinstance(value['hex'], str) or not re.fullmatch('[0-9a-f]{64}', value['hex']): raise RuntimeError('invalid SDK digest')
     return value
@@ -206,7 +213,7 @@ def reusable(old, inputs):
                             hex=previous['runtime_sha256']):
             return False
         sdk_identity = json.loads(subprocess.check_output(
-            [compiler, 'wasm-toolchain-id', sdk], env=env, text=True, timeout=20))
+            sdk_identity_command, env=env, text=True, timeout=20))
         return sdk_identity == previous['sdk_identity']
     except (OSError, ValueError, IndexError, KeyError, RuntimeError, TypeError, subprocess.SubprocessError):
         return False

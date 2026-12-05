@@ -837,10 +837,14 @@ fn diagnostic_session_loop(path: &std::path::Path, mut session: proof_session::S
 }
 
 /// Read-only content identity; this grants no proof or immutability authority.
-pub fn toolchain_identity(root: &std::path::Path) -> Result<String, String> {
+pub fn toolchain_identity(root: &std::path::Path, bootstrap_source: bool) -> Result<String, String> {
     if !root.is_absolute() { return Err("toolchain identity requires an absolute SDK root".into()); }
     let root = root.canonicalize().map_err(|_| "toolchain root identity I/O refused")?;
-    let (domain, identity) = proof_digest::installation_identity(&root).map_err(|_| "toolchain content identity I/O refused")?;
+    let (domain, identity) = if bootstrap_source {
+        proof_digest::tree_identity(&root, true)
+    } else {
+        proof_digest::installation_identity(&root)
+    }.map_err(|_| "toolchain content identity I/O refused")?;
     Ok(format!("{{\"algorithm\":\"sha256\",\"domain\":\"{domain}\",\"hex\":\"{identity}\"}}"))
 }
 
