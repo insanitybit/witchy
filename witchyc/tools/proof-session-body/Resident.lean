@@ -227,7 +227,7 @@ private def unpack (modules : Array PackedModule) (region : CompactedRegion) : I
   return ⟨table, modules.map (·.imp.module)⟩
 
 @[export witchy_save_header]
-unsafe def saveHeader (root dest : String) : IO UInt32 := do
+unsafe def saveHeader (root dest : String) (reuseModules : Bool) : IO UInt32 := do
   setRuntimeMemory (2048 * 1024 * 1024)
   searchPathRef.set [System.FilePath.mk root / "lib/lean"]
   enableInitializersExecution
@@ -235,10 +235,11 @@ unsafe def saveHeader (root dest : String) : IO UInt32 := do
   require (!messages.hasErrors) "invalid fixed header"
   let requested := Elab.HeaderSyntax.imports parsed
   let packedFile := System.FilePath.mk dest |>.withExtension "modules"
-  let (_, s) ← withImporting <| importModulesCore (globalLevel := .private) requested {} |>.run
-  let data ← checked (pack s)
-  let writer ← CompactedRegion.save packedFile `WitchyModuleData data #[] none
-  Runtime.forget writer
+  unless reuseModules do
+    let (_, s) ← withImporting <| importModulesCore (globalLevel := .private) requested {} |>.run
+    let data ← checked (pack s)
+    let writer ← CompactedRegion.save packedFile `WitchyModuleData data #[] none
+    Runtime.forget writer
   let (modules, region) ← CompactedRegion.read (α := Array PackedModule) packedFile #[]
   enableInitializersExecution
   let env ← withImporting <| finalizeImport (unpack modules region) requested options 0

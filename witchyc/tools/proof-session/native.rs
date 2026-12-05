@@ -36,7 +36,7 @@ unsafe extern "C" {
 #[cfg(witchy_body)]
 unsafe extern "C" {
     fn lean_alloc_small_object_core(size: u32) -> *mut LeanObject;
-    fn witchy_save_header(root: *mut LeanObject, path: *mut LeanObject) -> *mut LeanObject;
+    fn witchy_save_header(root: *mut LeanObject, path: *mut LeanObject, reuse_modules: u8) -> *mut LeanObject;
     fn lean_mk_io_user_error(value: *mut LeanObject) -> *mut LeanObject;
 }
 
@@ -124,8 +124,13 @@ unsafe extern "C" fn run_resident(_: c_int, argv: *mut *mut c_char) -> *mut Lean
             Some(true) => {}
         }
         let first = unsafe { core::ffi::CStr::from_ptr(*argv.add(1)) };
-        if first.to_bytes() == b"--install-fixed-header" {
-            return unsafe { witchy_save_header(lean_mk_string(*argv.add(2)), lean_mk_string(*argv.add(3))) };
+        let reuse_modules = match first.to_bytes() {
+            b"--install-fixed-header" => Some(0),
+            b"--reuse-fixed-modules" => Some(1),
+            _ => None,
+        };
+        if let Some(reuse_modules) = reuse_modules {
+            return unsafe { witchy_save_header(lean_mk_string(*argv.add(2)), lean_mk_string(*argv.add(3)), reuse_modules) };
         }
     }
     unsafe { witchy_resident_main(lean_mk_string(*argv.add(1)), lean_mk_string(*argv.add(2)), lean_mk_string(*argv.add(3))) }

@@ -90,12 +90,14 @@ impl Binding {
         const SERIAL_V2: &str = "3a03a52e04eff6139819aa3a189794d47418ca7afec1e1320512c07136932ea8";
         const STARTUP_QUEUE_V2: &str = "674bb49b734b8efd17f3c7708ca8e83020defa51864175f93b4d38a17d90df22";
         const WAVE_QUEUE_V2: &str = "9c8f1a75c86f64320ae1082cb1c1924239cb784c5e48099bd9cbc7927e6e2973";
+        const EIGHT_WORKER_V2: &str = "773f4ad05227eb26c93403cec146c5ccd7b5036a6a58b71855100ff94aec89e6";
         let current = digest::bytes(&source).map_err(|_| error("ready helper source identity I/O"))? == v[5];
-        let queue_waves = current || v[5] == WAVE_QUEUE_V2;
+        let eight_workers = current || v[5] == EIGHT_WORKER_V2;
+        let queue_waves = eight_workers || v[5] == WAVE_QUEUE_V2;
         if !queue_waves && v[5] != SERIAL_V2 && v[5] != STARTUP_QUEUE_V2 {
             return Err(error("ready helper source differs from this compiler"));
         }
-        Ok(Self { fixed_header: abi.is_some(), queue_waves, queue_limit: if current { 8 } else { 5 }, path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
+        Ok(Self { fixed_header: abi.is_some(), queue_waves, queue_limit: if eight_workers { 8 } else { 5 }, path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
             helper: v[0].into(), helper_id: v[1].into(), root: v[2].into(), sdk: v[3].into() })
     }
     pub fn validate(&self) -> Result<()> {

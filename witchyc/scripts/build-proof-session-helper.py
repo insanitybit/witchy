@@ -174,7 +174,7 @@ def reuse_inputs():
                 deployment=tool('/usr/bin/sw_vers', '-productVersion'),
                 abi=shared_cache_uuid())
 
-def reusable(binding, inputs):
+def previous_generation(binding):
     try:
         text = binding.read_text()
         helper = Path(text.splitlines()[1].removeprefix('helper='))
@@ -182,11 +182,22 @@ def reusable(binding, inputs):
         if (generation.parent.parent != binding.parent or helper.name != 'proof-session-helper'
                 or generation.name != 'helper' or helper.resolve(strict=True) != helper
                 or text != (generation / 'ready-binding.txt').read_text()):
-            return False
+            return None
         previous = json.loads((generation / 'manifest.json').read_text())
-        if (previous['status'] != 'built-unqualified' or previous['reuse_inputs'] != inputs
-                or digest(helper) != previous['helper_sha256']
+        if (previous['status'] != 'built-unqualified' or digest(helper) != previous['helper_sha256']
                 or digest(binding) != previous['ready_binding_sha256']):
+            return None
+        return generation, previous
+    except (OSError, ValueError, IndexError, KeyError, RuntimeError, TypeError):
+        return None
+
+
+def reusable(old, inputs):
+    if old is None:
+        return False
+    generation, previous = old
+    try:
+        if previous['reuse_inputs'] != inputs:
             return False
         runtime = generation / 'runtime'
         identity = json.loads(subprocess.check_output(
@@ -200,7 +211,30 @@ def reusable(binding, inputs):
     except (OSError, ValueError, IndexError, KeyError, RuntimeError, TypeError, subprocess.SubprocessError):
         return False
 
+def module_inputs(sdk_identity, abi):
+    return dict(sdk=sdk_identity, abi=abi, packing_source=pins[str(sources[1].relative_to(repo))])
+
+
+def reuse_modules(old, runtime, inputs):
+    if old is None:
+        return False
+    generation, previous = old
+    if previous.get('module_inputs') != inputs:
+        return False
+    source = generation / 'runtime/fixed-header.modules'
+    destination = runtime / source.name
+    try:
+        shutil.copyfile(source, destination)
+        if digest(destination) == previous['modules_sha256']:
+            return True
+    except (OSError, RuntimeError, KeyError):
+        pass
+    destination.unlink(missing_ok=True)
+    return False
+
+
 inputs = None
+old = None
 if args.reuse_binding:
     binding = output_base / args.reuse_binding.name
     # A second bootstrap waits for the generation already being prepared.
@@ -208,7 +242,8 @@ if args.reuse_binding:
     fcntl.flock(lock, fcntl.LOCK_EX)
     check_cancel()
     inputs = reuse_inputs()
-    if reusable(binding, inputs):
+    old = previous_generation(binding)
+    if reusable(old, inputs):
         print(binding)
         sys.exit(0)
 if shutil.disk_usage(output_base).free < args.launch_free_gib * 2**30:
@@ -241,7 +276,7 @@ try:
                   'LEAN_EXPORT lean_object* witchy_resident_main(lean_object*, lean_object*, lean_object*);']
     if args.body_interface:
         signatures.extend(['uint8_t witchy_use_fixed_header();',
-                           'LEAN_EXPORT lean_object* witchy_save_header(lean_object*, lean_object*);'])
+                           'LEAN_EXPORT lean_object* witchy_save_header(lean_object*, lean_object*, uint8_t);'])
     if any(signature not in declarations for signature in signatures):
         raise RuntimeError('Lean generated an unsupported helper ABI')
     helper = out / 'proof-session-helper'
@@ -264,7 +299,12 @@ try:
     run([sdk / 'bin/leanc', '-O2', '-leanshared', '-Wl,-rpath,' + str(runtime / 'lib/lean'), '-L', sdk / 'lib',
          '-isysroot', sysroot, '-o', helper, out / 'Resident.c', out / 'native.o'], 'native-link')
     if fixed_header:
-        run([helper, '--install-fixed-header', sdk, runtime / 'fixed-header.snap'], 'fixed-import-image')
+        image_inputs = module_inputs(sdk_id, abi)
+        reused_modules = reuse_modules(old, runtime, image_inputs)
+        action = '--reuse-fixed-modules' if reused_modules else '--install-fixed-header'
+        run([helper, action, sdk, runtime / 'fixed-header.snap'], 'fixed-import-image')
+        manifest.update(module_inputs=image_inputs, reused_modules=reused_modules,
+                        modules_sha256=digest(runtime / 'fixed-header.modules'))
     sdk_after = identity('sdk-B'); manifest['sdk_identity_b'] = sdk_after; save()
     if sdk_after != sdk_id: raise RuntimeError('SDK changed during helper build')
     if digest(compiler) != compiler_pin or {str(p.relative_to(repo)): digest(p) for p in sources} != pins:
