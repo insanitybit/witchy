@@ -1588,7 +1588,10 @@ fn a_server_stopped_at_any_moment_leaves_nothing() {
         });
         let reap_deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
         loop {
-            let left = Command::new("/usr/bin/pgrep").arg("-f").arg(binary.to_str().unwrap()).output().unwrap();
+            // Other processes can have non-UTF-8 arguments. The match only needs bytes.
+            let left = Command::new("/usr/bin/pgrep")
+                .env("LC_ALL", "C")
+                .arg("-f").arg(binary.to_str().unwrap()).output().unwrap();
             if left.status.code() == Some(1) && left.stdout.is_empty() && left.stderr.is_empty() {
                 break;
             }
