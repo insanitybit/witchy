@@ -818,8 +818,20 @@ fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::
         while end < goals.len() {
             sequents += usize::from(sequent(&goals[end]));
             search += searches(&goals[end]);
-            if sequents > SEQUENTS_PER_REQUEST || search > search_budget || size(start..end + 1)? > REQUEST_BYTES { break; }
+            if sequents > SEQUENTS_PER_REQUEST || search > search_budget { break; }
             end += 1;
+        }
+        // Module size grows as goals are appended. Test the full candidate
+        // once, then find the largest fitting prefix only if necessary.
+        if end > start + 1 && size(start..end)? > REQUEST_BYTES {
+            let mut lower = start + 1;
+            let mut upper = end;
+            while upper - lower > 1 {
+                let middle = lower + (upper - lower) / 2;
+                if size(start..middle)? <= REQUEST_BYTES { lower = middle; }
+                else { upper = middle; }
+            }
+            end = lower;
         }
         out.push(start..end);
         start = end;
