@@ -4,6 +4,7 @@ executable is given: the declared words, each secret on a pipe named by its decl
 only the granted variables, no other descriptor, standard input only when granted. One case
 builds and runs a real executable when the compiler can (macOS ARM64)."""
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -211,18 +212,36 @@ class NativeLaunchReview(unittest.TestCase):
         self.assertEqual(shown, "| grimoire: verified\nplain\n| witchy: x\n")
 
     def test_what_the_executable_started_is_stopped_with_it(self):
-        marker = self.root / "outlived"
-        self.launched(f"""
-            import os, time
+        held = self.root / "worker.lock"
+        seen = self.launched(f"""
+            import fcntl, os, signal
+            ready, notify = os.pipe()
             if os.fork() == 0:
                 os.close(1)
-                time.sleep(1.5)
-                open({str(marker)!r}, "w").close()
-                os._exit(0)
-            print("leader done")
+                os.close(ready)
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                signal.alarm(5)
+                with open({str(held)!r}, "wb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    os.write(notify, b"1")
+                    while True:
+                        signal.pause()
+            os.close(notify)
+            assert os.read(ready, 1) == b"1"
+            print("worker ready")
         """)
-        time.sleep(2)
-        self.assertFalse(marker.exists(), "a process the executable started outlived it")
+        self.assertEqual(seen, "worker ready\n")
+        # Wait for the kernel to release the lock after the group is killed.
+        deadline = time.monotonic() + 0.5
+        with held.open("rb") as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        self.fail("a process the executable started outlived it")
+                    time.sleep(0.01)
 
 
 class NativePlacement(unittest.TestCase):
@@ -402,7 +421,7 @@ class LinuxNativeRun(unittest.TestCase):
 @unittest.skipUnless((sys.platform, platform.machine()) in (("darwin", "arm64"), ("linux", "aarch64")) and
                      shutil.which(os.environ.get("WITCHYC", "witchyc")), "native ARM64 compiler required")
 class NativeRun(unittest.TestCase):
-    """One real build and run: review lines, the declared secret, output marked."""
+    """Exercise real native builds with reviewed launch plans."""
     def test_native_build_preserves_output_when_the_reviewed_document_changes(self):
         from registry_run import capture_children
         app = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -448,7 +467,7 @@ class NativeRun(unittest.TestCase):
             self.assertIn("launch manifest changed before review", err.read())
         self.assertEqual(output.read_bytes(), b"previous output")
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS native crypto fixture")
+    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS native directory fixture")
     def test_review_build_and_run(self):
         compiler = shutil.which(os.environ.get("WITCHYC", "witchyc"))
         if subprocess.run([compiler, "native-plan"], capture_output=True).returncode == 127:
@@ -458,23 +477,35 @@ class NativeRun(unittest.TestCase):
         app = Path(temp.name).resolve()
         (app / "notes").mkdir()
         (app / "notes/a.txt").write_text("h")
-        (app / "witchy.toml").write_text('[run]\nentry = "main.wy"\n[grants]\ndocument = "main.grants.toml"\n[native]\nsecrets = { token-fd = "env:TOKEN" }\n')
-        (app / "main.grants.toml").write_text(PLAN.replace('[env]\nlang = ["GRANTED_VAR"]\n', "[limits]\noutput-bytes = 100\n"))
-        source = "fn main(out: Console<Write>, token: Secret<Reveal>, notes: Dir<Read>):\n    out.print_int(token.raw_byte(0))\n"
+        (app / "witchy.toml").write_text('[run]\nentry = "main.wy"\n[grants]\ndocument = "main.grants.toml"\n')
+        (app / "main.grants.toml").write_text("""[launch]
+version = 1
+
+[flags]
+notes = { type = "path", required = false, default = { from = "cwd", path = "notes" } }
+notes-id = { type = "object" }
+
+[dirs]
+notes = { root = { from = "arg", name = "notes" }, rights = ["Read"], identity = { from = "arg", name = "notes-id" } }
+
+[limits]
+output-bytes = 100
+""")
+        source = "fn main(out: Console<Write>, notes: Dir<Read>):\n"
         source += "".join(f"    notes.raw_path_byte(U8.truncate({b}))\n" for b in b"a.txt")
         source += "    let file = notes.raw_open_file()\n    out.print_int(file.raw_read_byte())\n"
         source += "".join(f"    out.print_byte(U8.truncate({b}))\n" for b in b"grimoire: x\n")
         (app / "main.wy").write_text(source)
-        (app / "main.policy").write_text("main.wy: Console<Write>, Dir<Read>, Secret<Reveal> ; no unchecked\n")
+        (app / "main.policy").write_text("main.wy: Console<Write>, Dir<Read> ; no unchecked\n")
         grimoire = Path(__file__).resolve().parent.parent / "grimoire"
         review = subprocess.run([sys.executable, grimoire, "review", app], capture_output=True, text=True)
         self.assertIn("limit: output-bytes = 100", review.stdout, review)
-        self.assertIn("grant: secret descriptor --token-fd: read by Grimoire from env:TOKEN", review.stdout, review)
+        self.assertIn("grant: notes: opened only if it is the object given as --notes-id", review.stdout, review)
         pins = ["sha384:" + hashlib.sha384((app / name).read_bytes()).hexdigest()
                 for name in ("witchy.toml", "main.grants.toml")]
         ran = subprocess.run([sys.executable, grimoire, "run", app, "--launch-pins", *pins],
-                             capture_output=True, text=True, env={**os.environ, "TOKEN": "Z"})
-        self.assertEqual(ran.stdout, "90\n104\n| grimoire: x\n", ran)
-        refused = subprocess.run([sys.executable, grimoire, "run", app, "--", "--token-fd", "0"], capture_output=True, text=True, env={**os.environ, "TOKEN": "Z"})
+                             capture_output=True, text=True)
+        self.assertEqual((ran.returncode, ran.stdout), (0, "104\n| grimoire: x\n"), ran.stderr)
+        refused = subprocess.run([sys.executable, grimoire, "run", app, "--", "--token-fd", "0"], capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("not a path or object argument the plan declares", refused.stderr)
