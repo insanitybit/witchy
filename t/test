@@ -41,7 +41,10 @@ if [ "$suite" != python ]; then
         if [ "$host_target" != "$CARGO_TARGET_DIR" ] && [ -z "${RUST_TEST_THREADS+x}" ]; then
             cpus=$(getconf _NPROCESSORS_ONLN)
             if [ "$cpus" -gt 1 ]; then
+                # The host suite finishes earlier than the compiler suite.
+                # Leave the compiler more workers when the suites can overlap.
                 host_threads=$((cpus / 2))
+                if [ "$host_threads" -gt 2 ]; then host_threads=2; fi
                 RUST_TEST_THREADS="$host_threads" host_tests &
                 host_pid=$!
             fi
