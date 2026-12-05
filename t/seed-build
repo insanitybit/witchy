@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: t/seed-build BUILT_WORKTREE" >&2
+    exit 2
+fi
+source_root=$(cd -- "$1" && pwd -P)
+cd "$(dirname "$0")/.."
+checkout=$(pwd -P)
+if [ "$source_root" = "$checkout" ]; then
+    echo "Choose another worktree with completed compiler and host builds" >&2
+    exit 2
+fi
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+compiler=witchyc
+host=witchyc/tools/wasmtime-host
+
+restore() {
+    package=$1
+    source_target=$2
+    destination="$checkout/$package/target"
+    # MBX only restores Cargo state into an absent or empty target.
+    if [ -d "$destination" ] && [ -n "$(ls -A "$destination")" ]; then
+        return
+    fi
+    (cd "$source_root/$package" &&
+        CARGO_TARGET_DIR="$source_target" mise exec -- mbx cache export --format directory "$scratch/bundle")
+    (cd "$checkout/$package" &&
+        CARGO_TARGET_DIR="$destination" mise exec -- mbx cache import "$scratch/bundle")
+}
+
+restore "$compiler" "$source_root/$compiler/target"
+host_source_target="$source_root/$host/target"
+if [ ! -x "$host_source_target/release/witchy-wasmtime-host" ]; then
+    host_source_target="$source_root/$compiler/target"
+fi
+restore "$host" "$host_source_target"
+t/build --parallel

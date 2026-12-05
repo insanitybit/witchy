@@ -31,6 +31,11 @@ there is no host in the shared target directory. Set `WITCHY_WASMTIME_HOST`
 to the host's executable path to select it explicitly. Use the default
 `t/build` when you want the compiler to finish first.
 
+If another trusted local worktree already built both tools, run
+`t/seed-build /path/to/built-worktree` from the fresh checkout. It asks MBX to
+restore Cargo build state into empty targets, then runs `t/build --parallel`
+so Cargo checks the restored state against this checkout's sources.
+
 For repeated compiler and embedded-library edits, use `t/build --incremental`
 or `t/test rust --incremental`. These keep Cargo's incremental state under
 `witchyc/target/compiler-edit` and compile at release optimization. The first
