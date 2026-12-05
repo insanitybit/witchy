@@ -90,11 +90,15 @@ fn main() {
         .arg(env::var_os("TARGET").expect("Cargo target"))
         .arg("runtime/native/runtime_abi.rs");
     let runtime_path = out.join(runtime_archive);
+    // Rust's bundled support objects carry debug sections even when the
+    // runtime itself was compiled without debug info. Keep sanitizer builds
+    // symbolizable and use the SDK strip tool on ordinary macOS builds.
+    let strip_debug = cfg!(target_os = "macos") && macos && sanitizer_clang.is_none();
     let plain_path = if macos && aws_lc.is_some() {
         let mut plain = Command::new(rustc.get_program());
         plain.args(rustc.get_args());
         let plain_path = out.join("libwitchy_runtime_plain.a");
-        compile_runtime(&mut plain, &plain_path);
+        compile_runtime(&mut plain, &plain_path, strip_debug);
         Some(plain_path)
     } else {
         None
@@ -102,7 +106,7 @@ fn main() {
     if aws_lc.is_some() {
         rustc.args(["--cfg", "witchy_native_aws_lc"]);
     }
-    compile_runtime(&mut rustc, &runtime_path);
+    compile_runtime(&mut rustc, &runtime_path, strip_debug);
     if let Some(plain_path) = plain_path {
         share_archives(&plain_path, &runtime_path, &out);
     }
@@ -115,9 +119,17 @@ fn main() {
     }
 }
 
-fn compile_runtime(command: &mut Command, output: &Path) {
+fn compile_runtime(command: &mut Command, output: &Path, strip_debug: bool) {
     let status = command.arg("-o").arg(output).status().expect("start Rust compiler for native Rust runtime");
     assert!(status.success(), "compile native Rust runtime: {status}");
+    if strip_debug {
+        let status = Command::new("/usr/bin/strip")
+            .arg("-S")
+            .arg(output)
+            .status()
+            .expect("run macOS strip on the native runtime archive");
+        assert!(status.success(), "strip native runtime debug sections failed");
+    }
 }
 
 fn share_archives(plain: &Path, provider: &Path, out: &Path) {
