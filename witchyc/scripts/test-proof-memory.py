@@ -21,8 +21,7 @@ library = (repo/'library/wasm-vec.wy').read_text()
 client = (repo/('tests/fixtures/proof-memory-cleanup.wy' if a.suite == 'cleanup' else 'tests/fixtures/vec-reserve.wy' if a.suite == 'reserve' else 'tests/fixtures/vec-migration.wy' if a.suite == 'migration' else 'tests/fixtures/ordinary-proof-vec.wy' if a.suite == 'ordinary' else 'tests/fixtures/proof-memory-init.wy' if a.suite == 'init' else 'tests/fixtures/proof-memory-get.wy')).read_text()
 if a.suite == 'cleanup':
     assert a.case == 'positive'
-    # The fixture carries its own tail-scan helper; the library no longer needs one.
-    library = library[library.index('fn memory_clear<T>'):library.index('fn vec_buffer_close<T>')]
+    library = ''
 source, output = a.out/'program.wy', a.out/'program.wasm'
 env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), WITCHY_WASM_READY_BINDING=str(a.binding),
            WITCHY_WASMTIME_HOST=str(a.runtime))
@@ -87,11 +86,12 @@ try:
         receipt = json.loads(data)
         assert receipt['source_sha256'] == sha(source.read_bytes())
         assert receipt['wasm_sha256'] == sha(output.read_bytes())
-        memory = [g for g in receipt['obligations'] if g.get('source_model') == 'witchy.proof-required-memory.v4']
+        memory = [g for g in receipt['obligations'] if g.get('source_model') == 'witchy.proof-required-memory.v5']
         assert memory
         if a.suite == 'cleanup':
-            assert any(g['function'] == 'memory_clear' and g['goal_kind'] == 'function_body' for g in memory)
+            assert any(g['function'] == 'clear_prefix' and g['goal_kind'] == 'function_body' for g in memory)
             assert any(g['function'] == 'memory_check_empty_from' and g['goal_kind'] == 'function_body' for g in memory)
+            assert any(g['function'] == 'memory_clear' and g.get('callee') == 'clear_prefix' for g in memory)
         else:
             assert any(g['function'] == 'memory_get_unchecked' for g in memory)
             assert any(g.get('callee') == 'memory_get_unchecked' and g['function'] == 'vec_get' for g in memory)
@@ -111,7 +111,8 @@ try:
             assert all(any(g['function'] == function and g['goal_kind'] == 'function_body' and g['outcome'] == 'fresh_kernel_checked' for g in records) for function in ['vec_reserve','vec_buffer_close','vec_close'])
         checks = receipt['selected_generation_kernel_checks']
         assert checks['source_sha256'] == sha(source.read_bytes())
-        assert len(checks['audited_dependencies']) == len(receipt['obligations'])
+        assert {entry['theorem'] for entry in checks['audited_dependencies']} == {
+            goal['theorem'] for goal in receipt['obligations']}
         assert all(g['outcome'] == 'fresh_kernel_checked' for g in memory)
         report['memory_obligations'] = memory
         report['source_sha256'] = sha(source.read_bytes())
