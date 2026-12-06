@@ -1,6 +1,4 @@
   intros α Key key cap cells g0 g1 g2 hcap0 hout0 hr0 hr1 hr2 hr3 hr4 hr5 hr6 v0 v1 v2 v3 v4 v5 v6
-  try dsimp only [v0, v1, v2, v3, v4, v5, v6] at *
-  try dsimp only [v0, v1, v2, v3, v4, v5, v6] at *
   subst cap
   refine ⟨?_, ?_, ?_, ?_, True.intro⟩
   · intro zero
