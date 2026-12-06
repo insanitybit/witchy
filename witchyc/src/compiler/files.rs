@@ -82,7 +82,7 @@ pub(super) fn input_key(parts: &[Part], policy: Option<&str>, checker: Option<&s
 
 /// The standard library, shipped inside the compiler: `import console` is `wasm-console.wy`.
 /// A bundled name always means this copy, wherever the program is.
-const STANDARD: &[(&str, &str)] = &[
+static STANDARD: &[(&str, &str)] = &[
     ("wasm-prop.wy", include_str!("../../library/wasm-prop.wy")),
     ("wasm-test-runner.wy", include_str!("../../library/wasm-test-runner.wy")),
     ("wasm-testing.wy", include_str!("../../library/wasm-testing.wy")),
