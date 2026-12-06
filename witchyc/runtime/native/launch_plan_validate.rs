@@ -32,7 +32,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
         b"output" | b"stderr" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
         b"file" | b"input" | b"secret" => 5,
-        b"exec" | b"local-service" => 4,
+        b"exec" | b"local-service" | b"limit-arg" => 4,
         b"write-file" => 6,
         b"sqlite" => 8,
         _ => return None,
@@ -82,9 +82,9 @@ pub(super) fn valid(plan: &[u8]) -> bool {
         }
         if flag_count == MAX_FLAGS
             || names[..flag_count].contains(&f[1])
-            || ![b"path".as_slice(), b"fd", b"object", b"endpoint"].contains(&f[2])
+            || ![b"path".as_slice(), b"fd", b"object", b"endpoint", b"byte-limit"].contains(&f[2])
             || ![b"0".as_slice(), b"1"].contains(&f[3])
-            || (f[2] == b"endpoint" && f[3] != b"0")
+            || (matches!(f[2], b"endpoint" | b"byte-limit") && f[3] != b"0")
         {
             return false;
         }

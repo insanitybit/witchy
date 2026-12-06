@@ -1307,7 +1307,7 @@ fn read_manifest(
                 }
                 mac.exec_fd = fd;
             }
-            b"limit" => {
+            b"limit" | b"limit-arg" => {
                 const KNOWN: [&[u8]; 15] = [
                     b"deadline-ms",
                     b"output-bytes",
@@ -1325,10 +1325,31 @@ fn read_manifest(
                     b"fs-bytes-per-connection",
                     b"fs-entries-per-connection",
                 ];
-                let (Some(name), Some(value)) = (record.field(1), record.field(2)) else {
+                let (Some(name), Some(source)) = (record.field(1), record.field(2)) else {
                     return fail();
                 };
-                let (name, value) = (name.to_bytes(), value.to_bytes());
+                let name = name.to_bytes();
+                let flag;
+                let value = if tag == b"limit-arg" {
+                    if !matches!(name, b"output-bytes" | b"fs-bytes") {
+                        return fail();
+                    }
+                    let Some(bound) = record.field(3)
+                        .and_then(|text| super::budget::parse_limit(text.to_bytes()))
+                        .filter(|&bound| bound <= 1 << 40)
+                    else { return fail(); };
+                    let Some(byte_limit) = launch.flag(source.to_bytes()).filter(|flag| flag.kind_byte_limit)
+                    else { return fail(); };
+                    flag = byte_limit;
+                    let Some(value) = flag.value() else { return fail(); };
+                    if !super::budget::parse_limit(value.to_bytes()).is_some_and(|value| value <= bound) {
+                        say(c"launch refused: byte limit exceeds the manifest maximum\n", err);
+                        return Err(2);
+                    }
+                    value.to_bytes()
+                } else {
+                    source.to_bytes()
+                };
                 if name == b"heap-bytes" {
                     let Some(bytes) = super::budget::parse_limit(value)
                         .and_then(|bytes| usize::try_from(bytes).ok())

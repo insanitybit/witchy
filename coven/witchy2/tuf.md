@@ -368,6 +368,30 @@ An installed client uses those pinned workers by default. The explicit
 module flags still accept a complete independently pinned set. A worker
 whose bytes differ from its pin is refused.
 
+### Qualify the native metadata selector
+
+Build `tuf_fetch_select.wy` with `tuf_fetch_select.native.grants.toml`.
+The worker reads the request and pinned root and trust documents on standard
+input. Pass `--cache-dir` for the metadata cache and choose
+`--cache-budget` and `--receipt-budget` in bytes for the request. The
+manifest grants read access to the cache and caps both budgets.
+
+The optional witness generates a signed fixture with the AWS-LC FIPS
+shared library, then checks the native worker using just the public fixture.
+
+```sh
+work=$(mktemp -d)
+witchyc build coven/witchy2/tuf_fetch_select.wy -o "$work/selector" --target=native \
+  --manifest=coven/witchy2/tuf_fetch_select.native.grants.toml
+python3 coven/witchy2/tests/native_selector_witness.py generate "$aws_lc_dylib" "$work/fixture"
+python3 coven/witchy2/tests/native_selector_witness.py check "$work/selector" "$work/fixture"
+```
+
+The witness checks delegated target selection, catalog output, root rotation,
+authenticated refresh requests for missing metadata, the two-signature
+threshold, tampering and symbolic-link refusal, and rollback against a
+checkpoint larger than 1 MiB.
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass

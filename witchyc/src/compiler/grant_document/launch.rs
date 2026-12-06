@@ -54,7 +54,7 @@ const RESERVED: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum FlagType { Path, Fd, Object, Endpoint }
+enum FlagType { Path, Fd, Object, Endpoint, ByteLimit }
 struct Flag { ty: FlagType, secret: bool, used_by: Option<String>, default: Option<(String, String, String)> }
 
 /// What a source is asked for.
@@ -119,7 +119,8 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             // `DEVICE:INODE` of a file a launcher read a secret from: it only restricts.
             Some(Value::Text(t)) if t == "object" => FlagType::Object,
             Some(Value::Text(t)) if t == "endpoint" => FlagType::Endpoint,
-            _ => { wrong("an argument's `type` is \"path\", \"fd\", \"object\" or \"endpoint\""); continue }
+            Some(Value::Text(t)) if t == "byte-limit" => FlagType::ByteLimit,
+            _ => { wrong("an argument's `type` is \"path\", \"fd\", \"object\", \"endpoint\" or \"byte-limit\""); continue }
         };
         // An optional argument names what it is when absent: a fixed path, home or cwd source,
         // so a missing argument never silently grants less or other than reviewed.
@@ -146,12 +147,16 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             wrong("a network endpoint cannot be secret");
             continue;
         }
+        if secret && ty == FlagType::ByteLimit {
+            wrong("a byte limit cannot be secret");
+            continue;
+        }
         flags.insert(name.clone(), Flag { ty, secret, used_by: None, default });
     }
     for (name, flag) in &flags {
         let (kind, value) = flag.default.as_ref().map(|(k, v, _)| (k.clone(), v.clone())).unwrap_or(("-".into(), "-".into()));
         if value.is_empty() || value.chars().any(char::is_control) { errors.push(format!("[flags].{name}: its default cannot be carried")); continue; }
-        records.push(vec!["flag".into(), name.clone(), match flag.ty { FlagType::Path => "path", FlagType::Fd => "fd", FlagType::Object => "object", FlagType::Endpoint => "endpoint" }.into(), if flag.secret { "1" } else { "0" }.into(), kind, value]);
+        records.push(vec!["flag".into(), name.clone(), match flag.ty { FlagType::Path => "path", FlagType::Fd => "fd", FlagType::Object => "object", FlagType::Endpoint => "endpoint", FlagType::ByteLimit => "byte-limit" }.into(), if flag.secret { "1" } else { "0" }.into(), kind, value]);
     }
 
     // A source, encoded as its kind and value, with a review phrase.
@@ -190,10 +195,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     (FlagType::Path, _) => return Err(format!("--{name} is a path; a secret comes from a descriptor (`type = \"fd\"`)")),
                     (FlagType::Object, _) => return Err(format!("--{name} is an object identity; it is a secret's `object`")),
                     (FlagType::Endpoint, _) => return Err(format!("--{name} is a network endpoint; it is a Net grant's source")),
+                    (FlagType::ByteLimit, _) => return Err(format!("--{name} is a byte limit; it is a limit's source")),
                 }
                 flag.used_by = Some(owner.to_owned());
                 let shown = match flag.ty {
-                    FlagType::Object | FlagType::Endpoint => unreachable!(),
+                    FlagType::Object | FlagType::Endpoint | FlagType::ByteLimit => unreachable!(),
                     FlagType::Path if flag.default.is_some() => format!("the path given as --{name} (unrestricted: any path the operator can open), or when absent {}", flag.default.as_ref().unwrap().2),
                     FlagType::Path => format!("the path given as --{name} (unrestricted: any path the operator can open)"),
                     FlagType::Fd => format!("the descriptor numbered by --{name}"),
@@ -561,6 +567,27 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 records.push(vec!["limit".into(), key.clone(), n.to_string()]);
                 shown_limits.push(format!("{key} = {n}"));
             }
+            Value::Table(fields) if matches!(key.as_str(), "fs-bytes" | "output-bytes") => {
+                let (Some(Value::Text(from)), Some(Value::Text(argument)), Some(Value::Number(max))) =
+                    (fields.get("from"), fields.get("name"), fields.get("max"))
+                else {
+                    errors.push(format!("[limits].{key}: expected `{{ from = \"arg\", name = \"...\", max = NUMBER }}`"));
+                    continue;
+                };
+                if fields.len() != 3 || from != "arg" || *max > most {
+                    errors.push(format!("[limits].{key}: expected an argument source with a maximum from 0 to {most} bytes"));
+                    continue;
+                }
+                let Some(flag) = flags.get_mut(argument)
+                    .filter(|flag| flag.ty == FlagType::ByteLimit && flag.used_by.is_none())
+                else {
+                    errors.push(format!("[limits].{key}: --{argument} must be an unused argument of `type = \"byte-limit\"`"));
+                    continue;
+                };
+                flag.used_by = Some(key.clone());
+                records.push(vec!["limit-arg".into(), key.clone(), argument.clone(), max.to_string()]);
+                shown_limits.push(format!("{key} = --{argument} (0 to {max} bytes)"));
+            }
             _ => errors.push(format!("[limits].{key} is a number from {} to {most}", u8::from(positive))),
         }
     }
@@ -747,6 +774,20 @@ mod tests {
         let file = text.replace("[net]", "[files]");
         let error = planned(&file, &[parameter("api", "File<Read>")]).unwrap_err();
         assert!(error.contains("network endpoint"), "{error}");
+    }
+
+    #[test]
+    fn an_argument_supplies_a_bounded_byte_limit_for_one_grant() {
+        let text = "[launch]\nversion = 1\n[flags]\nbudget = { type = \"byte-limit\" }\n[limits]\noutput-bytes = { from = \"arg\", name = \"budget\", max = 768 }\n";
+        let entry = [parameter("output", "Console<Write>")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("flag\tbudget\tbyte-limit\t0\t-\t-\n"));
+        assert!(wire.contains("limit-arg\toutput-bytes\tbudget\t768\n"));
+        assert!(planned(text, &[]).unwrap_err().contains("limits a grant main does not take"));
+        let wrong_type = text.replace("type = \"byte-limit\"", "type = \"path\"");
+        assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
+        let too_large = text.replace("768", "1099511627777");
+        assert!(planned(&too_large, &entry).unwrap_err().contains("with a maximum"));
     }
 
     #[test]

@@ -134,6 +134,11 @@ checked `main`, before proof work:
   `[net] NAME = { from = "arg", name = "remote" }`. Pass `--remote HOST:PORT`
   with a nonzero port. The broker resolves that endpoint once. The guest
   can dial the resulting addresses for that endpoint.
+- `fs-bytes` and `output-bytes` can take a launch argument capped by the
+  manifest. Declare `[flags] cache-budget = { type = "byte-limit" }` and
+  set `[limits] fs-bytes = { from = "arg", name = "cache-budget", max =
+  1048576 }`. Pass the budget in decimal bytes. The runtime refuses a
+  missing argument or a budget above the declared maximum.
 - `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
   plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
   argument can choose or add a program.

@@ -29,6 +29,7 @@ pub(super) struct Flag {
     default_value: *const c_char,
     pub(super) kind_object: bool,
     pub(super) kind_endpoint: bool,
+    pub(super) kind_byte_limit: bool,
 }
 
 #[repr(C)]
@@ -95,6 +96,7 @@ impl Flag {
         default_value: ptr::null(),
         kind_object: false,
         kind_endpoint: false,
+        kind_byte_limit: false,
     };
 
     /// The flag's name. Empty for a flag the plan did not declare.
@@ -336,6 +338,7 @@ pub(super) fn witchy_launch_read(embedded: &CStr, launch: &mut Launch) -> bool {
                 },
                 kind_object: kind == b"object",
                 kind_endpoint: kind == b"endpoint",
+                kind_byte_limit: kind == b"byte-limit",
             };
             launch.flags[launch.flag_count as usize] = flag;
             launch.flag_count += 1;
@@ -454,6 +457,8 @@ pub(super) fn witchy_launch_arguments(
             descriptor_number(data).is_some()
         } else if flag.default_kind.is_null() && flag.kind_object {
             valid_object(data)
+        } else if flag.kind_byte_limit {
+            !data.is_empty() && data.len() <= 13 && data.iter().all(u8::is_ascii_digit)
         } else {
             !data.is_empty() && data.len() <= 4096
         };
@@ -466,6 +471,8 @@ pub(super) fn witchy_launch_arguments(
                     b"is DEVICE:INODE"
                 } else if flag.kind_endpoint {
                     b"is a network endpoint"
+                } else if flag.kind_byte_limit {
+                    b"is a decimal byte limit"
                 } else {
                     b"is a path of 1 to 4096 bytes"
                 },
@@ -799,7 +806,7 @@ pub(super) mod opening {
                         return resolve(launch, object, kind, value, within_kind, within_value);
                     }
                 }
-                if flag.kind_object || flag.kind_endpoint {
+                if flag.kind_object || flag.kind_endpoint || flag.kind_byte_limit {
                     return -1;
                 }
                 // An argument string, or the directory text `parent` lends
@@ -857,7 +864,7 @@ pub(super) mod opening {
         }
         let flag = flag_index.map(|index| launch.flags[index]);
         if let Some(flag) = &flag {
-            if flag.kind_object || flag.kind_endpoint {
+            if flag.kind_object || flag.kind_endpoint || flag.kind_byte_limit {
                 return -1;
             }
             if flag.value.is_null() && !flag.descriptor {
