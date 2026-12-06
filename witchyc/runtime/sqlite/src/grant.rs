@@ -8,10 +8,10 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::ptr::null_mut;
 
-use crate::reject;
+use std::time::Instant;
 
 #[derive(Default)]
-pub(crate) struct Rights {
+pub struct Rights {
     pub(super) read: BTreeSet<String>,
     pub(super) insert: BTreeSet<String>,
     pub(super) delete: BTreeSet<String>,
@@ -26,25 +26,27 @@ pub(super) fn name(s: &str) -> bool {
 }
 
 impl Rights {
-    pub(crate) fn add(&mut self, verb: &str, names: &str) -> wasmtime::Result<()> {
+    pub fn add(&mut self, verb: &str, names: &str) -> Result<(), &'static str> {
         let set = match verb {
             "read" => &mut self.read,
             "insert" => &mut self.insert,
             "delete" => &mut self.delete,
             "create" => &mut self.create,
-            _ => return Err(reject("unknown SQLite table right")),
+            _ => return Err("unknown SQLite table right"),
         };
+        let mut new = BTreeSet::new();
         for table in names.split(',') {
-            if !name(table) || set.len() == 16 || !set.insert(table.to_owned()) {
-                return Err(reject("invalid SQLite table grant"));
+            if !name(table) || set.len() + new.len() == 16 || set.contains(table) || !new.insert(table.to_owned()) {
+                return Err("invalid SQLite table grant");
             }
         }
+        set.append(&mut new);
         Ok(())
     }
 
-    pub(crate) fn empty(&self) -> bool { self.data_empty() && self.create.is_empty() }
+    pub fn empty(&self) -> bool { self.data_empty() && self.create.is_empty() }
 
-    pub(crate) fn provision(&self) -> bool { !self.create.is_empty() }
+    pub fn provision(&self) -> bool { !self.create.is_empty() }
 
     pub(super) fn read_only(&self) -> bool {
         self.insert.is_empty() && self.delete.is_empty() && self.create.is_empty()
@@ -55,27 +57,26 @@ impl Rights {
     }
 }
 
-pub(crate) struct Grant {
+/// Operator-approved database path, table rights and reply limit.
+pub struct Grant {
     pub(super) path: CString,
     pub(super) rights: Rights,
     pub(super) secret_objects: Vec<(u64, u64)>,
     pub(super) reply_bytes: usize,
-    pub(super) authorized: bool,
-    pub(super) used: bool,
 }
 
 impl Grant {
-    pub(crate) fn new(filename: &str, rights: Rights, secret_objects: &[(u64, u64)]) -> wasmtime::Result<Self> {
+    pub fn new(filename: &str, rights: Rights, secret_objects: &[(u64, u64)]) -> Result<Self, &'static str> {
         if rights.provision() && (!rights.data_empty() || !secret_objects.is_empty()) {
-            return Err(reject("SQLite table creation requires a separate grant without data rights or secrets"));
+            return Err("SQLite table creation requires a separate grant without data rights or secrets");
         }
         let path = Path::new(filename);
-        let refused = || reject("SQLite needs an existing database in a private, owner-controlled directory");
+        let refused = || "SQLite needs an existing database in a private, owner-controlled directory";
         if !path.is_absolute() || fs::canonicalize(path).ok().as_deref() != Some(path) || rights.empty() {
             return Err(refused());
         }
         let root = path.parent().ok_or_else(refused)?;
-        let owner = crate::sys::effective_user();
+        let owner = effective_user();
         let info = fs::symlink_metadata(root).map_err(|_| refused())?;
         if !info.is_dir() || info.uid() != owner || info.mode() & 0o077 != 0 || extended_acl(root) {
             return Err(refused());
@@ -91,13 +92,31 @@ impl Grant {
         }
         check_files(path, secret_objects).ok_or_else(refused)?;
         Ok(Self { path: CString::new(filename).map_err(|_| refused())?, rights, secret_objects: secret_objects.to_vec(),
-            reply_bytes: super::DEFAULT_REPLY_BYTES, authorized: false, used: false })
+            reply_bytes: super::DEFAULT_REPLY_BYTES })
     }
 
-    pub(crate) fn with_reply_bytes(mut self, limit: Option<usize>) -> Self {
-        if let Some(limit) = limit { self.reply_bytes = limit; }
-        self
+    pub fn with_reply_bytes(mut self, limit: Option<usize>) -> Result<Self, &'static str> {
+        if let Some(limit) = limit {
+            if !(1..=super::MAX_REPLY_BYTES).contains(&limit) {
+                return Err("invalid SQLite reply limit");
+            }
+            self.reply_bytes = limit;
+        }
+        Ok(self)
     }
+
+    /// Runs one transaction. The engine owns the lifetime and guest-use state of its grant.
+    pub fn execute(&self, plan: &[u8], bindings: &[u8], blob: &[u8], capacity: usize, deadline: Instant) -> Option<Vec<u8>> {
+        if !super::request_fits(plan.len(), bindings.len(), blob.len(), capacity) {
+            return None;
+        }
+        super::transaction::transaction(self, plan, bindings, blob, capacity, deadline)
+    }
+}
+
+fn effective_user() -> u32 {
+    unsafe extern "C" { safe fn geteuid() -> u32; }
+    geteuid()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -133,7 +152,8 @@ fn extended_acl(path: &Path) -> bool {
 }
 
 pub(super) fn check_files(path: &Path, secret_objects: &[(u64, u64)]) -> Option<()> {
-    let safe = |m: &fs::Metadata| m.is_file() && m.uid() == crate::sys::effective_user()
+    let owner = effective_user();
+    let safe = |m: &fs::Metadata| m.is_file() && m.uid() == owner
         && m.nlink() == 1 && m.mode() & 0o022 == 0 && !secret_objects.contains(&(m.dev(), m.ino()));
     if !safe(&fs::symlink_metadata(path).ok()?) { return None; }
     for suffix in ["-journal", "-wal", "-shm"] {

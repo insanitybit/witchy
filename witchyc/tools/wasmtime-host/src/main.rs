@@ -52,7 +52,7 @@ struct State { edge_limit: usize, hits: std::collections::BTreeSet<u16>, test_co
     /// passed on a whole line at a time (an instance for each connection: no line of one is
     /// mixed with another's). `source`: standard input as a stream (`InputSource`).
     output_share: Share, lines: Option<Vec<u8>>, source: Option<InputSource>, files: Files, network: Network, programs: Programs, secrets: Secrets,
-    sqlite: Option<sqlite::Grant>,
+    sqlite: Option<sqlite::Invocation>,
     local_service: Option<local_service::Grant>,
     agreements: key_agreement::Pending,
     env_variables: std::collections::BTreeMap<Vec<u8>, Vec<u8>>, env_name: Vec<u8>, env_value: Option<Vec<u8>>,
@@ -2834,7 +2834,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 }
                 else if let Some((verb, tables)) = other.strip_prefix("--sqlite-").and_then(|text| text.split_once('='))
                     && matches!(verb, "read" | "insert" | "delete" | "create") {
-                    sqlite_rights.add(verb, tables)?;
+                    sqlite_rights.add(verb, tables).map_err(reject)?;
                 }
                 else if let Some(path) = other.strip_prefix("--file=") {
                     if read_file.is_some() || !std::path::Path::new(path).is_absolute() { return Err(reject("invalid grant")); }
@@ -3108,8 +3108,10 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             {
                 return Err(reject("SQLite requires a one-shot run with console and at most one descriptor-backed sealed secret"));
             }
-            Some(sqlite::Grant::new(&path, sqlite_rights, &secrets.objects)?
-                .with_reply_bytes(sqlite_reply_bytes.map(|size| size as usize)))
+            let grant = witchy_sqlite_scope::Grant::new(&path, sqlite_rights, &secrets.objects)
+                .and_then(|grant| grant.with_reply_bytes(sqlite_reply_bytes.map(|size| size as usize)))
+                .map_err(reject)?;
+            Some(sqlite::Invocation::new(grant))
         }
         None if sqlite_request => return Err(reject("SQLite request input requires a database grant")),
         None if sqlite_rights.empty() && sqlite_reply_bytes.is_none() => None,

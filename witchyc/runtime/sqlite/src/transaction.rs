@@ -5,8 +5,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{NonNull, null_mut};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-#[cfg(test)]
-use std::time::Duration;
 
 use super::{Grant, MAX_BLOB};
 use super::grant::{Rights, check_files, name};
@@ -233,20 +231,20 @@ pub(super) fn transaction(grant: &Grant, plan: &[u8], bindings: &[u8], blob: &[u
     Some(result)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
     use std::fs;
-    use super::super::Rights;
     use std::os::unix::fs::DirBuilderExt;
+    use std::time::Duration;
 
     struct Fixture(std::path::PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
 
-    #[test]
-    fn denial_and_an_oversized_reply_roll_back_before_any_success() {
+    #[cfg_attr(test, test)]
+    pub fn denial_and_an_oversized_reply_roll_back_before_any_success() {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = Fixture(std::env::temp_dir().canonicalize().unwrap().join(format!("witchy-sqlite-{}-{stamp}", std::process::id())));
         fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
@@ -260,6 +258,7 @@ mod tests {
 
         let mut rights = Rights::default();
         rights.add("read", "visible").unwrap();
+        assert!(rights.add("read", "private,visible").is_err());
         rights.add("insert", "visible").unwrap();
         let journal = database.with_file_name("fixture.db-journal");
         std::os::unix::fs::symlink(&database, &journal).unwrap();
@@ -285,13 +284,13 @@ mod tests {
         assert!(execute("result\tshort\tSELECT value FROM visible", 3).is_none());
         assert_eq!(execute("result\tinvalid\tSELECT value FROM visible", 64).unwrap(), b"\0abc");
         let plan = b"result\tinvalid\tSELECT value FROM visible\n";
-        assert_eq!(transaction(&grant, plan, b"", b"", 64, Instant::now() + Duration::from_secs(2)).unwrap(), b"\0abc");
+        assert_eq!(grant.execute(plan, b"", b"", 64, Instant::now() + Duration::from_secs(2)).unwrap(), b"\0abc");
 
         let big = vec![7; 20_000];
         let big_plan = b"change\tinsert failed\tINSERT INTO visible VALUES (:blob)\nresult\tinvalid\tSELECT value FROM visible WHERE value=:blob\n";
         let deadline = || Instant::now() + Duration::from_secs(2);
         assert!(transaction(&grant, big_plan, b"", &big, 20_001, deadline()).is_none());
-        let grant = grant.with_reply_bytes(Some(20_001));
+        let grant = grant.with_reply_bytes(Some(20_001)).unwrap();
         assert!(transaction(&grant, big_plan, b"", &big, 20_000, deadline()).is_none());
         let reply = transaction(&grant, big_plan, b"", &big, 20_001, deadline()).unwrap();
         assert_eq!(&reply[1..], big);
@@ -299,7 +298,7 @@ mod tests {
         let lease = connect(&grant, deadline()).unwrap();
         let mut rights = Rights::default();
         rights.add("read", "visible").unwrap();
-        let reader = Grant::new(database.to_str().unwrap(), rights, &[]).unwrap().with_reply_bytes(Some(4));
+        let reader = Grant::new(database.to_str().unwrap(), rights, &[]).unwrap().with_reply_bytes(Some(4)).unwrap();
         let plan = b"result\tinvalid\tSELECT value FROM visible WHERE length(value)=3 AND typeof(value)='blob'\n";
         assert_eq!(transaction(&reader, plan, b"", b"", 64, deadline()).unwrap(), b"\0abc");
         let db = connect(&reader, deadline()).unwrap();
@@ -307,8 +306,8 @@ mod tests {
         drop(lease);
     }
 
-    #[test]
-    fn table_creation_is_scoped_and_atomic() {
+    #[cfg_attr(test, test)]
+    pub fn table_creation_is_scoped_and_atomic() {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = Fixture(std::env::temp_dir().canonicalize().unwrap().join(format!("witchy-schema-{}-{stamp}", std::process::id())));
         fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();

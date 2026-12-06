@@ -1423,6 +1423,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "witchy-sqlite-scope"
+version = "0.1.0"
+dependencies = [
+ "libsqlite3-sys",
+]
+
+[[package]]
 name = "witchy-wasmtime-host"
 version = "0.1.0"
 dependencies = [
@@ -1430,9 +1437,9 @@ dependencies = [
  "aws-lc-rs",
  "cap-fs-ext",
  "cap-std",
- "libsqlite3-sys",
  "rustix",
  "wasmtime",
+ "witchy-sqlite-scope",
  "zeroize",
 ]
 

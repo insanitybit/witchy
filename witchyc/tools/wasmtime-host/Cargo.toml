@@ -22,7 +22,10 @@ cap-fs-ext = { version = "=4.0.2", default-features = false, features = ["std"] 
 rustix = { version = "=1.1.4", features = ["fs", "net", "process"] }
 
 zeroize = "=1.9.2"
-libsqlite3-sys = { version = "=0.37.0", features = ["bundled"] }
+witchy-sqlite-scope = { path = "../../runtime/sqlite" }
+
+[dev-dependencies]
+witchy-sqlite-scope = { path = "../../runtime/sqlite", features = ["test-support"] }
 
 [features]
 # A development build only: WITCHY_GUEST_PROFILE=1 samples the guest's call stack every 100 µs
