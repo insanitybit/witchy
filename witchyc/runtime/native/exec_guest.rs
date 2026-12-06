@@ -269,7 +269,7 @@ fn start(entry: &mut Entry, program: u32) -> u64 {
     send(channel, entry.env.bytes(), witchy_broker_exec_env);
     send(channel, entry.input.bytes(), witchy_broker_exec_input);
     send(channel, entry.args.bytes(), witchy_broker_exec_args);
-    let timeout = super::exec_deadline::command_ms(entry.deadline, super::deadline::left_ms());
+    let timeout = super::exec_deadline::command_ms(entry.deadline, super::deadline::left_ms(), super::exec_deadline::ceiling());
     let allowed = BYTES_LEFT.get().min(if entry.limited {
         entry.output_limit
     } else {
@@ -439,7 +439,7 @@ fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
             }
             if value == 0 {
                 entry.refused = 2;
-            } else if value > 2000 {
+            } else if value > u64::from(super::exec_deadline::ceiling()) {
                 entry.refused = 7;
             } else {
                 entry.deadline = value;

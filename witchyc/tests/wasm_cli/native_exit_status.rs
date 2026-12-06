@@ -131,3 +131,38 @@ fn native_stderr_has_its_own_stream_grant() {
     assert!(!wasm.status.success(), "{wasm:?}");
     assert!(String::from_utf8_lossy(&wasm.stderr).contains("Stderr requires a native target"), "{wasm:?}");
 }
+
+#[test]
+fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
+    let fixture = Fixture::new();
+    let bin = fixture.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy("/usr/bin/true", bin.join("true")).unwrap();
+    fs::write(fixture.0.join("tool.wy"), r#"fn main(exec: Exec, out: Console<Write>):
+    for index in 0..2:
+        let deadline: U64 = if index == 0: 2500 else: 4000
+        exec.raw_name_byte(U8.truncate(116))
+        exec.raw_name_byte(U8.truncate(114))
+        exec.raw_name_byte(U8.truncate(117))
+        exec.raw_name_byte(U8.truncate(101))
+        exec.raw_deadline_ms(deadline)
+        let run = exec.raw_run()
+        out.print_int(run.raw_status())
+"#).unwrap();
+    fs::write(fixture.0.join("launch.toml"), format!(
+        "[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n[limits]\nexec-deadline-ms = 3000\n",
+        bin.canonicalize().unwrap().display(),
+    )).unwrap();
+    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
+    let built = Command::new(super::compiler_path())
+        .current_dir(&fixture.0)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["build", "tool.wy", "-o", "tool", target, "--manifest=launch.toml"])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let run = Command::new(fixture.0.join("tool")).env_clear().output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"0\n7\n", "{run:?}");
+}

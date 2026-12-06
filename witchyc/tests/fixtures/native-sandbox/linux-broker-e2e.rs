@@ -36,6 +36,8 @@ mod exec_arguments;
 mod exec_broker;
 #[path = "../../../runtime/native/exec_capture.rs"]
 mod exec_capture;
+#[path = "../../../runtime/native/exec_deadline.rs"]
+mod exec_deadline;
 #[path = "../../../src/compiler/exec_env_policy.rs"]
 mod exec_env_policy;
 #[path = "../../../runtime/native/exec_environment.rs"]

@@ -390,7 +390,7 @@ fn serve(
             let timeout = u32::from_be_bytes([packet[1], packet[2], packet[3], packet[4]]);
             let asked = u32::from_be_bytes([packet[5], packet[6], packet[7], packet[8]]);
             let argc = packet[9] as usize;
-            let (status, code) = if timeout > 2000 {
+            let (status, code) = if timeout > super::exec_deadline::ceiling() {
                 (2, 0)
             } else {
                 run(broker, channel, index, timeout, asked, argc)

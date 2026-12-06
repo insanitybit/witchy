@@ -20,6 +20,9 @@
 use super::{Document, Parameter, Source, Value, absolute_path, launch_version, listener, secret_use, source, SIGN_PREFIX, TLS_SIGN};
 use std::collections::BTreeMap;
 
+#[path = "../../../runtime/native/exec_deadline_limits.rs"]
+mod exec_deadline;
+
 #[path = "../../../runtime/native/heap_limit.rs"]
 mod heap_limit;
 
@@ -44,7 +47,7 @@ const RESERVED: &[&str] = &[
     "instance-per-connection", "connections", "waiting-connections", "connection-deadline-ms",
     "net-bytes-per-connection", "output-bytes-per-connection", "data-only", "dir-id", "dir-rights", "dir", "file",
     "env", "args", "arg", "rand", "clock", "input", "input-stdin", "deadline-ms", "output-bytes", "input-bytes",
-    "input-id", "fs-entries", "fs-bytes", "net-bytes", "net", "listen", "exec", "exec-env", "exec-bytes", "exec-processes", "help", "version",
+    "input-id", "fs-entries", "fs-bytes", "net-bytes", "net", "listen", "exec", "exec-env", "exec-bytes", "exec-deadline-ms", "exec-processes", "help", "version",
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -512,6 +515,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
             "net-bytes" => (takes(&["Net", "Listener", "Socket"]), 1 << 40),
             "exec-bytes" => (takes(&["Exec"]), 256 << 20),
+            "exec-deadline-ms" => (takes(&["Exec"]), u64::from(exec_deadline::MAX_MS)),
             // Linux: each program's RLIMIT_NPROC is the user's process count when it starts plus
             // this (not enforced for root, which the kernel exempts).
             "exec-processes" => (takes(&["Exec"]), 65_536),
@@ -522,10 +526,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             // Beside the run's own: each connection's worker and broker start with this much.
             "fs-bytes-per-connection" => (takes(&["Socket"]) && takes(&["File<Read>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "fs-entries-per-connection" => (takes(&["Socket"]) && takes(&["Dir", "Dir<Write>"]), 1 << 40),
-            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, fs-entries, net-bytes, exec-bytes, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
+            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, fs-entries, net-bytes, exec-bytes, exec-deadline-ms, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
         };
         if !applies { errors.push(format!("[limits].{key} limits a grant main does not take")); continue; }
-        let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-processes");
+        let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-deadline-ms" | "exec-processes");
         match value {
             Value::Number(n) if *n <= most && (!positive || *n > 0) => {
                 records.push(vec!["limit".into(), key.clone(), n.to_string()]);
@@ -533,6 +537,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             }
             _ => errors.push(format!("[limits].{key} is a number from {} to {most}", u8::from(positive))),
         }
+    }
+    if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-deadline-ms ")) {
+        shown_limits.push(format!("exec-deadline-ms = {} (default)", exec_deadline::DEFAULT_MS));
     }
     if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-processes ")) { shown_limits.push("exec-processes = 256 (default)".into()); }
     if !shown_limits.is_empty() { review.push(format!("limits: {}", shown_limits.join(", "))); }

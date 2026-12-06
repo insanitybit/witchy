@@ -437,6 +437,7 @@ struct NativeLaunch {
     exec_processes_seen: bool,
     exec_budget_seen: bool,
     exec_budget: u64,
+    exec_deadline_ms: Option<u32>,
     dir_fd: c_int,
     write_dir_fd: c_int,
     file_fd: c_int,
@@ -497,6 +498,7 @@ impl NativeLaunch {
             exec_processes_seen: false,
             exec_budget_seen: false,
             exec_budget: 1048576,
+            exec_deadline_ms: None,
             dir_fd: -1,
             write_dir_fd: -1,
             file_fd: -1,
@@ -801,6 +803,9 @@ impl NativeLaunch {
             return 2;
         }
         let exec_fd = if grants & 262144 != 0 {
+            if let Some(ms) = self.exec_deadline_ms {
+                super::exec_deadline::configure(ms);
+            }
             let fd = if self.exec_fd >= 0 {
                 self.exec_fd
             } else {
@@ -1311,6 +1316,16 @@ fn read_manifest(
                         .filter(|&bytes| bytes <= super::heap::MAX_HEAP_BYTES)
                     else { return fail(); };
                     if required & 2 == 0 || mac.heap_bytes.replace(bytes).is_some() {
+                        return fail();
+                    }
+                    continue;
+                }
+                if name == b"exec-deadline-ms" {
+                    let Some(ms) = super::budget::parse_limit(value)
+                        .and_then(|ms| u32::try_from(ms).ok())
+                        .filter(|&ms| (1..=super::exec_deadline::MAX_MS).contains(&ms))
+                    else { return fail(); };
+                    if required & 262144 == 0 || mac.exec_deadline_ms.replace(ms).is_some() {
                         return fail();
                     }
                     continue;

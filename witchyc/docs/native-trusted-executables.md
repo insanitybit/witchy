@@ -144,7 +144,7 @@ checked `main`, before proof work:
   TLS server CertificateVerify transcripts. Its launch also excludes
   writable files and directories.
 - `[launch]` siblings: `[limits]` carries `deadline-ms`, `heap-bytes`, `output-bytes`, `input-bytes`,
-  `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes`, and for a socket-entry server
+  `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes`, `exec-deadline-ms`, and for a socket-entry server
   `connections`, `waiting-connections`, `connection-deadline-ms`, `net-bytes-per-connection`,
   `output-bytes-per-connection`, `fs-bytes-per-connection` and `fs-entries-per-connection`.
   The manifest fixes these limits and `native-plan` shows them during review.
@@ -403,8 +403,9 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   `WITCHY_EXEC_INPUT` frames, pending with the arguments, written to the program's standard input
   through a pipe the runner polls beside its output, so a program that answers before reading all
   of it never blocks the run), a time limit and an output limit (checked in the guest runtime:
-  more than a program's two seconds or than the plan's `exec-bytes` fails that run with code 7,
-  `Wider`; the broker's own clamp stays), and standard error (a second pipe; the reply gives
+  more than the plan's `exec-deadline-ms` or `exec-bytes` fails that run with code 7, `Wider`.
+  The command deadline defaults to 2000 ms, and an embedded plan can set it from 1 to 600000 ms.
+  The remaining launch time can still shorten the command's time), and standard error (a second pipe; the reply gives
   output and error lengths, read output first; both count against the output limit).
 - **Exec variables and working directory**: an Exec entry may declare `env = ["LANG", "TZ"]`
   (the executable's own document; plain upper-case names, at most 16, each once): the plan
