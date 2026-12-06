@@ -1,7 +1,7 @@
 import vec
 
 // Reads a shared slice over the initialized prefix and returns the same owner.
-fn scan(input: Vec<U64>) -> Vec<U64>:
+pub fn scan(input: Vec<U64>) -> Vec<U64>:
     let elements = input.as_slice()
     for index in 0..elements.len():
         let value = elements[index]

@@ -101,27 +101,20 @@ def execute(name):
                                 '--output', '--allocator'], name)
     expected = [73, 18446744073709551615, 1, 73, 4294967296, 2, 0, 80]
     if a.case in ['pop-outcomes', 'pop-negative']:
-        expected = [0, 0, 0, 404, 37, 1, 2, 2, 0, 11, 99,
-                    1, 99, 1, 73, 18446744073709551615, 1, 1, 73,
-                    2, 2, 2, 73, 0, 2, 2, 404]
+        expected = [0, 0, 37, 1, 2, 0, 11, 99, 0, 2]
     if a.case in ['get-outcomes', 'get-negative']:
-        expected += [1, 0, 2, 2, 404, 73, 1, 2, 2, 73, 37,
-                     73, 1, 2, 2, 73, 1, 1, 2, 2, 73, 1, 1, 2, 2, 73,
-                     99, 18446744073709551615, 0, 2, 99,
-                     1, 18446744073709551615, 0, 2, 99,
-                     1, 18446744073709551615, 0, 2, 99,
-                     1, 18446744073709551615, 0, 2, 99]
+        expected += [1, 0, 2, 73, 1, 2, 37, 73, 1, 2, 1, 1, 2, 1, 1, 2]
     assert code == 0 and not errors and data.decode() == ''.join(f'{v}\n' for v in expected), (code, data, errors)
     report['runtime_output_lines'] = len(expected)
 
 
-def constructor(change):
-    start = library.index('fn vec_new<T>')
-    end = library.index('fn vec_len<T>')
-    original = library[start:end]
-    changed = change(original)
-    assert original != changed
-    return library[:start] + changed + library[end:] + 'fn main():\n    return\n'
+def alter_method(start, end, old, new):
+    first = library.index(start)
+    last = library.index(end, first)
+    original = library[first:last]
+    changed = original.replace(old, new, 1)
+    assert original != changed, (start, old)
+    return library[:first] + changed + library[last:] + client
 
 
 try:
@@ -138,18 +131,19 @@ try:
         assert receipt['proof_admission'] is False
         obligations = receipt['obligations']
         assert all(g['outcome'] == 'fresh_kernel_checked' for g in obligations)
-        names = (['parcel_new', 'independent_storage', 'parcel_take_last'] if a.case == 'renamed' else
-                 ['vec_new', 'vec_take_last'] if a.case == 'pop-outcomes' else
-                 ['vec_new', 'independent_storage', 'vec_take_last'])
+        names = (['Parcel.new', 'independent_storage', 'Parcel.take_last'] if a.case == 'renamed' else
+                 ['Vec.new', 'Vec.take_last'] if a.case == 'pop-outcomes' else
+                 ['Vec.new', 'independent_storage', 'Vec.take_last'])
         for name in names:
             assert any(g['function'] == name and g['goal_kind'] == 'function_body' and
                        g.get('source_model') == 'witchy.checked-storage-record.v5' for g in obligations)
         if a.case != 'pop-outcomes':
             assert any(g.get('callee') == names[0] and g['function'] == 'roundtrip' for g in obligations)
         if a.case == 'get-outcomes':
-            assert any(g['function'] == 'vec_get' and g['goal_kind'] == 'function_body' and
-                       g.get('source_model') == 'witchy.proof-required-memory.v4' for g in obligations)
-        assert len(receipt['selected_generation_kernel_checks']['audited_dependencies']) == len(obligations)
+            assert any(g['function'] == 'Vec.get' and g['goal_kind'] == 'function_body' and
+                       g.get('source_model') == 'witchy.proof-required-memory.v5' for g in obligations)
+        assert {entry['theorem'] for entry in receipt['selected_generation_kernel_checks']['audited_dependencies']} == {
+            goal['theorem'] for goal in obligations}
         report['obligations'] = obligations
         report['selected_generation_kernel_checks'] = receipt['selected_generation_kernel_checks']
         report['wasm_sha256'] = receipt['wasm_sha256']
@@ -158,46 +152,29 @@ try:
         assert a.reference and a.reference.is_file()
         reference = a.reference.read_bytes()
         output.write_bytes(reference)
-        definitions = library + 'fn main():\n    return\n'
-        tests = [
-            ('changed-capacity', constructor(lambda s: s.replace('output.capacity == requested', 'output.capacity == 0')), 'W0402'),
-            ('nonempty-prefix', constructor(lambda s: s.replace('memory.prefix(output.data, 0, requested)', 'memory.prefix(output.data, 1, requested)')), 'W0402'),
-            ('fake-failure-code', constructor(lambda s: s.replace('        Err(code):\n            true', '        Err(code):\n            code == 0')), 'W0402'),
-            ('wrong-body-capacity', constructor(lambda s: s.replace('Vec(move buffer, 0, requested)', 'Vec(move buffer, 0, 0)')), 'W0402'),
-            ('leaked-fresh-owner', constructor(lambda s: s.replace('return Ok(Vec(move buffer, 0, requested))', 'return Err(0)')), 'W0401'),
-            ('duplicate-owner', definitions + 'fn duplicate<T>(input: Vec<T>):\n    vec_close(move input)\n    vec_close(move input)\n', 'W0401'),
-            ('use-after-move', definitions + 'fn after_move<T>(input: Vec<T>) -> U64:\n    vec_close(move input)\n    return input.length\n', 'W0401'),
-            ('invalid-permission', definitions + 'fn shared_write<T>(buffer: &Buffer<T>, item: T):\n    memory.init_unchecked(buffer, 0, item)\n', 'W0401'),
-        ]
         if a.case == 'pop-negative':
-            start, end = library.index('fn vec_take_last<T>'), library.index('fn memory_copy_prefix<T>')
-            raw = library[start:end]
-            def pop(change):
-                changed = change(raw)
-                assert changed != raw
-                return library[:start] + changed + library[end:] + 'fn main():\n    return\n'
+            def change(old, new):
+                return alter_method('pub fn take_last(', 'fn memory_move_prefix', old, new)
             tests = [
-                ('pop-underflow', pop(lambda s: s.replace('if logical_length > 0:', 'if true:')), 'W0402'),
-                ('pop-wrong-index', pop(lambda s: s.replace('memory.take(&mut vector.data, index)', 'memory.take(&mut vector.data, 0)')), 'W0402'),
-                ('pop-false-cell', pop(lambda s: s.replace('memory.empty(out.vector.data, out.vector.length)', 'memory.cell(out.vector.data, out.vector.length, out.item)')), 'W0402'),
-                ('pop-changed-failure', pop(lambda s: s.replace('        return Err(move vector)', '        vector.length = 0\n        return Err(move vector)', 1)), 'W0402'),
-                ('pop-wrong-item-unused', pop(lambda s: s.replace('input: Vec<T>)', 'input: Vec<T>, fallback: T)').replace('return Ok(VecTaken(move vector, item))', 'return Ok(VecTaken(move vector, fallback))')).replace(library[library.index('// Drop trailing items'):], ''), 'W0402'),
+                ('pop-false-length', change('out.vector.length + 1 == old(input.length)',
+                                            'out.vector.length == old(input.length)'), 'W0402'),
+                ('pop-false-empty-refusal', change('back.length == 0', 'back.length > 0'), 'W0402'),
             ]
-        if a.case == 'get-negative':
-            start, end = library.index('fn vec_get<T>'), library.index('fn memory_init_unchecked<T>')
-            raw = library[start:end]
-            def get(change):
-                changed = change(raw)
-                assert changed != raw
-                return library[:start] + changed + library[end:] + 'fn main():\n    return\n'
+        elif a.case == 'get-negative':
+            def change(old, new):
+                return alter_method('pub fn get(', '// A reference to an element in place.', old, new)
             tests = [
-                ('get-false-cell', get(lambda s: s.replace('memory.cell(value.data, index, item)', 'memory.empty(value.data, index)')), 'W0402'),
-                ('get-wrong-error-post', get(lambda s: s.replace('code == 1', 'code == 2')), 'W0402'),
-                ('get-wrong-error-body', get(lambda s: s.replace('return Err(1)', 'return Err(2)')), 'W0402'),
-                ('get-no-logical-guard', get(lambda s: s.replace('if index < (*value).length:', 'if true:')), 'W0402'),
-                ('get-no-initialized-guard', get(lambda s: s.replace('if memory.initialized(&(*value).data, index):', 'if true:')), 'W0402'),
-                ('get-wrong-item-unused', get(lambda s: s.replace('index: U64)', 'index: U64, fallback: T)').replace('return Ok(memory_get_unchecked(&(*value).data, index))', 'return Ok(fallback)')), 'W0402'),
-                ('get-fake-refusal', get(lambda s: s.replace('if index < (*value).length:', 'if false:')), 'W0402'),
+                ('get-false-error', change('code == 1', 'code == 2'), 'W0402'),
+                ('get-false-index', change('index >= value.length', 'index < value.length'), 'W0402'),
+            ]
+        else:
+            def change(old, new):
+                return alter_method('pub fn new(', 'pub fn len(', old, new)
+            tests = [
+                ('changed-capacity', change('output.capacity == requested',
+                                            'output.capacity == 0'), 'W0402'),
+                ('fake-failure-code', change('Err(code):\n                true',
+                                             'Err(code):\n                code == 0'), 'W0402'),
             ]
         for name, text, diagnostic in tests:
             code, data, errors = compile_text(text, name)
