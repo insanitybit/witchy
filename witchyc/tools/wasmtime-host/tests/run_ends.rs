@@ -192,18 +192,19 @@ fn the_deadline_ends_a_run_whose_standard_error_is_closed() {
 
 #[test]
 fn a_run_ends_with_its_launcher_though_standard_error_is_closed() {
+    use rustix::io::{FdFlags, fcntl_setfd};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let path = written("lifeline", &module(false, FOREVER));
     let (reader, writer) = std::io::pipe().unwrap();
+    let lifeline = format!("--lifeline=fd:{}", reader.as_raw_fd());
     let mut command = engine(&path);
-    command.args(["--unmetered", "--deadline-ms=none", "--lifeline=fd:9"]).stdout(Stdio::null()).stderr(closed());
-    let from = reader.as_raw_fd();
-    unsafe extern "C" { fn dup2(from: i32, to: i32) -> i32; }
-    // The launcher's end of the lifeline is descriptor 9 of the engine (dup2 is async-signal-safe).
-    unsafe { command.pre_exec(move || if dup2(from, 9) == 9 { Ok(()) } else { Err(std::io::Error::last_os_error()) }) };
+    command.args(["--unmetered", "--deadline-ms=none", &lifeline]).stdout(Stdio::null()).stderr(closed());
+    unsafe {
+        command.pre_exec(move || fcntl_setfd(&reader, FdFlags::empty()).map_err(Into::into));
+    }
     let mut child = command.spawn().unwrap();
-    drop(reader);
+    drop(command);
     std::thread::sleep(Duration::from_millis(300));
     assert!(child.try_wait().unwrap().is_none(), "the run goes on while its launcher holds the lifeline");
     drop(writer);
