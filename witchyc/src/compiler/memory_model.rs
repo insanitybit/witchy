@@ -840,7 +840,19 @@ impl Model<'_>{
                     // the untouched cell. This avoids splitting on its old contents.
                     let direct = match (cases.as_slice(), names.as_slice(), quantified.as_slice()) {
                         ([split], [same], [(premise, _)]) if occupied.len() == 1 && beyond.is_empty() => {
-                            format!("first | ({split} <;> {unfold}(try simp only [{same}, eq_self, {OCCUPANCY_SIMP}]) <;> (first | (rw [hrj{premise} hjbound]; witchy_omega) | witchy_omega)) | ")
+                            let removed = self.cell_updates.iter().any(|(cells, update)| {
+                                matches!(update.kind, CellUpdateKind::Remove)
+                                    && c.text.contains(&format!("{cells} j ≠ none"))
+                            });
+                            let ring = if removed && c.text.contains(" ∨ ") {
+                                format!(
+                                    "{}(subst_vars; (first | apply WitchyRing.pop_front_cells_next | apply WitchyRing.pop_front_cells_wrap) <;> first | exact hrj{premise} hjbound | exact hjbound.2 | assumption | witchy_omega) | {}",
+                                    super::proof_module::RING_START, super::proof_module::RING_END,
+                                )
+                            } else {
+                                String::new()
+                            };
+                            format!("first | {ring}({split} <;> {unfold}(try simp only [{same}, eq_self, {OCCUPANCY_SIMP}]) <;> (first | (rw [hrj{premise} hjbound]; witchy_omega) | witchy_omega)) | ")
                         }
                         _ => String::new(),
                     };

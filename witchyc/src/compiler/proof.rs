@@ -770,7 +770,7 @@ fn call_parts(program: &a::Program, source: &str, name: &str, callee: &str, sdk:
     Some(out)
 }
 /// Both the compiler's wire check and the installed helper refuse larger requests.
-const REQUEST_BYTES: usize = 65536;
+pub(super) const REQUEST_BYTES: usize = 65536;
 // Keep split sequents as independent declarations (and kernel heartbeat budgets).
 // Amortize imports and the inventory walk over a small group, without filling
 // the entire wire allowance with tactics from a large function.
@@ -803,7 +803,7 @@ fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::
     let size = |range: std::ops::Range<usize>| -> Result<usize> {
         let references = goals[range].iter().collect::<Vec<_>>();
         // The marker is a fixed-width hash plus a goal count; reserve its longest form.
-        Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&"M".repeat(112))?.len())
+        Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
     };
     let sequent = |g: &Goal| g.source.as_ref().is_some_and(|s| s.kind == "function_body_sequent");
     if !goals.iter().any(sequent) && goals.iter().map(searches).sum::<usize>() <= search_budget
@@ -844,7 +844,7 @@ fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::
 pub(super) fn request_sizes(goals: &[Goal]) -> Result<Vec<usize>> {
     batches(goals)?.into_iter().map(|range| {
         let references = goals[range].iter().collect::<Vec<_>>();
-        Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&"M".repeat(112))?.len())
+        Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
     }).collect()
 }
 pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super::proof_body::Prepared, mut session: Option<&mut super::proof_session::Session>, refusal: &mut Refusal) -> Result<Checked> {
