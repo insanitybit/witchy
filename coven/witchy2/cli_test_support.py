@@ -150,6 +150,31 @@ class ResidentSubprocess:
             return subprocess.Popen(args, **options)
         return ResidentProcess(args, **options)
 
+    def run_after_publication(self, args, publish, *, timeout=None):
+        """Capture a run after publish() succeeds, overlapping resident child setup."""
+        if not _routed(args, {}):
+            publish()
+            return self.run(args, capture_output=True, check=True, timeout=timeout)
+        read, write = os.pipe()
+        process = None
+        try:
+            try:
+                child_args = [args[0], f"--resident-after-fd={read}", *args[1:]]
+                process = ResidentProcess(child_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          pass_fds=(read,))
+            finally:
+                os.close(read)
+            publish()
+            os.write(write, b"\x01")
+            stdout, stderr = process.communicate(timeout=timeout)
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
+            return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+        finally:
+            os.close(write)
+            if process is not None:
+                process.close()
+
     def run(self, args, **options):
         if not _routed(args, options):
             return subprocess.run(args, **options)

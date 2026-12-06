@@ -422,7 +422,7 @@ fn become_run(fds: Vec<OwnedFd>, targets: &[u32], mask: u32, body: &mut [u8], se
     body.fill(0);
     std::hint::black_box(&body);
     let (Some(args), Some(environment)) = (args, environment.as_mut()) else { say!("resident: malformed request"); unsafe { _exit(1) } };
-    let Ok(args) = args.into_iter().map(String::from_utf8).collect::<Result<Vec<String>, _>>() else { say!("resident: an argument is not UTF-8"); unsafe { _exit(1) } };
+    let Ok(mut args) = args.into_iter().map(String::from_utf8).collect::<Result<Vec<String>, _>>() else { say!("resident: an argument is not UTF-8"); unsafe { _exit(1) } };
     // SAFETY: one thread (the forked one), and nothing reads the environment meanwhile.
     unsafe {
         for (name, _) in std::env::vars_os() { std::env::remove_var(name); }
@@ -446,6 +446,24 @@ fn become_run(fds: Vec<OwnedFd>, targets: &[u32], mask: u32, body: &mut [u8], se
         sent = Some([&[1u8, u8::from(unmetered)][..], &reservation.to_le_bytes(), &(bytes.len() as u64).to_le_bytes(), bytes].concat());
         Ok((engine, module))
     };
+    // A resident client can start the child before publication. The pipe
+    // belongs to this run and must signal before it opens the module.
+    if let Some(value) = args.get(1).and_then(|arg| arg.strip_prefix("--resident-after-fd=")) {
+        use std::os::unix::fs::FileTypeExt;
+        let fd = value.parse::<RawFd>().ok().filter(|fd| *fd > 2 && targets.contains(&(*fd as u32)));
+        let Some(fd) = fd else { fail("invalid publication pipe descriptor") };
+        // SAFETY: this received descriptor was moved to its requested
+        // number above and has no other owner in the child.
+        let mut gate = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        if !gate.metadata().is_ok_and(|metadata| metadata.file_type().is_fifo()) {
+            fail("publication descriptor must be a pipe");
+        }
+        let mut ready = [0u8; 1];
+        if gate.read_exact(&mut ready).is_err() || ready != [1] {
+            fail("artifact unpublished");
+        }
+        args.remove(1);
+    }
     let code = crate::host_main(&args, &[sends as u32], &mut compile);
     let _ = std::io::stdout().flush();
     // The module's bytes, for the next run, once this one is over (never anything else).
