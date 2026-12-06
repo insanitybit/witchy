@@ -127,3 +127,42 @@ publication. Each edit invoked Lean once for the changed obligation. All
 executions matched their edited output. The build median was 325.3 ms
 [304.0–335.2] on local main and 319.6 ms [302.2–336.8] with the separation.
 The median paired difference was −0.2 ms, with six runs faster on each side.
+
+### Linux ARM64 qualification
+
+Revision `4c07aec` was qualified on Linux ARM64 with glibc in a network-isolated
+container. The guest kernel was Linux 6.8.0-117 with Landlock ABI 4 and Docker's
+default seccomp profile. The build used Rust 1.100.1 and MBX 2.0.0. A read-only
+Lean 4.36.0 installation on the guest filesystem supplied standalone proofs.
+
+From `witchyc`, run `CARGO_TARGET_DIR=/target mbx build --offline --locked --bin witchyc`.
+Copy `tests/native-linux` to `/w` in
+the container, set `WITCHY_RUNTIME_RUST_ARCHIVE` to the built runtime archive,
+and run `sh /w/manifest-checks.sh`. All 24 checks passed, including `notes-tool`,
+refused path escapes, confined broker operations, and child-process cleanup.
+The [pinned provider build](../tests/native-linux/build-aws-lc.sh) supplies the
+archive for a compiler built with `WITCHY_NATIVE_AWS_LC_ROOT`. The manifest
+suite passed all 30 checks in that configuration, including signing under
+confinement and refusal of invalid signer grants.
+
+`WITCHY_WASM_TEST_LEAN_ROOT=/lean mbx test --offline --locked --profile suite`
+passed 572 Rust tests. The separately selected real Lean audit test also passed.
+Focused native fixtures verified exact output in default, checked, and observed
+modes for `nopanic/proved.wy`, `thin-links/raw-allocation.wy`, and
+`programs/heap-full.wy`.
+The `nopanic`, invalid raw address, and stale typed pointer refusal fixtures
+left the output path empty.
+A resident session switched between Wasm and Linux with the same source,
+reused the Wasm image, rejected a stale source key and a false contract, and
+published an ELF executable with the expected output after a valid edit.
+
+Linux uses ELF and Landlock plus seccomp. macOS uses Mach-O and Seatbelt.
+Both native targets use 64-bit pointers. Wasm uses 32-bit linear memory and
+host capability imports. The native ready-binding helper is a macOS ARM64
+tool. Linux uses the standalone Lean checker for proof-bearing builds.
+
+Two paired Linux timing runs compared `adb7a39` and `4c07aec` with 16 and 32
+samples per workload. The first and second median paired changes were
++0.23 ms and −0.21 ms for native vector object builds, and +0.10 ms and
++0.02 ms for scalar executable builds. The vector objects matched byte for
+byte, and the scalar executables all printed the expected output.
