@@ -1,0 +1,111 @@
+import crypto
+import encoding
+import fs
+import option
+import span
+import string
+import "@toml"
+
+pub fn read_control(project: &Dir<Read>, allocator: &Allocator, path: &str) -> Result<String, FsError>:
+    let file = project.open_snapshot(path)?
+    return file.read_text_bounded(allocator, 33554432)
+
+fn valid_path(path: &str) -> Bool:
+    if path.as_bytes().len() == 0:
+        return false
+    for byte in path.as_bytes():
+        if *byte == 0:
+            return false
+    return true
+
+fn path_at<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str, allocator: &Allocator) -> Result<String, U64>:
+    let Some(item) = doc.get(table, key) else None:
+        return Err(1)
+    let Some(path) = doc.str(item) else None:
+        return Err(1)
+    if !valid_path(path):
+        return Err(1)
+    return String.from_str(allocator, path)
+
+pub fn run_entry<G: Brand>(doc: &Doc<G>, allocator: &Allocator) -> Result<String, U64>:
+    let Some(section) = doc.get(doc.root(), "run") else None:
+        return Err(1)
+    let Some(run) = doc.table(section) else None:
+        return Err(1)
+    return path_at(doc, run, "entry", allocator)
+
+pub fn grant_document<G: Brand>(doc: &Doc<G>, allocator: &Allocator) -> Result<Option<String>, U64>:
+    let Some(section) = doc.get(doc.root(), "grants") else None:
+        return Ok(None)
+    let Some(grants) = doc.table(section) else None:
+        return Err(1)
+    var next = doc.first(grants)
+    while let Some(item) = next:
+        let name = Span.of(doc.key(item).as_bytes())
+        if !name.equals_text("document"):
+            if !name.equals_text("allocator") && !name.equals_text("output"):
+                return Err(1)
+            if let None = doc.bool(item):
+                return Err(1)
+        next = doc.next(item)
+    if let None = doc.get(grants, "document"):
+        return Ok(None)
+    let path = path_at(doc, grants, "document", allocator)?
+    return Ok(Some(move path))
+
+// The compiler validates the rest of the plan against main. Grimoire also
+// applies the project launcher's policy before it prepares any other input.
+pub type PlanError:
+    PlanRead(FsError)
+    PlanSyntax(TomlError)
+    PlanVersion
+    PlanNetwork
+    PlanExec
+    PlanDigest
+
+fn native_plan<G: Brand>(doc: &Doc<G>) -> Result<(), PlanError>:
+    let root = doc.root()
+    if let Some(_) = doc.get(root, "net"):
+        return Err(PlanNetwork)
+    if let Some(_) = doc.get(root, "exec"):
+        return Err(PlanExec)
+    let Some(section) = doc.get(root, "launch") else None:
+        return Err(PlanVersion)
+    let Some(launch) = doc.table(section) else None:
+        return Err(PlanVersion)
+    if doc.table_len(launch) != 1:
+        return Err(PlanVersion)
+    let Some(version) = doc.get(launch, "version") else None:
+        return Err(PlanVersion)
+    let Some(number) = doc.i64(version) else None:
+        return Err(PlanVersion)
+    if number != 1:
+        return Err(PlanVersion)
+    return Ok(())
+
+fn validate_plan(tree: &Toml) -> Result<(), PlanError>:
+    brand tree.doc() as doc:
+        return native_plan(&doc)
+
+// The compiler compares this digest with the manifest it reads before it
+// checks the program, then compares the admitted bytes again before publishing.
+pub fn admit_native_plan(project: &Dir<Read>, allocator: &Allocator, path: &str) -> Result<String, PlanError>:
+    let Ok(file): File<Read> = project.open_snapshot(path) else Err(error):
+        return Err(PlanRead(error))
+    let Ok(text): String = file.read_text_bounded(allocator, 65536) else Err(error):
+        return Err(PlanRead(error))
+    var digest: [U8; 32] = [0; 32]
+    if let Err(_) = sha256(text.as_bytes(), digest.slice_mut()):
+        text.close()
+        return Err(PlanDigest)
+    let Ok(tree): Toml = Toml.parse_1_0(allocator, move text) else Err(error):
+        return Err(PlanSyntax(error))
+    let result = validate_plan(&tree)
+    tree.close()
+    result?
+    let Ok(saved): String = String.with_capacity(allocator, 64) else Err(_):
+        return Err(PlanDigest)
+    using var hex: String = move saved:
+        if let Err(_) = push_hex(&mut hex, allocator, digest.slice()):
+            return Err(PlanDigest)
+        return Ok(move hex)

@@ -1,0 +1,33 @@
+import args
+import env
+import exec
+import fs
+import span
+import string
+import "build.wy"
+import "diagnostics.wy"
+
+fn output_leaf(name: &String) -> Bool:
+    let path = name.span()
+    return name.byte_len() != 0 && !path.contains_text("/") && !path.equals_text(".") && !path.equals_text("..") && !path.ends_with_text(".wasm") && !path.ends_with_text(".coven")
+
+fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, allocator: Allocator) -> Result<(), U64>:
+    if args.count() != 1:
+        project.close()
+        err.line("usage: grimoire-build-prepared --project-root DIRECTORY -- OUTPUT-NAME")
+        return Err(2)
+    let Ok(saved): String = args.get(&allocator, 0) else Err(_):
+        project.close()
+        err.line("could not read the output directory entry")
+        return Err(2)
+    using output: String = move saved:
+        if !output_leaf(&output):
+            project.close()
+            err.line("an executable output needs a file name in the prepared directory")
+            return Err(2)
+        let Ok(sdk): String = config.get(&allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
+            project.close()
+            err.line("the pinned Lean SDK is required")
+            return Err(1)
+        using sdk_root: String = move sdk:
+            return build.build_prepared(&tools, &err, &allocator, move project, sdk_root.as_str(), output.as_str())

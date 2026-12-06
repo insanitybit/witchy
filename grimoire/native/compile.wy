@@ -1,0 +1,37 @@
+import exec
+import fs
+import string
+import "diagnostics.wy"
+
+fn show_result(result: Result<Run, ExecError>, err: &Stderr) -> Result<(), U64>:
+    let Ok(done): Run = move result else Err(_):
+        err.line("could not execute the native Witchy compiler")
+        return Err(1)
+    var next = done.raw_err_byte()
+    while next < 256:
+        err.print_byte(U8.truncate(next))
+        next = done.raw_err_byte()
+    let code = done.code()
+    if code == 0:
+        return Ok(())
+    return Err(code)
+
+fn option(allocator: &Allocator, key: &str, value: &str) -> Result<String, U64>:
+    using var arg: String = String.from_str(allocator, key)?:
+        arg.push_text(allocator, value)?
+        return Ok(move arg)
+
+fn build_command(exec: &Exec, allocator: &Allocator, sdk: &str, entry: &str, output: &str, manifest: &str, digest: &str) -> Result<Command, U64>:
+    using manifest_arg: String = option(allocator, "--manifest=", manifest)?:
+        using digest_arg: String = option(allocator, "--manifest-digest=", digest)?:
+            let command = exec.command("witchyc").arg("build").arg(entry).arg("-o").arg(output)
+            let with_plan = command.arg("--target=native").arg_string(&manifest_arg).arg_string(&digest_arg)
+            return Ok(with_plan.env("WITCHY_WASM_LEAN_ROOT", sdk))
+
+// The caller supplies the admitted manifest's digest and the directory where
+// the compiler should read the build graph and publish its output.
+pub fn native_build(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir<Write>, sdk: &str, entry: &str, output: &str, manifest: &str, digest: &str) -> Result<(), U64>:
+    let Ok(command): Command = build_command(exec, allocator, sdk, entry, output, manifest, digest) else Err(code):
+        cwd.close()
+        return Err(code)
+    return show_result(command.cwd_writable(move cwd).run(), err)

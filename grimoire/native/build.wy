@@ -1,0 +1,77 @@
+import exec
+import fs
+import option
+import string
+import "@toml"
+import "compile.wy"
+import "diagnostics.wy"
+import "project.wy"
+
+type BuildPlan:
+    entry: String
+    manifest: String
+    digest: String
+
+impl BuildPlan:
+    fn close(plan: BuildPlan):
+        let BuildPlan(entry, manifest, digest) = move plan
+        entry.close()
+        manifest.close()
+        digest.close()
+
+fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
+    match error:
+        PlanRead(_):
+            err.line("could not read the project's native launch manifest")
+        PlanSyntax(_):
+            err.line("the project's launch manifest is invalid TOML")
+        PlanVersion:
+            err.line("a native launch manifest requires [launch] version = 1")
+        PlanNetwork:
+            err.line("grimoire grants no outbound network access")
+        PlanExec:
+            err.line("grimoire grants no program to run")
+        PlanDigest:
+            err.line("could not digest the project's native launch manifest")
+    return Err(1)
+
+fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr) -> Result<BuildPlan, U64>:
+    let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
+        err.line("witchy.toml requires [run].entry")
+        return Err(1)
+    using source: String = move entry:
+        let Ok(document): Option<String> = project.grant_document(doc, allocator) else Err(_):
+            err.line("invalid [grants] in witchy.toml")
+            return Err(1)
+        let Some(path) = move document else None:
+            err.line("a native project needs [grants].document")
+            return Err(1)
+        using manifest: String = move path:
+            let Ok(digest): String = project.admit_native_plan(dir, allocator, manifest.as_str()) else Err(error):
+                return reject_plan(error, err)
+            return Ok(BuildPlan(move source, move manifest, move digest))
+
+fn read_plan(tree: &Toml, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr) -> Result<BuildPlan, U64>:
+    brand tree.doc() as doc:
+        return prepare(&doc, dir, allocator, err)
+
+fn project_plan(dir: &Dir<Read>, allocator: &Allocator, err: &Stderr) -> Result<BuildPlan, U64>:
+    let Ok(text): String = project.read_control(dir, allocator, "witchy.toml") else Err(_):
+        err.line("could not read witchy.toml")
+        return Err(1)
+    let Ok(tree): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
+        err.line("witchy.toml is invalid TOML")
+        return Err(1)
+    let plan = read_plan(&tree, dir, allocator, err)
+    tree.close()
+    return move plan
+
+// Compile a prepared local tree. The caller is responsible for checkout and
+// lock verification and for selecting an output within its authority.
+pub fn build_prepared(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir, sdk: &str, output: &str) -> Result<(), U64>:
+    let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err) else Err(code):
+        cwd.close()
+        return Err(code)
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.digest.as_str())
+    plan.close()
+    return result

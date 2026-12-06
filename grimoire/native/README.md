@@ -25,3 +25,28 @@ python3 grimoire/tests/native_scaffold_witness.py "$work/grimoire" "$work/grimoi
 Running `"$work/grimoire" new sample --tool` creates `sample` under the
 current directory. Both build and launch use the normal native proof and
 capability checks. Python is used by the optional qualification harness.
+
+## Prepared native builds
+
+`build_prepared.wy` is the compiler-invocation worker for a prepared project
+tree. The caller verifies and stages the dependency graph and its policy
+before invoking it. It passes the staged directory through `--project-root`
+and an executable file name after `--`. The worker reads the project and
+launch documents from that directory, checks Grimoire's launch restrictions,
+and supplies the captured launch document's SHA-256 to the compiler.
+
+Build the worker with the native compiler from the bootstrap. Its launch
+manifest binds `witchyc` in `~/.local/witchy/bin` for the default install.
+When preparing another prefix, bind that prefix's compiler directory in the
+manifest before compiling the worker.
+
+```sh
+witchyc build grimoire/native/build_prepared.wy -o "$work/grimoire-build-prepared" \
+  --target=native --manifest=grimoire/native/build_prepared.grants.toml
+"$work/grimoire-build-prepared" --project-root "$prepared" -- program
+```
+
+The worker passes only the designated Lean SDK variable to the bound compiler.
+The compiler selects its host target, checks proofs, and publishes the
+executable inside the prepared directory. Its diagnostics flow through
+standard error and a refusal preserves the prior artifact.
