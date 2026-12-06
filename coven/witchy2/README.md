@@ -5,6 +5,27 @@ Use `coven serve --store STORE --port 8787` to run the registry, and `grimoire p
 
 For private uploads and approved releases, see [CI staging](ci-staging.md) and [Coven releases over TUF](tuf.md).
 
+## Building native SQLite workers
+
+From the repository root, use a native compiler built by `t/bootstrap --native`
+with the pinned AWS-LC installation configured and set `WITCHY_WASM_LEAN_ROOT`
+to the pinned Lean SDK root. Build either the full worker set or named roles
+from `native-sqlite-workers.tsv`.
+
+```sh
+t/build-coven-sqlite-workers /path/to/witchyc /path/to/new-workers staging-schema ci-check-schema
+```
+
+The build checks each source against its reviewed capability policy and writes
+the executable and its embedded grant manifest into the new private directory.
+Each role fixes its table permissions and its input, output, heap and time
+limits. The launcher supplies the database with `--database` and, for CI
+roles, supplies the sealed nonce key using `--nonce-key-fd`. Use a pipe for
+worker request input. These worker binaries can be exercised directly during
+the native runtime qualification.
+
+## Local registry
+
 The original filesystem interface remains available for private administration and local-registry fixtures. Its decisions are Witchy 2 programs that run in Wasmtime with only the paths they need. `coven` is the Python host bootstrap that grants them those paths.
 
 ```sh

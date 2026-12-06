@@ -1,0 +1,89 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 2 ]; then
+    echo "Usage: t/build-coven-sqlite-workers WITCHYC NEW_DIRECTORY [WORKER ...]" >&2
+    exit 2
+fi
+compiler=$(command -v "$1")
+destination=$2
+shift 2
+case "$compiler" in /*) ;; *) compiler="$PWD/$compiler" ;; esac
+case "$destination" in /*) ;; *) destination="$PWD/$destination" ;; esac
+
+case "$(uname -sm)" in
+    'Darwin arm64') target=macos-arm64 ;;
+    'Linux aarch64') target=linux-arm64 ;;
+    *) echo "Coven native SQLite workers require macOS or Linux ARM64" >&2; exit 2 ;;
+esac
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../coven/witchy2" && pwd)
+workers="$root/native-sqlite-workers.tsv"
+
+if [ "$#" -eq 0 ]; then
+    # The inventory contains only fixed worker names with no whitespace.
+    set -- $(awk -F '|' '!/^#/ && NF { print $1 }' "$workers")
+fi
+for worker in "$@"; do
+    case "$worker" in
+        ''|*[!a-z0-9-]*) printf 'Invalid Coven SQLite worker name %s\n' "$worker" >&2; exit 2 ;;
+    esac
+    if ! awk -F '|' -v name="$worker" '$1 == name { found = 1 } END { exit !found }' "$workers"; then
+        printf 'Unknown Coven SQLite worker %s\n' "$worker" >&2
+        exit 2
+    fi
+done
+
+umask 077
+mkdir "$destination"
+complete=false
+cleanup() {
+    if [ "$complete" = false ]; then
+        for worker in "$@"; do
+            rm -f "$destination/$worker" "$destination/$worker.grants.toml"
+        done
+        rmdir "$destination"
+    fi
+}
+trap 'cleanup "$@"' EXIT
+trap 'exit 1' HUP INT TERM
+
+for worker in "$@"; do
+    manifest="$destination/$worker.grants.toml"
+    source=$(awk -F '|' -v name="$worker" '$1 == name { print $2; exit }' "$workers")
+    awk -F '|' -v name="$worker" '
+        function right(kind, names, tables, i, n) {
+            if (names == "-") return
+            n = split(names, tables, ",")
+            printf ", %s = [", kind
+            for (i = 1; i <= n; i++) printf "%s\"%s\"", (i == 1 ? "" : ", "), tables[i]
+            printf "]"
+        }
+        $1 == name {
+            print "[launch]\nversion = 1\n[flags]"
+            print "database = { type = \"path\", required = true }"
+            if ($11 == "ci") print "nonce-key-fd = { type = \"fd\", secret = true, required = true }"
+            print "[sqlite]"
+            printf "db = { file = { from = \"arg\", name = \"database\" }, reply_bytes = %s", $7
+            right("read", $3)
+            right("insert", $4)
+            right("delete", $5)
+            right("create", $6)
+            print " }"
+            if ($8 > 0) print "[input]\ninput = { stdin = true }"
+            if ($11 == "ci") {
+                print "[secrets]"
+                print "nonce_key = { use = \"seal\", from = { from = \"arg\", name = \"nonce-key-fd\" } }"
+            }
+            if ($11 != "-") print "[clock]\nclock = true"
+            if ($11 == "random") print "[rand]\nrandom = true"
+            print "[limits]\ndeadline-ms = 5000"
+            if ($8 > 0) printf "input-bytes = %s\n", $8
+            printf "output-bytes = %s\nheap-bytes = %d\n", $9, $10 * 65536
+            exit
+        }
+    ' "$workers" >"$manifest"
+    "$compiler" wasm-caps --policy "$root/$source.policy" "$root/$source.wy"
+    "$compiler" build "$root/$source.wy" -o "$destination/$worker" \
+        "--target=$target" "--manifest=$manifest"
+done
+complete=true

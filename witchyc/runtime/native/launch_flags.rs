@@ -429,6 +429,7 @@ struct NativeLaunch {
     words: u32,
     arg_bytes: u32,
     budget: BudgetFlags,
+    heap_bytes: Option<usize>,
     connection: ConnectionFlags,
     exec_dir: *const c_char,
     exec_env_seen: bool,
@@ -481,6 +482,7 @@ impl NativeLaunch {
                 entries: u64::MAX,
                 seen: 0,
             },
+            heap_bytes: None,
             connection: ConnectionFlags {
                 limit: u64::MAX,
                 wait: 16,
@@ -753,6 +755,9 @@ impl NativeLaunch {
             return 2;
         }
         grants &= required;
+        if let Some(bytes) = self.heap_bytes {
+            super::heap::set_limit(bytes);
+        }
         if !witchy_bind_path_grants(required, grants, paths.file, self.file_fd, err)
             || !witchy_launch_input(
                 paths.input,
@@ -1252,6 +1257,16 @@ fn read_manifest(
                     return fail();
                 };
                 let (name, value) = (name.to_bytes(), value.to_bytes());
+                if name == b"heap-bytes" {
+                    let Some(bytes) = super::budget::parse_limit(value)
+                        .and_then(|bytes| usize::try_from(bytes).ok())
+                        .filter(|&bytes| bytes <= super::heap::MAX_HEAP_BYTES)
+                    else { return fail(); };
+                    if required & 2 == 0 || mac.heap_bytes.replace(bytes).is_some() {
+                        return fail();
+                    }
+                    continue;
+                }
                 if !KNOWN.contains(&name)
                     || value.is_empty()
                     || value.len() > 15

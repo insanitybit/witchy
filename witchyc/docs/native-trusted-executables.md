@@ -114,12 +114,13 @@ checked `main`, before proof work:
   A `TlsSigner` loads a P-384 PKCS#8 key from a descriptor and can sign
   TLS server CertificateVerify transcripts. Its launch also excludes
   writable files and directories.
-- `[launch]` siblings: `[limits]` carries `deadline-ms`, `output-bytes`, `input-bytes`,
+- `[launch]` siblings: `[limits]` carries `deadline-ms`, `heap-bytes`, `output-bytes`, `input-bytes`,
   `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes`, and for a socket-entry server
   `connections`, `waiting-connections`, `connection-deadline-ms`, `net-bytes-per-connection`,
-  `output-bytes-per-connection`, `fs-bytes-per-connection` and `fs-entries-per-connection`. Each applies only to a grant `main` takes, is shown by
-  `native-plan`, and is enforced exactly as the development flag of that name; it is not a
-  launch argument.
+  `output-bytes-per-connection`, `fs-bytes-per-connection` and `fs-entries-per-connection`.
+  The manifest fixes these limits and `native-plan` shows them during review.
+  For an `Allocator` grant, `heap-bytes` bounds live guest allocations per process
+  from 0 to 512 MiB and returns released bytes to the budget. The default is 512 MiB.
 - `identity = { from = "arg", name = ID }` on a directory, a read file or an input binds the
   opened root to a launcher's check: `ID` is a declared `type = "object"` argument, and the
   launch refuses unless the object it opened (as the plan says, without links) has that

@@ -20,6 +20,9 @@
 use super::{Document, Parameter, Source, Value, absolute_path, launch_version, listener, secret_use, source, SIGN_PREFIX, TLS_SIGN};
 use std::collections::BTreeMap;
 
+#[path = "../../../runtime/native/heap_limit.rs"]
+mod heap_limit;
+
 /// The wire format's version, the first line's second field.
 pub(in crate::compiler) const PLAN_VERSION: u32 = 1;
 const MAX_PLAN_BYTES: usize = 64 * 1024;
@@ -479,6 +482,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         }
         let (applies, most): (bool, u64) = match key.as_str() {
             "deadline-ms" => (true, u64::from(u32::MAX)),
+            "heap-bytes" => (takes(&["Allocator"]), heap_limit::MAX_HEAP_BYTES as u64),
             "output-bytes" => (takes(&["Console<Write>"]), 1 << 40),
             "input-bytes" => (takes(&["Console<Read>"]), 1 << 40),
             "fs-bytes" => (takes(&["File<Read>", "File<Write>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
@@ -495,7 +499,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             // Beside the run's own: each connection's worker and broker start with this much.
             "fs-bytes-per-connection" => (takes(&["Socket"]) && takes(&["File<Read>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "fs-entries-per-connection" => (takes(&["Socket"]) && takes(&["Dir", "Dir<Write>"]), 1 << 40),
-            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, output-bytes, input-bytes, fs-bytes, fs-entries, net-bytes, exec-bytes, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
+            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, fs-entries, net-bytes, exec-bytes, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
         };
         if !applies { errors.push(format!("[limits].{key} limits a grant main does not take")); continue; }
         let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-processes");
@@ -617,7 +621,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
 #[cfg(test)]
 mod tests {
     use super::super::{parse, Parameter};
-    use super::plan;
+    use super::{heap_limit, plan};
     fn parameter(name: &str, ty: &str) -> Parameter { Parameter { name: name.into(), ty: ty.into(), grantable: false } }
     const DIGEST: &str = "00";
     fn planned(text: &str, parameters: &[Parameter]) -> Result<String, String> {
@@ -631,6 +635,17 @@ mod tests {
         assert_eq!(wire, "witchy-launch-plan\t1\t00\noutput\nend\n");
         assert!(planned("", &[parameter("out", "Console<Write>")]).unwrap_err().contains("starts with `[launch]`"));
         assert!(planned("[launch]\nversion = 2\n", &[]).unwrap_err().contains("version = 2 is not known"));
+    }
+
+    #[test]
+    fn heap_budget_applies_to_the_allocator_grant() {
+        let text = "[launch]\nversion = 1\n[limits]\nheap-bytes = 1024\n";
+        let entry = [parameter("memory", "Allocator")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("limit\theap-bytes\t1024\n"));
+        assert!(planned(text, &[]).unwrap_err().contains("limits a grant main does not take"));
+        let beyond = text.replace("1024", &(heap_limit::MAX_HEAP_BYTES + 1).to_string());
+        assert!(planned(&beyond, &entry).unwrap_err().contains("is a number from 0"));
     }
 
     #[test]

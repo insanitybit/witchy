@@ -4,6 +4,10 @@
 
 use core::{ffi::c_void, ptr};
 
+#[path = "heap_limit.rs"]
+mod limit;
+pub(super) use limit::MAX_HEAP_BYTES;
+
 #[path = "heap_checked.rs"]
 pub(crate) mod checked;
 
@@ -36,6 +40,16 @@ fn pointer_arrays_transfer_ranges_and_release() {
         assert_eq!(empty.addr(), 8);
         assert_eq!(range(empty, 0, 0, READ), empty);
         release(empty, 0, 8);
+
+        set_limit(8);
+        let full = allocate_bytes(2, 8, 1);
+        assert!(!full.is_null());
+        assert!(allocate_bytes(2, 1, 1).is_null());
+        witchy_release_bytes(full, 8);
+        let reused = allocate_bytes(2, 8, 1);
+        assert!(!reused.is_null());
+        witchy_release_bytes(reused, 8);
+        set_limit(MAX_HEAP_BYTES);
     }
 }
 
@@ -48,14 +62,18 @@ const INIT: u8 = 0;
 const TAKE: u8 = 1;
 const READ: u8 = 2;
 
-const BYTE_LIMIT: usize = 512 << 20;
-
 struct Heap {
     bytes: usize,
+    limit: usize,
     granted: bool,
 }
 
-static mut HEAP: Heap = Heap { bytes: 0, granted: false };
+static mut HEAP: Heap = Heap { bytes: 0, limit: MAX_HEAP_BYTES, granted: false };
+
+/// Set the manifest's per-guest budget before any guest code can allocate.
+pub(super) fn set_limit(limit: usize) {
+    unsafe { HEAP.limit = limit };
+}
 
 /// How many times the program asked for an allocation (granted or not). A run with
 /// `WITCHY_COUNT_ALLOCATIONS` set in its environment says the number on standard output when
@@ -140,7 +158,7 @@ fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
         return ptr::without_provenance_mut(align);
     }
     unsafe { ALLOCATIONS += 1 };
-    if bytes > BYTE_LIMIT - heap.bytes {
+    if bytes > heap.limit - heap.bytes {
         return ptr::null_mut();
     }
     let data = unsafe { malloc(bytes) }.cast::<u8>();
