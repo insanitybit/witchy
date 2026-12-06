@@ -68,6 +68,7 @@ struct Cache {
 thread_local! {
     static CACHE: RefCell<Option<Arc<Mutex<Cache>>>> = const { RefCell::new(None) };
     static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static EVICTIONS: RefCell<Option<mpsc::SyncSender<Analysis>>> = const { RefCell::new(None) };
     static PROOF_TIME: std::cell::Cell<(u128,usize)> = const { std::cell::Cell::new((0,0)) };
     static MESSAGES: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -118,9 +119,11 @@ pub(super) fn cached_analysis(
             .iter()
             .any(|a| a.target == target && a.starts == starts && a.source == source)
         {
-            if cache.entries.len() == 12 {
-                cache.entries.pop_front();
-            }
+            let evicted = if cache.entries.len() == 12 {
+                cache.entries.pop_front()
+            } else {
+                None
+            };
             cache.entries.push_back(Analysis {
                 image: None,
                 target,
@@ -128,6 +131,15 @@ pub(super) fn cached_analysis(
                 starts: starts.into(),
                 checked: checked.clone(),
             });
+            drop(cache);
+            if let Some(entry) = evicted {
+                EVICTIONS.with_borrow(|worker| {
+                    if let Some(worker) = worker {
+                        // If the worker falls behind, drop this entry outside the cache lock.
+                        let _ = worker.try_send(entry);
+                    }
+                });
+            }
         }
     }
     Ok((checked, parse_ns))
@@ -659,6 +671,16 @@ pub fn serve(path: &Path) -> io::Result<()> {
     let cache = Arc::new(Mutex::new(Cache::default()));
     let state = Session::default();
     std::thread::scope(|scope| -> io::Result<()> {
+        // Keep at most one evicted entry queued and one being destroyed.
+        let (evictions, retired) = mpsc::sync_channel::<Analysis>(1);
+        std::thread::Builder::new()
+            .name("compiler-evictions".into())
+            .stack_size(super::parallel::STACK)
+            .spawn_scoped(scope, move || {
+                while let Ok(entry) = retired.recv() {
+                    drop(entry);
+                }
+            })?;
         // Proof diagnostics and the bounded native checker belong to one build
         // lane. Independent authority queries may finish while that lane proves.
         let mut lanes = Vec::new();
@@ -667,6 +689,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
             lanes.push(tx);
             let cache = cache.clone();
             let stop = stop.clone();
+            let evictions = evictions.clone();
             let state = &state;
             std::thread::Builder::new()
                 .name(name.into())
@@ -675,6 +698,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                 .spawn_scoped(scope, move || {
                     CACHE.with_borrow_mut(|s| *s = Some(cache));
                     STOP.with_borrow_mut(|s| *s = Some(stop));
+                    EVICTIONS.with_borrow_mut(|worker| *worker = Some(evictions));
                     for (mut stream, args) in rx {
                         if cancelled() {
                             break;
@@ -683,6 +707,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     }
                 })?;
         }
+        drop(evictions);
         println!("WITCHY_COMPILER_SESSION_1");
         io::stdout().flush()?;
         for stream in listener.incoming() {
