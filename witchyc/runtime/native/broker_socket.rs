@@ -21,7 +21,7 @@ fn suppress_sigpipe(fd: c_int) -> bool {
     } // Linux transport sends with MSG_NOSIGNAL.
 }
 
-fn close_inherited(output: bool, input: bool, keep: &[c_int]) -> bool {
+pub(super) fn close_inherited(output: bool, input: bool, keep: &[c_int]) -> bool {
     #[cfg(target_os = "linux")]
     use super::linux_sandbox::witchy_close_inherited_keeping;
     #[cfg(target_os = "macos")]

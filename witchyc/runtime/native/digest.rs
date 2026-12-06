@@ -214,7 +214,6 @@ mod verify {
         // AWS-LC NIDs for the two raw public key encodings.
         let (algorithm, expected_key, expected_signature) = match suite {
             65 => (995, 1952, 3309),
-            #[cfg(target_os = "macos")]
             87 => (996, 2592, 4627),
             _ => return 0,
         };
@@ -241,4 +240,16 @@ mod verify {
         };
         u64::from(verified(algorithm, key, message, signature))
     }
+}
+
+#[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+pub(super) fn prepare_mldsa() {
+    unsafe extern "C" {
+        // The pinned static provider exposes the same once-only self-test
+        // its ML-DSA operations call internally.
+        #[link_name = "aws_lc_fips_0_14_4_boringssl_ensure_ml_dsa_self_test"]
+        safe fn self_test();
+    }
+    // The self-test acquires system entropy, so run it before confinement.
+    self_test();
 }

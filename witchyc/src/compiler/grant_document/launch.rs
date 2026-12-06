@@ -73,7 +73,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut review = vec![format!("manifest sha256 {digest}, launch plan version {PLAN_VERSION}")];
     for section in document.keys() {
-        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service") {
+        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite") {
             errors.push(format!("[{section}] is not a grant section"));
         }
     }
@@ -224,6 +224,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "Exec" => "exec",
             "Socket" => "listen",
             "LocalService" => "local_service",
+            "Sqlite" => "sqlite",
             other => { errors.push(format!("{name}: {other} cannot be granted by a launch manifest")); continue }
         } };
         let Some(value) = document.get(section).and_then(|entries| entries.get(name)) else {
@@ -331,6 +332,43 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let endpoints: Vec<String> = items.iter().map(|i| if let Value::Text(t) = i { t.clone() } else { unreachable!() }).collect();
                 for endpoint in &endpoints { records.push(vec!["net".into(), endpoint.clone()]); }
                 review.push(format!("{name}: Net, dialing only {}", endpoints.join(", ")));
+            }
+            ("sqlite", Value::Table(table)) => {
+                let Some(file) = table.get("file") else {
+                    wrong("SQLite needs a database file");
+                    continue;
+                };
+                let Some(rights) = super::sqlite_rights(table) else {
+                    wrong("SQLite needs read, insert, or delete lists of table names, or a separate create list");
+                    continue;
+                };
+                let reply = match table.get("reply_bytes") {
+                    None => 16_384,
+                    Some(Value::Number(limit)) if (1..=2_097_152).contains(limit) => *limit,
+                    _ => {
+                        wrong("SQLite reply_bytes must be between 1 and 2097152");
+                        continue;
+                    }
+                };
+                let (kind, path, shown) = match resolve(&mut flags, name, file, Want::Path) {
+                    Ok(source) => source,
+                    Err(message) => {
+                        wrong(&message);
+                        continue;
+                    }
+                };
+                if kind == "fd" || kind == "arg" && flags.get(&path).is_some_and(|flag| flag.ty == FlagType::Fd) {
+                    wrong("SQLite needs a file path for the database and its journals");
+                    continue;
+                }
+                review.push(format!("{name}: Sqlite, one transaction on {shown} with {rights:?}, at most {reply} reply bytes"));
+                let mut record = vec!["sqlite".into(), kind, path];
+                for role in ["read", "insert", "delete", "create"] {
+                    record.push(rights.iter().find(|(name, _)| *name == role)
+                        .map_or_else(|| "-".into(), |(_, tables)| tables.clone()));
+                }
+                record.push(reply.to_string());
+                records.push(record);
             }
             ("local_service", Value::Text(endpoint)) => {
                 let Some(fd) = endpoint.strip_prefix("fd:").and_then(|n| n.parse::<u32>().ok())
@@ -488,6 +526,29 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             errors.push("a socket-entry server reads its input once, before the first connection: [limits].input-bytes (at most 16777216) is required".into());
         }
     }
+    if let Some(sqlite) = records.iter().find(|record| record[0] == "sqlite") {
+        let provision = sqlite[6] != "-";
+        let one_sealed_descriptor = matches!(&secret_sources[..], [(_, kind, _)] if matches!(kind.as_str(), "arg" | "fd"))
+            && kinds.get("Secret<Seal>").is_some_and(|params| params.len() == 1);
+        if kinds.keys().any(|kind| match *kind {
+            "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "File<Write>" |
+            "Net" | "Socket" | "Listener" | "LocalService" | "Exec" |
+            "Secret<Reveal>" | "Signer" | "TlsSigner" | "SecretStore" => true,
+            "Secret<Seal>" => !one_sealed_descriptor || provision,
+            _ => false,
+        }) {
+            errors.push("SQLite requires a one-shot run with at most one descriptor-backed sealed secret. Table creation takes no secrets.".into());
+        }
+        if takes(&["Console<Read>"]) {
+            let bounded = records.iter().any(|r| r[0] == "limit" && r[1] == "input-bytes"
+                && r[2].parse::<u64>().is_ok_and(|bytes| bytes <= 16 << 20));
+            let deadline = records.iter().any(|r| r[0] == "limit" && r[1] == "deadline-ms");
+            let stdin = records.iter().any(|r| r[0] == "input" && r[1] == "stdin");
+            if provision || !stdin || !bounded || !deadline {
+                errors.push("SQLite request input requires standard input, a finite deadline and an input limit of at most 16777216 bytes. Table creation takes no input.".into());
+            }
+        }
+    }
     // The native runtime binds one grant of each of these kinds, so two parameters of one kind
     // would share one resource.
     for (kind, names) in &kinds {
@@ -570,6 +631,44 @@ mod tests {
         assert_eq!(wire, "witchy-launch-plan\t1\t00\noutput\nend\n");
         assert!(planned("", &[parameter("out", "Console<Write>")]).unwrap_err().contains("starts with `[launch]`"));
         assert!(planned("[launch]\nversion = 2\n", &[]).unwrap_err().contains("version = 2 is not known"));
+    }
+
+    #[test]
+    fn sqlite_plan_keeps_the_database_and_its_rights_in_one_record() {
+        let text = r#"[launch]
+version = 1
+[flags]
+database = { type = "path", required = true }
+[limits]
+input-bytes = 1024
+deadline-ms = 5000
+[sqlite]
+db = { file = { from = "arg", name = "database" }, read = ["items"], insert = ["items"], reply_bytes = 64 }
+[secrets]
+key = { use = "seal", from = "fd:3" }
+[input]
+request = { stdin = true }
+"#;
+        let entry = [
+            parameter("db", "Sqlite"),
+            parameter("request", "Console<Read>"),
+            parameter("key", "Secret<Seal>"),
+        ];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("sqlite\targ\tdatabase\titems\titems\t-\t-\t64\n"));
+        assert!(wire.contains("secret\tkey\tseal\tfd\t3\n"));
+        for (before, after, reason) in [
+            ("input-bytes = 1024", "input-bytes = 16777217", "an input limit"),
+            ("deadline-ms = 5000", "", "a finite deadline"),
+            ("fd:3", "env:KEY", "descriptor-backed sealed secret"),
+            ("read = [\"items\"], insert = [\"items\"]", "create = [\"items\"]", "Table creation takes no input"),
+        ] {
+            let diagnostic = planned(&text.replace(before, after), &entry).unwrap_err();
+            assert!(diagnostic.contains(reason), "{diagnostic}");
+        }
+        let provision = "[launch]\nversion = 1\n[sqlite]\ndb = { file = \"/srv/coven/items.db\", create = [\"items\"] }\n";
+        let wire = planned(provision, &entry[..1]).unwrap();
+        assert!(wire.contains("sqlite\tliteral\t/srv/coven/items.db\t-\t-\t-\titems\t16384\n"));
     }
 
     #[test]

@@ -5,11 +5,16 @@ pub(super) mod build;
 mod inline;
 mod layout;
 mod link;
+#[cfg(witchy_native_aws_lc)]
+#[path = "../../../runtime/native/crypto_flags.rs"]
+mod crypto_flags;
 #[cfg(target_os = "macos")]
 pub(super) use link::configure_qualification;
 #[cfg(witchy_native_aws_lc)]
 #[path = "../../../runtime/native/tls_grant.rs"]
 mod tls_grant;
+#[path = "../../../runtime/native/sqlite_grant.rs"]
+mod sqlite_grant;
 
 pub(super) use link::link;
 
@@ -97,6 +102,7 @@ pub(super) struct Manifest<'a> { pub text: &'a str, pub digest: &'a str }
 pub(super) struct NativeObject {
     bytes: Vec<u8>,
     requires_aws_lc: bool,
+    requires_sqlite: bool,
 }
 
 pub(super) fn compile(
@@ -126,7 +132,7 @@ pub(super) fn compile(
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "allocator" | "clock" | "rand" | "env" | "args" | "grant" | "net"
-                        | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "limit" | "identity" | "local-service" | "end") {
+                        | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "limit" | "identity" | "local-service" | "sqlite" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for linux-arm64 (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
                 }
@@ -151,6 +157,9 @@ pub(super) fn compile(
     let phase = Instant::now();
     let plan = instances::prepare(logical)?;
     let grants = entry_grants(&plan)?;
+    if grants & sqlite_grant::GRANT != 0 && launch.is_none() {
+        return Err(error("native SQLite requires an embedded launch manifest"));
+    }
     if grants & (1 << 20) != 0 && launch.is_none() {
         return Err(error("a native LocalService requires an embedded launch manifest"));
     }
@@ -224,6 +233,8 @@ fn host_grant(host: super::host::Host) -> Option<u64> {
         Host::Listener => 512,
         Host::Socket => 131072,
         Host::LocalService => 1 << 20,
+        #[cfg(witchy_native_sqlite)]
+        Host::Sqlite => sqlite_grant::GRANT,
         Host::Dir(Right::Read) => 1024,
         Host::Dir(Right::Write) => 4096,
         Host::Dir(Right::All) => 8192,
@@ -476,19 +487,28 @@ fn object(
         times.functions += 1;
     }
     let phase = Instant::now();
-    #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+    #[cfg(witchy_native_aws_lc)]
     {
-        let uses_tls_aead = module.get_name("witchy_tls13_aead").is_some();
+        use crypto_flags::{HMAC_SHA384, ML_DSA_VERIFY, PUBLIC_VERIFY, TLS_AEAD};
+        let requirements = [
+            ("witchy_tls13_aead", TLS_AEAD),
+            ("witchy_public_rsa_pkcs1_sha256_verify", PUBLIC_VERIFY),
+            ("witchy_public_p256_verify", PUBLIC_VERIFY),
+            ("witchy_public_mldsa_verify", PUBLIC_VERIFY | ML_DSA_VERIFY),
+            ("witchy_pkix_verify", PUBLIC_VERIFY),
+            ("witchy_secret_hmac_sha384", HMAC_SHA384),
+        ].into_iter().filter_map(|(name, flag)| module.get_name(name).map(|_| flag))
+            .fold(0, |flags, flag| flags | flag);
         let flag = module
-            .declare_data("witchy_uses_tls_aead", Linkage::Export, false, false)
+            .declare_data("witchy_crypto_requirements", Linkage::Export, false, false)
             .map_err(error)?;
         let mut data = DataDescription::new();
-        data.define(Box::new([u8::from(uses_tls_aead)]));
+        data.define(Box::new([requirements]));
         module.define_data(flag, &data).map_err(error)?;
     }
     let bytes = module.finish().emit().map_err(error)?;
     times.object_ns = phase.elapsed().as_nanos();
-    Ok(NativeObject { bytes, requires_aws_lc })
+    Ok(NativeObject { bytes, requires_aws_lc, requires_sqlite: grants & sqlite_grant::GRANT != 0 })
 }
 
 #[cfg(test)]

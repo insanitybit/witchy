@@ -11,6 +11,10 @@ use super::{
 };
 use provider::{Hmac, Seed};
 
+fn seal_key(key: &[u8]) -> Option<(Hmac<32>, Option<Hmac<48>>)> {
+    provider::seal_key(key, super::crypto_requirements() & super::crypto_flags::HMAC_SHA384 != 0)
+}
+
 /// The provider and C library calls made on secret bytes, behind signatures
 /// that hold each call's contract.
 mod provider {
@@ -48,24 +52,25 @@ mod provider {
         fn hmac_final(ctx: *mut c_void, bytes: *mut u8, len: *mut u32) -> c_int;
         #[link_name = "aws_lc_fips_0_14_4_EVP_sha256"]
         fn sha256() -> *const c_void;
+        #[link_name = "aws_lc_fips_0_14_4_EVP_sha384"]
+        fn sha384() -> *const c_void;
     }
 
-    /// A keyed HMAC-SHA-256 computation the provider holds. `new` is the only
-    /// way to get one and none is ever freed, so every copy names a live
-    /// context for the life of the process.
+    /// A keyed HMAC computation with a provider-selected digest of N bytes.
+    /// Installed contexts are live for the life of the process.
     #[derive(Clone, Copy)]
-    pub(super) struct Hmac(NonNull<c_void>);
+    pub(super) struct Hmac<const N: usize>(NonNull<c_void>);
 
-    impl Hmac {
-        /// A computation under `key`, with nothing fed to it yet.
-        pub(super) fn new(key: &[u8]) -> Option<Self> {
+    impl<const N: usize> Hmac<N> {
+        /// The supplied digest produces exactly N bytes.
+        unsafe fn new(key: &[u8], digest: *const c_void) -> Option<Self> {
             // SAFETY: the context is checked before it is used, and freeing a
             // null one does nothing. The provider reads `key` for its length
             // and keeps its own copy.
             unsafe {
                 let context = hmac_new();
                 if context.is_null()
-                    || hmac_init(context, key.as_ptr().cast(), key.len(), sha256(), null_mut()) != 1
+                    || hmac_init(context, key.as_ptr().cast(), key.len(), digest, null_mut()) != 1
                 {
                     hmac_free(context);
                     return None;
@@ -81,10 +86,9 @@ mod provider {
 
         /// Writes the code of what was fed. The number of bytes written, or
         /// `None` when the provider refuses.
-        pub(super) fn finish(self, out: &mut [u8; 32]) -> Option<u32> {
+        pub(super) fn finish(self, out: &mut [u8; N]) -> Option<u32> {
             let mut length = 0;
-            // SAFETY: the context is live and was keyed for SHA-256, so the
-            // provider writes that hash's 32 bytes, which `out` has.
+            // SAFETY: the context is live and its digest writes N bytes.
             let done = unsafe { hmac_final(self.0.as_ptr(), out.as_mut_ptr(), &mut length) } == 1;
             done.then_some(length)
         }
@@ -94,6 +98,23 @@ mod provider {
             // SAFETY: the context is live. A null key and a null hash ask the
             // provider to keep the ones it has.
             unsafe { hmac_init(self.0.as_ptr(), null(), 0, null(), null_mut()) == 1 }
+        }
+    }
+
+    pub(super) fn seal_key(key: &[u8], need_sha384: bool) -> Option<(Hmac<32>, Option<Hmac<48>>)> {
+        // SAFETY: each provider digest produces its context's declared size.
+        // On failure the SHA-256 context has never been shared.
+        unsafe {
+            let sha256 = Hmac::new(key, sha256())?;
+            if !need_sha384 {
+                return Some((sha256, None));
+            }
+            if let Some(sha384) = Hmac::new(key, sha384()) {
+                Some((sha256, Some(sha384)))
+            } else {
+                hmac_free(sha256.0.as_ptr());
+                None
+            }
         }
     }
 
@@ -321,6 +342,36 @@ extern "C" fn witchy_secret_seal(handle: u64, value: u64, mode: u64) -> u64 {
     }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_secret_hmac_sha384(
+    handle: u64,
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> u64 {
+    let state = slot(witchy_native_secret_slot(handle, 1));
+    let Some(mac) = state.seal_sha384.get() else { trap() };
+    if capacity != 48 {
+        return 2;
+    }
+    if length > 1024 * 1024 {
+        return 3;
+    }
+    if fips_mode() == 0 || !mac.restart() {
+        return 4;
+    }
+    // The emitter supplies a readable slice. Its borrow ends before writing.
+    let input = if length == 0 { &[] } else { unsafe { core::slice::from_raw_parts(input, length) } };
+    let mut tag = [0; 48];
+    if !mac.update(input) || mac.finish(&mut tag) != Some(48) {
+        return 4;
+    }
+    // The emitter supplies a writable slice. The tag lives on this stack.
+    unsafe { core::ptr::copy_nonoverlapping(tag.as_ptr(), output, tag.len()) };
+    0
+}
+
 pub(super) fn trap() -> ! {
     unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
 }
@@ -332,7 +383,8 @@ pub(super) struct SignerSlot {
     pub(super) key_kind: Global<u32>,
     /// The bytes a `reveal` reads. They are never freed or written again.
     pub(super) revealed: Global<Option<&'static [u8]>>,
-    seal: Global<Option<Hmac>>,
+    seal: Global<Option<Hmac<32>>>,
+    seal_sha384: Global<Option<Hmac<48>>>,
     /// The number of bytes fed to `seal` since its last code.
     sealed: Global<usize>,
     /// The last code `seal` gave.
@@ -351,6 +403,7 @@ impl SignerSlot {
         key_kind: Global::new(0),
         revealed: Global::new(None),
         seal: Global::new(None),
+        seal_sha384: Global::new(None),
         sealed: Global::new(0),
         digest: Global::new([0; 32]),
         device: Global::new(0),
@@ -525,10 +578,11 @@ extern "C" fn witchy_secret_store(handle: u64, value: u64, mode: u64) -> u64 {
     }
     let secret = slot(source).revealed.get();
     let issued = slot(next);
-    let Some(seal) = Hmac::new(secret.unwrap_or(&[])) else {
+    let Some((seal, seal_sha384)) = seal_key(secret.unwrap_or(&[])) else {
         trap()
     };
     issued.seal.set(Some(seal));
+    issued.seal_sha384.set(seal_sha384);
     if mode == 1 {
         issued.revealed.set(secret);
     }
@@ -740,10 +794,11 @@ unsafe extern "C" fn witchy_bind_signer(text: *const c_char) -> bool {
     match binding.kind {
         1 => slot.revealed.set(Some(seed.retain())),
         2 => {
-            let Some(seal) = Hmac::new(seed.as_slice()) else {
+            let Some((seal, seal_sha384)) = seal_key(seed.as_slice()) else {
                 return false;
             };
             slot.seal.set(Some(seal));
+            slot.seal_sha384.set(seal_sha384);
         }
         3 if length == 32 => {
             let Ok(seed) = <&[u8; 32]>::try_from(seed.as_slice()) else {

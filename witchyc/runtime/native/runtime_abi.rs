@@ -19,6 +19,8 @@ mod connection_queue;
 mod console;
 mod deadline;
 mod digest;
+#[cfg(witchy_native_aws_lc)]
+mod crypto_flags;
 mod tls_grant;
 #[cfg(witchy_native_aws_lc)]
 #[path = "../../src/compiler/tls_signature.rs"]
@@ -30,6 +32,8 @@ mod tls_signer;
 mod pkix;
 #[cfg(witchy_native_aws_lc)]
 mod pkix_abi;
+#[cfg(witchy_native_aws_lc)]
+mod public_signature;
 #[cfg(witchy_native_aws_lc)]
 mod p384;
 #[cfg(witchy_native_aws_lc)]
@@ -100,6 +104,14 @@ mod signer_crypto;
 mod socket_primitives;
 #[cfg(feature = "sqlite")]
 pub mod sqlite_broker;
+#[cfg(feature = "sqlite")]
+mod sqlite_grant;
+#[cfg(feature = "sqlite")]
+mod sqlite_guest;
+#[cfg(feature = "sqlite")]
+mod sqlite_launch;
+#[cfg(feature = "sqlite")]
+mod sqlite_sandbox;
 mod tasks;
 
 #[cfg(not(feature = "sqlite"))]
@@ -124,6 +136,31 @@ unsafe extern "C" fn rust_eh_personality() -> ! {
 }
 
 mod timers;
+
+#[cfg(witchy_native_aws_lc)]
+fn crypto_requirements() -> u8 {
+    unsafe extern "C" {
+        // Read-only data emitted with the entry, independently of its grants.
+        safe static witchy_crypto_requirements: u8;
+    }
+    witchy_crypto_requirements
+}
+
+#[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+fn configure_linux_crypto() {
+    use crypto_flags::{ML_DSA_VERIFY, PUBLIC_VERIFY, TLS_AEAD};
+    let requirements = crypto_requirements();
+    if requirements & TLS_AEAD != 0 {
+        tls_record::prepare();
+    }
+    if requirements & ML_DSA_VERIFY != 0 {
+        digest::prepare_mldsa();
+        linux_sandbox::allow_mldsa_cleanup();
+    }
+    if requirements & PUBLIC_VERIFY != 0 {
+        linux_sandbox::allow_public_verification();
+    }
+}
 
 /// The launcher passes admitted grants, the broker channel (or -1), and its
 /// streams. Enter the guest only after confinement succeeds.
@@ -229,16 +266,6 @@ unsafe fn witchy_launch_native(
     stdout: sys::Stream,
     stderr: sys::Stream,
 ) -> core::ffi::c_int {
-    #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
-    {
-        unsafe extern "C" {
-            // Read-only data emitted with the entry, independently of its grants.
-            safe static witchy_uses_tls_aead: u8;
-        }
-        if witchy_uses_tls_aead != 0 {
-            tls_record::prepare();
-        }
-    }
     if per_connection {
         return unsafe {
             connection_queue::launch_connections(

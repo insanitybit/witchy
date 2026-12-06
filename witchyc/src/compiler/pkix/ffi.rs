@@ -101,7 +101,7 @@ unsafe extern "C" {
 pub(super) const RSA: c_int = 6;
 pub(super) const RSA_PSS: c_int = 912;
 pub(super) const EC: c_int = 408;
-pub(super) const P256: c_int = 415;
+pub(crate) const P256: c_int = 415;
 pub(crate) const P384: c_int = 715;
 pub(super) const P521: c_int = 716;
 pub(super) const SHA256: c_int = 672;

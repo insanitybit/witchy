@@ -88,7 +88,7 @@ pub(in crate::compiler) fn link(
         .unwrap_or(Path::new("."));
     let image = Image::stage(parent).map_err(|e| e.to_string())?;
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
-    let qualification = (!object.requires_aws_lc)
+    let qualification = (!object.requires_aws_lc && !object.requires_sqlite)
         .then(|| QUALIFICATION.with(|config| config.get().cloned())).flatten();
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
     let cache_entry = qualification.as_ref().map(|(cache, _)| {
@@ -106,7 +106,7 @@ pub(in crate::compiler) fn link(
         }
     }
     fs::write(image.0.join("program.o"), &object.bytes).map_err(|e| e.to_string())?;
-    stage_runtime(&image.0.join(RUNTIME_ARCHIVE), object.requires_aws_lc)
+    stage_runtime(&image.0.join(RUNTIME_ARCHIVE), object)
         .map_err(|e| e.to_string())?;
     times.object_ns += phase.elapsed().as_nanos();
 
@@ -119,7 +119,7 @@ pub(in crate::compiler) fn link(
     #[cfg(witchy_native_sanitized)]
     linker.args(["--ld-path=/usr/bin/ld", "-fsanitize=address,undefined"]);
     #[cfg(all(witchy_native_aws_lc, target_os = "macos"))]
-    if object.requires_aws_lc {
+    if object.requires_aws_lc || object.requires_sqlite {
         let lib = Path::new(env!("WITCHY_NATIVE_AWS_LC_INSTALLED")).join("lib");
         linker
             .arg(lib.join("libaws_lc_fips_0_14_4_crypto.dylib"))
@@ -145,6 +145,10 @@ pub(in crate::compiler) fn link(
         )
         .map_err(|e| e.to_string())?;
         linker.arg("aws_lc_fips.a").arg("-lpthread");
+    }
+    #[cfg(target_os = "linux")]
+    if object.requires_sqlite {
+        linker.args(["-lm", "-lpthread", "-ldl"]);
     }
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
     if let Some((_, args)) = qualification {
@@ -174,9 +178,15 @@ pub(in crate::compiler) fn link(
     Ok(image)
 }
 
-fn stage_runtime(path: &Path, _requires_aws_lc: bool) -> io::Result<()> {
+fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
+    if object.requires_sqlite {
+        #[cfg(witchy_native_sqlite)]
+        return fs::write(path, include_bytes!(concat!(env!("OUT_DIR"), "/libwitchy_runtime_sqlite.a")));
+        #[cfg(not(witchy_native_sqlite))]
+        return Err(io::Error::other("native SQLite requires a compiler built with the SQLite runtime"));
+    }
     #[cfg(all(witchy_native_aws_lc, target_os = "macos"))]
-    if !_requires_aws_lc {
+    if !object.requires_aws_lc {
         use std::io::Write;
         const PREFIX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/runtime_plain_prefix"));
         const SUFFIX_LEN: usize = u64::from_le_bytes(*include_bytes!(concat!(

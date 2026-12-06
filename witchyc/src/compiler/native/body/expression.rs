@@ -398,6 +398,14 @@ impl Body<'_, '_> {
                 self.runtime_value(super::storage::Runtime::SecretRead, &[handle, index, mode])?
             }
             #[cfg(witchy_native_aws_lc)]
+            Logical::Host(HostOp::SecretHmacSha384, Some(receiver), operands) => {
+                let location = self.locate(receiver)?;
+                let handle = self.read_location(location)?[0];
+                let (message, length) = self.slice(&operands[0])?;
+                let (tag, capacity) = self.slice(&operands[1])?;
+                self.runtime_value(super::storage::Runtime::SecretHmacSha384, &[handle, message, length, tag, capacity])?
+            }
+            #[cfg(witchy_native_aws_lc)]
             Logical::Host(HostOp::TlsSignerSign, Some(receiver), operands) => {
                 let location = self.locate(receiver)?;
                 let handle = self.read_location(location)?[0];
@@ -419,13 +427,9 @@ impl Body<'_, '_> {
                     self.runtime_value(super::storage::Runtime::SignerPublic, &[handle, output, length])?
                 }
             }
-            Logical::Host(crate::compiler::host::HostOp::MlDsa87Verify, None, _)
-                if !cfg!(all(target_os = "macos", witchy_native_aws_lc)) => {
-                return Err(error("native ML-DSA-87 verification requires a macOS arm64 compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
-            }
             #[cfg(not(witchy_native_aws_lc))]
-            Logical::Host(crate::compiler::host::HostOp::MlDsa65Verify, None, _) => {
-                return Err(error("native ML-DSA-65 verification requires a compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
+            Logical::Host(HostOp::MlDsa65Verify | HostOp::MlDsa87Verify, None, _) => {
+                return Err(error("native ML-DSA verification requires a compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
             }
             #[cfg(witchy_native_aws_lc)]
             Logical::Host(op @ (crate::compiler::host::HostOp::MlDsa65Verify | crate::compiler::host::HostOp::MlDsa87Verify), None, operands) => {
@@ -450,6 +454,28 @@ impl Body<'_, '_> {
                 {
                     let _ = operands;
                     return Err(error("native certificate verification requires a compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
+                }
+            }
+            Logical::Host(op @ (HostOp::RsaPkcs1Sha256Verify | HostOp::P256Verify), None, operands) => {
+                #[cfg(not(witchy_native_aws_lc))]
+                {
+                    let _ = (op, operands);
+                    return Err(error("native RSA and P-256 verification require a compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
+                }
+                #[cfg(witchy_native_aws_lc)]
+                {
+                    use super::storage::Runtime;
+                    let mut arguments = Vec::with_capacity(operands.len() * 2);
+                    for operand in operands {
+                        let (address, length) = self.slice(operand)?;
+                        arguments.extend([address, length]);
+                    }
+                    let operation = if *op == HostOp::RsaPkcs1Sha256Verify {
+                        Runtime::PublicRsaVerify
+                    } else {
+                        Runtime::PublicP256Verify
+                    };
+                    self.runtime_value(operation, &arguments)?
                 }
             }
             Logical::Host(op @ (HostOp::Aes128GcmSeal | HostOp::Aes128GcmOpen |
@@ -627,6 +653,18 @@ impl Body<'_, '_> {
                 let (request, length) = self.slice(&operands[0])?;
                 let (reply, capacity) = self.slice(&operands[1])?;
                 self.runtime_value(super::storage::Runtime::LocalExchange, &[handle, request, length, reply, capacity])?
+            }
+            #[cfg(witchy_native_sqlite)]
+            Logical::Host(HostOp::SqliteRun, Some(receiver), operands) => {
+                let location = self.locate(receiver)?;
+                let handle = self.read_location(location)?[0];
+                let (plan, plan_len) = self.slice(&operands[0])?;
+                let (bindings, bindings_len) = self.slice(&operands[1])?;
+                let (blob, blob_len) = self.slice(&operands[2])?;
+                let (reply, reply_len) = self.slice(&operands[3])?;
+                self.runtime_value(super::storage::Runtime::SqliteRun, &[
+                    handle, plan, plan_len, bindings, bindings_len, blob, blob_len, reply, reply_len,
+                ])?
             }
             Logical::Host(op, receiver, operands) if super::super::BROKERED => {
                 use crate::compiler::host::HostOp;

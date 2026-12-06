@@ -1,7 +1,7 @@
 #![no_std]
 
 #[unsafe(no_mangle)]
-static witchy_uses_tls_aead: u8 = 0;
+static witchy_crypto_requirements: u8 = 0;
 
 #[unsafe(no_mangle)]
 static witchy_entry_grants: u64 = 0;

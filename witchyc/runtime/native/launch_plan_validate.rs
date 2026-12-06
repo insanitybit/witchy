@@ -34,6 +34,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
         b"file" | b"input" | b"secret" => 5,
         b"exec" | b"local-service" => 4,
         b"write-file" => 6,
+        b"sqlite" => 8,
         _ => return None,
     })
 }

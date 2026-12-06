@@ -46,6 +46,10 @@ pub(super) enum Runtime {
     #[cfg(witchy_native_aws_lc)]
     PublicVerify,
     #[cfg(witchy_native_aws_lc)]
+    PublicRsaVerify,
+    #[cfg(witchy_native_aws_lc)]
+    PublicP256Verify,
+    #[cfg(witchy_native_aws_lc)]
     PkixVerify,
     #[cfg(witchy_native_aws_lc)]
     TlsAead,
@@ -55,6 +59,8 @@ pub(super) enum Runtime {
     SecretRead,
     #[cfg(witchy_native_aws_lc)]
     SecretSeal,
+    #[cfg(witchy_native_aws_lc)]
+    SecretHmacSha384,
     #[cfg(witchy_native_aws_lc)]
     SecretStore,
     #[cfg(witchy_native_aws_lc)]
@@ -66,6 +72,8 @@ pub(super) enum Runtime {
     FileByte,
     FileSnapshotRemaining,
     LocalExchange,
+    #[cfg(witchy_native_sqlite)]
+    SqliteRun,
     FileRead,
     WriteFile,
     Directory,
@@ -105,6 +113,10 @@ impl Runtime {
             #[cfg(witchy_native_aws_lc)]
             Self::PublicVerify => aws_lc("witchy_public_mldsa_verify", 7, true),
             #[cfg(witchy_native_aws_lc)]
+            Self::PublicRsaVerify => aws_lc("witchy_public_rsa_pkcs1_sha256_verify", 8, true),
+            #[cfg(witchy_native_aws_lc)]
+            Self::PublicP256Verify => aws_lc("witchy_public_p256_verify", 6, true),
+            #[cfg(witchy_native_aws_lc)]
             Self::PkixVerify => aws_lc("witchy_pkix_verify", 10, true),
             #[cfg(witchy_native_aws_lc)]
             Self::TlsAead => aws_lc("witchy_tls13_aead", 11, true),
@@ -114,6 +126,8 @@ impl Runtime {
             Self::SecretRead => aws_lc("witchy_secret_read", 3, true),
             #[cfg(witchy_native_aws_lc)]
             Self::SecretSeal => aws_lc("witchy_secret_seal", 3, true),
+            #[cfg(witchy_native_aws_lc)]
+            Self::SecretHmacSha384 => aws_lc("witchy_secret_hmac_sha384", 5, true),
             #[cfg(witchy_native_aws_lc)]
             Self::SecretStore => aws_lc("witchy_secret_store", 3, true),
             #[cfg(witchy_native_aws_lc)]
@@ -127,6 +141,8 @@ impl Runtime {
             Self::FileByte => base("witchy_file_byte", 1, true),
             Self::FileSnapshotRemaining => base("witchy_file_snapshot_remaining", 1, true),
             Self::LocalExchange => base("witchy_local_service_exchange", 5, true),
+            #[cfg(witchy_native_sqlite)]
+            Self::SqliteRun => base("witchy_sqlite_run", 9, true),
             Self::Directory => base("witchy_directory", 3, true),
             Self::Exec => base("witchy_exec", 3, true),
             Self::WriteFile => base("witchy_write_file", 4, true),

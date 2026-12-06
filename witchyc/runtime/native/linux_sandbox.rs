@@ -121,6 +121,59 @@ extern "C" fn witchy_sandbox_allow_signing() {
     SIGNING.set(true);
 }
 
+static PUBLIC_VERIFICATION: Global<bool> = Global::new(false);
+static ML_DSA_CLEANUP: Global<bool> = Global::new(false);
+
+#[cfg(witchy_native_aws_lc)]
+pub(super) fn allow_public_verification() {
+    PUBLIC_VERIFICATION.set(true);
+}
+
+#[cfg(witchy_native_aws_lc)]
+pub(super) fn allow_mldsa_cleanup() {
+    ML_DSA_CLEANUP.set(true);
+}
+
+fn add_crypto_entropy_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
+    const GETRANDOM: u32 = 278;
+    if SIGNING.get() {
+        code.syscall(GETRANDOM, &[result(allow)]);
+    } else if ML_DSA_CLEANUP.get() {
+        // The provider overwrites its DRBG state at shutdown with
+        // nonblocking entropy after running the ML-DSA self-test.
+        const GRND_NONBLOCK: u32 = 1;
+        code.syscall(GETRANDOM, &[
+            load(36), // flags high word
+            equal(0, 1, 0),
+            result(deny),
+            load(32),
+            equal(GRND_NONBLOCK, 0, 1),
+            result(allow),
+            result(deny),
+        ]);
+    }
+}
+
+fn add_crypto_futex_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
+    const FUTEX: u32 = 98;
+    if SIGNING.get() {
+        code.syscall(FUTEX, &[result(allow)]);
+    } else if PUBLIC_VERIFICATION.get() {
+        // glibc's pthread_once wakes a private futex when AWS-LC finishes
+        // initialization. This operation cannot wake another process.
+        const WAKE_PRIVATE: u32 = 129;
+        code.syscall(FUTEX, &[
+            load(28), // operation high word
+            equal(0, 1, 0),
+            result(deny),
+            load(24),
+            equal(WAKE_PRIVATE, 0, 1),
+            result(allow),
+            result(deny),
+        ]);
+    }
+}
+
 fn restrict_filesystem() -> bool {
     let abi = landlock_abi();
     if abi < 0 {
@@ -225,15 +278,13 @@ fn restrict_syscalls(output: bool, allocator: bool) -> bool {
         equal(1, 1, 0),  // stdout
         result(DENY),
         result(write),
-        equal(278, 0, 1), // getrandom, for the signing provider
-        result(if SIGNING.get() { ALLOW } else { DENY }),
-        equal(98, 0, 1), // futex, for the signing provider
-        result(if SIGNING.get() { ALLOW } else { DENY }),
         equal(214, 0, 1), // brk
         result(allocate),
         equal(215, 0, 1), // munmap
         result(allocate),
     ]);
+    add_crypto_entropy_rule(&mut code, ALLOW, DENY);
+    add_crypto_futex_rule(&mut code, ALLOW, DENY);
     code.syscall(226, &remove_memory_access(allocate, DENY)); // mprotect
     code.add(&[
         equal(222, 0, 13), // mmap
@@ -283,8 +334,6 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
         result(ALLOW), // nanosleep
         equal(278, 0, 1),
         result(ALLOW), // getrandom
-        equal(98, 0, 1),
-        result(if SIGNING.get() { ALLOW } else { DENY }),
         equal(139, 0, 1),
         result(ALLOW),   // rt_sigreturn
         equal(64, 0, 9), // write: only stdout or relay
@@ -324,6 +373,7 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
         equal(216, 0, 1),
         result(ALLOW),     // mremap
     ]);
+    add_crypto_futex_rule(&mut code, ALLOW, DENY);
     code.syscall(226, &remove_memory_access(if allocator { ALLOW } else { DENY }, DENY)); // mprotect
     code.add(&[
         equal(222, 0, 13), // mmap: anonymous private read/write only
@@ -404,7 +454,7 @@ impl FilterBuilder {
     }
 }
 
-fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int) -> bool {
+fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sqlite: bool) -> bool {
     const ALLOW: u32 = 0x7fff_0000;
     const DENY: u32 = 0x0005_0001;
     const KILL: u32 = 0x8000_0000;
@@ -416,6 +466,13 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int) ->
         23, 24,
     ] {
         code.syscall(number, &[result(ALLOW)]);
+    }
+    if sqlite {
+        // SQLite uses the effective owner, POSIX locks and journal setup. Landlock
+        // further confines filesystem access to the database directory.
+        for number in [47, 48, 52, 55, 78, 98, 175, 177, 439] {
+            code.syscall(number, &[result(ALLOW)]);
+        }
     }
     code.syscall(
         424,
@@ -508,6 +565,26 @@ unsafe extern "C" fn witchy_confine_broker(
     signal_fd: c_int,
     message_fd: c_int,
 ) -> bool {
+    // SAFETY: this entry passes its initialized port list through unchanged.
+    unsafe { confine_broker(read_root, write_root, output_parent, ports, port_count, signal_fd, message_fd, false) }
+}
+
+#[cfg(feature = "sqlite")]
+pub(super) fn confine_sqlite(directory: c_int) -> bool {
+    // SAFETY: a zero port count requires no port list.
+    unsafe { confine_broker(-1, directory, -1, core::ptr::null(), 0, -1, -1, true) }
+}
+
+unsafe fn confine_broker(
+    read_root: c_int,
+    write_root: c_int,
+    output_parent: c_int,
+    ports: *const u16,
+    port_count: u32,
+    signal_fd: c_int,
+    message_fd: c_int,
+    sqlite: bool,
+) -> bool {
     if port_count != 0 && ports.is_null() {
         return false;
     }
@@ -519,6 +596,7 @@ unsafe extern "C" fn witchy_confine_broker(
     const WRITE: u64 =
         READ | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
     const OUTPUT: u64 = (1 << 1) | (1 << 5) | (1 << 8);
+    const DATABASE: u64 = READ | OUTPUT | (1 << 14);
     #[repr(C)]
     struct Ruleset {
         fs: u64,
@@ -553,7 +631,7 @@ unsafe extern "C" fn witchy_confine_broker(
     let mut ok = true;
     for (parent, rights) in [
         (read_root, READ),
-        (write_root, WRITE),
+        (write_root, if sqlite { DATABASE } else { WRITE }),
         (output_parent, OUTPUT),
     ] {
         if parent >= 0 {
@@ -577,7 +655,7 @@ unsafe extern "C" fn witchy_confine_broker(
         && clear_dumpable() == 0
         && landlock_restrict_self(rules) == 0;
     close(rules);
-    ok && restrict_broker_syscalls(port_count != 0, signal_fd, message_fd)
+    ok && restrict_broker_syscalls(port_count != 0, signal_fd, message_fd, sqlite)
 }
 
 #[unsafe(no_mangle)]
@@ -671,6 +749,8 @@ mod proofs {
     #[kani::proof]
     fn the_guest_filter_is_well_formed() {
         SIGNING.set(kani::any());
+        PUBLIC_VERIFICATION.set(kani::any());
+        ML_DSA_CLEANUP.set(kani::any());
         assert!(restrict_syscalls(kani::any(), kani::any()));
     }
 
@@ -678,6 +758,7 @@ mod proofs {
     #[kani::proof]
     fn the_relay_filter_is_well_formed() {
         SIGNING.set(kani::any());
+        PUBLIC_VERIFICATION.set(kani::any());
         assert!(restrict_relay_syscalls(
             kani::any(),
             kani::any(),
@@ -692,6 +773,7 @@ mod proofs {
     #[kani::unwind(29)]
     fn the_broker_filter_is_well_formed() {
         assert!(restrict_broker_syscalls(
+            kani::any(),
             kani::any(),
             kani::any(),
             kani::any()

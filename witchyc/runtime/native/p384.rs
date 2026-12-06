@@ -23,9 +23,9 @@ struct EcPoint(c_void);
 unsafe extern "C" {
     // The call takes a number, and gives null for one that names no curve.
     #[link_name = "aws_lc_fips_0_14_4_EC_KEY_new_by_curve_name"]
-    safe fn key_new(curve: c_int) -> *mut EcKey;
+    pub(super) safe fn key_new(curve: c_int) -> *mut EcKey;
     #[link_name = "aws_lc_fips_0_14_4_EC_KEY_free"]
-    fn key_free(key: *mut EcKey);
+    pub(super) fn key_free(key: *mut EcKey);
     #[link_name = "aws_lc_fips_0_14_4_EC_KEY_generate_key_fips"]
     fn key_generate(key: *mut EcKey) -> c_int;
     #[link_name = "aws_lc_fips_0_14_4_EC_KEY_get0_public_key"]

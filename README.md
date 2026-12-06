@@ -56,8 +56,8 @@ select the checker individually so tests that exercise missing-checker behavior
 still run in isolation. Grimoire uses the checker for its compiler subprocesses.
 
 For direct native compiler builds on macOS ARM64 and Linux ARM64, run
-`t/bootstrap --native`. It builds `witchyc` with MBX and prints the pinned Lean
-SDK's `bin` directory. Set `WITCHY_WASM_LEAN_ROOT` to that directory's parent
+`t/bootstrap --native`. It builds the scoped SQLite runtime and `witchyc` with
+MBX and prints the pinned Lean SDK's `bin` directory. Set `WITCHY_WASM_LEAN_ROOT` to that directory's parent
 for standalone proof checking. This path needs the platform C toolchain, curl,
 and a tar command with Zstandard support. It runs without Python, Wasmtime, or
 an installed package manager or registry.

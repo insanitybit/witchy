@@ -3,7 +3,6 @@ use std::ffi::CString;
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, c_void};
 use std::fs;
-#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -68,6 +67,10 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn database_path(&self) -> &Path {
+        Path::new(std::ffi::OsStr::from_bytes(self.path.to_bytes()))
+    }
+
     pub fn new(filename: &str, rights: Rights, secret_objects: &[(u64, u64)]) -> Result<Self, &'static str> {
         if rights.provision() && (!rights.data_empty() || !secret_objects.is_empty()) {
             return Err("SQLite table creation requires a separate grant without data rights or secrets");

@@ -551,6 +551,15 @@ fn linux_native_refuses_an_unavailable_argument_grant() {
     );
 }
 
+#[cfg(witchy_native_aws_lc)]
+#[test]
+fn linux_native_mldsa87_verification_needs_no_launch_grants() {
+    let fixture = Fixture::new();
+    let executable = fixture.0.join("program");
+    link_runtime_probe("tests/fixtures/crypto/mldsa87-kat/native.rs", &executable, &[]);
+    assert!(success(Command::new(executable).output().unwrap()).is_empty());
+}
+
 #[test]
 fn linux_native_never_ignores_an_embedded_launch_plan() {
     let fixture = Fixture::new();

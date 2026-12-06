@@ -443,6 +443,8 @@ struct NativeLaunch {
     output_fd: c_int,
     output_exclusive: bool,
     manifest: bool,
+    #[cfg(feature = "sqlite")]
+    sqlite: Option<witchy_sqlite_scope::Grant>,
 }
 
 impl NativeLaunch {
@@ -500,6 +502,8 @@ impl NativeLaunch {
             output_fd: -1,
             output_exclusive: false,
             manifest: false,
+            #[cfg(feature = "sqlite")]
+            sqlite: None,
         }
     }
 
@@ -768,6 +772,12 @@ impl NativeLaunch {
             );
             return 2;
         }
+        #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+        super::configure_linux_crypto();
+        #[cfg(feature = "sqlite")]
+        if let Some(sqlite) = self.sqlite.take() {
+            return super::sqlite_launch::run(sqlite, grants, self.budget.deadline, self.budget.input, out, err);
+        }
         let writable_fd = if self.write_dir_fd >= 0 {
             self.write_dir_fd
         } else if self.manifest && self.dir_fd >= 0 && paths.write_only {
@@ -891,6 +901,10 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"socket" => 131072,
         b"exec" => 262144,
         b"local-service" => super::broker_socket::local_service::GRANT,
+        #[cfg(feature = "sqlite")]
+        b"sqlite" => super::sqlite_grant::GRANT,
+        #[cfg(not(feature = "sqlite"))]
+        b"sqlite" => return None,
         b"dir" => match record.field(1).map(CStr::to_bytes) {
             Some(b"read") => 1024,
             Some(b"write") => 4096,
@@ -1002,6 +1016,8 @@ fn read_manifest(
     mac.manifest = true;
     let mut grants = 0u64;
     let mut last_opened = -1;
+    #[cfg(feature = "sqlite")]
+    let mut sqlite = None;
     // The records whose third field names an identity or object already seen.
     let mut objects = [0usize; 64];
     let mut object_count = 0;
@@ -1016,6 +1032,12 @@ fn read_manifest(
         let grant = manifest_grant(&record).unwrap_or(0);
         grants |= grant;
         match tag {
+            #[cfg(feature = "sqlite")]
+            b"sqlite" => {
+                if sqlite.replace(record).is_some() {
+                    return fail();
+                }
+            }
             b"env" => {
                 if !record.field(1).is_some_and(witchy_bind_env) {
                     return fail();
@@ -1377,6 +1399,28 @@ fn read_manifest(
                 }
             }
             _ => {}
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if let Some(record) = sqlite {
+        const GENERAL: u64 = OUTPUT | INPUT | 2 | 16 | 32 | 64 | 128 | 16384;
+        let mut records = launch.records().iter().filter(|r| r.field(0) == Some(c"secret"));
+        let secret = records.next();
+        let provision = record.field(6) != Some(c"-");
+        if planned & !(super::sqlite_grant::GRANT | GENERAL | 32768) != 0
+            || records.next().is_some()
+            || secret.is_some_and(|r| {
+                provision || r.field(2) != Some(c"seal") || !matches!(r.field(3).map(CStr::to_bytes), Some(b"fd" | b"arg"))
+            })
+            || planned & INPUT != 0 && (provision || mac.input_fd >= 0
+                || mac.budget.input > (16 << 20) || mac.budget.deadline == 0)
+        {
+            return fail();
+        }
+        mac.sqlite = super::sqlite_launch::bind(launch, &record);
+        if mac.sqlite.is_none() {
+            say(c"launch refused: SQLite needs an existing database in a private, owner-controlled directory\n", err);
+            return Err(2);
         }
     }
     if launch.cwd >= 0 {

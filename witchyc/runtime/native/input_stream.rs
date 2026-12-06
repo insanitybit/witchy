@@ -115,6 +115,13 @@ pub(super) fn safe_stdin() -> bool {
     })
 }
 
+#[cfg(feature = "sqlite")]
+pub(super) fn snapshot_sqlite_input(limit: u64) -> bool {
+    stat(0).is_some_and(|info| info.mode & 0o170000 == 0o010000)
+        && safe_stdin()
+        && snapshot_input(limit)
+}
+
 fn trap() -> ! {
     unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
 }
