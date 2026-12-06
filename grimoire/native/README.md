@@ -18,16 +18,18 @@ In a workspace separate from the toolchain directory, create and build a local p
 ```sh
 grimoire new sample
 grimoire build sample
-(cd sample && ./target/main)
+grimoire run sample
 ```
 
 `new` creates executable, library, service and tool scaffolds. The default
-executable scaffold uses a native launch manifest. `build` compiles a local
-native executable without declared dependencies, using the project's reviewed
-grant document. It writes `target/main` inside the project. The project path
-can be the current directory or a subdirectory of the startup directory.
-The full installed CLI remains available via the existing installer while
-native `run`, `test`, and registry workflows are being integrated.
+executable scaffold uses a native launch manifest. `build` checks proofs and
+places the executable at `target/main` in the project. `run` builds a fresh
+artifact in a private temporary directory, starts it in the project
+directory, and forwards its exit status. Pass program arguments after
+`--`. The run plan supports console input, arguments, directories rooted
+in the project, and loopback listeners. Both commands handle local projects
+without declared dependencies. Use the existing installer for the full CLI
+while native tests and registry workflows are being integrated.
 
 The installer does not replace existing prefixes. Building an executable
 checks proofs with the pinned Lean SDK. To verify a fresh installation and

@@ -15,6 +15,8 @@ fn args_error(err: &Stderr) -> Result<(), U64>:
 fn build_project(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     if args.count() == 0:
         return build_here(move workspace, tools, config, out, err, allocator)
+    if args.count() == 2:
+        return build_run(args, move workspace, tools, config, out, err, allocator)
     if args.count() != 1:
         workspace.close()
         return args_error(err)
@@ -30,6 +32,29 @@ fn build_project(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &
             err.line("could not open the local project directory")
             return Err(1)
         return build_here(move project, tools, config, out, err, allocator)
+
+fn build_run(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(option): String = args.get(allocator, 0) else Err(_):
+        workspace.close()
+        return args_error(err)
+    let is_run = option.span().equals_text("--run-output")
+    option.close()
+    if !is_run:
+        workspace.close()
+        return args_error(err)
+    let Ok(saved): String = args.get(allocator, 1) else Err(_):
+        workspace.close()
+        return args_error(err)
+    using output: String = move saved:
+        if !output.span().starts_with_text("/"):
+            workspace.close()
+            return args_error(err)
+        let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
+            workspace.close()
+            err.line("the pinned Lean SDK is required")
+            return Err(1)
+        using sdk: String = move saved_sdk:
+            return build.build_for_run(tools, err, out, allocator, move workspace, sdk.as_str(), output.as_str())
 
 fn build_here(workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):

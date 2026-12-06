@@ -59,6 +59,7 @@ pub type PlanError:
     PlanRead(FsError)
     PlanSyntax(TomlError)
     PlanVersion
+    PlanRun
     PlanNetwork
     PlanExec
     PlanDigest
@@ -83,13 +84,100 @@ fn native_plan<G: Brand>(doc: &Doc<G>) -> Result<(), PlanError>:
         return Err(PlanVersion)
     return Ok(())
 
-fn validate_plan(tree: &Toml) -> Result<(), PlanError>:
+pub type LaunchPlan:
+    digest: String
+    arguments: Text
+    input: Text
+
+fn local_dirs<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
+    let Some(dirs) = doc.table(section) else None:
+        return false
+    var next = doc.first(dirs)
+    while let Some(item) = next:
+        let Some(grant) = doc.table(item) else None:
+            return false
+        let Some(source) = doc.get(grant, "root") else None:
+            return false
+        let Some(root) = doc.table(source) else None:
+            return false
+        let Some(from_field) = doc.get(root, "from") else None:
+            return false
+        let Some(from) = doc.str(from_field) else None:
+            return false
+        if !Span.of(from.as_bytes()).equals_text("cwd"):
+            return false
+        next = doc.next(item)
+    return true
+
+fn local_listeners<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
+    let Some(listeners) = doc.table(section) else None:
+        return false
+    var next = doc.first(listeners)
+    while let Some(item) = next:
+        let Some(endpoint) = doc.str(item) else None:
+            return false
+        let addr = Span.of(endpoint.as_bytes())
+        if !addr.starts_with_text("127.0.0.1:") && !addr.starts_with_text("[::1]:"):
+            return false
+        next = doc.next(item)
+    return true
+
+fn local_arguments<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Result<Text, PlanError>:
+    let Some(entries) = doc.table(section) else None:
+        return Err(PlanRun)
+    let Some(entry) = doc.first(entries) else None:
+        return Err(PlanRun)
+    let Some(args) = doc.table(entry) else None:
+        return Err(PlanRun)
+    if let Some(mode) = doc.get(args, "command-line"):
+        if let Some(true) = doc.bool(mode):
+            return Ok("command-line")
+    return Ok("separated")
+
+fn local_input<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
+    let Some(entries) = doc.table(section) else None:
+        return false
+    let Some(entry) = doc.first(entries) else None:
+        return false
+    let Some(source) = doc.table(entry) else None:
+        return false
+    let Some(stdin) = doc.get(source, "stdin") else None:
+        return false
+    if let Some(true) = doc.bool(stdin):
+        return doc.table_len(source) == 1
+    return false
+
+fn local_launch<G: Brand>(doc: &Doc<G>, plan: &mut LaunchPlan) -> Result<(), PlanError>:
+    var next = doc.first(doc.root())
+    while let Some(item) = next:
+        let key = Span.of(doc.key(item).as_bytes())
+        if key.equals_text("args"):
+            plan.arguments = local_arguments(doc, item)?
+        else if key.equals_text("input"):
+            if !local_input(doc, item):
+                return Err(PlanRun)
+            plan.input = "stdin"
+        else if key.equals_text("dirs"):
+            if !local_dirs(doc, item):
+                return Err(PlanRun)
+        else if key.equals_text("listen"):
+            if !local_listeners(doc, item):
+                return Err(PlanRun)
+        else if !key.equals_text("launch") && !key.equals_text("limits") && !key.equals_text("stderr") && !key.equals_text("clock") && !key.equals_text("rand"):
+            return Err(PlanRun)
+        next = doc.next(item)
+    return Ok(())
+
+fn validate_plan(tree: &Toml, plan: &mut LaunchPlan, run: Bool) -> Result<(), PlanError>:
     brand tree.doc() as doc:
-        return native_plan(&doc)
+        native_plan(&doc)?
+        if run:
+            return local_launch(&doc, plan)
+        return Ok(())
 
 // The compiler compares this digest with the manifest it reads before it
 // checks the program, then compares the admitted bytes again before publishing.
-pub fn admit_native_plan(project: &Dir<Read>, allocator: &Allocator, path: &str) -> Result<String, PlanError>:
+pub fn admit_native_plan(project: &Dir<Read>, allocator: &Allocator, path: &str, run: Bool) -> Result<LaunchPlan, PlanError>:
     let Ok(file): File<Read> = project.open_snapshot(path) else Err(error):
         return Err(PlanRead(error))
     let Ok(text): String = file.read_text_bounded(allocator, 65536) else Err(error):
@@ -100,12 +188,16 @@ pub fn admit_native_plan(project: &Dir<Read>, allocator: &Allocator, path: &str)
         return Err(PlanDigest)
     let Ok(tree): Toml = Toml.parse_1_0(allocator, move text) else Err(error):
         return Err(PlanSyntax(error))
-    let result = validate_plan(&tree)
-    tree.close()
-    result?
     let Ok(saved): String = String.with_capacity(allocator, 64) else Err(_):
+        tree.close()
         return Err(PlanDigest)
-    using var hex: String = move saved:
-        if let Err(_) = push_hex(&mut hex, allocator, digest.slice()):
-            return Err(PlanDigest)
-        return Ok(move hex)
+    var plan = LaunchPlan(move saved, "none", "closed")
+    let result = validate_plan(&tree, &mut plan, run)
+    tree.close()
+    if let Err(error) = result:
+        plan.digest.close()
+        return Err(error)
+    if let Err(_) = push_hex(&mut plan.digest, allocator, digest.slice()):
+        plan.digest.close()
+        return Err(PlanDigest)
+    return Ok(move plan)
