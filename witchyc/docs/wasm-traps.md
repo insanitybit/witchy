@@ -1,8 +1,9 @@
 # How a program can stop: `wasm-traps`
 
 `wasm-caps` says what a program can do; `wasm-traps` says how it can fail. For each function
-`main` reaches, it lists what can stop the run with a trap there, from the program as it is
-emitted (a trait method is the implementation that runs), and through which calls:
+`main` reaches, it lists what can stop the run with a trap there and through which calls.
+It reads the checked, specialized bodies before target lowering, so a trait call uses the
+selected implementation.
 
 ```
 $ witchyc wasm-traps tests/fixtures/tasks/interleave.wy
@@ -22,5 +23,5 @@ never forges.
 
 It is a report, not a check. A function whose scalar proof shows every unsigned `+ - *` of
 its body in range is emitted without those checks, and lists no overflow (scalar_vc.rs records
-which; docs/decisions.md). `nopanic fn` is checked against this: it and what it calls must have no way to trap
-(`tests/fixtures/nopanic/`).
+which). Both native and WebAssembly builds use the same analysis for `nopanic fn` and take
+proof facts into account after the checker admits them (`tests/fixtures/nopanic/`).

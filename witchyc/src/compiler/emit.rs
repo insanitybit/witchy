@@ -167,7 +167,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
         section(&mut out, 2, imports);
     }
     let mut functions = Vec::new();
-    unsigned(&mut functions, program.functions.len() as u32 + 6 + if heap { super::allocator::HELPERS } else { 0 });
+    unsigned(&mut functions, Indices::defined_functions(program));
     for i in 0..program.functions.len() {
         unsigned(&mut functions, i as u32 + 3);
     }

@@ -171,7 +171,7 @@ pub(super) struct Program {
     pub semantic_receipt: String,
     pub selected_definitions: Vec<(String,usize)>,
     pub instance_receipt: String,
-    /// Each function's name, as source writes it, with its type arguments (wasm-traps).
+    /// Each function's name, as source writes it, with its type arguments.
     pub names: Vec<String>,
     /// Which functions may pause, and the kinds of task (pause.rs).
     pub tasks: super::pause::Tasks,

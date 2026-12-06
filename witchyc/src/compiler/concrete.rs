@@ -237,22 +237,22 @@ impl Lower<'_> {
         Ok(c::Function{params,result,locals,body,frame,steps,overwrites})
     }
 }
-pub(super) fn program(program:s::Program)->Result<c::Program> {
-    lower_program(program, true)
-}
-pub(super) fn package_program(program:s::Program)->Result<c::Program> {
-    lower_program(program, false)
-}
-fn lower_program(mut program:s::Program, executable:bool)->Result<c::Program> {
+pub(super) fn program(mut program:s::Program)->Result<c::Program> {
     let main_parameters=program.main_parameters;
     let secret_slots=std::mem::take(&mut program.secret_slots);
-    lower_plan(super::instances::prepare(program)?,main_parameters,secret_slots,executable)
+    lower_plan(super::instances::prepare(program)?,main_parameters,secret_slots,true)
 }
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-pub(super) fn from_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,u8)>)->Result<c::Program> {
-    lower_plan(plan, main_parameters, secret_slots, true)
+
+pub(super) fn apply_proofs(program: &mut c::Program, proved: &std::collections::BTreeSet<u32>) {
+    use super::scalar_vc::{INDEX_PROVED, SLICE_PROVED, UNREACHABLE_PROVED};
+    let flags = |bit| program.definitions.iter().map(|d| proved.contains(&(d | bit))).collect();
+    program.proved_arithmetic = flags(0);
+    program.proved_index = flags(INDEX_PROVED);
+    program.proved_slices = flags(SLICE_PROVED);
+    program.proved_unreachable = flags(UNREACHABLE_PROVED);
 }
-fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,u8)>, executable:bool)->Result<c::Program> {
+
+pub(super) fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,u8)>, executable:bool)->Result<c::Program> {
     let main_params=plan.instances.get(plan.main as usize).map(|i|i.function.locals.iter().take(main_parameters).map(|l|l.ty).collect::<Vec<_>>()).unwrap_or_default();
     // What each emitted function holds, by name: a refusal below says which one imports it.
     let holders=plan.instances.iter().map(|i|(i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string(),
@@ -270,11 +270,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
     }).collect::<Result<Vec<_>>>()?.join(",");
     let selected=plan.definitions.iter().map(|f|(f.name.clone(),f.checked_nodes)).collect();
     let definitions=plan.instances.iter().map(|i|i.definition.0).collect::<Vec<_>>();
-    let names=plan.instances.iter().map(|i|{
-        let name=plan.definitions[i.definition.0 as usize].name.split('@').next().unwrap_or("").replace('#',"").to_string();
-        let args=i.arguments.iter().filter_map(|t|plan.types.type_name(*t).ok()).map(|n|n.split('@').next().unwrap_or("").to_string()).collect::<Vec<_>>();
-        if args.is_empty() { name } else { format!("{name}<{}>",args.join(", ")) }
-    }).collect::<Vec<_>>();
+    let names=plan.instances.iter().map(|i|plan.instance_name(i)).collect();
     let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
     // A library may name `Console<Read>` in functions the program never reaches: the module
     // imports the input function only when an emitted function holds the grant or a reference to it.
@@ -369,6 +365,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
     }
     // Functions that may pause are made resumable (pause.rs).
     super::pause::lower(&mut program)?;
+    super::indices::Indices::new(&program).check_function_limit(&program)?;
     if executable { granted_by_main(&plan.types,&main_params,&holders,&program)?; }
     Ok(program)
 }

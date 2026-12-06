@@ -6,8 +6,8 @@ fn line(functions: &str, name: &str) -> String {
     let source = format!("{functions}\nfn main():\n    let a: [U64; 4] = [1, 0, 2, 0]\n    let s = a.slice()\n    var b: [U64; 4] = [1, 0, 2, 0]\n    let t = {name}(s)\n    let u = b.slice_mut()\n    return\n");
     let syntax = crate::compiler::parse(&source).expect("parses");
     let logical = super::check::program(&syntax).expect("checks");
-    let program = super::concrete::program(logical).expect("lowers");
-    super::traps::report(&program).lines().find(|l| l.starts_with(&format!("{name}:"))).unwrap_or("").to_owned()
+    let plan = super::instances::prepare(logical).expect("specializes");
+    super::traps::report(&plan, &Default::default(), |name| name).lines().find(|l| l.starts_with(&format!("{name}:"))).unwrap_or("").to_owned()
 }
 fn untested(functions: &str, name: &str) -> bool { !line(functions, name).contains("index out of range") }
 

@@ -667,6 +667,32 @@ fn main(console: Console<Write>):
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+fn native_nopanic_is_independent_of_the_wasm_stack_limit() {
+    let fixture = Fixture::new();
+    let mut source = String::from(
+        "nopanic fn read(value: &[U64; 256]) -> U64:\n    return (*value)[0]\n\nnopanic fn large(value: U64) -> U64:\n",
+    );
+    for i in 0..9 {
+        source.push_str(&format!("    let a{i}: [U64; 256] = [value; 256]\n"));
+    }
+    let calls = (0..9).map(|i| format!("read(&a{i})")).collect::<Vec<_>>().join(" ^ ");
+    source.push_str(&format!("    return {calls}\n\nfn main(console: Console<Write>):\n    console.print_int(large(42))\n"));
+    fs::write(fixture.0.join("input.wy"), source).unwrap();
+
+    // The nine borrowed arrays occupy 18 KiB, above the default 16 KiB Wasm stack.
+    let wasm = fixture.run(&["build", "input.wy", "-o", "program.wasm"]);
+    assert!(!wasm.status.success());
+    assert!(String::from_utf8_lossy(&wasm.stderr).contains("more than the 16384-byte stack"));
+
+    let native = fixture.run(&["build", "input.wy", "-o", "program", "--target=macos-arm64"]);
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    let run = Command::new(fixture.0.join("program")).arg("--output").output().unwrap();
+    assert!(run.status.success(), "{:?}", run.stderr);
+    assert_eq!(run.stdout, b"42\n");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
 fn native_forwarded_results_still_consume_logical_frame_budget() {
     let fixture = Fixture::new();
     let mut source = String::from(

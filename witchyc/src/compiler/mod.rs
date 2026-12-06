@@ -371,17 +371,25 @@ fn compile_gated(source: &str, modules: &[usize], mut session: Option<&mut proof
 }
 
 
+fn prepare_wasm(mut logical: logical_body::Program, executable: bool) -> Result<(ir::Program, Option<traps::Promises>), Diagnostic> {
+    let main_parameters = logical.main_parameters;
+    let secret_slots = std::mem::take(&mut logical.secret_slots);
+    let plan = instances::prepare(logical)?;
+    let promises = traps::Promises::prepare(&plan);
+    let wasm = concrete::lower_plan(plan, main_parameters, secret_slots, executable)?;
+    Ok((wasm, promises))
+}
+
 fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::CheckedSource>,
     session: Option<&mut proof_session::Session>, executable: bool, measurements: &mut Measurements,
 ) -> Result<(std::sync::Arc<crate::ast::Program>, ir::Program, proof::Checked, proof_reach::Unreached), Diagnostic> {
     let logical = &checked_source.logical;
     let check_ns = measurements.primary_typed_check_ns;
     let start = Instant::now();
-    let nopanic: std::collections::BTreeMap<u32, std::ops::Range<usize>> = logical.functions.iter().filter_map(|f| Some((f.definition.0, f.nopanic.clone()?))).collect();
     // The goals and concrete plan both read the typed body. Keep lowering on
     // this lane, where the build's heap configuration is installed.
     let catalog = executable.then(|| proof_reach::Catalog::of(source, &checked_source.syntax, &logical.functions));
-    let (source_goals, syntax, mut checked) = if compiler_session::active() {
+    let (source_goals, syntax, (mut checked, promises)) = if compiler_session::active() {
         let prepared = checked_source.clone();
         let (goals, planned) = std::thread::scope(|scope| {
             let goals = parallel::spawn(scope, || {
@@ -390,7 +398,7 @@ fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::Che
             });
             let planning = Instant::now();
             let (syntax, logical) = checked_source.into_parts();
-            let checked = if executable { concrete::program(logical) } else { concrete::package_program(logical) };
+            let checked = prepare_wasm(logical, executable);
             measurements.concrete_planning_ns = planning.elapsed().as_nanos();
             (goals.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), (syntax, checked))
         });
@@ -402,7 +410,7 @@ fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::Che
         measurements.vc_generation_ns = phase.elapsed().as_nanos();
         let planning = Instant::now();
         let (syntax, logical) = checked_source.into_parts();
-        let checked = if executable { concrete::program(logical) } else { concrete::package_program(logical) }?;
+        let checked = prepare_wasm(logical, executable)?;
         measurements.concrete_planning_ns = planning.elapsed().as_nanos();
         (goals, syntax, checked)
     };
@@ -415,7 +423,10 @@ fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::Che
     measurements.lean_invocations = proofs.invocations;
     measurements.proof_check_ns = start.elapsed().as_nanos();
     let start = Instant::now();
-    check_nopanic(&mut checked, &proved, &nopanic)?;
+    if let Some(promises) = promises {
+        promises.check(&proved)?;
+    }
+    concrete::apply_proofs(&mut checked, &proved);
     measurements.emit_ns = start.elapsed().as_nanos();
     Ok((syntax, checked, proofs, unreached))
 }
@@ -430,23 +441,6 @@ fn check_package_bundle(source: &str, modules: &[usize], mut session: Option<&mu
 /// Check a package imported by a synthetic entry, including proofs and `nopanic` promises.
 pub fn check_package(input: &std::path::Path) -> Result<(), String> {
     files::check_package(input)
-}
-
-fn check_nopanic(
-    checked: &mut ir::Program,
-    proved: &std::collections::BTreeSet<u32>,
-    nopanic: &std::collections::BTreeMap<u32, std::ops::Range<usize>>,
-) -> Result<(), Diagnostic> {
-    // The proofs were accepted: what they show in range is emitted without a check.
-    checked.proved_arithmetic = checked.definitions.iter().map(|d| proved.contains(d)).collect();
-    checked.proved_index = checked.definitions.iter().map(|d| proved.contains(&(d | scalar_vc::INDEX_PROVED))).collect();
-    checked.proved_slices = checked.definitions.iter().map(|d| proved.contains(&(d | scalar_vc::SLICE_PROVED))).collect();
-    checked.proved_unreachable = checked.definitions.iter().map(|d| proved.contains(&(d | scalar_vc::UNREACHABLE_PROVED))).collect();
-    let marked: Vec<bool> = checked.definitions.iter().map(|d| nopanic.contains_key(d)).collect();
-    traps::nopanic(checked, &marked).map_err(|(f, why)| {
-        let at = checked.definitions.get(f).and_then(|d| nopanic.get(d)).cloned().unwrap_or(0..0);
-        Diagnostic::new("W0401", at, why)
-    })
 }
 
 pub fn build_native(input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool, manifest: Option<&std::path::Path>) -> Result<(), String> {
@@ -721,26 +715,24 @@ fn grant_parameters(syntax: &crate::ast::Program) -> Result<Vec<grant_document::
     Ok(parameters)
 }
 
-/// How each reachable function can stop the run with a trap (src/compiler/traps.rs), from the
-/// program as it is emitted; no proof is needed to read it.
+/// Report the traps of each reachable function from the specialized logical program.
+/// The report does not run the proof checker.
 pub fn traps_file(input: &std::path::Path) -> Result<String, String> {
     let (source, parts) = files::read_bundle(input)?;
     let render = |e: Diagnostic| files::render(&source, &parts, &e);
     let syntax = parse_modules(&source, &files::starts(&parts)).map_err(render)?;
     let logical = check::program(&syntax).map_err(render)?;
     // As `wasm-checked` would emit it, which it does only once these goals are proved.
-    let proved = source_vc::prepare_with_sites(&logical).map_err(render)?.proved_arithmetic;
-    let mut program = concrete::program(logical).map_err(render)?;
-    program.proved_arithmetic = program.definitions.iter().map(|d| proved.contains(d)).collect();
-    program.proved_index = program.definitions.iter().map(|d| proved.contains(&(d | scalar_vc::INDEX_PROVED))).collect();
-    program.proved_slices = program.definitions.iter().map(|d| proved.contains(&(d | scalar_vc::SLICE_PROVED))).collect();
-    for name in &mut program.names {
+    let mut proved = source_vc::prepare_with_sites(&logical).map_err(render)?.proved_arithmetic;
+    proved.retain(|d| d & scalar_vc::UNREACHABLE_PROVED == 0);
+    let plan = instances::prepare(logical).map_err(render)?;
+    Ok(traps::report(&plan, &proved, |name| {
         if let Some(rest) = name.strip_prefix("Closure") && let Some((offset, method)) = rest.split_once('.')
             && let Ok(at) = offset.parse::<usize>() && let Some(line) = files::line_of(&source, &parts, at) {
-            *name = format!("a closure at {line}.{method}");
+            return format!("a closure at {line}.{method}");
         }
-    }
-    Ok(traps::report(&program))
+        name
+    }))
 }
 
 /// `caps_file` as JSON, for tools.

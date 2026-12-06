@@ -13,8 +13,8 @@ mod tls_grant;
 pub(super) use link::link;
 
 use super::{
-    Gate, analyze_gated, check_nopanic, concrete, grant_document::LaunchPlan, instances, proof_measure, proof_session,
-    scalar_vc::{INDEX_PROVED, SLICE_PROVED}, source_vc, verify_build,
+    Gate, analyze_gated, grant_document::LaunchPlan, instances, proof_measure, proof_session,
+    scalar_vc::{INDEX_PROVED, SLICE_PROVED}, source_vc, traps, verify_build,
 };
 use crate::diagnostic::Diagnostic;
 use cranelift_codegen::{
@@ -143,13 +143,7 @@ pub(super) fn compile(
     };
     let catalog = super::proof_reach::Catalog::of(source, &checked.syntax, &checked.logical.functions);
     let (syntax, mut logical) = checked.into_parts();
-    let parameters = logical.main_parameters;
     let secrets = std::mem::take(&mut logical.secret_slots);
-    let promises = logical
-        .functions
-        .iter()
-        .filter_map(|f| Some((f.definition.0, f.nopanic.clone()?)))
-        .collect();
     // Instance planning consumes the source call edges. Use them only to schedule
     // likely leaves first. The finished CLIF determines eligibility.
     let source_leaves: Vec<_> = logical.functions.iter().map(|f| f.calls.is_empty()).collect();
@@ -168,10 +162,8 @@ pub(super) fn compile(
     times.lean_invocations = proofs.invocations;
     times.proof = proofs.measurements;
     let phase = Instant::now();
-    if plan.instances.iter().any(|i| i.function.nopanic.is_some()) {
-        // The shared trap analysis still consumes Wasm's plan.
-        let mut analysis = concrete::from_plan(plan.clone(), parameters, secrets.clone())?;
-        check_nopanic(&mut analysis, &proved, &promises)?;
+    if let Some(promises) = traps::Promises::prepare(&plan) {
+        promises.check(&proved)?;
     }
     times.plan_ns += phase.elapsed().as_nanos();
     let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &source_leaves, &mut times)?;

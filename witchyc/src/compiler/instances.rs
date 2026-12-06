@@ -7,10 +7,18 @@ fn error(message:&'static str)->Diagnostic{Diagnostic::new("W0401",0..0,message)
 pub(super) struct Definition {pub name:String,pub checked_nodes:usize,pub checks:u32}
 #[derive(Clone, Debug)]
 pub(super) struct Instance {pub definition:FunctionId,pub arguments:Vec<Ty>,pub function:Function}
-#[derive(Clone)]
 pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instance>,pub types:Types,pub main:u32,pub constant_limits:Vec<Ty>,
     /// Bodies nothing reaches: not emitted, but held to the limits their types decide (concrete.rs).
     pub unreached:Vec<Instance>}
+impl Plan {
+    pub(super) fn instance_name(&self, instance: &Instance) -> String {
+        let name = self.definitions[instance.definition.0 as usize].name.split('@').next().unwrap_or("").replace('#', "");
+        let args: Vec<_> = instance.arguments.iter().filter_map(|t| self.types.type_name(*t).ok())
+            .map(|name| name.split('@').next().unwrap_or("").to_string()).collect();
+        if args.is_empty() { name } else { format!("{name}<{}>", args.join(", ")) }
+    }
+}
+
 fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
     let edges:Vec<Vec<usize>>=functions.iter().map(|f|f.calls.iter().map(|e|e.definition.0 as usize).collect()).collect();
     // A call is recursive exactly when caller and callee are in one strongly connected component.
@@ -62,7 +70,7 @@ impl Builder {
         // abstract, so every brand shares one instance.
         let arguments:Vec<Ty>=arguments.into_iter().map(|t|self.types.erased_brand(t)).collect::<Result<_>>()?;
         if let Some(i)=self.pending.iter().position(|p|p.definition==definition&&p.arguments==arguments){return Ok(i as u32);}
-        if self.pending.len()>=self.limit{return Err(Diagnostic::new("W0403",0..0,"the program needs more than the 4096 functions a module may hold"));}
+        if self.pending.len()>=self.limit{return Err(Diagnostic::new("W0403",0..0,"the program needs more than 4096 reachable function instances"));}
         if arguments.len()!=self.functions[definition.0 as usize].type_parameters.len(){return Err(error("incomplete concrete type arguments"));}
         let name=&self.functions[definition.0 as usize].name;
         let call_trait=name.strip_prefix("WitchyFn").and_then(|rest|rest.strip_suffix(".call")).is_some_and(|n|n.parse::<usize>().is_ok());
@@ -189,9 +197,8 @@ pub(super) fn plan(mut p:Program)->Result<Plan>{
     constraints(&mut p.functions,&mut p.types)?;
     let definitions=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
-    let imports=2*usize::from(p.types.uses_console())+usize::from(p.types.uses_input())+usize::from(p.types.uses_heap());let helpers=6+if p.types.uses_heap(){6}else{0};
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096-imports-helpers,by_name};
+    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those

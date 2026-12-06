@@ -26,7 +26,21 @@ pub(super) struct Indices {
 const OUTPUT: u32 = 3;
 /// Input imports, together or none: one byte, a run of up to seven.
 const INPUT: u32 = 2;
+const ARITHMETIC_HELPERS: u32 = 6;
+
 impl Indices {
+    pub fn defined_functions(program: &Program) -> u32 {
+        program.functions.len() as u32 + ARITHMETIC_HELPERS
+            + if program.layouts.uses_heap() { super::allocator::HELPERS } else { 0 }
+    }
+
+    pub fn check_function_limit(&self, program: &Program) -> Result<(), crate::diagnostic::Diagnostic> {
+        if self.source + Self::defined_functions(program) > 4096 {
+            return Err(crate::diagnostic::Diagnostic::new("W0403", 0..0, "the program needs more than the 4096 functions a Wasm module may hold, including imports and runtime helpers"));
+        }
+        Ok(())
+    }
+
     pub fn new(program: &Program) -> Self {
         let heap = program.layouts.uses_heap();
         let print = program.output.then_some(0);
@@ -45,7 +59,7 @@ impl Indices {
         let authorize = heap.then_some(OUTPUT * u32::from(program.output) + INPUT * u32::from(program.input) + host_imports);
         let source = OUTPUT * u32::from(program.output) + INPUT * u32::from(program.input) + host_imports + u32::from(authorize.is_some());
         let arithmetic = source + program.functions.len() as u32;
-        let first_allocator_helper = arithmetic + 6;
+        let first_allocator_helper = arithmetic + ARITHMETIC_HELPERS;
         let authorize_type = 3 + program.functions.len() as u32;
         let mut next_type = authorize_type + if heap { 1 + super::allocator::HELPERS } else { 0 };
         let extended_host_types = [3, 4, 5].map(|arity| {

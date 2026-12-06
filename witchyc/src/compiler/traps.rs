@@ -1,157 +1,301 @@
-//! `witchyc wasm-traps program.wy`: how each reachable function can stop the run with a
-//! trap, from the program as it is emitted (instances resolved, so a trait method is the
-//! implementation that runs). A trap is a program's fault: an operation that has no answer
-//! (`U64` overflow, division by zero, an index past the end), `unreachable` reached, or a
-//! task used wrongly. Running out of stack, fuel or time is the run's limit, not the
-//! program's fault, and is not listed. Nothing here is trusted by a build.
-use super::ir::{Expr, Program, Stmt, Value};
-use super::operations::{Binary, Signed};
-use super::pause::{children, places};
-use super::place::{Place, Projection};
+//! Language-level trap effects over specialized logical bodies. Target layout
+//! and lowering do not participate in checking a `nopanic` promise.
+use super::instances::Plan;
+use super::logical_body::{Binary, Bits, Expr, Float, Signed, Stmt, Ty, Value};
+use super::logical_place::{Place, Projection};
+use super::scalar_vc::{INDEX_PROVED, SLICE_PROVED, UNREACHABLE_PROVED};
+use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The traps a value can raise itself, not through a call.
-/// What the function's accepted proof removed the checks of: its unsigned `+ - *`, its fixed
-/// array indexes (`proved_index`), and its slice reads (`proved_slices`, review of proved slice
-/// reads: those were still listed as traps).
-#[derive(Clone, Copy)]
-struct Proved { arithmetic: bool, index: bool, slices: bool, unreachable: bool }
-/// Whether an array index is in range as written: a number below the length (`values[4]` of
-/// `[U64; 5]`), the index site the coverage scan skips (`scalar_vc/scan.rs`).
-fn literal_below(index: &Expr, length: u32) -> bool { matches!(index.kind, Value::U64(k) if k < length as u64) }
-/// A place reached through an array index is tested against the length wherever it is used
-/// (read, written, moved out of, lent, exchanged, printed through: emit.rs `checked_index`, the
-/// one site that emits the test for a place). Review 2026-11-21: only stores counted it, so
-/// `return arr[n]`, `&arr[n]` and `memory.exchange(&mut arr[n], ..)` passed `nopanic` and trapped.
-/// It cannot trap only when the function's every index is proved (`proved_index`, which is also
-/// exactly when the test is not emitted) or each index is a number below the length.
-fn place(place: &Place, proved: Proved, out: &mut BTreeSet<&'static str>, calls: &mut BTreeSet<u32>) {
-    for projection in &place.projections {
-        let Projection::Index { value, length, .. } = projection else { continue };
-        if !proved.index && !literal_below(value, *length) { out.insert("index out of range"); }
-        own(value, proved, out, calls);
-    }
+const DIVISION: u8 = 1 << 0;
+const HOST: u8 = 1 << 1;
+const INDEX: u8 = 1 << 2;
+const OVERFLOW: u8 = 1 << 3;
+const TASK: u8 = 1 << 4;
+const UNREACHABLE: u8 = 1 << 5;
+
+fn reasons(bits: u8) -> String {
+    [(DIVISION, "division by zero"), (HOST, "host refusal"), (INDEX, "index out of range"),
+     (OVERFLOW, "overflow"), (TASK, "task misuse"), (UNREACHABLE, "unreachable")]
+        .into_iter().filter_map(|(bit, text)| (bits & bit != 0).then_some(text))
+        .collect::<Vec<_>>().join(", ")
 }
-fn own(e: &Expr, proved: Proved, out: &mut BTreeSet<&'static str>, calls: &mut BTreeSet<u32>) {
-    match &e.kind {
-        Value::Binary(Binary::Add | Binary::Sub | Binary::Mul, ..) if proved.arithmetic => {}
-        Value::Index(..) if proved.index => {}
-        Value::Index(_, at, length) if literal_below(at, *length) => {}
-        Value::SliceIndex(..) | Value::SliceWithin(..) | Value::SliceReadLe64(..) if proved.slices => {}
-        // Below the length by construction (a counted `for` up to the slice's length).
-        Value::SliceIndex(_, _, _, false) => {}
-        Value::Binary(Binary::Add | Binary::Sub | Binary::Mul, ..) => { out.insert("overflow"); }
-        // By a number other than zero, written as such: no answer is missing.
-        Value::Binary(Binary::Div | Binary::Rem, _, by) if matches!(by.kind, Value::U64(n) if n != 0) => {}
-        Value::Binary(Binary::Div | Binary::Rem, ..) => { out.insert("division by zero"); }
-        Value::Signed(Signed::Add | Signed::Sub | Signed::Mul, _) => { out.insert("overflow"); }
-        Value::Float(super::ir::Float::ToI64, _) => { out.insert("overflow"); }
-        // A shift by the width or more. By a number below the width, written as such, there is
-        // always an answer (as for a division by a number other than zero).
-        Value::Bits(super::ir::Bits::Shl | super::ir::Bits::Shr, operands) if matches!((&operands[1].kind, e.ty), (Value::U64(by), super::ir::Ty::Unsigned(scalar)) if *by < 64 - u64::from(scalar.layout().maximum().leading_zeros())) => {}
-        Value::Bits(super::ir::Bits::Shl | super::ir::Bits::Shr, _) => { out.insert("overflow"); }
-        Value::Signed(Signed::Div | Signed::Rem, _) => { out.insert("division by zero"); out.insert("overflow"); }
-        Value::Index(..) | Value::SliceIndex(..) | Value::SlicePart(..) | Value::SliceWithin(..) | Value::SliceCopy(..) | Value::SliceReadLe64(..) | Value::SliceAt(_, _, _, super::logical_body::Reach::Trap) => { out.insert("index out of range"); }
-        Value::TaskSpawn { entry, .. } => {
-            out.insert("task misuse");
-            if let Value::Call(f, _) = &entry.kind { calls.insert(*f); }
+
+#[derive(Default)]
+struct Effects {
+    always: u8,
+    unless_arithmetic: u8,
+    unless_index: u8,
+    unless_slices: u8,
+    unless_unreachable: u8,
+    calls: BTreeSet<u32>,
+}
+
+impl Effects {
+    fn direct(&self, definition: u32, proved: &BTreeSet<u32>) -> u8 {
+        let mut direct = self.always;
+        for (flag, traps) in [(0, self.unless_arithmetic), (INDEX_PROVED, self.unless_index),
+            (SLICE_PROVED, self.unless_slices), (UNREACHABLE_PROVED, self.unless_unreachable)] {
+            if traps != 0 && !proved.contains(&(definition | flag)) { direct |= traps; }
         }
-        Value::TaskStep(..) | Value::TaskFinish(..) => { out.insert("task misuse"); }
-        // Host operations the host refuses for what the program passed: a group slot that holds
-        // no socket, more entries than the host waits on (review round 32).
-        Value::Host(super::host::HostOp::GroupTake | super::host::HostOp::NetPoll | super::host::HostOp::NetWait, ..) => { out.insert("host refusal"); }
-        Value::Call(f, _) => { calls.insert(*f); }
-        _ => {}
+        direct
     }
-    for child in children(&e.kind) { own(child, proved, out, calls); }
-    for at in places(&e.kind) { place(at, proved, out, calls); }
-}
-fn block(body: &[Stmt], proved: Proved, out: &mut BTreeSet<&'static str>, calls: &mut BTreeSet<u32>) {
-    for stmt in body {
-        match stmt {
-            Stmt::Set(_, e) | Stmt::Eval(e) | Stmt::Return(e, _) => own(e, proved, out, calls),
-            Stmt::StorePlace(target, _, e) | Stmt::Replace(_, target, e) => {
-                // A compound assignment checks its arithmetic, and narrows into a smaller width.
-                if let Stmt::StorePlace(target, Some(op), _) = stmt {
-                    if matches!(op, Binary::Div | Binary::Rem) { out.insert("division by zero"); }
-                    else if !(proved.arithmetic && matches!(target.ty, super::ir::Ty::Unsigned(_))) { out.insert("overflow"); }
+
+    fn index(&mut self, value: &Expr, length: u32) {
+        if !matches!(value.kind, Value::U64(n) if n < u64::from(length)) {
+            self.unless_index |= INDEX;
+        }
+        self.expr(value);
+    }
+
+    fn place(&mut self, place: &Place) {
+        for projection in &place.projections {
+            if let Projection::Index { value, length } = projection { self.index(value, *length); }
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            Value::Binary(op, left, right) => {
+                match op {
+                    Binary::Add | Binary::Sub | Binary::Mul => self.unless_arithmetic |= OVERFLOW,
+                    Binary::Div | Binary::Rem if !matches!(right.kind, Value::U64(n) if n != 0) => self.always |= DIVISION,
+                    _ => {}
                 }
-                place(target, proved, out, calls);
-                own(e, proved, out, calls);
+                self.expr(left);
+                self.expr(right);
             }
-            Stmt::If(c, a, b) => { own(c, proved, out, calls); block(a, proved, out, calls); block(b, proved, out, calls); }
-            Stmt::While(c, body) => { own(c, proved, out, calls); block(body, proved, out, calls); }
-            Stmt::Match { value, arms } | Stmt::MatchRef { value, arms, .. } => { own(value, proved, out, calls); for arm in arms { block(&arm.body, proved, out, calls); } }
-            Stmt::Trap => { if !proved.unreachable { out.insert("unreachable"); } }
-            Stmt::Expire(_) | Stmt::Break | Stmt::Continue => {}
+            Value::Signed(op, operands) => {
+                match op {
+                    Signed::Add | Signed::Sub | Signed::Mul => self.always |= OVERFLOW,
+                    Signed::Div | Signed::Rem => self.always |= DIVISION | OVERFLOW,
+                    _ => {}
+                }
+                self.args(operands);
+            }
+            Value::Float(op, operands) => {
+                if *op == Float::ToI64 { self.always |= OVERFLOW; }
+                self.args(operands);
+            }
+            Value::Bits(op, operands) => {
+                if matches!(op, Bits::Shl | Bits::Shr)
+                    && !matches!((&operands[1].kind, expr.ty), (Value::U64(by), Ty::Unsigned(scalar))
+                        if *by < 64 - u64::from(scalar.layout().maximum().leading_zeros())) {
+                    self.always |= OVERFLOW;
+                }
+                self.args(operands);
+            }
+            Value::Index(array, index, length) => {
+                self.expr(array);
+                self.index(index, *length);
+            }
+            Value::SliceIndex(slice, index, tested) => {
+                if *tested { self.unless_slices |= INDEX; }
+                self.expr(slice);
+                self.expr(index);
+            }
+            Value::SliceReadLe64(slice, index) => {
+                self.unless_slices |= INDEX;
+                self.expr(slice);
+                self.expr(index);
+            }
+            Value::SliceAt(slice, index, reach) => {
+                if *reach == super::logical_body::Reach::Trap { self.always |= INDEX; }
+                self.expr(slice);
+                self.expr(index);
+            }
+            Value::SlicePart(slice, start, end) | Value::SliceWithin(slice, start, end) => {
+                if matches!(expr.kind, Value::SliceWithin(..)) { self.unless_slices |= INDEX; }
+                else { self.always |= INDEX; }
+                self.expr(slice);
+                self.expr(start);
+                self.expr(end);
+            }
+            Value::SliceCopy(to, from) => {
+                self.always |= INDEX;
+                self.expr(to);
+                self.expr(from);
+            }
+            Value::Call(call) => {
+                self.calls.insert(call.instance.expect("specialized call"));
+                self.args(&call.args);
+            }
+            Value::TaskSpawn { allocator, bytes, entry } => {
+                self.always |= TASK;
+                self.expr(allocator);
+                self.expr(bytes);
+                self.expr(entry);
+            }
+            Value::TaskStep(task, word) => {
+                self.always |= TASK;
+                self.expr(task);
+                self.expr(word);
+            }
+            Value::TaskFinish(task) => {
+                self.always |= TASK;
+                self.expr(task);
+            }
+            Value::Host(op, place, args) => {
+                if matches!(op, super::host::HostOp::GroupTake | super::host::HostOp::NetPoll | super::host::HostOp::NetWait) {
+                    self.always |= HOST;
+                }
+                if let Some(place) = place { self.place(place); }
+                self.args(args);
+            }
+            Value::ReadPlace(place) | Value::Address(place) | Value::Move { place, .. }
+            | Value::Extract { place, .. } | Value::SliceOf(place, _) | Value::Read(place, _) => self.place(place),
+            Value::Stored(place, value) | Value::Print(place, value, _) => {
+                self.place(place);
+                self.expr(value);
+            }
+            Value::Exchange(left, right) => {
+                self.place(left);
+                self.place(right);
+            }
+            Value::Storage { receiver, index, value, .. } => {
+                self.expr(receiver);
+                self.expr(index);
+                if let Some(value) = value { self.expr(value); }
+            }
+            Value::TryAlloc { allocator, capacity, .. } => {
+                self.expr(allocator);
+                self.expr(capacity);
+            }
+            Value::Aggregate(args) | Value::BoxOp(_, _, args) => self.args(args),
+            Value::Discard(value) | Value::Sum { payload: value, .. } | Value::Repeat(value, _)
+            | Value::Retag(value, _) | Value::Project(value, _) | Value::SliceLen(value)
+            | Value::Widen(value) | Value::ProofUtf8(value) | Value::Not(value)
+            | Value::TaskStatus(value) | Value::Pause(value) => self.expr(value),
+            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole
+            | Value::EntryInput | Value::EntryAllocator | Value::EntryHost(..)
+            | Value::TaskWord | Value::InTask => {}
+        }
+    }
+
+    fn args(&mut self, args: &[Expr]) {
+        for arg in args { self.expr(arg); }
+    }
+
+    fn block(&mut self, body: &[Stmt]) {
+        for stmt in body {
+            match stmt {
+                Stmt::Set(_, value) | Stmt::Eval(value) | Stmt::Return(value, ..) => self.expr(value),
+                Stmt::StorePlace(target, _, value) | Stmt::Replace(_, target, value) => {
+                    if let Stmt::StorePlace(_, Some(op), _) = stmt {
+                        if matches!(op, Binary::Div | Binary::Rem) { self.always |= DIVISION; }
+                        else if matches!(target.ty, Ty::Unsigned(_)) { self.unless_arithmetic |= OVERFLOW; }
+                        else { self.always |= OVERFLOW; }
+                    }
+                    self.place(target);
+                    self.expr(value);
+                }
+                Stmt::If(condition, yes, no) => {
+                    self.expr(condition);
+                    self.block(yes);
+                    self.block(no);
+                }
+                Stmt::While(condition, body, _) => {
+                    self.expr(condition);
+                    self.block(body);
+                }
+                Stmt::Match { value, arms } => {
+                    self.expr(value);
+                    for arm in arms { self.block(&arm.body); }
+                }
+                Stmt::Trap(_) => self.unless_unreachable |= UNREACHABLE,
+                Stmt::Expire(_) | Stmt::Break | Stmt::Continue => {}
+            }
         }
     }
 }
 
-type Traps = Vec<BTreeSet<&'static str>>;
-/// Per function: the traps it raises itself, what it calls, and every trap it can raise
-/// through its calls too, to a fixed point (recursion included).
-fn analysis(program: &Program) -> (Traps, Vec<BTreeSet<u32>>, Traps) {
-    let n = program.functions.len();
-    let mut direct = vec![BTreeSet::new(); n];
-    let mut calls = vec![BTreeSet::new(); n];
-    for (i, f) in program.functions.iter().enumerate() {
-        let flag = |v: &Vec<bool>| v.get(i).copied().unwrap_or(false);
-        let proved = Proved { arithmetic: flag(&program.proved_arithmetic), index: flag(&program.proved_index), slices: flag(&program.proved_slices), unreachable: flag(&program.proved_unreachable) };
-        block(&f.body, proved, &mut direct[i], &mut calls[i]);
+struct Analysis {
+    effects: Vec<Effects>,
+    definitions: Vec<u32>,
+}
+
+/// Layout-independent work prepared before the checker accepts the proof
+/// evidence. The check uses only the facts selected for the current build.
+pub(super) struct Promises {
+    analysis: Analysis,
+    marked: Vec<(usize, String, std::ops::Range<usize>)>,
+}
+
+impl Promises {
+    pub(super) fn prepare(plan: &Plan) -> Option<Self> {
+        let marked: Vec<_> = plan.instances.iter().enumerate().filter_map(|(id, instance)| {
+            instance.function.nopanic.clone().map(|span| (id, plan.instance_name(instance), span))
+        }).collect();
+        if marked.is_empty() { return None; }
+        Some(Self { analysis: Analysis::new(plan), marked })
     }
-    let mut all = direct.clone();
-    loop {
-        let mut changed = false;
-        for f in 0..n {
-            for g in calls[f].clone() {
-                let more: Vec<&'static str> = all[g as usize].difference(&all[f]).copied().collect();
-                if !more.is_empty() { all[f].extend(more); changed = true; }
+
+    pub(super) fn check(self, proved: &BTreeSet<u32>) -> Result<(), Diagnostic> {
+        let (direct, all) = self.analysis.solve(proved);
+        for (id, name, span) in self.marked {
+            if all[id] == 0 { continue; }
+            let own = reasons(direct[id]);
+            let inherited = reasons(all[id] & !direct[id]);
+            let mut how = Vec::new();
+            if !own.is_empty() { how.push(format!("{own} in its own body")); }
+            if !inherited.is_empty() { how.push(format!("{inherited} through what it calls")); }
+            if !how.is_empty() {
+                return Err(Diagnostic::new("W0401", span,
+                    format!("`{name}` is `nopanic`, but it can trap: {} (a scalar contract whose proof shows its arithmetic in range removes overflow)", how.join("; "))));
             }
         }
-        if !changed { break; }
+        Ok(())
     }
-    (direct, calls, all)
 }
 
-/// `nopanic fn`: each function marked (`marked`, per function as emitted) must have no way to
-/// trap, itself or through a call. The first that has one is named, with how.
-pub(super) fn nopanic(program: &Program, marked: &[bool]) -> Result<(), (usize, String)> {
-    let (direct, _, all) = analysis(program);
-    for (f, traps) in all.iter().enumerate() {
-        if !marked.get(f).copied().unwrap_or(false) || traps.is_empty() { continue; }
-        let name = program.names.get(f).cloned().unwrap_or_default();
-        let own: Vec<&str> = direct[f].iter().copied().collect();
-        let through: Vec<&str> = traps.difference(&direct[f]).copied().collect();
-        let mut how = Vec::new();
-        if !own.is_empty() { how.push(format!("{} in its own body", own.join(", "))); }
-        if !through.is_empty() { how.push(format!("{} through what it calls", through.join(", "))); }
-        return Err((f, format!("`{name}` is `nopanic`, but it can trap: {} (see `wasm-traps`; a scalar contract whose proof shows its arithmetic in range removes overflow)", how.join("; "))));
+impl Analysis {
+    fn new(plan: &Plan) -> Self {
+        let effects = plan.instances.iter().map(|instance| {
+            let mut effects = Effects::default();
+            effects.block(&instance.function.body);
+            effects
+        }).collect();
+        Self { effects, definitions: plan.instances.iter().map(|instance| instance.definition.0).collect() }
     }
-    Ok(())
+
+    fn solve(&self, proved: &BTreeSet<u32>) -> (Vec<u8>, Vec<u8>) {
+        let direct: Vec<_> = self.effects.iter().zip(&self.definitions)
+            .map(|(effects, &definition)| effects.direct(definition, proved)).collect();
+        let mut all = direct.clone();
+        loop {
+            let mut changed = false;
+            for (id, effects) in self.effects.iter().enumerate() {
+                let propagated = effects.calls.iter().fold(all[id], |bits, &callee| bits | all[callee as usize]);
+                changed |= propagated != all[id];
+                all[id] = propagated;
+            }
+            if !changed { return (direct, all); }
+        }
+    }
 }
 
-pub(super) fn report(program: &Program) -> String {
-    let (direct, calls, all) = analysis(program);
-    // Only what `main` reaches, a task's function from where it is spawned.
-    let mut reached = BTreeSet::from([program.main]);
-    let mut queue = vec![program.main];
-    while let Some(f) = queue.pop() { for g in &calls[f as usize] { if reached.insert(*g) { queue.push(*g); } } }
-    let name = |f: u32| program.names.get(f as usize).cloned().unwrap_or_else(|| format!("#{f}"));
+pub(super) fn report(plan: &Plan, proved: &BTreeSet<u32>, display: impl Fn(String) -> String) -> String {
+    let analysis = Analysis::new(plan);
+    let (direct, all) = analysis.solve(proved);
+    let calls = |f: u32| &analysis.effects[f as usize].calls;
+    let mut reached = BTreeSet::from([plan.main]);
+    let mut queue = vec![plan.main];
+    while let Some(f) = queue.pop() { for &g in calls(f) { if reached.insert(g) { queue.push(g); } } }
+    let name = |f: u32| display(plan.instance_name(&plan.instances[f as usize]));
     let mut lines: BTreeMap<String, String> = BTreeMap::new();
     let mut never = 0;
-    for f in &reached {
-        let (own, through) = (&direct[*f as usize], &all[*f as usize]);
-        if through.is_empty() { never += 1; continue; }
-        let mut text = own.iter().copied().collect::<Vec<_>>().join(", ");
-        let inherited: Vec<&str> = through.difference(own).copied().collect();
-        if !inherited.is_empty() {
-            // Only the calls that pass on one of these.
-            let via: BTreeSet<String> = calls[*f as usize].iter().filter(|g| inherited.iter().any(|t| all[**g as usize].contains(t))).map(|g| name(*g)).collect();
+    for f in reached {
+        let own = direct[f as usize];
+        let through = all[f as usize];
+        if through == 0 { never += 1; continue; }
+        let mut text = reasons(own);
+        let inherited = through & !own;
+        if inherited != 0 {
+            let via: BTreeSet<String> = calls(f).iter().filter(|&&g| all[g as usize] & inherited != 0).map(|&g| name(g)).collect();
             if !text.is_empty() { text.push_str("; "); }
-            text.push_str(&format!("{} through {}", inherited.join(", "), via.into_iter().collect::<Vec<_>>().join(", ")));
+            text.push_str(&format!("{} through {}", reasons(inherited), via.into_iter().collect::<Vec<_>>().join(", ")));
         }
-        lines.insert(name(*f), text);
+        lines.insert(name(f), text);
     }
     let main = lines.remove("main");
     let mut out = format!("main: {}\n", main.as_deref().unwrap_or("never traps"));
@@ -167,8 +311,8 @@ mod tests {
         let source = "fn add(a: U64, b: U64) -> U64:\n    return a + b\n\nfn half(a: U64) -> U64:\n    return a / 2\n\nfn share(a: U64, b: U64) -> U64:\n    return a / b\n\nfn total(a: U64) -> U64:\n    return add(a, half(a))\n\nfn main():\n    let x = total(3)\n    let y = share(x, 2)\n    let z = half(y)\n";
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
-        let program = super::super::concrete::program(logical).expect("lowers");
-        let report = super::report(&program);
+        let plan = super::super::instances::prepare(logical).expect("specializes");
+        let report = super::report(&plan, &BTreeSet::new(), |name| name);
         assert!(report.contains("add: overflow\n") && report.contains("share: division by zero\n"), "{report}");
         assert!(report.contains("total: overflow through add\n"), "{report}");
         assert!(!report.contains("half:") && report.contains("1 reachable functions never trap"), "{report}");
@@ -190,8 +334,8 @@ fn main():
 "#;
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
-        let program = super::super::concrete::program(logical).expect("lowers");
-        let report = super::report(&program);
+        let plan = super::super::instances::prepare(logical).expect("specializes");
+        let report = super::report(&plan, &BTreeSet::new(), |name| name);
         assert!(!report.contains("index out of range"), "{report}");
     }
 
@@ -203,10 +347,10 @@ fn main():
         let source = "fn bump(x: U64) -> U64:\n    requires x < 100\n    ensures result <= 200\n    proof:\n        auto\n    var y = x + 1\n    y += x\n    return y\n\nfn poke(x: U64) -> U64:\n    requires x < 100\n    ensures true\n    proof:\n        auto\n    var a: [U64; 2] = [0, 0]\n    var i: U64 = 0\n    a[i] += x\n    return a[i]\n\nfn main():\n    let x = bump(3)\n    let y = poke(4)\n";
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
-        let proved = super::super::source_vc::prepare_with_sites(&logical).expect("goals").proved_arithmetic;
-        let mut program = super::super::concrete::program(logical).expect("lowers");
-        program.proved_arithmetic = program.definitions.iter().map(|d| proved.contains(d)).collect();
-        let report = super::report(&program);
+        let mut proved = super::super::source_vc::prepare_with_sites(&logical).expect("goals").proved_arithmetic;
+        proved.retain(|d| d & super::INDEX_PROVED == 0);
+        let plan = super::super::instances::prepare(logical).expect("specializes");
+        let report = super::report(&plan, &proved, |name| name);
         assert!(!report.contains("bump:") && report.contains("poke: index out of range, overflow\n"), "{report}");
     }
     /// What `nopanic` answers for a program, as a build asks it; `proofs` says whether the goals
@@ -214,13 +358,9 @@ fn main():
     fn promise(source: &str, proofs: bool) -> Result<(), String> {
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).unwrap_or_else(|e| panic!("checks: {e:?}\n{source}"));
-        let marked: BTreeSet<u32> = logical.functions.iter().filter(|f| f.nopanic.is_some()).map(|f| f.definition.0).collect();
         let proved = if proofs { super::super::source_vc::prepare_with_sites(&logical).expect("goals").proved_arithmetic } else { Default::default() };
-        let mut program = super::super::concrete::program(logical).expect("lowers");
-        program.proved_arithmetic = program.definitions.iter().map(|d| proved.contains(d)).collect();
-        program.proved_index = program.definitions.iter().map(|d| proved.contains(&(d | super::super::scalar_vc::INDEX_PROVED))).collect();
-        let marked: Vec<bool> = program.definitions.iter().map(|d| marked.contains(d)).collect();
-        super::nopanic(&program, &marked).map_err(|(_, why)| why)
+        let plan = super::super::instances::prepare(logical).expect("specializes");
+        super::Promises::prepare(&plan).expect("contains a promise").check(&proved).map_err(|e| e.message.into_owned())
     }
     const TYPES: &str = "type Pick:\n    Yes(U64)\n    No\n\ntype Pair:\n    xs: [U64; 3]\n    k: U64\n\nnopanic fn id(x: U64) -> U64:\n    return x\n\nnopanic fn get(x: &U64) -> U64:\n    return *x\n\nfn make() -> [U64; 3]:\n    return [1, 2, 3]\n\n";
     fn f(parameters: &str, body: &[&str]) -> String { g(parameters, "", body) }
