@@ -144,8 +144,7 @@ fn verify_candidate(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, 
     return Ok(PublicationResult(version?, timestamp, targets))
 
 fn snapshot_version(generation: &VerifiedTopLevel) -> Result<U64, PublicationError>:
-    let Ok(document): &Metadata = generation.snapshot() else Err:
-        return Err(CandidateGenerationInvalid)
+    let document = generation.snapshot()
     let Ok(version): U64 = document.version() else Err(error):
         return Err(CandidateGenerationInvalid)
     return Ok(version)

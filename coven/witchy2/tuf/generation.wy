@@ -19,7 +19,7 @@ pub type GenerationError:
     InvalidDelegations
 
 pub sealed type VerifiedTopLevel:
-    snapshot: Boxed<Metadata>
+    snapshot: Box<Metadata>
     targets: Metadata
     timestamp_version: U64
     checked_at: U64
@@ -67,7 +67,7 @@ fn verify_after_timestamp(root: &TrustedRoot, timestamp: &Metadata, timestamp_by
                 targets.close()
                 snapshot.close()
                 return Err(MalformedGeneration)
-            let boxed: Result<Boxed<Metadata>, Metadata> = memory.try_box(allocator, move snapshot)
+            let boxed: Result<Box<Metadata>, Metadata> = memory.try_box(allocator, move snapshot)
             match move boxed:
                 Ok(owner):
                     return Ok(VerifiedTopLevel(move owner, move targets, version, now_ms))
@@ -228,17 +228,15 @@ impl VerifiedTopLevel:
         return delegated_role_name(&(*self).targets, index)
 
     pub fn reference(self: &VerifiedTopLevel, name: &String, allocator: &Allocator) -> Result<MetadataReference, DelegationError>:
-        let Ok(snapshot): &Metadata = self.snapshot() else Err:
-            return Err(InvalidDelegation)
+        let snapshot = self.snapshot()
         return role_reference(snapshot, name, allocator)
 
     pub fn open_role(self: &VerifiedTopLevel, name: &String, wire: &String, allocator: &Allocator) -> Result<VerifiedRole, DelegationError>:
-        let Ok(snapshot): &Metadata = self.snapshot() else Err:
-            return Err(InvalidDelegation)
+        let snapshot = self.snapshot()
         let document = authenticate_role(snapshot, &(*self).targets, name, wire, (*self).checked_at, allocator)?
         return Ok(VerifiedRole(move document, (*self).checked_at))
 
-    pub fn snapshot(self: &VerifiedTopLevel) -> Result<&Metadata, ()>:
+    pub fn snapshot(self: &VerifiedTopLevel) -> &Metadata:
         return memory.box_ref(&(*self).snapshot)
 
     pub fn targets(self: &VerifiedTopLevel) -> &Metadata:
@@ -252,8 +250,8 @@ impl VerifiedTopLevel:
 
     pub fn close(self: VerifiedTopLevel):
         let VerifiedTopLevel(snapshot, targets, version, when) = move self
-        if let Ok(document) = memory.unbox(move snapshot):
-            document.close()
+        let document = memory.unbox(move snapshot)
+        document.close()
         targets.close()
 
 impl VerifiedRole:

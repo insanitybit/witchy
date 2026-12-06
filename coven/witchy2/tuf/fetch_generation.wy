@@ -50,8 +50,7 @@ fn with_snapshot(source: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], scope:
     return write_metadata_pin(timestamp, output, allocator)
 
 fn emit_selection(source: &Dir<Read>, generation: &VerifiedTopLevel, scope: FetchScope, snapshot: &String, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    let Ok(document): &Metadata = generation.snapshot() else Err:
-        return Err(1)
+    let document = generation.snapshot()
     let Ok(version): U64 = document.version() else Err(error):
         return Err(1)
     match scope:
