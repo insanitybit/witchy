@@ -332,18 +332,20 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
         }
     }
     let mut body = String::with_capacity(source.len());
-    let mut header = true;
+    let mut offset = 0;
     let mut edges = Vec::new();
     let mut imported: Vec<PathBuf> = Vec::new();
     for (index, line) in source.split_inclusive('\n').enumerate() {
+        let line_start = offset;
+        offset += line.len();
         // An import is refused at its own line of the importing file.
         let number = index + 1;
         let trimmed = line.trim_end();
-        let import = if header { trimmed.strip_prefix("import \"").and_then(|rest| rest.strip_suffix('"')).map(|r| (r.to_string(), false))
+        let import = trimmed.strip_prefix("import \"").and_then(|rest| rest.strip_suffix('"')).map(|r| (r.to_string(), false))
             // `import console`: a module of the standard library, by name.
-            .or_else(|| trimmed.strip_prefix("import ").filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '-')).map(|n| (format!("wasm-{}.wy", n.replace('_', "-")), true))) } else { None };
+            .or_else(|| trimmed.strip_prefix("import ").filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '-')).map(|n| (format!("wasm-{}.wy", n.replace('_', "-")), true)));
         // `import json-tree`: a module is named with `_` (its file's `-` reads as a minus).
-        if header && let Some(name) = trimmed.strip_prefix("import ") && name.contains('-') && !name.starts_with('"') {
+        if let Some(name) = trimmed.strip_prefix("import ") && name.contains('-') && !name.starts_with('"') {
             return Err(format!("{}{}import {name}: a module is named with `_`, as `import {}`", path.display(), import_at(number), name.replace('-', "_")));
         }
         match import {
@@ -456,7 +458,10 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
             }
             None => {
                 // `from m import T` lines belong to the header too.
-                if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with("from ") { header = false; }
+                if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with("from ") {
+                    body.push_str(&source[line_start..]);
+                    break;
+                }
                 body.push_str(line);
             }
         }
