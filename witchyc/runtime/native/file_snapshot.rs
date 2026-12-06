@@ -13,6 +13,7 @@ use core::{
 
 unsafe extern "C" {
     fn read(fd: c_int, out: *mut c_void, size: usize) -> isize;
+    fn readlinkat(directory: c_int, name: *const core::ffi::c_char, out: *mut u8, size: usize) -> isize;
     safe fn close(fd: c_int) -> c_int;
     fn malloc(size: usize) -> *mut c_void;
     fn free(data: *mut c_void);
@@ -20,6 +21,7 @@ unsafe extern "C" {
 
 pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_BYTES};
 const EINTR: c_int = 4;
+const ENOENT: c_int = 2;
 
 #[derive(Clone, Copy)]
 struct Snapshot {
@@ -120,6 +122,51 @@ pub(super) fn snapshot_opened(fd: c_int, file_bytes: u64) -> bool {
     true
 }
 
+/// Snapshot only the bytes in a link entry, relative to the locked directory.
+/// Passing the result through File<Read> gives the guest no resolution authority.
+fn snapshot_link(directory: c_int, name: &CStr, file_bytes: u64) -> bool {
+    let limit = file_bytes.min(1024).min(super::io_budget::filesystem_total()) as usize;
+    let mut buffer = [0u8; 1025];
+    let len = loop {
+        // SAFETY: the buffer holds limit + 1 bytes. The launcher holds a lock on
+        // directory and admitted name as a single basename before calling this.
+        let read = unsafe { readlinkat(directory, name.as_ptr(), buffer.as_mut_ptr(), limit + 1) };
+        if read >= 0 {
+            break read as usize;
+        }
+        match super::errno::get() {
+            ENOENT => break 0,
+            EINTR => continue,
+            _ => return false,
+        }
+    };
+    if FILE.get().is_some() || len > limit || !super::io_budget::charge_snapshot(len as u64) {
+        return false;
+    }
+    let Some(bytes) = ptr::NonNull::new(unsafe { malloc(len.max(1)) }.cast::<u8>()) else {
+        return false;
+    };
+    // SAFETY: len is bounded by the buffer and by the fresh allocation.
+    unsafe { ptr::copy_nonoverlapping(buffer.as_ptr(), bytes.as_ptr(), len) };
+    FILE.set(Some(Snapshot { bytes, len, cursor: 0 }));
+    true
+}
+
+pub(super) enum Source<'a> {
+    File { path: Option<&'a CStr>, fd: c_int },
+    LockedLink { directory: c_int, name: &'a CStr },
+}
+
+impl Source<'_> {
+    fn snapshot(&self, file_bytes: u64) -> bool {
+        match *self {
+            Self::File { fd, .. } if fd >= 0 => snapshot_opened(fd, file_bytes),
+            Self::File { path, .. } => snapshot_file(path, file_bytes),
+            Self::LockedLink { directory, name } => snapshot_link(directory, name, file_bytes),
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn witchy_snapshot_check() {
     if FILE.get().is_none() {
@@ -178,20 +225,16 @@ extern "C" fn witchy_snapshot_close() {
 pub(super) fn witchy_bind_path_grants(
     required: u64,
     supplied: u64,
-    file_path: Option<&CStr>,
-    file_fd: c_int,
+    file: Source<'_>,
     file_bytes: u64,
     stderr: Stream,
 ) -> bool {
     const READ_FILE: u64 = 256;
     let error = if required & READ_FILE != 0
-        && (supplied & READ_FILE == 0
-            || !if file_fd >= 0 {
-                snapshot_opened(file_fd, file_bytes)
-            } else {
-                snapshot_file(file_path, file_bytes)
-            }) {
-        if file_bytes == DEFAULT_BYTES {
+        && (supplied & READ_FILE == 0 || !file.snapshot(file_bytes)) {
+        if matches!(file, Source::LockedLink { .. }) {
+            Some(c"File<Read> requires a symbolic link within the locked directory and the file and filesystem byte limits\n")
+        } else if file_bytes == DEFAULT_BYTES {
             Some(c"File<Read> requires a regular file of at most 1 MiB with one link, reached without symlinks, that is no secret's source\n")
         } else {
             Some(c"File<Read> requires a regular file within file-bytes and fs-bytes, with one link, reached without symlinks, that is no secret's source\n")

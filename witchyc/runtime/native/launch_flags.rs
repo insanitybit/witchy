@@ -442,6 +442,7 @@ struct NativeLaunch {
     dir_fd: c_int,
     write_dir_fd: c_int,
     file_fd: c_int,
+    locked_link: Option<(c_int, &'static CStr)>,
     file_bytes: Option<u64>,
     write_file_bytes: Option<usize>,
     input_fd: c_int,
@@ -506,6 +507,7 @@ impl NativeLaunch {
             dir_fd: -1,
             write_dir_fd: -1,
             file_fd: -1,
+            locked_link: None,
             file_bytes: None,
             write_file_bytes: None,
             input_fd: -1,
@@ -723,7 +725,7 @@ impl NativeLaunch {
 
     fn run(mut self, required: u64, mut grants: u64, out: Stream, err: Stream) -> c_int {
         use super::directory::witchy_directory_grants;
-        use super::file_snapshot::witchy_bind_path_grants;
+        use super::file_snapshot::{Source, witchy_bind_path_grants};
         use super::input_stream::witchy_launch_input;
         #[cfg(witchy_native_aws_lc)]
         use super::launch_env::witchy_validate_secret_grants;
@@ -769,8 +771,12 @@ impl NativeLaunch {
         if let Some(bytes) = self.write_file_bytes {
             super::broker_directory::set_root_output_limit(bytes);
         }
+        let source = match self.locked_link {
+            Some((directory, name)) => Source::LockedLink { directory, name },
+            None => Source::File { path: paths.file, fd: self.file_fd },
+        };
         if !witchy_bind_path_grants(
-            required, grants, paths.file, self.file_fd,
+            required, grants, source,
             self.file_bytes.unwrap_or(super::file_snapshot::DEFAULT_BYTES), err,
         )
             || !witchy_launch_input(
@@ -943,7 +949,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"rand" => 32,
         b"args" | b"cli-args" => 64,
         b"env" => 128,
-        b"file" => 256,
+        b"file" | b"locked-link" => 256,
         b"listen" => 512,
         b"write-file" | b"write-file-sync" => 2048,
         b"grant" => 16384,
@@ -1082,6 +1088,7 @@ fn read_manifest(
     let mut grants = 0u64;
     let mut last_opened = -1;
     let mut state_lock = None;
+    let mut link_name = None;
     #[cfg(feature = "sqlite")]
     let mut sqlite = None;
     // The records whose third field names an identity or object already seen.
@@ -1240,6 +1247,12 @@ fn read_manifest(
                     }
                     _ => return fail(),
                 }
+            }
+            b"locked-link" => {
+                let Some(name) = record.field(1).filter(|name|
+                    super::broker_transport::file_limits::locked_link_name(name.to_bytes()))
+                else { return fail() };
+                link_name = Some(name);
             }
             b"file" | b"input" => {
                 if tag == b"input"
@@ -1596,6 +1609,9 @@ fn read_manifest(
             say(c"launch refused: the private state directory is unsafe or its lock is unavailable\n", err);
             return Err(2);
         }
+        mac.locked_link = link_name.map(|name| (fd, name));
+    } else if link_name.is_some() {
+        return fail();
     }
     Ok((mac, grants))
 }

@@ -465,10 +465,12 @@ timestamp and history floors directly from the locked cache. The
 coordinator returns a verified, absent, or catalog receipt only after the
 checkpoint worker confirms that the matching history is durable.
 
-Use a private cache dedicated to the native staged path. This coordinator
-refuses a cache containing a legacy root cursor or its root history. Legacy
-root storage and network refresh still need integration before this path
-can replace installed fetch.
+In a private cache with an existing `root.json` cursor, the coordinator
+reads the link under the lock and compares the durable root bytes with the
+staged copy. The staged path uses that exact revision. A lower revision is
+rejected as rollback, and advancing the root cursor still requires the
+existing refresh path. Network refresh and native root rotation remain
+necessary for installed fetch.
 
 ```sh
 python3 coven/witchy2/tests/native_staged_fetch_witness.py \

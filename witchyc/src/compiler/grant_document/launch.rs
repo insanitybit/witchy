@@ -302,6 +302,22 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     match identity(&mut flags, name, value) { Ok(record) => { review.push(format!("{name}: opened only if it is the object given as --{} (DEVICE:INODE)", record[2])); records.push(record) } Err(why) => wrong(&why) }
                 }
             }
+            ("files", Value::Table(table)) if table.contains_key("link-in-locked-directory") => {
+                if ty != "File<Read>" || table.len() != 1 {
+                    wrong("a locked-directory link is a File<Read> with only `link-in-locked-directory`");
+                    continue;
+                }
+                let Some(Value::Text(link)) = table.get("link-in-locked-directory") else {
+                    wrong("`link-in-locked-directory` names one plain directory entry");
+                    continue;
+                };
+                if !file_limits::locked_link_name(link.as_bytes()) {
+                    wrong("`link-in-locked-directory` names one plain directory entry");
+                    continue;
+                }
+                review.push(format!("{name}: File<Read>, bytes of link {link} in the locked directory (empty if absent)"));
+                records.push(vec!["locked-link".into(), link.clone()]);
+            }
             ("files", _) | ("input", _) => {
                 // A file: a literal path, a source table, or `{ path = SOURCE, within = SOURCE }`.
                 let stdin = matches!(value, Value::Table(t) if t.len() == 1 && t.get("stdin") == Some(&Value::Bool(true)));
@@ -684,6 +700,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if dirs.len() > 1 && records.iter().any(|r| r[0] == "dir" && r[2] == "data-only") {
         errors.push("a data-only directory is the executable's one directory grant".into());
     }
+    if !locks_directory && records.iter().any(|r| r[0] == "locked-link") {
+        errors.push("link-in-locked-directory requires a directory with lock-ms".into());
+    }
     let secrets = kinds.keys().any(|k| matches!(*k, "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "SecretStore"));
     // A read file and an input are single objects opened at launch and compared with the
     // secrets' sources there; a directory reaches objects later, by name.
@@ -835,6 +854,19 @@ mod tests {
         let two = format!("{text}output = {{ root = \"/tmp/output\", lock-ms = 0 }}\n");
         assert!(planned(&two, &[parameter("state", "Dir<Read>"), parameter("output", "Dir<Write>")])
             .unwrap_err().contains("lock only one directory"));
+    }
+
+    #[test]
+    fn link_snapshot_requires_a_locked_directory_and_one_name() {
+        let text = "[launch]\nversion = 1\n[dirs]\ncache = { root = \"/tmp/cache\", lock-ms = 0 }\n[files]\ncursor = { link-in-locked-directory = \"cursor.json\" }\n";
+        let entry = [parameter("cache", "Dir<Read>"), parameter("cursor", "File<Read>")];
+        assert!(planned(text, &entry).unwrap().contains("locked-link\tcursor.json\n"));
+        assert!(planned(&text.replace(", lock-ms = 0", ""), &entry).unwrap_err().contains("requires a directory with lock-ms"));
+        for invalid in ["", "..", "a/b", "/cursor.json"] {
+            assert!(planned(&text.replace("cursor.json", invalid), &entry).unwrap_err().contains("plain directory entry"));
+        }
+        let writer = [parameter("cache", "Dir<Read>"), parameter("cursor", "File<Write>")];
+        assert!(planned(text, &writer).unwrap_err().contains("a locked-directory link is a File<Read>"));
     }
 
     #[test]

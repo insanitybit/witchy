@@ -155,6 +155,11 @@ checked `main`, before proof work:
 - A `File<Read>` snapshots up to 1 MiB by default. A native manifest may
   set `[limits].file-bytes` from 1 to 2097152 for that file. The run's
   `fs-bytes` budget still applies.
+- `[files] NAME = { link-in-locked-directory = "cursor.json" }` grants a
+  `File<Read>` containing the raw target bytes of one link in the directory
+  with `lock-ms`. The launcher reads the entry after acquiring the lock
+  and follows no link. An absent entry yields an empty snapshot. A non-link
+  entry or a target beyond 1024 bytes, `file-bytes`, or `fs-bytes` is refused.
 - `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create", within =
   SOURCE, sync = BOOL }`. The directory part is resolved as a directory source is; the leaf is a plain
   name. `replace` (the default) makes or replaces the file whole when it is closed; `create`

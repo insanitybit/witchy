@@ -88,11 +88,61 @@ def check(coordinator, fixture, work):
     partial.rename(stage / "targets.json")
     assert (history.stat().st_ino, history.read_bytes()) == (inode, expected_history)
 
-    # A staged symlink to the legacy pointer must be visible as a name, even
-    # though the manifest follows no links and the target is absent.
+    # Honor the existing root cursor and preserve its exact on-disk representation.
     cursor = cache / "root.json"
-    cursor.symlink_to("root_history/3.root.json")
-    run(cache, b"refused\n")
+    roots = cache / "root_history"
+    roots.mkdir()
+    durable = roots / "2.root.json"
+    current_root = (current / "root_history/2.root.json").read_bytes()
+    durable.write_bytes(current_root)
+    cursor.symlink_to("root_history/2.root.json")
+    run(cache, expected)
+    run(cache, b"refused rollback\n", request(version=1))
+    run(cache, b"refused\n", request(version=3))
+    durable.write_bytes((fixture / "root-insufficient").read_bytes())
+    run(cache, b"refused rollback\n")
+    durable.write_bytes(current_root)
+    assert os.readlink(cursor) == "root_history/2.root.json" and durable.read_bytes() == current_root
+    cursor.unlink()
+    for invalid in ("/dev/null", "../root_history/2.root.json", "root_history/02.root.json",
+                    "root_history/4.root.json"):
+        cursor.symlink_to(invalid)
+        run(cache, b"refused rollback\n" if invalid == "root_history/4.root.json" else b"refused\n")
+        cursor.unlink()
+    for target in (None, "x" * 40):
+        if target is None:
+            cursor.write_bytes(b"root_history/2.root.json")
+        else:
+            cursor.symlink_to(target)
+        refusal = subprocess.run([coordinator], cwd=cache, input=request(), env={},
+                                 capture_output=True, timeout=5)
+        assert refusal.returncode == 2 and not refusal.stdout and b"symbolic link" in refusal.stderr, refusal
+        cursor.unlink()
+    assert (history.stat().st_ino, history.read_bytes()) == (inode, expected_history)
+
+    # The cursor is sampled after obtaining the lock, even when the holder
+    # advances it while the coordinator is waiting.
+    cursor.symlink_to("root_history/2.root.json")
+    with full_request.open("rb") as stream:
+        fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with subprocess.Popen([coordinator], cwd=cache, env={}, stdin=stream,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as waiting:
+                try:
+                    sleep(0.15)
+                    assert waiting.poll() is None
+                    updated = cache / "root-next"
+                    updated.symlink_to("root_history/3.root.json")
+                    updated.replace(cursor)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    output, error = waiting.communicate(timeout=5)
+                    assert (waiting.returncode, output, error) == (0, b"refused rollback\n", b""), (output, error)
+                finally:
+                    if waiting.poll() is None:
+                        waiting.kill()
+        finally:
+            os.close(fd)
     cursor.unlink()
     assert (history.stat().st_ino, history.read_bytes()) == (inode, expected_history)
 
@@ -116,7 +166,7 @@ def check(coordinator, fixture, work):
     history.symlink_to(floor)
     run(cache, b"refused\n")
     assert history.is_symlink() and floor.read_bytes() == b"2\n" + timestamp
-    print("Locked native fetch selected and checkpointed signed metadata, and refused rollback")
+    print("Locked native fetch selected and checkpointed signed metadata, and honored the existing root cursor")
 
 
 if __name__ == "__main__":
