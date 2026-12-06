@@ -41,11 +41,19 @@ lowering.
 
 ## Boundary audit
 
-| Area | What to verify |
+| Area | Production path and boundary checks |
 | --- | --- |
-| Source target selection | Static branches and pointer-width types agree with the selected target in normal builds, packages, diagnostics, and resident requests. |
-| Shared checking and proof evidence | Source complexity limits and capability semantics apply independently of target ABI or runtime. Proof reachability and cache identities agree with fresh checking. |
-| Host calls and entry grants | Typed operations and grant identities cross the boundary. Each backend owns its import or runtime ABI, slot encoding, and support decisions. |
-| Build and packaging | Source loading and policy gates are shared. Target drivers own publication and runtime configuration. Package discovery and test adapter semantics remain independent of an artifact format. |
-| Resident state | Cache entries identify all inputs that affect checked source or emitted bytes. Backend images carry no proof admission. Native requests cannot reuse Wasm state. |
-| Qualification | Check exact fixture output and intended refusals on both targets. Compare cold and warm edits and test turnaround with matched builds under the shared benchmark reservation. |
+| Source targets | The parser selects static branches before method expansion. The checked program carries the pointer width. Native build and launch review select the same operating-system target. The manifest CLI test exercises a source whose native and Wasm entry parameters differ. |
+| Shared language rules | Specialization checks reference containment and whether brands appear as runtime values. Ownership, effects, proof reachability and `nopanic` read the checked language representation. None of these checks needs an emitted module or target layout. |
+| Proof admission | Both backends select obligations from the specialized instance plan. Reuse of a Wasm image still admits current proofs. Tests cover proof refusals, changed dependencies, and a native function with a frame that exceeds Wasm's default stack. |
+| Host operations | Shared checking resolves capability rights, implicit arguments, and entry slot identities. Wasm encodes its imports, tags, and padding. The native backend encodes modes for its own runtime and links the object. Native lowering has no dependency on Wasm lowering, layout, or emission. |
+| Build and packaging | Source discovery, snapshot checks and policy gates are shared. The target drivers publish their own artifacts. The Wasm package test driver owns its synthetic guest entry and test catalog. |
+| Resident state and diagnostics | Checked analysis is keyed by source, file boundaries, and target. Wasm image reuse also checks heap configuration. The session dispatches Wasm diagnostics and builds explicitly. The existing Wasm tool commands and standard-library filenames remain stable for callers. |
+
+## Qualification
+
+Use matching release compiler configurations for the native and Wasm fixture
+runs. Use a fresh proof cache for the cold run and the same cache for the warm
+run. Check exact output and expected refusals, and include the resident-session
+and cache tests from the Rust suite. Compare clean builds, warm source edits, and
+test turnaround with local main using MBX and the shared benchmark reservation.
