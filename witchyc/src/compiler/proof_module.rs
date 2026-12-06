@@ -18,7 +18,7 @@ pub(super) const RING_END: &str = "/- witchy-ring-end -/";
 pub(super) fn sizing_marker() -> String { "M".repeat(112) }
 
 #[derive(Clone, Copy)]
-enum RingSupport { Unused, Include, Install, Staged, Omit }
+enum RingSupport { Unused, Include, Install, Staged { deferred: bool }, Omit }
 
 fn utf8_support(goals: &[&Goal]) -> Result<Option<&'static str>> {
     const UTF8: &str = include_str!("../../proof/Witchy/Utf8.lean");
@@ -79,7 +79,7 @@ fn emit_with_support(
     let prelude = include_str!("proof_prelude.lean.in");
     if prelude.matches("namespace WitchyScalar\n").count() != 1 || AUDIT.matches("`WitchyScalar").count() != 1 { return Err(error()); }
     let mut text = String::from(IMPORTS);
-    if matches!(ring_support, RingSupport::Staged) {
+    if matches!(ring_support, RingSupport::Staged { .. }) {
         let (required, _) = prelude.split_once("-- Whether a hypothesis").ok_or_else(error)?;
         text.push_str(required);
         text.push_str("set_option linter.unusedVariables false\n");
@@ -118,17 +118,21 @@ fn emit_with_support(
                     rest = optional.split_once(RING_END).ok_or_else(error)?.1;
                 }
             }
-            if matches!(ring_support, RingSupport::Include | RingSupport::Staged)
+            if matches!(ring_support, RingSupport::Include | RingSupport::Staged { .. })
                 && rest.contains(RING_START)
                 && goal.source.as_ref().is_some_and(|s| s.memory && s.kind == "function_body")
             {
                 // The candidate must close the whole current goal. Shape
                 // mismatches fall through to the generated proof script.
                 text.push_str("  first\n");
-                let parametric = matches!(ring_support, RingSupport::Staged)
+                let parametric = matches!(ring_support, RingSupport::Staged { .. })
                     .then_some((include_str!("proof_ring_apply.lean.in"), true));
                 let fallbacks = [(include_str!("proof_ring_direct.lean.in"), true), (rest, false)];
-                for (script, complete) in parametric.into_iter().chain(fallbacks) {
+                let deferred = matches!(ring_support, RingSupport::Staged { deferred: true })
+                    && rest.chars().all(|c| c == '\n' || !c.is_control());
+                let mut deferred_text = String::new();
+                for (index, (script, complete)) in parametric.into_iter().chain(fallbacks).enumerate() {
+                    let text = if deferred && index > 0 { &mut deferred_text } else { &mut text };
                     text.push_str("  |\n");
                     for line in script.lines() {
                         text.push_str("  ");
@@ -136,6 +140,11 @@ fn emit_with_support(
                         text.push('\n');
                     }
                     if complete { text.push_str("    done\n"); }
+                }
+                if deferred {
+                    // Keep the fallback within this theorem's diagnostic range.
+                    let encoded = deferred_text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                    text.push_str(&format!("  | run_tac do\n    let source := \"first\\n{encoded}\"\n    match Lean.Parser.runParserCategory (← Lean.getEnv) `tactic source with\n    | .ok syntaxTree => Lean.Elab.Tactic.evalTactic syntaxTree\n    | .error message => Lean.throwError message\n"));
                 }
             } else {
                 text.push_str(rest);
@@ -205,9 +214,11 @@ pub(super) fn emit_staged_ring(goals: &[&Goal]) -> Result<Option<Emitted>> {
         || utf8_support(goals)?.is_some() {
         return Ok(None);
     }
-    let module = emit_with_support(Namespace::Current, goals, None, RingSupport::Staged)?;
-    if module.text.len() + module.audit(&sizing_marker())?.len() > REQUEST_BYTES {
-        return Ok(None);
+    for deferred in [true, false] {
+        let module = emit_with_support(Namespace::Current, goals, None, RingSupport::Staged { deferred })?;
+        if module.text.len() + module.audit(&sizing_marker())?.len() <= REQUEST_BYTES {
+            return Ok(Some(module));
+        }
     }
-    Ok(Some(module))
+    Ok(None)
 }
