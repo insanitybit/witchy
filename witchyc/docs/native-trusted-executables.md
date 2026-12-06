@@ -146,11 +146,14 @@ checked `main`, before proof work:
   set `[limits].file-bytes` from 1 to 2097152 for that file. The run's
   `fs-bytes` budget still applies.
 - `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create", within =
-  SOURCE }`. The directory part is resolved as a directory source is; the leaf is a plain
+  SOURCE, sync = BOOL }`. The directory part is resolved as a directory source is; the leaf is a plain
   name. `replace` (the default) makes or replaces the file whole when it is closed; `create`
   makes it only if absent. A descriptor cannot name a written file. An output can stage up to
   1 MiB by default. `[limits].write-file-bytes` sets the limit for a direct `File<Write>`
-  from 1 to 2097152. The run's `fs-bytes` budget also applies. Combinations the runtime cannot keep apart are refused: two parameters of one
+  from 1 to 2113728. The run's `fs-bytes` budget also applies. With `sync = true`,
+  the broker syncs the containing directory after publishing. A directory sync failure
+  is reported even if the atomic replacement has already taken effect.
+  Combinations the runtime cannot keep apart are refused: two parameters of one
   kind (other than secrets and user capabilities), any directory pair other than one
   `Dir<Read>` with one `Dir<Write>`, data-only with two directories, and native secrets with
   `Exec`. A secret beside a `File<Read>`, `Console<Read>`, a directory of any rights or a written

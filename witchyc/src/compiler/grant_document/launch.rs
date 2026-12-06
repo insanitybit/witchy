@@ -295,14 +295,20 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 }
                 let writes = ty == "File<Write>";
                 let mut mode = "replace";
+                let mut sync = false;
                 let (path, within) = match value {
                     // A source table (`from`) may itself have a `path` (home, cwd).
                     Value::Table(t) if t.contains_key("path") && !t.contains_key("from") => {
-                        if let Some(other) = t.keys().find(|k| *k != "path" && *k != "within" && !(writes && *k == "mode") && !(!writes && *k == "identity")) { wrong(&format!("a file is `{{ path = SOURCE, within = SOURCE{} }}`, without `{other}`", if writes { ", mode = \"replace\" | \"create\"" } else { "" })); continue; }
+                        if let Some(other) = t.keys().find(|k| *k != "path" && *k != "within" && !(writes && matches!(k.as_str(), "mode" | "sync")) && !(!writes && *k == "identity")) { wrong(&format!("a file is `{{ path = SOURCE, within = SOURCE{} }}`, without `{other}`", if writes { ", mode = \"replace\" | \"create\", sync = BOOL" } else { "" })); continue; }
                         match t.get("mode") {
                             None => {}
                             Some(Value::Text(m)) if m == "replace" || m == "create" => mode = if m == "create" { "create" } else { "replace" },
                             Some(_) => { wrong("a written file's `mode` is \"replace\" (made or replaced whole when closed) or \"create\" (made only if absent)"); continue }
+                        }
+                        match t.get("sync") {
+                            None => {}
+                            Some(Value::Bool(value)) => sync = *value,
+                            Some(_) => { wrong("`sync` is a Bool"); continue }
                         }
                         (&t["path"], t.get("within"))
                     }
@@ -320,7 +326,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let (wk, wv) = within.map(|w| (w.0, w.1)).unwrap_or(("-".into(), "-".into()));
                 if writes {
                     review.push(format!("{name}: {ty}, written to {shown} ({})", if mode == "create" { "made only if absent" } else { "made or replaced whole when closed" }));
-                    records.push(vec!["write-file".into(), mode.into(), path.0, path.1, wk, wv]);
+                    if sync {
+                        review.push(format!("{name}: sync the containing directory after publishing"));
+                    }
+                    let tag = if sync { "write-file-sync" } else { "write-file" };
+                    records.push(vec![tag.into(), mode.into(), path.0, path.1, wk, wv]);
                 } else {
                     review.push(format!("{name}: {ty}, read from {shown}"));
                     records.push(vec![if section == "input" { "input" } else { "file" }.into(), path.0, path.1, wk, wv]);
@@ -543,7 +553,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "input-bytes" => (takes(&["Console<Read>"]), 1 << 40),
             "fs-bytes" => (takes(&["File<Read>", "File<Write>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "file-bytes" => (takes(&["File<Read>"]), file_limits::MAX_BYTES),
-            "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_BYTES),
+            "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_WRITE_BYTES),
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
             "net-bytes" => (takes(&["Net", "Listener", "Socket"]), 1 << 40),
             "exec-bytes" => (takes(&["Exec"]), 256 << 20),
@@ -747,18 +757,19 @@ mod tests {
 
     #[test]
     fn staged_write_limit_applies_only_to_a_direct_write_file_grant() {
-        let text = "[launch]\nversion = 1\n[files]\ntarget = \"/tmp/release\"\n[limits]\nwrite-file-bytes = 2097152\n";
+        let text = "[launch]\nversion = 1\n[files]\ntarget = { path = \"/tmp/release\", sync = true }\n[limits]\nwrite-file-bytes = 2113728\n";
         let entry = [parameter("target", "File<Write>")];
         let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("limit\twrite-file-bytes\t2097152\n"));
+        assert!(wire.contains("limit\twrite-file-bytes\t2113728\n"));
+        assert!(wire.contains("write-file-sync\treplace\tliteral\t/tmp/release\t-\t-\n"));
         let directory = text.replace("[files]", "[dirs]").replace(
-            "target = \"/tmp/release\"", "target = { root = \"/tmp\", rights = [\"Write\"] }",
+            "target = { path = \"/tmp/release\", sync = true }", "target = { root = \"/tmp\", rights = [\"Write\"] }",
         );
         let wrong_grant = planned(&directory, &[parameter("target", "Dir<Write>")]).unwrap_err();
         assert!(wrong_grant.contains("limits a grant main does not take"));
-        for invalid in ["0", "2097153"] {
-            let error = planned(&text.replace("2097152", invalid), &entry).unwrap_err();
-            assert!(error.contains("from 1 to 2097152"), "{error}");
+        for invalid in ["0", "2113729"] {
+            let error = planned(&text.replace("2113728", invalid), &entry).unwrap_err();
+            assert!(error.contains("from 1 to 2113728"), "{error}");
         }
     }
 

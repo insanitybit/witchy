@@ -940,7 +940,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"env" => 128,
         b"file" => 256,
         b"listen" => 512,
-        b"write-file" => 2048,
+        b"write-file" | b"write-file-sync" => 2048,
         b"grant" => 16384,
         b"secret" => match record.field(2).map(CStr::to_bytes) {
             Some(b"sign/tls13/server-p384") => super::tls_grant::TLS_SIGNER,
@@ -1253,7 +1253,10 @@ fn read_manifest(
                     mac.input_fd = fd;
                 }
             }
-            b"write-file" => {
+            b"write-file" | b"write-file-sync" => {
+                if tag == b"write-file-sync" {
+                    super::broker_directory::require_root_output_sync();
+                }
                 let Some(mode) = record.field(1).map(CStr::to_bytes) else {
                     return fail();
                 };
@@ -1371,7 +1374,7 @@ fn read_manifest(
                 }
                 if name == b"write-file-bytes" {
                     let Some(bytes) = super::budget::parse_limit(value)
-                        .filter(|&bytes| (1..=super::broker_directory::MAX_BYTES).contains(&bytes))
+                        .filter(|&bytes| (1..=super::broker_directory::MAX_WRITE_BYTES).contains(&bytes))
                     else { return fail(); };
                     if required & 2048 == 0 || mac.write_file_bytes.replace(bytes as usize).is_some() {
                         return fail();

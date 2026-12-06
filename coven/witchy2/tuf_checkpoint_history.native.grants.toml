@@ -1,0 +1,20 @@
+[launch]
+version = 1
+
+[dirs]
+cache = { root = { from = "cwd" }, rights = ["Read"], policy = "data-only" }
+
+[files]
+destination = { path = { from = "cwd", path = "coven-fetch-history" }, mode = "replace", sync = true }
+
+[input]
+input = { stdin = true }
+
+[limits]
+deadline-ms = 20000
+heap-bytes = 16777216
+input-bytes = 2626562
+output-bytes = 32
+fs-bytes = 4227712
+fs-entries = 1
+write-file-bytes = 2113728

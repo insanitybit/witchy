@@ -7,7 +7,7 @@ use core::{
 };
 
 use super::{
-    broker_directory::{DEFAULT_BYTES, MAX_BYTES, root_output_limit},
+    broker_directory::{DEFAULT_BYTES, MAX_WRITE_BYTES, root_output_limit},
     broker_transport::{witchy_broker_file_commit, witchy_broker_output_open},
     file_reader::channel,
     io_budget::{witchy_filesystem_charge, witchy_filesystem_remaining},
@@ -34,7 +34,7 @@ impl Output {
     };
 }
 
-static mut ROOT_BYTES: [u8; MAX_BYTES as usize] = [0; MAX_BYTES as usize];
+static mut ROOT_BYTES: [u8; MAX_WRITE_BYTES as usize] = [0; MAX_WRITE_BYTES as usize];
 static ROOT_OUTPUT: Global<Output> = Global::new(Output {
     handle: ROOT,
     length: 0,

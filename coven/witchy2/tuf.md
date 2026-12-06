@@ -392,6 +392,36 @@ authenticated refresh requests for missing metadata, the two-signature
 threshold, tampering and symbolic-link refusal, and rollback against a
 checkpoint larger than 1 MiB.
 
+### Qualify native checkpoint writes
+
+Build the `tuf_checkpoint_history` and `tuf_checkpoint_timestamp` workers
+with their native manifests. Each worker starts in the protected cache
+directory and can replace only its own checkpoint file. Invoke it while the
+fetch coordinator holds the cache lock. The coordinator supplies pins from
+the authenticated selector reply and the exact metadata bytes on standard
+input.
+
+The timestamp request is one JSON line with `root_version`, `timestamp`
+(the SHA-384 pin), and `timestamp_size`, followed by the timestamp bytes.
+The history request adds `root`, `root_size`, `snapshot`, and
+`snapshot_size`. It carries the root, timestamp, and snapshot bytes in that
+order. Both workers verify the supplied pins, retain an identical file, and
+report `saved`, `unchanged`, or `refused`.
+
+```sh
+work=$(mktemp -d)
+for kind in history timestamp; do
+  src="coven/witchy2/tuf_checkpoint_$kind"
+  witchyc build "$src.wy" -o "$work/$kind" --target=native \
+    --manifest="$src.native.grants.toml"
+done
+python3 coven/witchy2/tests/native_checkpoint_witness.py "$work/history" "$work/timestamp" "$selector_fixture"
+```
+
+Use the fixture directory exported by the native selector witness. The
+checkpoint test verifies exact bytes, idempotent retries, malformed input
+refusal, and preservation of unrelated files.
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass

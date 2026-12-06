@@ -1,0 +1,116 @@
+// Persist the same checkpoint bytes as the fetch coordinator after selection.
+import "release_trust.wy"
+import "signing_input.wy"
+import console
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+import vec
+
+let TIMESTAMP_BYTES = 16401
+let HISTORY_BYTES = 2113728
+
+pub fn persist_checkpoint(history: Bool, cache: Dir<Read>, input: &Console<Read>, output: &Console<Write>, destination: File<Write>, allocator: &Allocator):
+    let staged = stage_checkpoint(history, &cache, input, &destination, allocator)
+    cache.close()
+    match staged:
+        Ok(changed):
+            if changed:
+                if let Ok(done) = destination.finish():
+                    output.line("saved")
+                else:
+                    output.line("refused")
+            else:
+                destination.abandon()
+                output.line("unchanged")
+        Err(code):
+            destination.abandon()
+            output.line("refused")
+
+fn stage_checkpoint(history: Bool, cache: &Dir<Read>, input: &Console<Read>, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
+    let request = read_signing_request(input, allocator)?
+    let decoded = decode_checkpoint(history, &request, input, allocator)
+    request.discard()
+    let Ok(checkpoint): String = move decoded else Err(code):
+        return Err(code)
+    let staged = compare_and_stage(history, cache, &checkpoint, destination, allocator)
+    checkpoint.close()
+    return staged
+
+fn decode_checkpoint(history: Bool, request: &Json, input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
+    let fields: U64 = if history: 7 else: 3
+    if !count_fields(request, fields):
+        return Err(1)
+    let version = declared_integer(request, "root_version")?
+    if version == 0 || version >= 9007199254740992:
+        return Err(1)
+    let stamp_size = declared_integer(request, "timestamp_size")?
+    if stamp_size == 0 || stamp_size > 16384:
+        return Err(1)
+    let root_size: U64 = if history: declared_integer(request, "root_size")? else: 0
+    let snap_size: U64 = if history: declared_integer(request, "snapshot_size")? else: 0
+    if history && (root_size == 0 || root_size > 512000 || snap_size == 0 || snap_size > 2097152):
+        return Err(1)
+    let bytes = read_signing_bytes(root_size + stamp_size + snap_size, input, allocator)?
+    let wire = Span.of(bytes.as_slice())
+    let material = encode_checkpoint(history, request, version, wire.part(0, root_size), wire.part(root_size, root_size + stamp_size), wire.part(root_size + stamp_size, wire.len()), allocator)
+    bytes.close()
+    return move material
+
+fn encode_checkpoint(history: Bool, request: &Json, version: U64, root: Span, timestamp: Span, snapshot: Span, allocator: &Allocator) -> Result<String, U64>:
+    using var checkpoint: String = String.with_capacity(allocator, 128 + timestamp.len() + snapshot.len())?:
+        checkpoint.push_u64(allocator, version)?
+        checkpoint.push_text(allocator, "\n")?
+        require_pin(request, "timestamp", timestamp, allocator)?
+        if history:
+            require_pin(request, "root", root, allocator)?
+            require_pin(request, "snapshot", snapshot, allocator)?
+            let root_pin = string_field(request, "root")?
+            checkpoint.push_part(allocator, root_pin, 0, root_pin.byte_len())?
+            checkpoint.push_text(allocator, "\n")?
+            checkpoint.push_u64(allocator, timestamp.len())?
+            checkpoint.push_text(allocator, "\n")?
+        checkpoint.push_utf8_slice(allocator, timestamp.as_bytes())?
+        checkpoint.push_utf8_slice(allocator, snapshot.as_bytes())?
+        return Ok(move checkpoint)
+
+fn require_pin(request: &Json, name: Text, material: Span, allocator: &Allocator) -> Result<(), U64>:
+    let expected = string_field(request, name)?
+    let digest = digest_text(material.as_bytes(), allocator)?
+    let matches = digest.eq(expected)
+    digest.close()
+    if !matches:
+        return Err(1)
+    return Ok(())
+
+fn compare_and_stage(history: Bool, cache: &Dir<Read>, checkpoint: &String, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
+    let name: Text = if history: "coven-fetch-history" else: "coven-fetch-timestamp"
+    let limit = if history: HISTORY_BYTES else: TIMESTAMP_BYTES
+    if checkpoint.byte_len() > limit:
+        return Err(1)
+    if already_saved(cache, name, checkpoint, limit, allocator)?:
+        return Ok(false)
+    if let Err(error) = destination.write_bytes(checkpoint.as_bytes()):
+        return Err(1)
+    return Ok(true)
+
+fn already_saved(cache: &Dir<Read>, name: Text, checkpoint: &String, limit: U64, allocator: &Allocator) -> Result<Bool, U64>:
+    let opened = cache.open(name)
+    match move opened:
+        Ok(file):
+            let result = compare_file(&file, checkpoint, limit, allocator)
+            file.close()
+            return result
+        Err(error):
+            if let NotFound = error:
+                return Ok(false)
+            return Err(1)
+
+fn compare_file(file: &File<Read>, checkpoint: &String, limit: U64, allocator: &Allocator) -> Result<Bool, U64>:
+    using var prior: Vec<U8> = Vec.filled(allocator, limit, 0)?:
+        let Ok(size): U64 = file.read_to_end_into(prior.as_mut_slice()) else Err(error):
+            return Err(1)
+        return Ok(Span.of(prior.as_slice().part(0, size)).same(checkpoint.span()))

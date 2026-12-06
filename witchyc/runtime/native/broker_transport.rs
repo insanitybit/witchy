@@ -219,7 +219,7 @@ extern "C" fn witchy_broker_directory_list(channel: c_int, slot: u32, source: u8
 }
 
 pub(super) fn witchy_broker_file_commit(channel: c_int, slot: u32, data: &[u8]) -> c_int {
-    if data.len() > file_limits::MAX_BYTES as usize {
+    if data.len() > file_limits::MAX_WRITE_BYTES as usize {
         return IO_ERROR;
     }
     let [a, b, c, d] = (data.len() as u32).to_be_bytes();

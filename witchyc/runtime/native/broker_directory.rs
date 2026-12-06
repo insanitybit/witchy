@@ -10,9 +10,14 @@ use core::{
     mem::MaybeUninit,
 };
 
-pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_BYTES};
+pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_WRITE_BYTES};
 
 static ROOT_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
+static SYNC_ROOT_OUTPUT: Global<bool> = Global::new(false);
+
+pub(super) fn require_root_output_sync() {
+    SYNC_ROOT_OUTPUT.set(true);
+}
 
 // Set once at launch before either the broker or the guest can start.
 pub(super) fn set_root_output_limit(bytes: usize) {
@@ -1516,7 +1521,7 @@ pub(super) fn witchy_broker_output_request(
     } else {
         *parent
     };
-    let code = if commit {
+    let mut code = if commit {
         let name = match name {
             // Opening the slot stored its name with a NUL.
             Some(name) => text(name),
@@ -1531,6 +1536,17 @@ pub(super) fn witchy_broker_output_request(
     } else {
         0
     };
+    if commit && code == 0 && slot == 16 && SYNC_ROOT_OUTPUT.get() {
+        unsafe extern "C" {
+            safe fn fsync(fd: c_int) -> c_int;
+        }
+        while fsync(*parent) != 0 {
+            if super::errno::get() != 4 {
+                code = 5;
+                break;
+            }
+        }
+    }
     close(*parent);
     *parent = -1;
     witchy_broker_reply(channel, 0, usize::from(code))

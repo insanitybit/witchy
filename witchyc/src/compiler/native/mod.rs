@@ -138,7 +138,7 @@ pub(super) fn compile(
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "stderr" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net" | "net-arg"
-                        | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "limit" | "limit-arg" | "identity" | "local-service" | "sqlite" | "end") {
+                        | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "sqlite" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for linux-arm64 (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
                 }
