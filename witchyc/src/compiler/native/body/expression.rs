@@ -19,12 +19,9 @@ impl Body<'_, '_> {
                 allocator,
                 capacity,
                 type_id,
-                direct,
             } => {
-                return self.allocation(expr.ty, allocator, capacity, *type_id, *direct);
+                return self.allocation(expr.ty, allocator, capacity, *type_id);
             }
-            Logical::TryRelease(..) =>
-                return Err(error(super::storage::ALLOCATION_REQUIRED)),
             Logical::Storage {
                 op,
                 receiver,

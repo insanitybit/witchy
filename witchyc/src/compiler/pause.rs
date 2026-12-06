@@ -42,7 +42,7 @@ pub(super) fn children(value: &Value) -> Vec<&Expr> {
         Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::TaskWord | Value::InTask | Value::EntryHost(..)
         | Value::ReadPlace(_) | Value::Address(_) | Value::Move { .. } | Value::Extract { .. } | Value::Read(..) | Value::Exchange(..) => vec![],
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
-        Value::LegacyStorage(v) | Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
+        Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
         | Value::Project(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
         | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
@@ -62,7 +62,7 @@ fn children_mut(value: &mut Value) -> Vec<&mut Expr> {
         Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::TaskWord | Value::InTask | Value::EntryHost(..)
         | Value::ReadPlace(_) | Value::Address(_) | Value::Move { .. } | Value::Extract { .. } | Value::Read(..) | Value::Exchange(..) => vec![],
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
-        Value::LegacyStorage(v) | Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
+        Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
         | Value::Project(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
         | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
@@ -86,7 +86,7 @@ pub(super) fn places(value: &Value) -> Vec<&Place> {
         // Written out, not `_`: a new value that holds a place must be added above, or the trap
         // report (traps.rs) would not see its indexes (review 2026-11-21).
         Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EntryHost(..)
-        | Value::TryAlloc { .. } | Value::BoxOp(..) | Value::LegacyStorage(..) | Value::Storage { .. } | Value::Discard(_) | Value::Aggregate(_)
+        | Value::TryAlloc { .. } | Value::BoxOp(..) | Value::Storage { .. } | Value::Discard(_) | Value::Aggregate(_)
         | Value::Sum { .. } | Value::Repeat(..) | Value::Retag(..) | Value::Project(..) | Value::Index(..) | Value::SliceAt(..) | Value::SliceIndex(..)
         | Value::SlicePart(..) | Value::SliceWithin(..) | Value::SliceCopy(..) | Value::SliceReadLe64(..) | Value::Widen(_) | Value::Signed(..) | Value::Float(..) | Value::Bits(..) | Value::Not(_) | Value::Binary(..)
         | Value::Call(..) | Value::Host(_, None, _) | Value::TaskSpawn { .. } | Value::TaskStep(..) | Value::TaskStatus(_) | Value::TaskWord

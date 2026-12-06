@@ -32,7 +32,7 @@ impl Inventory{
         Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{self.value(a,program);self.value(b,program);},
         Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)=>self.value(v,program),
         Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
-        Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
+        Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},

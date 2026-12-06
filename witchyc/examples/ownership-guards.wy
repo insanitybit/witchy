@@ -1,8 +1,4 @@
-lemma guard_marker(number: U64):
-    requires number == 9
-    ensures number == number
-    proof:
-        auto
+import option
 
 fn choose(flag: Bool) -> Result<U64, U64>:
     ensures match result:
@@ -10,6 +6,8 @@ fn choose(flag: Bool) -> Result<U64, U64>:
             value == 7
         Err(reason):
             reason == 9
+    proof:
+        auto
     if flag:
         return Ok(7)
     return Err(9)
@@ -19,29 +17,23 @@ fn scalar(flag: Bool) -> U64:
         return reason
     return value
 
-fn recover(data: Buffer<U64>, flag: Bool) -> Result<Buffer<U64>, Buffer<U64>>:
-    ensures match result:
-        Ok(kept):
-            kept == old(data)
-        Err(kept):
-            kept == old(data)
+fn recover(data: Box<U64>, flag: Bool) -> Result<Box<U64>, Box<U64>>:
     if flag:
         return Ok(move data)
     return Err(move data)
 
-fn ordinary_cleanup() -> U64:
-    ensures result == 5
-    let temporary: Buffer<U64> = memory.alloc(0)
+fn ordinary_cleanup(allocator: &Allocator) -> U64:
+    let made: Result<Box<()>, ()> = memory.try_box(allocator, ())
+    match move made:
+        Ok(temporary):
+            memory.unbox(move temporary)
+        Err(original):
+            return 5
     return 5
 
-fn owned(data: Buffer<U64>, flag: Bool) -> Result<Buffer<U64>, Buffer<U64>>:
-    ensures match result:
-        Ok(kept):
-            kept == old(data)
-        Err(kept):
-            kept == old(data)
+fn owned(allocator: &Allocator, data: Box<U64>, flag: Bool) -> Result<Box<U64>, Box<U64>>:
     let Ok(value) = recover(move data, flag) else Err(retained):
-        let marker = ordinary_cleanup()
+        let marker = ordinary_cleanup(allocator)
         return Err(move retained)
     return Ok(move value)
 
@@ -71,36 +63,34 @@ fn observed(console: Console<Write>, flag: Bool) -> Signalled:
     return move value
 
 fn unused_guard(flag: Bool) -> U64:
-    let Ok(value) = choose(flag) else Err(reason):
-        let checked: U64 = 9
-        proof:
-            apply guard_marker(checked)
-        return reason
-    let checked_success: U64 = 9
+    ensures result == 7 || result == 9
     proof:
-        apply guard_marker(checked_success)
+        auto
+    let Ok(value) = choose(flag) else Err(reason):
+        return reason
     return value
 
-fn main(console: Console<Write>):
+fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(scalar(true))
     console.print_int(scalar(false))
     console.print_int(option_value(true))
     console.print_int(option_value(false))
-    var data: Buffer<U64> = memory.alloc(1)
-    memory.init(&mut data, 0, 42)
-    match owned(move data, true):
+    let allocation: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
+    let Ok(data) = move allocation else Err(_):
+        unreachable
+    match owned(&allocator, move data, true):
         Ok(kept):
-            match owned(move kept, false):
+            match owned(&allocator, move kept, false):
                 Ok(unexpected):
-                    memory.release(unexpected)
+                    let _ = memory.unbox(move unexpected)
                 Err(retained):
-                    var recovered = move retained
-                    console.print_int(memory.take(&mut recovered, 0))
-                    memory.release(recovered)
+                    console.print_int(memory.unbox(move retained))
         Err(unexpected):
-            memory.release(unexpected)
+            let _ = memory.unbox(move unexpected)
     let first = observed(move console, true)
+    let first_number = first.number
     let second = observed(move first.console, false)
+    let second_number = second.number
     let returned_console = move second.console
-    returned_console.print_int(first.number)
-    returned_console.print_int(second.number)
+    returned_console.print_int(first_number)
+    returned_console.print_int(second_number)

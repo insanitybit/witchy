@@ -351,7 +351,6 @@ impl Context<'_> {
                 self.forget_box_contents(&args[0]);
             }
             Value::TryAlloc { allocator, capacity, .. } => { self.lend(allocator)?; self.effects(capacity)?; }
-            Value::TryRelease(inner, _) => self.lend(inner)?,
             Value::Discard(inner) | Value::ProofUtf8(inner) | Value::Widen(inner) | Value::Not(inner)
             | Value::Project(inner, _) | Value::Retag(inner, _) | Value::Repeat(inner, _) => self.effects(inner)?,
             Value::Storage { receiver, index, value, .. } => {

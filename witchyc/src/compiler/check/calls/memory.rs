@@ -181,23 +181,21 @@ impl Checker<'_> {
                 }
                 return Err(error("box_ref and box_mut require a loan of Box<T>"));
             }
-            "try_alloc" | "try_allocate" => {
-                let ty = expected.ok_or_else(|| error("try_alloc requires Result<Buffer<T>, U64> context"))?;
-                let arms = self.layouts.result_sum(ty).ok_or_else(|| error("try_alloc requires Result<Buffer<T>, U64> context"))?.arms;
-                let [Ty::Buffer(buffer), error_ty] = arms else { return Err(error("try_alloc requires Result<Buffer<T>, U64> context")); };
-                if error_ty != Ty::U64 { return Err(error("try_alloc error type must be U64")); }
-                let [allocator, capacity] = args else { return Err(error("try_alloc takes allocator borrow and capacity")); };
+            "try_allocate" => {
+                let ty = expected.ok_or_else(|| error("memory.try_allocate requires Result<Allocation<T>, U64> context"))?;
+                let arms = self.layouts.result_sum(ty).ok_or_else(|| error("memory.try_allocate requires Result<Allocation<T>, U64> context"))?.arms;
+                let [Ty::Buffer(buffer), error_ty] = arms else { return Err(error("memory.try_allocate requires Result<Allocation<T>, U64> context")); };
+                if error_ty != Ty::U64 { return Err(error("memory.try_allocate error type must be U64")); }
+                let [allocator, capacity] = args else { return Err(error("memory.try_allocate takes an allocator borrow and capacity")); };
                 let saved = self.loans.clone();
                 let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                 let result = allocator.and_then(|allocator| Ok((allocator, self.expect(capacity, Ty::U64)?)));
                 self.loans = saved;
                 let (allocator, capacity) = result?;
-                let direct = self.layouts.buffers()[buffer as usize].direct;
-                if direct != (method == "try_allocate") {
-                    return Err(error(if direct { "memory.try_alloc makes a Buffer; an Allocation is made by memory.try_allocate" }
-                        else { "memory.try_allocate makes an Allocation; a Buffer is made by memory.try_alloc" }));
+                if !self.layouts.buffers()[buffer as usize].direct {
+                    return Err(error("memory.try_allocate returns an Allocation<T>"));
                 }
-                (ty, Value::TryAlloc { allocator: Box::new(allocator), capacity: Box::new(capacity), type_id: buffer + 1, direct })
+                (ty, Value::TryAlloc { allocator: Box::new(allocator), capacity: Box::new(capacity), type_id: buffer + 1 })
             }
             "lend_enclosing" => {
                 let [walk, member, edge, focus] = args else { return Err(error("lend_enclosing takes a structural loan, a member, its link and a shared focus")); };
@@ -281,7 +279,6 @@ impl Checker<'_> {
                 checked?;
                 (ty, value)
             }
-            "release" => return Err(error("memory.release was replaced by memory.try_release")),
             "release_allocation" => {
                 let [owner, capacity] = args else { return Err(error("release_allocation takes an owned Allocation and its capacity")); };
                 let owner = self.expr(owner)?;
@@ -290,14 +287,6 @@ impl Checker<'_> {
                 let capacity = self.expect(capacity, Ty::U64)?;
                 (Ty::Unit, Value::Storage { op: StorageOp::ReleaseAllocation,
                     receiver: Box::new(owner), index: Box::new(capacity), value: None, buffer: id })
-            }
-            "try_release" => {
-                let [arg] = args else { return Err(error("try_release consumes one Buffer")); };
-                let value = self.expr(arg)?;
-                let Ty::Buffer(buffer) = value.ty else { return Err(error("try_release consumes an owned Buffer value")); };
-                if self.layouts.buffers()[buffer as usize].direct { return Err(error("release an Allocation with memory.release_allocation and its capacity")); }
-                let ty = self.layouts.result([Ty::Unit, value.ty])?;
-                (ty, Value::TryRelease(Box::new(value), buffer + 1))
             }
             "get_unchecked" => {
                 let [arg, index] = args else {

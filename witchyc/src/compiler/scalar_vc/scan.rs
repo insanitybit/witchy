@@ -193,8 +193,7 @@ impl Scan<'_> {
                 self.expression(allocator);
                 self.expression(capacity);
             }
-            Value::TryRelease(inner, _)
-            | Value::Discard(inner)
+            Value::Discard(inner)
             | Value::ProofUtf8(inner) | Value::Widen(inner)
             | Value::Not(inner)
             | Value::Project(inner, _)

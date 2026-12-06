@@ -175,12 +175,12 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             }Ok(out)
         },
         Value::EntryConsole|Value::EntryInput|Value::EntryAllocator if m.is_caller()=>Ok(vec![(s,Symbol::Permission)]),
-        Value::TryAlloc{allocator,capacity,type_id,direct}=>{
+        Value::TryAlloc{allocator,capacity,type_id}=>{
             let after=needed_after||m.needs_value(capacity);let mut out=vec![];for(s,a)in value(m,s,allocator,after)?{if !matches!(a,Symbol::Permission){return Err(error("record caller allocation requires checked Allocator permission"));}for(s,c)in value(m,s,capacity,needed_after)?{
                 let cap=scalar(&c)?.to_string();let choose=m.ghost("Prop")?;let code=m.ranged_ghost()?;
                 out.push((fork(m,&s,choose.clone(),false)?,Symbol::Sum(1,Box::new(Symbol::Nat(code)))));
                 let mut ok=fork(m,&s,choose,true)?;
-                if *direct && m.types.unsigned("Usize").expect("target word").layout().bits == 32 {
+                if m.types.unsigned("Usize").expect("target word").layout().bits == 32 {
                     // A successful direct allocation in memory32 fits in a target-word count.
                     ok.path.push((format!("{cap} ≤ {}", u32::MAX), true));
                 }
@@ -216,12 +216,6 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             }
             Ok(out)
         }
-        Value::TryRelease(v,_) if !m.is_caller()=>{
-            let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let Symbol::Buffer(id)=v else{return Err(error("owned release requires tracked Buffer"));};let f=m.live_focus(&s,id)?;m.check(&s,f.live.clone(),false)?;let empty=m.bind("Prop",format!("∀ j : Nat, {} j = none",f.cells))?;
-                let mut ok=fork(m,&s,empty.clone(),true)?;ok.foci.get_mut(&id).expect("focus").live="False".into();out.push((ok,Symbol::Sum(0,Box::new(Symbol::Unit))));
-                out.push((fork(m,&s,empty,false)?,Symbol::Sum(1,Box::new(Symbol::Buffer(id)))));
-            }Ok(out)
-        },
         Value::Call(call) if !m.is_caller()=>{let mut out=vec![];for(s,args)in values(m,s,&call.args,true)?{
             let outcomes=m.body_called(s,call,args)?;let written=std::mem::take(&mut m.written);
             // A record lent to the callee is read back as the callee left it.
@@ -379,7 +373,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{value(a,out);value(b,out);},
         Value::SliceOf(p,_)=>place(p,out),Value::SliceLen(v)=>value(v,out),
         Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{value(a,out);value(b,out);value(c,out);},
-        Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
+        Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{value(v,out);},Value::Print(p,v,_)=>{place(p,out);value(v,out);},Value::Read(p,_)=>place(p,out),Value::Host(_,p,vs)=>{if let Some(p)=p{place(p,out);}for v in vs{value(v,out);}},Value::Exchange(a,b)=>{place(a,out);place(b,out);},
         Value::TaskSpawn{allocator,bytes,entry}=>{value(allocator,out);value(bytes,out);value(entry,out);},
         Value::TaskStep(v,w)=>{value(v,out);value(w,out);},

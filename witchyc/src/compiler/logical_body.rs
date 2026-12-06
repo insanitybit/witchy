@@ -61,9 +61,8 @@ pub(super) enum Value {
     /// One of `main`'s host capabilities: a directory with one right, the clock, randomness;
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
     EntryHost(super::host::Host, u64),
-    TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32, direct: bool },
+    TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32 },
     /// Read the incarnation-bearing token as inert data, under a shared loan.
-    TryRelease(Box<Expr>, u32),
     Storage { op: StorageOp, receiver: Box<Expr>, index: Box<Expr>, value: Option<Box<Expr>>, buffer: u32 },
     Move { slot: u32, place: Place },
     /// Return sole owner field while consuming entire wrapper's logical availability.

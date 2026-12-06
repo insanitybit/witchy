@@ -16,16 +16,13 @@ impl Emitter<'_> {
             }
             Value::Bool(b) => out.extend([0x41, u8::from(*b)]),
             Value::EntryAllocator => call(out, self.indices.authorize.expect("typed allocator entry import")),
-            Value::TryAlloc { allocator, capacity, type_id, direct } => {
+            Value::TryAlloc { allocator, capacity, type_id } => {
                 self.expr(out, allocator); Self::memory(out, Ty::Allocator, false);
-                debug_assert!(*direct);
                 let layout = &self.layouts.buffers()[(*type_id - 1) as usize];
                 let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
-            Value::LegacyStorage(..) =>
-                unreachable!("legacy checked storage is rejected before Wasm emission"),
             Value::Storage { op, receiver, index, value, buffer } =>
                 self.storage(out, *op, receiver, index, value.as_deref(), *buffer),
             Value::EntryConsole => out.extend([0x41, 1]), // private main entry, never source construction

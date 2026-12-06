@@ -203,9 +203,8 @@ impl Body<'_, '_> {
         allocator: &Expr,
         capacity: &Expr,
         type_id: u32,
-        direct: bool,
     ) -> Result<Vec<Value>> {
-        if !direct || !self.is_direct(type_id - 1)? {
+        if !self.is_direct(type_id - 1)? {
             return Err(error(ALLOCATION_REQUIRED));
         }
         let grant = self.handle(allocator)?;

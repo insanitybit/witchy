@@ -925,7 +925,8 @@ fn linear_buffer_identity_and_feature_exclusions_are_not_fake_ownership_evidence
 }
 
 // Recursive Err transfer is a real owner-preserving try_release sink, not an assumed destructor.
-const DRAIN_U8: &str = "fn drain(b: Buffer<U8>) -> U8:\n    let freed = memory.try_release(move b)\n    match move freed:\n        Ok:\n            return 7\n        Err(still):\n            return drain(move still)\n";
+const CONSUME_BUFFER: &str = "fn drain(b: Buffer<U8>) -> U8:\n    unreachable\n";
+const UNBOX_U8: &str = "fn drain(b: Box<U8>) -> U8:\n    return memory.unbox(move b)\n";
 
 #[test]
 fn pointer_heap_uses_a_private_extent_map() {
@@ -957,9 +958,10 @@ fn allocator_only_empty_type_table_and_nonheap_buffer_borrows_remain_distinct() 
     assert!(report.contains("\"imports\":{\"print\":null,\"authorize\":0}"));
     assert!(report.contains("\"helpers\":{\"try_alloc\":10,\"try_release\":12}"));
     assert!(report.contains("\"layouts\":[]"));
-    let error = compile(&format!("{DRAIN_U8}fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 0)\n    match move r:\n        Ok(b):\n            let consumed = drain(move b)\n        Err(code):\n            return\n")).unwrap_err();
-    assert_eq!(error.code, "W0403");
-    assert!(error.message.contains("Wasm storage operations require Allocation<T>"));
+    linear_w0401_refuses(
+        "fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 0)\n",
+        "unsupported memory primitive: `memory.try_alloc`",
+    );
     linear_w0401_refuses(
         "fn old(storage: &Buffer<U8>) -> *const U8:\n    return memory.as_ptr(storage)\nfn main():\n    return\n",
         "forming a raw allocation pointer requires Allocation<T>",
@@ -972,9 +974,9 @@ fn allocator_only_empty_type_table_and_nonheap_buffer_borrows_remain_distinct() 
 
 #[test]
 fn allocator_and_buffer_loans_cover_nested_argument_evaluation() {
-    linear_w0401_refuses("fn consume(arena: Allocator) -> U64:\n    return 1\nfn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, consume(move arena))\n", "active call-argument loan");
+    linear_w0401_refuses("fn consume(arena: Allocator) -> U64:\n    return 1\nfn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&arena, consume(move arena))\n", "active call-argument loan");
     // Since 2026-11-15 `&b` is taken after `drain(move b)` runs, and finds `b` consumed.
-    linear_w0401_refuses(&format!("{DRAIN_U8}fn hold(p: &Buffer<U8>, n: U8):\n    return\nfn bad(b: Buffer<U8>):\n    hold(&b, drain(move b))\nfn main():\n    return\n"), "use of a moved value");
+    linear_w0401_refuses(&format!("{UNBOX_U8}fn hold(p: &Box<U8>, n: U8):\n    return\nfn bad(b: Box<U8>):\n    hold(&b, drain(move b))\nfn main():\n    return\n"), "use of a moved value");
     linear_w0401_refuses("fn steal(p: &Buffer<U8>) -> Buffer<U8>:\n    return *p\nfn main():\n    return\n", "explicit move");
 }
 
@@ -988,21 +990,21 @@ fn mutable_allocator_reference_is_refused_during_type_checking() {
 
 #[test]
 fn successful_and_error_allocation_results_still_require_owned_flow() {
-    linear_w0401_refuses("fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 1)\n", "still holds an owner when it goes out of scope");
-    linear_w0401_refuses("fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 1)\n    match move r:\n        Ok(b):\n            return\n        Err(code):\n            return\n", "still holds an owner when it goes out of scope");
-    compile(&format!("{DRAIN_U8}fn inspect(b: &Buffer<U8>):\n    return\nfn finish(b: Buffer<U8>):\n    inspect(&b)\n    let consumed = drain(move b)\nfn main():\n    return\n")).unwrap();
-    linear_w0401_refuses("fn bad(b: Buffer<U8>):\n    memory.try_release(move b)\nfn main():\n    return\n", "a value that holds an owner is dropped here: bind it and hand it on, or close or discard it");
-    linear_w0401_refuses("fn bad(b: Buffer<U8>):\n    let r = memory.try_release(move b)\n    match move r:\n        Ok:\n            return\n        Err(still):\n            return\nfn main():\n    return\n", "still holds an owner when it goes out of scope");
+    linear_w0401_refuses("fn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&arena, 1)\n", "still holds an owner when it goes out of scope");
+    linear_w0401_refuses("fn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&arena, 1)\n    match move r:\n        Ok(b):\n            return\n        Err(code):\n            return\n", "still holds an owner when it goes out of scope");
+    compile(&format!("{UNBOX_U8}fn inspect(b: &Box<U8>):\n    return\nfn finish(b: Box<U8>):\n    inspect(&b)\n    let consumed = drain(move b)\nfn main():\n    return\n")).unwrap();
+    linear_w0401_refuses("fn bad(arena: &Allocator, b: Box<U8>):\n    let result: Result<Box<Box<U8>>, Box<U8>> = memory.try_box(arena, move b)\n    move result\nfn main():\n    return\n", "a value that holds an owner is dropped here: bind it and hand it on, or close or discard it");
+    linear_w0401_refuses("fn bad(arena: &Allocator, b: Box<U8>):\n    let r: Result<Box<Box<U8>>, Box<U8>> = memory.try_box(arena, move b)\n    match move r:\n        Ok(parent):\n            let payload = memory.unbox(move parent)\n            let _ = memory.unbox(move payload)\n        Err(still):\n            return\nfn main():\n    return\n", "still holds an owner when it goes out of scope");
 }
 
 #[test]
 fn allocator_namespace_context_authority_and_migration_fail_closed() {
     for source in [
-        "fn main():\n    memory.try_alloc(1)\n",
-        "fn bad(arena: &Allocator) -> Buffer<U8>:\n    return memory.try_alloc(arena, 1)\nfn main():\n    return\n",
-        "fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U8> = memory.try_alloc(&arena, 1)\n",
-        "fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(2, 1)\n",
-        "fn main(arena: Allocator):\n    let memory = 1\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 1)\n",
+        "fn main():\n    memory.try_allocate(1)\n",
+        "fn bad(arena: &Allocator) -> Allocation<U8>:\n    return memory.try_allocate(arena, 1)\nfn main():\n    return\n",
+        "fn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U8> = memory.try_allocate(&arena, 1)\n",
+        "fn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(2, 1)\n",
+        "fn main(arena: Allocator):\n    let memory = 1\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&arena, 1)\n",
         "fn main():\n    let forged: Allocator = 2\n",
         "fn Allocator() -> Allocator:\n    return Allocator()\nfn main():\n    return\n",
         "fn main(first: Allocator, second: Allocator):\n    return\n",
@@ -1010,8 +1012,8 @@ fn allocator_namespace_context_authority_and_migration_fail_closed() {
         "fn main():\n    memory.capacity(1)\n",
         "fn main():\n    memory.try_release(1)\n",
     ] { rejects(source); }
-    linear_w0401_refuses("fn bad(b: Buffer<U8>):\n    memory.release(move b)\nfn main():\n    return\n", "memory.release was replaced by memory.try_release");
-    linear_w0401_refuses("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn consume(a: Allocator) -> U64:\n    return 1\nfn main(a: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&a, consume(move a))\n", "active call-argument loan");
+    linear_w0401_refuses("fn bad(b: Buffer<U8>):\n    memory.release(move b)\nfn main():\n    return\n", "unsupported memory primitive: `memory.release`");
+    linear_w0401_refuses("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn consume(a: Allocator) -> U64:\n    return 1\nfn main(a: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&a, consume(move a))\n", "active call-argument loan");
 }
 
 #[test]
@@ -1049,19 +1051,19 @@ fn typed_storage_thirty_carrier_boundary_is_checked_before_payload() {
         let (_, report) = witchy_two::wasm::compile_report(&format!("fn a(p: &mut Buffer<[U8; {n}]>):\n    return\nfn main(arena: Allocator):\n    return\n")).unwrap();
         assert!(report.contains(&format!("\"initialized_operations\":{},\"element_carriers\":{n}", n == 30)));
     }
-    // Larger Copy buffers still transfer through empty allocation and owner-preserving release.
-    compile("fn free(b: Buffer<[U8; 32]>) -> Result<(), Buffer<[U8; 32]>>:\n    return memory.try_release(move b)\nfn main():\n    return\n").unwrap();
+    // The wider array can still travel behind an allocation pointer.
+    compile("fn pass(b: Allocation<[U8; 32]>) -> Allocation<[U8; 32]>:\n    return move b\nfn main():\n    return\n").unwrap();
 }
 
 #[test]
 fn typed_storage_conditional_payload_cannot_forget_other_linear_owner() {
-    let source = format!("{DRAIN_U8}fn bad(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, drain(move other))\n    return move dst\nfn main():\n    return\n");
+    let source = format!("{CONSUME_BUFFER}fn bad(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, drain(move other))\n    return move dst\nfn main():\n    return\n");
     linear_w0401_refuses(&source, "still holds an owner when it goes out of scope");
-    let positive = format!("{DRAIN_U8}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let value = drain(move other)\n    let _ = memory.init(&mut dst, 18446744073709551615, value)\n    return move dst\nfn main():\n    return\n");
+    let positive = format!("{CONSUME_BUFFER}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let value = drain(move other)\n    let _ = memory.init(&mut dst, 18446744073709551615, value)\n    return move dst\nfn main():\n    return\n");
     compile(&positive).unwrap();
     let index = "fn index(b: Buffer<U8>) -> U64:\n    let consumed = drain(move b)\n    return 18446744073709551615\n";
-    compile(&format!("{DRAIN_U8}{index}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move other), 3)\n    return move dst\nfn main():\n    return\n")).unwrap();
-    linear_w0401_refuses(&format!("{DRAIN_U8}{index}fn bad(target: Buffer<U8>, index_owner: Buffer<U8>, payload_owner: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move index_owner), drain(move payload_owner))\n    return move dst\nfn main():\n    return\n"), "still holds an owner when it goes out of scope");
+    compile(&format!("{CONSUME_BUFFER}{index}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move other), 3)\n    return move dst\nfn main():\n    return\n")).unwrap();
+    linear_w0401_refuses(&format!("{CONSUME_BUFFER}{index}fn bad(target: Buffer<U8>, index_owner: Buffer<U8>, payload_owner: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move index_owner), drain(move payload_owner))\n    return move dst\nfn main():\n    return\n"), "still holds an owner when it goes out of scope");
 }
 
 #[test]
@@ -1093,7 +1095,7 @@ fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating()
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Buffer<U8>):\n    let _ = memory.init(p, 0, true)\nfn main():\n    return\n").unwrap_err();
     assert_eq!(error.code, "W0402"); // invalid payload is checked before any Lean invocation
     // Since 2026-11-15 `&dst` is taken after the other arguments run, and finds `dst` consumed.
-    linear_w0401_refuses(&format!("{DRAIN_U8}fn inspect(other: &Buffer<U8>) -> U8:\n    return 0\nfn hold(p: &Buffer<U8>, value: U8, n: U8):\n    return\nfn bad(dst: Buffer<U8>, other: &Buffer<U8>):\n    hold(&dst, inspect(other), drain(move dst))\nfn main():\n    return\n"), "use of a moved value");
+    linear_w0401_refuses(&format!("{CONSUME_BUFFER}fn inspect(other: &Buffer<U8>) -> U8:\n    return 0\nfn hold(p: &Buffer<U8>, value: U8, n: U8):\n    return\nfn bad(dst: Buffer<U8>, other: &Buffer<U8>):\n    hold(&dst, inspect(other), drain(move dst))\nfn main():\n    return\n"), "use of a moved value");
 }
 
 const OWNER_VEC: &str = "type Vec<T>:\n    data: Buffer<T>\n    length: U64\n    capacity: U64\n";
@@ -1151,9 +1153,9 @@ fn all_selected_owner_templates_validate_roles_before_any_instantiation() {
 }
 
 #[test]
-fn owner_record_whole_moves_extract_rebuild_and_failed_release_transfer_duty() {
-    let source = format!("{OWNER_VEC}type Wrapped<T>:\n    vector: Vec<T>\n    marker: Bool\nfn relay(v: Vec<U8>) -> Vec<U8>:\n    return move v\nfn rebuilt(v: Vec<U8>) -> Vec<U8>:\n    let length = v.length\n    let capacity = v.capacity\n    let data = move v.data\n    return Vec(move data, length, capacity)\nfn self_rebind(v: Vec<U8>) -> Vec<U8>:\n    var slot = move v\n    let length = slot.length\n    let capacity = slot.capacity\n    slot = Vec(move slot.data, length, capacity)\n    return move slot\nfn unwrap(v: Wrapped<U8>) -> Buffer<U8>:\n    let inner = move v.vector\n    return move inner.data\nfn release(v: Vec<U8>) -> Result<(), Vec<U8>>:\n    let length = v.length\n    let capacity = v.capacity\n    let result = memory.try_release(move v.data)\n    match move result:\n        Ok:\n            return Ok(())\n        Err(kept):\n            return Err(Vec(move kept, length, capacity))\nfn main():\n    return\n");
-    let (_, report) = witchy_two::wasm::compile_report(&source).unwrap();
+fn owner_record_whole_moves_extract_rebuild_and_conditional_close_transfer_duty() {
+    let source = format!("{OWNER_VEC}type Wrapped<T>:\n    vector: Vec<T>\n    marker: Bool\nfn relay(v: Vec<U8>) -> Vec<U8>:\n    return move v\nfn rebuilt(v: Vec<U8>) -> Vec<U8>:\n    let length = v.length\n    let capacity = v.capacity\n    let data = move v.data\n    return Vec(move data, length, capacity)\nfn self_rebind(v: Vec<U8>) -> Vec<U8>:\n    var slot = move v\n    let length = slot.length\n    let capacity = slot.capacity\n    slot = Vec(move slot.data, length, capacity)\n    return move slot\nfn unwrap(v: Wrapped<U8>) -> Buffer<U8>:\n    let inner = move v.vector\n    return move inner.data\nfn release(v: Vec<U8>, keep: Bool) -> Result<(), Vec<U8>>:\n    if keep:\n        return Err(move v)\n    let _ = memory.unbox(move v.data)\n    return Ok(())\nfn main():\n    return\n");
+    let (_, report) = witchy_two::wasm::compile_report(&source.replace("Buffer<", "Box<")).unwrap();
     assert!(report.contains("\"ownership\":\"linear\",\"implicit_discard\":false"));
 }
 
@@ -1207,7 +1209,7 @@ fn owner_record_field_borrows_use_whole_root_and_preserve_parent_availability() 
 
 #[test]
 fn owner_record_conditional_payload_cannot_forget_another_wrapper() {
-    let source = format!("{OWNER_VEC}{DRAIN_U8}fn finish(v: Vec<U8>) -> U8:\n    return drain(move v.data)\nfn bad(target: Buffer<U8>, other: Vec<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, finish(move other))\n    return move dst\nfn main():\n    return\n");
+    let source = format!("{OWNER_VEC}{CONSUME_BUFFER}fn finish(v: Vec<U8>) -> U8:\n    return drain(move v.data)\nfn bad(target: Buffer<U8>, other: Vec<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, finish(move other))\n    return move dst\nfn main():\n    return\n");
     linear_w0401_refuses(&source, "still holds an owner when it goes out of scope");
     compile(&source.replace("    let _ = memory.init(&mut dst, 18446744073709551615, finish(move other))", "    let value = finish(move other)\n    let _ = memory.init(&mut dst, 18446744073709551615, value)")).unwrap();
     compile(&format!("{OWNER_VEC}fn now_generic<T>(v: Vec<T>) -> Vec<T>:\n    return move v\nfn main():\n    return\n")).unwrap();
@@ -1215,7 +1217,7 @@ fn owner_record_conditional_payload_cannot_forget_another_wrapper() {
 
 #[test]
 fn owner_copy_field_assignment_rechecks_availability_after_rhs() {
-    let prefix = "type Vec<T>:\n    data: Buffer<T>\n    length: U64\n    capacity: U64\nfn dispose(value: Buffer<U8>):\n    match memory.try_release(move value):\n        Ok:\n            return\n        Err(back):\n            dispose(move back)\nfn consume(value: Vec<U8>) -> U64:\n    dispose(move value.data)\n    return 1\n";
+    let prefix = "type Vec<T>:\n    data: Box<T>\n    length: U64\n    capacity: U64\nfn consume(value: Vec<U8>) -> U64:\n    let _ = memory.unbox(move value.data)\n    return 1\n";
     for operation in ["=", "+="] {
         let source = format!("{prefix}fn bad(value: Vec<U8>):\n    var slot = move value\n    slot.length {operation} consume(move slot)\nfn main():\n    return\n");
         let error = compile(&source).unwrap_err();
@@ -1264,13 +1266,13 @@ fn physical_target_obligations_refuse_after_semantics_before_proof_or_emission()
 
 #[test]
 fn semantic_cutover_preserves_recursion_owner_flow_and_refused_generic_contracts() {
-    let source=format!("{OWNER_VEC}{DRAIN_U8}fn finish(v: Vec<U8>) -> U8:\n    return drain(move v.data)\nfn good(v: Vec<U8>) -> U8:\n    return finish(move v)\nfn main():\n    return\n");
-    let (_, report)=witchy_two::wasm::compile_report(&source).unwrap();
+    let source=format!("{OWNER_VEC}{UNBOX_U8}fn finish(v: Vec<U8>) -> U8:\n    return drain(move v.data)\nfn good(v: Vec<U8>) -> U8:\n    return finish(move v)\nfn main():\n    return\n");
+    let (_, report)=witchy_two::wasm::compile_report(&source.replace("Buffer<", "Box<")).unwrap();
     // Unreached bodies are checked but not instantiated (2026-11-15); the three call-once
     // trait methods (2026-11-17) are selected with no body.
     assert!(report.contains("\"selected_definitions\":7,\"checked_bodies\":4,\"concrete_instances\":1"));
     for op in ["=","+="] {
-        linear_w0401_refuses(&format!("{OWNER_VEC}fn consume(v: Vec<U8>) -> U64:\n    let data = move v.data\n    let result = memory.try_release(move data)\n    match move result:\n        Ok:\n            return 1\n        Err(kept):\n            let rebuilt: Vec<U8> = Vec(move kept, 0, 1)\n            return consume(move rebuilt)\nfn bad(v: Vec<U8>):\n    var slot = move v\n    slot.length {op} consume(move slot)\nfn main():\n    return\n"), "use of a moved value");
+        linear_w0401_refuses(&format!("{OWNER_VEC}fn consume(v: Vec<U8>) -> U64:\n    let _ = memory.unbox(move v.data)\n    return 1\nfn bad(v: Vec<U8>):\n    var slot = move v\n    slot.length {op} consume(move slot)\nfn main():\n    return\n").replace("Buffer<", "Box<"), "use of a moved value");
     }
     for source in [
         "fn id<T>(p: T) -> T:\n    return p + p\nfn main():\n    return\n",

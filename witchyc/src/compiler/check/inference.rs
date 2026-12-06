@@ -505,14 +505,14 @@ impl Checker<'_> {
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory")&&!self.scope.contains_key("memory")=>{
                     match method.as_str(){
                         "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
-                        "try_alloc"|"try_allocate"|"null_ptr"|"try_box"=>expected,"ptr_address"|"fresh_position"=>Some(Ty::U64),
+                        "try_allocate"|"null_ptr"|"try_box"=>expected,"ptr_address"|"fresh_position"=>Some(Ty::U64),
                         "get_unchecked"|"take_unchecked"=>if let Some(arg)=args.first(){self.buffer_argument(arg).ok().map(|id|self.layouts.buffers()[id as usize].element)}else{None},
                         "init"=>Some(self.layouts.result([Ty::Unit,Ty::U64])?),
                         "init_unchecked"|"exchange"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
                         "read_word_unchecked"=>Some(Ty::U64),
                         "take"=>if let Some(arg)=args.first(){let id=self.buffer_argument(arg).ok();
                             if let Some(id)=id{let t=self.layouts.buffers()[id as usize].element;Some(self.layouts.result([t,Ty::U64])?)}else{None}}else{None},
-                        "try_release"=>if let Some(arg)=args.first(){if let Some(t@Ty::Buffer(_))=self.infer_hint(arg,None,depth+1,visits)?{Some(self.layouts.result([Ty::Unit,t])?)}else{None}}else{None},_=>None,
+                        _=>None,
                     }
                 },
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="U64") && !self.scope.contains_key("U64") && Bits::word_method(method).is_some()=>Some(self.word_method_types(Bits::word_method(method).unwrap().0)?.1),
