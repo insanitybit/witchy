@@ -61,6 +61,13 @@ pub(super) fn witchy_net_same_endpoint(left: &CStr, right: &CStr) -> bool {
     witchy_broker_endpoint_address(right, &mut b, false) == len && a == b
 }
 
+/// A single nonzero-port TCP endpoint in the existing broker syntax.
+pub(super) fn valid_endpoint(text: &CStr) -> bool {
+    text.to_bytes().len() <= 259
+        && (witchy_broker_endpoint_address(text, &mut [0; 28], false) != 0
+            || dns_endpoint(text.to_bytes()).is_some())
+}
+
 // sockaddr_storage is 128 bytes with eight-byte alignment on both targets.
 #[derive(Clone, Copy)]
 #[repr(C, align(8))]

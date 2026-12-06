@@ -370,10 +370,11 @@ whose bytes differ from its pin is refused.
 
 ### Qualify the native HTTPS downloader
 
-Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Set the manifest's
-endpoint to the mirror's HTTPS host and port before building. The manifest
-binds one CA file and one atomic output file. The downloader accepts its
-request on standard input and can stage up to 2 MiB of response bytes.
+Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass
+`--mirror-endpoint HOST:PORT` when launching it, using port 443 for the
+default HTTPS port. The manifest binds that endpoint, one CA file, and one
+atomic output file. The downloader accepts its request on standard input and
+can stage up to 2 MiB of response bytes.
 
 From the repository root, run the optional test with a Python TLS 1.3
 implementation and a native compiler configured for the pinned AWS-LC FIPS
@@ -385,7 +386,9 @@ python3 coven/witchy2/tests/native_download_witness.py "$(command -v witchyc)"
 
 The test uses an independent TLS 1.3 server with an ephemeral CA. It checks
 the exact bytes at the 2 MiB ceiling, the 1 MiB default, trust-pin and short
-response refusal, and preservation of a prior output.
+response refusal, and preservation of a prior output. The same executable
+can reach a second mirror when launched with its endpoint. A request alone
+cannot change the granted endpoint.
 Pass the optional fixture directory exported by the extractor test to
 verify a signed release after downloading it over native HTTPS.
 

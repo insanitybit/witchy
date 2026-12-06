@@ -4,6 +4,7 @@ version = 1
 [flags]
 ca-file = { type = "path" }
 destination-file = { type = "path" }
+mirror-endpoint = { type = "endpoint" }
 
 [files]
 roots = { from = "arg", name = "ca-file" }
@@ -13,7 +14,7 @@ file = { path = { from = "arg", name = "destination-file" }, mode = "create" }
 input = { stdin = true }
 
 [net]
-net = ["registry.example.test:443"]
+net = { from = "arg", name = "mirror-endpoint" }
 
 [clock]
 clock = true

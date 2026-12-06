@@ -28,7 +28,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
     Some(match tag {
         b"flag" => 6,
         b"limit" | b"args" | b"cli-args" | b"store" | b"object" | b"identity" => 3,
-        b"socket" | b"env" | b"grant" | b"net" | b"listen" | b"exec-env" => 2,
+        b"socket" | b"env" | b"grant" | b"net" | b"net-arg" | b"listen" | b"exec-env" => 2,
         b"output" | b"stderr" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
         b"file" | b"input" | b"secret" => 5,
@@ -82,8 +82,9 @@ pub(super) fn valid(plan: &[u8]) -> bool {
         }
         if flag_count == MAX_FLAGS
             || names[..flag_count].contains(&f[1])
-            || ![b"path".as_slice(), b"fd", b"object"].contains(&f[2])
+            || ![b"path".as_slice(), b"fd", b"object", b"endpoint"].contains(&f[2])
             || ![b"0".as_slice(), b"1"].contains(&f[3])
+            || (f[2] == b"endpoint" && f[3] != b"0")
         {
             return false;
         }

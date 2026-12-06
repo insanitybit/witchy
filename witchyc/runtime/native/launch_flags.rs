@@ -932,7 +932,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"output" => 1,
         b"stderr" => super::stderr_grant::GRANT,
         b"allocator" => 2,
-        b"net" => 4,
+        b"net" | b"net-arg" => NET,
         b"input" => 8,
         b"clock" => 16,
         b"rand" => 32,
@@ -1156,6 +1156,20 @@ fn read_manifest(
                 // SAFETY: the field is null or text in the plan's copy, which
                 // lasts for the life of the process.
                 if !unsafe { super::broker_socket::append_launch_endpoint(record.raw(1)) } {
+                    return fail();
+                }
+            }
+            b"net-arg" => {
+                let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
+                    .filter(|flag| flag.kind_endpoint)
+                else { return fail(); };
+                let Some(endpoint) = flag.value().filter(|text| super::broker_endpoint::valid_endpoint(text))
+                else {
+                    say(c"launch refused: endpoint must be one HOST:PORT with a nonzero port\n", err);
+                    return Err(2);
+                };
+                // SAFETY: this required flag borrows the process's argument list.
+                if !unsafe { super::broker_socket::append_launch_endpoint(endpoint.as_ptr()) } {
                     return fail();
                 }
             }

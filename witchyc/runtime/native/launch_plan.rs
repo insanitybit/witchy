@@ -28,6 +28,7 @@ pub(super) struct Flag {
     default_kind: *const c_char,
     default_value: *const c_char,
     pub(super) kind_object: bool,
+    pub(super) kind_endpoint: bool,
 }
 
 #[repr(C)]
@@ -93,6 +94,7 @@ impl Flag {
         default_kind: ptr::null(),
         default_value: ptr::null(),
         kind_object: false,
+        kind_endpoint: false,
     };
 
     /// The flag's name. Empty for a flag the plan did not declare.
@@ -333,6 +335,7 @@ pub(super) fn witchy_launch_read(embedded: &CStr, launch: &mut Launch) -> bool {
                     ptr::null()
                 },
                 kind_object: kind == b"object",
+                kind_endpoint: kind == b"endpoint",
             };
             launch.flags[launch.flag_count as usize] = flag;
             launch.flag_count += 1;
@@ -461,6 +464,8 @@ pub(super) fn witchy_launch_arguments(
                     b"is a descriptor number, 3 to 1023"
                 } else if flag.kind_object {
                     b"is DEVICE:INODE"
+                } else if flag.kind_endpoint {
+                    b"is a network endpoint"
                 } else {
                     b"is a path of 1 to 4096 bytes"
                 },
@@ -794,7 +799,7 @@ pub(super) mod opening {
                         return resolve(launch, object, kind, value, within_kind, within_value);
                     }
                 }
-                if flag.kind_object {
+                if flag.kind_object || flag.kind_endpoint {
                     return -1;
                 }
                 // An argument string, or the directory text `parent` lends
@@ -852,7 +857,7 @@ pub(super) mod opening {
         }
         let flag = flag_index.map(|index| launch.flags[index]);
         if let Some(flag) = &flag {
-            if flag.kind_object {
+            if flag.kind_object || flag.kind_endpoint {
                 return -1;
             }
             if flag.value.is_null() && !flag.descriptor {

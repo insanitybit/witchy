@@ -43,10 +43,16 @@ def test_certificates(work):
 
 def exercise(compiler, work, signed_fixture=None):
     context = test_certificates(work)
-    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(max_workers=1) as workers:
-        listener.settimeout(5)
+    with (
+        socket.create_server(("127.0.0.1", 0)) as listener,
+        socket.create_server(("127.0.0.1", 0)) as other,
+        ThreadPoolExecutor(max_workers=1) as workers,
+    ):
+        for server in (listener, other):
+            server.settimeout(5)
         endpoint = f"localhost:{listener.getsockname()[1]}"
-        manifest = (HERE / "tuf_get.native.grants.toml").read_text().replace("registry.example.test:443", endpoint)
+        other_endpoint = f"localhost:{other.getsockname()[1]}"
+        manifest = (HERE / "tuf_get.native.grants.toml").read_text()
 
         def build(name, grants):
             path = work / f"{name}.toml"
@@ -60,8 +66,8 @@ def exercise(compiler, work, signed_fixture=None):
         default = build("default", manifest.replace("write-file-bytes = 2097152\n", ""))
         destination = work / "sealed"
 
-        def respond(body, status, early_close):
-            connection, _ = listener.accept()
+        def respond(server, address, body, status, early_close):
+            connection, _ = server.accept()
             with connection:
                 connection.settimeout(5)
                 with context.wrap_socket(connection, server_side=True) as tls:
@@ -71,7 +77,7 @@ def exercise(compiler, work, signed_fixture=None):
                         part = tls.recv(256)
                         assert part and len(request) + len(part) < 4096
                         request.extend(part)
-                    assert request.startswith(f"GET {PACKAGE_PATH} HTTP/1.1\r\nHost: {endpoint}\r\n".encode())
+                    assert request.startswith(f"GET {PACKAGE_PATH} HTTP/1.1\r\nHost: {address}\r\n".encode())
                     tls.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n".encode())
                     try:
                         tls.sendall(body)
@@ -84,14 +90,17 @@ def exercise(compiler, work, signed_fixture=None):
                     except (ssl.SSLEOFError, ConnectionResetError):
                         pass
 
-        def run(binary, request):
-            return subprocess.run([binary, "--ca-file", work / "ca.pem", "--destination-file", destination],
+        def run(binary, request, endpoint_args):
+            return subprocess.run([binary, "--ca-file", work / "ca.pem", "--destination-file", destination,
+                                   *endpoint_args],
                                   input=json.dumps(request, separators=(",", ":")).encode() + b"\n",
                                   env={}, capture_output=True, timeout=16)
 
-        def download(binary, body, length, status="200 OK", early_close=False):
-            peer = workers.submit(respond, body, status, early_close)
-            result = run(binary, {"origin": f"https://{endpoint}", "path": PACKAGE_PATH, "length": length})
+        def download(binary, body, length, status="200 OK", early_close=False, server=listener):
+            address = f"localhost:{server.getsockname()[1]}"
+            peer = workers.submit(respond, server, address, body, status, early_close)
+            result = run(binary, {"origin": f"https://{address}", "path": PACKAGE_PATH, "length": length},
+                         ["--mirror-endpoint", address])
             try:
                 peer.result(timeout=6)
             except (OSError, AssertionError) as error:
@@ -100,9 +109,30 @@ def exercise(compiler, work, signed_fixture=None):
             return result.stdout
 
         large = bytes(range(256)) * (LIMIT // 256)
+        off_grant = {"origin": f"https://{other_endpoint}", "path": PACKAGE_PATH, "length": 1}
+        for arguments in ([], ["--mirror-endpoint", "localhost"], ["--mirror-endpoint", "localhost:0"],
+                          ["--mirror-endpoint", f"https://{endpoint}"],
+                          ["--mirror-endpoint", f"{endpoint},{other_endpoint}"],
+                          ["--mirror-endpoint", endpoint, "--mirror-endpoint", other_endpoint]):
+            rejected = run(downloader, off_grant, arguments)
+            assert rejected.returncode == 2 and not rejected.stdout, rejected
+        rejected = run(downloader, off_grant, [f"--mirror-endpoint={endpoint}"])
+        assert (rejected.returncode, rejected.stdout, rejected.stderr) == (0, b"refused 2\n", b""), rejected
+        other.setblocking(False)
+        try:
+            try:
+                connection, _ = other.accept()
+            except BlockingIOError:
+                pass
+            else:
+                connection.close()
+                raise AssertionError("a request dialed a mirror outside the launch grant")
+        finally:
+            other.settimeout(5)
+        assert not destination.exists()
         request = {"origin": f"https://{endpoint}", "path": PACKAGE_PATH, "length": 1,
                    "ca_pin": "sha384:" + "0" * 96}
-        rejected = run(downloader, request)
+        rejected = run(downloader, request, ["--mirror-endpoint", endpoint])
         assert (rejected.returncode, rejected.stdout, rejected.stderr) == (0, b"refused 7\n", b""), rejected
         assert not destination.exists()
         assert download(default, large, LIMIT, early_close=True) == b"refused 6\n"
@@ -115,6 +145,9 @@ def exercise(compiler, work, signed_fixture=None):
         assert destination.read_bytes() == large
         assert download(downloader, b"replacement", 11) == b"refused 6\n"
         assert destination.read_bytes() == large
+        destination.unlink()
+        assert download(downloader, b"second mirror", 13, server=other) == b"ok\n"
+        assert destination.read_bytes() == b"second mirror"
         if signed_fixture is not None:
             destination.unlink()
             sealed = (signed_fixture / "target").read_bytes()

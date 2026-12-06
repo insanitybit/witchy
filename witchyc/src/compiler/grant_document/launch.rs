@@ -54,7 +54,7 @@ const RESERVED: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum FlagType { Path, Fd, Object }
+enum FlagType { Path, Fd, Object, Endpoint }
 struct Flag { ty: FlagType, secret: bool, used_by: Option<String>, default: Option<(String, String, String)> }
 
 /// What a source is asked for.
@@ -118,7 +118,8 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             Some(Value::Text(t)) if t == "fd" => FlagType::Fd,
             // `DEVICE:INODE` of a file a launcher read a secret from: it only restricts.
             Some(Value::Text(t)) if t == "object" => FlagType::Object,
-            _ => { wrong("an argument's `type` is \"path\", \"fd\" or \"object\""); continue }
+            Some(Value::Text(t)) if t == "endpoint" => FlagType::Endpoint,
+            _ => { wrong("an argument's `type` is \"path\", \"fd\", \"object\" or \"endpoint\""); continue }
         };
         // An optional argument names what it is when absent: a fixed path, home or cwd source,
         // so a missing argument never silently grants less or other than reviewed.
@@ -141,12 +142,16 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             wrong("a path argument is shown in diagnostics and process listings; a secret argument is a descriptor (`type = \"fd\"`)");
             continue;
         }
+        if secret && ty == FlagType::Endpoint {
+            wrong("a network endpoint cannot be secret");
+            continue;
+        }
         flags.insert(name.clone(), Flag { ty, secret, used_by: None, default });
     }
     for (name, flag) in &flags {
         let (kind, value) = flag.default.as_ref().map(|(k, v, _)| (k.clone(), v.clone())).unwrap_or(("-".into(), "-".into()));
         if value.is_empty() || value.chars().any(char::is_control) { errors.push(format!("[flags].{name}: its default cannot be carried")); continue; }
-        records.push(vec!["flag".into(), name.clone(), match flag.ty { FlagType::Path => "path", FlagType::Fd => "fd", FlagType::Object => "object" }.into(), if flag.secret { "1" } else { "0" }.into(), kind, value]);
+        records.push(vec!["flag".into(), name.clone(), match flag.ty { FlagType::Path => "path", FlagType::Fd => "fd", FlagType::Object => "object", FlagType::Endpoint => "endpoint" }.into(), if flag.secret { "1" } else { "0" }.into(), kind, value]);
     }
 
     // A source, encoded as its kind and value, with a review phrase.
@@ -184,10 +189,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     (FlagType::Fd, _) => return Err(format!("--{name} is a secret argument and reaches only a secret")),
                     (FlagType::Path, _) => return Err(format!("--{name} is a path; a secret comes from a descriptor (`type = \"fd\"`)")),
                     (FlagType::Object, _) => return Err(format!("--{name} is an object identity; it is a secret's `object`")),
+                    (FlagType::Endpoint, _) => return Err(format!("--{name} is a network endpoint; it is a Net grant's source")),
                 }
                 flag.used_by = Some(owner.to_owned());
                 let shown = match flag.ty {
-                    FlagType::Object => unreachable!(),
+                    FlagType::Object | FlagType::Endpoint => unreachable!(),
                     FlagType::Path if flag.default.is_some() => format!("the path given as --{name} (unrestricted: any path the operator can open), or when absent {}", flag.default.as_ref().unwrap().2),
                     FlagType::Path => format!("the path given as --{name} (unrestricted: any path the operator can open)"),
                     FlagType::Fd => format!("the descriptor numbered by --{name}"),
@@ -364,6 +370,21 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let endpoints: Vec<String> = items.iter().map(|i| if let Value::Text(t) = i { t.clone() } else { unreachable!() }).collect();
                 for endpoint in &endpoints { records.push(vec!["net".into(), endpoint.clone()]); }
                 review.push(format!("{name}: Net, dialing only {}", endpoints.join(", ")));
+            }
+            ("net", Value::Table(_)) => {
+                let Ok(Source::Arg(argument)) = source(value) else {
+                    wrong("an argument-sourced Net is `{ from = \"arg\", name = \"...\" }`");
+                    continue;
+                };
+                let Some(flag) = flags.get_mut(&argument)
+                    .filter(|flag| flag.ty == FlagType::Endpoint && flag.used_by.is_none())
+                else {
+                    wrong(&format!("--{argument} must be an unused argument of `type = \"endpoint\"`"));
+                    continue;
+                };
+                flag.used_by = Some(name.to_owned());
+                records.push(vec!["net-arg".into(), argument.clone()]);
+                review.push(format!("{name}: Net, dialing only the single endpoint given as --{argument}"));
             }
             ("sqlite", Value::Table(table)) => {
                 let Some(file) = table.get("file") else {
@@ -712,6 +733,20 @@ mod tests {
             let error = planned(&text.replace("2097152", invalid), &entry).unwrap_err();
             assert!(error.contains("from 1 to 2097152"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_network_argument_binds_only_an_endpoint_flag() {
+        let text = "[launch]\nversion = 1\n[flags]\nremote = { type = \"endpoint\" }\n[net]\napi = { from = \"arg\", name = \"remote\" }\n";
+        let entry = [parameter("api", "Net")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("flag\tremote\tendpoint\t0\t-\t-\n"));
+        assert!(wire.contains("net-arg\tremote\n"));
+        let path = text.replace("type = \"endpoint\"", "type = \"path\"");
+        assert!(planned(&path, &entry).unwrap_err().contains("unused argument"));
+        let file = text.replace("[net]", "[files]");
+        let error = planned(&file, &[parameter("api", "File<Read>")]).unwrap_err();
+        assert!(error.contains("network endpoint"), "{error}");
     }
 
     #[test]

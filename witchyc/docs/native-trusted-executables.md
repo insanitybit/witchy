@@ -129,6 +129,11 @@ checked `main`, before proof work:
 - Each parameter maps to its section by name, kind and rights. A missing grant, a stated right
   the type lacks, an entry no parameter takes, an unknown section, source or field, and a
   declared argument no source takes are errors. An argument reaches one grant.
+- `[net] NAME = ["host:443"]` binds a fixed endpoint list. To bind one endpoint
+  at launch, declare `[flags] remote = { type = "endpoint" }` and
+  `[net] NAME = { from = "arg", name = "remote" }`. Pass `--remote HOST:PORT`
+  with a nonzero port. The broker resolves that endpoint once. The guest
+  can dial the resulting addresses for that endpoint.
 - `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
   plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
   argument can choose or add a program.
