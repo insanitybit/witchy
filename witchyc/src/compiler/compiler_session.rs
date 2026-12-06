@@ -333,7 +333,8 @@ impl Session {
                     .map(grant_reply)
                     .map_err(grant_error);
             }
-            // `prepare-grants INPUT DOCUMENT TEXT [--document-base=DIR] [PAGES SLOTS STACK]`.
+            // `prepare-grants INPUT DOCUMENT TEXT [--document-base=DIR] [PAGES STACK]`.
+            // Accept the old middle field at the protocol boundary.
             // The base and memory sizes go with the approval used by `build-checked`.
             ["prepare-grants", input, doc, expected, options @ ..] => {
                 let (base, sizes) = match options {
@@ -341,14 +342,13 @@ impl Session {
                     _ => (None, options),
                 };
                 let heap = match sizes {
-                    [pages, slots, stack] => Heap {
+                    [pages, stack] | [pages, _, stack] => Heap {
                         pages: pages.parse().map_err(|_| "invalid heap pages")?,
-                        slots: slots.parse().map_err(|_| "invalid slot count")?,
                         stack: stack.parse().map_err(|_| "invalid stack size")?,
                     }
                     .checked()?,
                     [] => Heap::DEFAULT,
-                    _ => return Err("grant review requires all three memory sizes or none".into()),
+                    _ => return Err("grant review requires both memory sizes or none".into()),
                 };
                 let input = PathBuf::from(input);
                 let doc = PathBuf::from(doc);
@@ -468,10 +468,9 @@ impl Session {
                     return Err("W0401: a manifest-bound native build requires witchyc built for macos-arm64 or linux-arm64".into());
                 }
             }
-            ["build", input, output, pages, slots, stack, expected @ ..] if expected.len() <= 1 => {
+            ["build", input, output, pages, _legacy_slots, stack, expected @ ..] if expected.len() <= 1 => {
                 let heap = Heap {
                     pages: pages.parse().map_err(|_| "invalid heap pages")?,
-                    slots: slots.parse().map_err(|_| "invalid slot count")?,
                     stack: stack.parse().map_err(|_| "invalid stack size")?,
                 }
                 .checked()?;

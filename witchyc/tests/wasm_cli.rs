@@ -312,6 +312,9 @@ fn compiler_session_refuses_a_stale_review_then_builds_an_independent_input() {
     };
     let (default, larger) = (built_with(&["3", "64", "16384"], "default.wasm"), built_with(&["8", "128", "32768"], "larger.wasm"));
     assert_ne!(default, larger, "the sizes are in the module");
+    let built = fixture.run(&["build", "heap.wy", "-o", "legacy.wasm", "--slots=0"]);
+    assert!(built.status.success(), "{:?}", built.stderr);
+    assert_eq!(fs::read(fixture.0.join("legacy.wasm")).unwrap(), default);
     let reviewed = |sizes: &[&str]| {
         let (status, review) = request(&[&["prepare-grants", "heap.wy", "grants.toml", ""], sizes].concat());
         if status != 0 { return Err(review[1].clone()); }
@@ -320,11 +323,12 @@ fn compiler_session_refuses_a_stale_review_then_builds_an_independent_input() {
         Ok(fs::read(fixture.0.join("reviewed.wasm")).unwrap())
     };
     assert!(reviewed(&[]).unwrap() == default, "a review that names no sizes builds the default module");
-    assert!(reviewed(&["8", "128", "32768"]).unwrap() == larger, "a review's sizes are the reviewed build's");
-    for (sizes, why) in [(["2", "64", "16384"], "heap pages must be between 3 and 16384"), (["8", "100", "16384"], "allocation slots must be a power of two"), (["8", "128", "1000"], "stack bytes must be a multiple of 8"), (["x", "128", "16384"], "invalid heap pages")] {
+    assert_eq!(reviewed(&["8", "32768"]).unwrap(), larger);
+    assert_eq!(reviewed(&["8", "100", "32768"]).unwrap(), larger, "legacy slot counts have no effect");
+    for (sizes, why) in [(["2", "16384"], "heap pages must be between 3 and 16384"), (["8", "1000"], "stack bytes must be a multiple of 8"), (["x", "16384"], "invalid heap pages")] {
         assert!(reviewed(&sizes).unwrap_err().contains(why), "{sizes:?}");
     }
-    assert_eq!(request(&["prepare-grants", "heap.wy", "grants.toml", "", "8", "128"]).0, 1, "sizes are all three or none");
+    assert_eq!(request(&["prepare-grants", "heap.wy", "grants.toml", "", "8"]).0, 1, "sizes are supplied together");
     session.finish();
     assert!(!fixture.0.join("socket").exists());
 }

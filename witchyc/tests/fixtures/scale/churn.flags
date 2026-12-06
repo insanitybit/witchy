@@ -1,2 +1,2 @@
-build: --heap-pages=8 --slots=1024
+build: --heap-pages=8
 run: --fuel=100000000 --memory-pages=16

@@ -123,8 +123,9 @@ try:
         assert receipt['wasm_sha256'] == sha(output.read_bytes())
         assert receipt['proof_admission'] is False
         allocation = receipt['allocator']
-        assert allocation['metadata_slots'] == 0
-        assert allocation['initialization_bitmap_low'] == allocation['initialization_bitmap_high']
+        assert allocation['contract'] == 'witchy.pointer-heap.v1'
+        extent_bytes = allocation['extent_map_end'] - allocation['extent_map_base']
+        assert extent_bytes == (allocation['heap_high'] - allocation['heap_low']) // allocation['quantum']
         obligations = receipt['obligations']
         assert all(g['outcome'] == 'fresh_kernel_checked' for g in obligations)
         for name in ['stack_push', 'stack_pop', 'stack_clear', 'stack_close']:

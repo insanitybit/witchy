@@ -240,8 +240,8 @@ pub(super) fn view_projection(functions: &[Function], id: u32) -> Result<Vec<u32
     let [Stmt::Return(e, _, _)] = observer.body.as_slice() else {
         return Err(error("a proof view must return a fixed shared projection"));
     };
-    let Value::BoxOp(super::operations::BoxOp::FromBuffer, _, args) = &e.kind else {
-        return Err(error("a proof view must return a checked cell loan or buffer pointer"));
+    let Value::BoxOp(super::operations::BoxOp::FromAllocation, _, args) = &e.kind else {
+        return Err(error("a proof view must return a checked cell loan or allocation pointer"));
     };
     let [receiver] = args.as_slice() else {
         return Err(error("a proof view must project its shared receiver"));

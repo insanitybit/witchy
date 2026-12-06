@@ -15,12 +15,8 @@ pub(super) struct Indices {
     pub host: [Option<u32>; super::host::Family::ALL.len()],
     pub authorize: Option<u32>,
     pub source: u32,
-    pub type_info: u32,
-    pub validate: u32,
     pub try_alloc: u32,
-    pub capacity: u32,
     pub try_release: u32,
-    pub slot_prepare: u32,
     pub authorize_type: u32,
     pub helper_types: u32,
     /// Type indices for host operations with arities 3, 4, and 5.
@@ -49,7 +45,7 @@ impl Indices {
         let authorize = heap.then_some(OUTPUT * u32::from(program.output) + INPUT * u32::from(program.input) + host_imports);
         let source = OUTPUT * u32::from(program.output) + INPUT * u32::from(program.input) + host_imports + u32::from(authorize.is_some());
         let arithmetic = source + program.functions.len() as u32;
-        let type_info = arithmetic + 6;
+        let first_allocator_helper = arithmetic + 6;
         let authorize_type = 3 + program.functions.len() as u32;
         let mut next_type = authorize_type + if heap { 1 + super::allocator::HELPERS } else { 0 };
         let extended_host_types = [3, 4, 5].map(|arity| {
@@ -61,8 +57,8 @@ impl Indices {
                 index
             })
         });
-        Self { print, print_byte, print_word, read_run, read, host, authorize, source, type_info, validate: type_info + 1,
-            try_alloc: type_info + 2, capacity: type_info + 3, try_release: type_info + 4, slot_prepare: type_info + 5,
+        Self { print, print_byte, print_word, read_run, read, host, authorize, source,
+            try_alloc: first_allocator_helper + 2, try_release: first_allocator_helper + 4,
             authorize_type, helper_types: authorize_type + 1, extended_host_types }
     }
 }

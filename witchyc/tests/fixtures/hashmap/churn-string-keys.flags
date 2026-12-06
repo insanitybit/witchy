@@ -1,2 +1,2 @@
-build: --heap-pages=200 --slots=4096
+build: --heap-pages=200
 run: --unmetered --memory-pages=400

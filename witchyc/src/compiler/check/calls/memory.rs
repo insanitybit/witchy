@@ -117,12 +117,16 @@ impl Checker<'_> {
                 {
                     let mutable = method == "as_mut_ptr";
                     let kind = if mutable { PointerKind::Mut } else { PointerKind::Const };
-                    let element = self.layouts.buffers()[id as usize].element;
+                    let allocation = &self.layouts.buffers()[id as usize];
+                    if !allocation.direct {
+                        return Err(error("forming a raw allocation pointer requires Allocation<T>"));
+                    }
+                    let element = allocation.element;
                     let result = self.layouts.pointer_to(kind, element)?;
                     let (saved, mark) = (self.loans.clone(), self.carried.len());
                     let owner = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Buffer(id) })?;
                     self.keep(saved, mark, result);
-                    return Ok((result, Value::BoxOp(BoxOp::FromBuffer, id, vec![owner])));
+                    return Ok((result, Value::BoxOp(BoxOp::FromAllocation, id, vec![owner])));
                 }
                 if let Some(Ty::OwnedBox(id)) = ty {
                     let mutable = matches!(method, "box_mut" | "as_mut_ptr" | "raw_mut");

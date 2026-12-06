@@ -1,6 +1,6 @@
 use std::{env, fs, process::ExitCode};
 
-const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--slots=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<macos-arm64|linux-arm64> [--manifest=GRANTS.toml [--manifest-digest=SHA256]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--slots=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<macos-arm64|linux-arm64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
+const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<macos-arm64|linux-arm64> [--manifest=GRANTS.toml [--manifest-digest=SHA256]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<macos-arm64|linux-arm64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
 
 fn main() -> ExitCode {
     // The front end recurses over the program's expressions and blocks. Its syntax limits bound
@@ -47,18 +47,23 @@ fn run() -> ExitCode {
         witchy_two::parser::configure_debug_build(profiles[0] == "debug");
         args.retain(|arg| !arg.starts_with("--profile="));
     }
-    // Sizes of the emitted module's memory: `--heap-pages=N --slots=N --stack-bytes=N`, anywhere.
+    // Heap and frame sizes. Older callers may still supply a slot count,
+    // which has no effect on the module or the reviewed memory layout.
     let mut heap = witchy_two::compiler::Heap::DEFAULT;
     let mut sized = false;
     let mut invalid = None;
     args.retain(|arg| {
         let (target, text): (u8, &str) = if let Some(text) = arg.strip_prefix("--heap-pages=") { (0, text) }
-            else if let Some(text) = arg.strip_prefix("--slots=") { (1, text) }
-            else if let Some(text) = arg.strip_prefix("--stack-bytes=") { (2, text) }
+            else if let Some(text) = arg.strip_prefix("--stack-bytes=") { (1, text) }
+            else if let Some(text) = arg.strip_prefix("--slots=") { (2, text) }
             else { return true };
         match text.parse::<u64>() {
             Ok(value) if value <= u32::MAX as u64 => {
-                match target { 0 => heap.pages = value as u32, 1 => heap.slots = value, _ => heap.stack = value as u32 }
+                match target {
+                    0 => heap.pages = value as u32,
+                    1 => heap.stack = value as u32,
+                    _ => return false,
+                }
                 sized = true;
             }
             _ => invalid = Some(arg.clone()),

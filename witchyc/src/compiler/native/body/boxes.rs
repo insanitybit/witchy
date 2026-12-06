@@ -39,7 +39,7 @@ impl Body<'_, '_> {
                 Ok(vec![self.offset(base, index, stride)])
             }
             FromLoan | PointerAddress => Ok(vec![self.one(&args[0])?]),
-            FromBuffer => {
+            FromAllocation => {
                 if !self.is_direct(id)? {
                     return Err(error(super::storage::ALLOCATION_REQUIRED));
                 }

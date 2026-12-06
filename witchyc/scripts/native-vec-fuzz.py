@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory(prefix='witchy-vec-fuzz-') as work:
         ways.append(('default under the guard allocator', [work / 'default', '--output', '--input', '--allocator'], {'DYLD_INSERT_LIBRARIES': guard}))
     if a.runtime:
         module = work / 'module.wasm'
-        built = subprocess.run([a.compiler, 'build', source, '-o', module, '--heap-pages=256', '--slots=4096'], env=base, capture_output=True, text=True)
+        built = subprocess.run([a.compiler, 'build', source, '-o', module, '--heap-pages=256'], env=base, capture_output=True, text=True)
         if built.returncode: sys.exit(f'the Wasm build failed:\n{built.stderr[-2000:]}')
     run_env = {**base, 'WITCHY_REPORT_LIVE': '1'}
     runs = 0

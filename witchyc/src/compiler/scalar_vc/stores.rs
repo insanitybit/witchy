@@ -82,7 +82,7 @@ impl Context<'_> {
                 writes.push(((root, join(path, &[BOX_ADDRESS])), parts.0));
                 writes.push(((root, join(path, &[BOX_ID])), parts.1));
             }
-            Value::BoxOp(crate::compiler::operations::BoxOp::FromBuffer, _, args) => {
+            Value::BoxOp(crate::compiler::operations::BoxOp::FromAllocation, _, args) => {
                 let (word, incarnation) = self.pointer_parts(&args[0])?;
                 self.hypotheses.push(Prop::Compare(">", word.clone(), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), word));

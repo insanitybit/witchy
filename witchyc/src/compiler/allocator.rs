@@ -10,18 +10,13 @@ use std::cell::Cell;
 pub struct Heap {
     /// Pages of program memory; the heap is what lies above `HEAP_LOW`.
     pub pages: u32,
-    /// Reserved in the existing build-session configuration.
-    pub slots: u64,
     /// Bytes of call frames.
     pub stack: u32,
 }
 impl Heap {
-    pub const DEFAULT: Heap = Heap { pages: 3, slots: 64, stack: 16_384 };
+    pub const DEFAULT: Heap = Heap { pages: 3, stack: 16_384 };
     pub fn checked(self) -> Result<Self, String> {
         if !(3..=16_384).contains(&self.pages) { return Err("heap pages must be between 3 and 16384".into()); }
-        if !self.slots.is_power_of_two() || !(64..=1_048_576).contains(&self.slots) {
-            return Err("allocation slots must be a power of two between 64 and 1048576".into());
-        }
         if self.stack % 8 != 0 || !(1024..=65_536).contains(&self.stack) {
             return Err("stack bytes must be a multiple of 8 between 1024 and 65536".into());
         }
@@ -31,8 +26,8 @@ impl Heap {
     pub fn heap_high(self) -> u64 { self.pages as u64 * 65_536 }
     pub fn heap_bytes(self) -> u64 { self.heap_high() - HEAP_LOW }
     pub fn quanta(self) -> u64 { self.heap_bytes() / QUANTUM }
-    pub fn occupancy(self) -> u64 { 64 }
-    pub fn metadata_pages(self) -> u32 { (self.occupancy() + self.quanta()).div_ceil(65_536) as u32 }
+    pub fn extent_map_base(self) -> u64 { 64 }
+    pub fn metadata_pages(self) -> u32 { (self.extent_map_base() + self.quanta()).div_ceil(65_536) as u32 }
 }
 static CHOSEN: std::sync::OnceLock<Heap> = std::sync::OnceLock::new();
 thread_local! { static OVERRIDE: Cell<Option<Heap>> = const { Cell::new(None) }; }
@@ -89,14 +84,15 @@ pub(super) fn receipt(program: &Program, indices: &Indices) -> String {
     let h = heap();
     let print = indices.print.map(|i| i.to_string()).unwrap_or_else(|| "null".into());
     let authorize = indices.authorize.expect("heap authorizer import");
-    let types = program.layouts.buffers().iter().enumerate().map(|(id, buffer)| {
-        format!("{{\"buffer_id\":{id},\"allocation_type_id\":{},\"element\":\"{}\",\"stride\":{},\"alignment\":{},\"initialized_operations\":{},\"element_carriers\":{}}}",
-            id + 1, buffer.element_name, buffer.stride, buffer.alignment,
+    let layouts = program.layouts.buffers().iter().enumerate().map(|(id, buffer)| {
+        format!("{{\"layout_id\":{id},\"element\":\"{}\",\"stride\":{},\"alignment\":{},\"initialized_operations\":{},\"element_carriers\":{}}}",
+            buffer.element_name, buffer.stride, buffer.alignment,
             program.layouts.flat(buffer.element).len() <= ELEMENT_CARRIERS, program.layouts.flat(buffer.element).len())
     }).collect::<Vec<_>>().join(",");
-    format!("{{\"contract\":\"witchy.typed-buffer.v3\",\"profile\":\"witchy.buffer.v2\",\"memory_pages\":{},\"memory_bytes\":{},\"stack_low\":{},\"stack_high\":{STACK_HIGH},\"heap_low\":{HEAP_LOW},\"heap_high\":{},\"quantum\":{QUANTUM},\"metadata_memory\":{METADATA_MEMORY},\"metadata_pages\":{},\"metadata_slots\":0,\"metadata_entry_bytes\":0,\"metadata_base\":0,\"free_hints\":{FREE_QUANTUM},\"occupancy_base\":{},\"generation_max\":0,\"allocator_handle\":{HANDLE},\"initialization_bitmap_low\":{},\"initialization_bitmap_high\":{},\"element_carrier_limit\":{ELEMENT_CARRIERS},\"imports\":{{\"print\":{print},\"authorize\":{authorize}}},\"helpers\":{{\"type_info\":{},\"validate\":{},\"try_alloc\":{},\"capacity\":{},\"try_release\":{},\"slot_prepare\":{}}},\"type_ids\":[{types}]}}",
-        h.pages, h.heap_high(), h.stack_low(), h.heap_high(), h.metadata_pages(), h.occupancy(), h.occupancy() + h.quanta(), h.occupancy() + h.quanta(),
-        indices.type_info, indices.validate, indices.try_alloc, indices.capacity, indices.try_release, indices.slot_prepare)
+    let extent_map_end = h.extent_map_base() + h.quanta();
+    format!("{{\"contract\":\"witchy.pointer-heap.v1\",\"profile\":\"witchy.buffer.v2\",\"memory_pages\":{},\"memory_bytes\":{},\"stack_low\":{},\"stack_high\":{STACK_HIGH},\"heap_low\":{HEAP_LOW},\"heap_high\":{},\"quantum\":{QUANTUM},\"metadata_memory\":{METADATA_MEMORY},\"metadata_pages\":{},\"extent_map_base\":{},\"extent_map_end\":{extent_map_end},\"allocator_handle\":{HANDLE},\"element_carrier_limit\":{ELEMENT_CARRIERS},\"imports\":{{\"print\":{print},\"authorize\":{authorize}}},\"helpers\":{{\"try_alloc\":{},\"try_release\":{}}},\"layouts\":[{layouts}]}}",
+        h.pages, h.heap_high(), h.stack_low(), h.heap_high(), h.metadata_pages(), h.extent_map_base(),
+        indices.try_alloc, indices.try_release)
 }
 pub(super) fn bodies(program: &Program) -> Vec<Vec<u8>> {
     let mut helpers = vec![vec![0, 0x00, 0x0b]; HELPERS as usize];
@@ -175,7 +171,7 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
         c.get(cursor); c.i64(7); c.op(AND); c.op(EQZ);
         c.get(cursor); c.i64(8); c.op(ADD); c.i64(h.quanta()); c.op(LE); c.op(0x71);
         c.if_(|c| {
-            c.i64(h.occupancy()); c.get(cursor); c.op(ADD); c.set(address);
+            c.i64(h.extent_map_base()); c.get(cursor); c.op(ADD); c.set(address);
             c.load_from(address, 0x29, 0); c.set(word);
             c.get(word); c.i64(REPEAT_BYTE * DIRECT_CONTINUATION); c.op(EQ);
             c.if_(|c| {
@@ -191,7 +187,7 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
                 c.branch(2);
             });
         });
-        c.i64(h.occupancy()); c.get(cursor); c.op(ADD); c.set(address);
+        c.i64(h.extent_map_base()); c.get(cursor); c.op(ADD); c.set(address);
         c.load_from(address, 0x31, 0); c.op(EQZ);
         c.if_else(|c| {
             c.get(lowest); c.i64(h.quanta()); c.op(EQ); c.if_(|c| { c.get(cursor); c.set(lowest); });
@@ -208,7 +204,7 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
     c.get(lowest); c.get(first); c.op(EQ);
     c.if_else(|c| c.store_at(FREE_QUANTUM, |c| { c.get(first); c.get(quanta); c.op(ADD); }, 0x37, 3),
         |c| c.store_at(FREE_QUANTUM, |c| c.get(lowest), 0x37, 3));
-    c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address);
+    c.i64(h.extent_map_base()); c.get(first); c.op(ADD); c.set(address);
     c.store_to(address, |c| c.i64(DIRECT_START), 0x3c, 0);
     c.get(address); c.i64(1); c.op(ADD); c.set(address);
     c.get(quanta); c.i64(1); c.op(SUB); c.set(remaining);
@@ -222,7 +218,7 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
 }
 /// Return a validated allocation extent to the free-quantum search.
 fn free_quanta(c: &mut Code, h: Heap, first: u32, quanta: u32, address: u32, remaining: u32) {
-    c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address); c.get(quanta); c.set(remaining);
+    c.i64(h.extent_map_base()); c.get(first); c.op(ADD); c.set(address); c.get(quanta); c.set(remaining);
     span(c, address, remaining,
         |c| c.store_to(address, |c| c.i64(0), 0x37, 0),
         |c| c.store_to(address, |c| c.i64(0), 0x3c, 0));
@@ -244,7 +240,7 @@ fn try_release(h: Heap) -> Vec<u8> {
     c.get(0); c.i64(HEAP_LOW); c.op(SUB); c.i64(5); c.op(SHR); c.set(first);
     c.get(size); c.i64(QUANTUM - 1); c.op(ADD); c.i64(5); c.op(SHR); c.set(quanta);
     c.get(first); c.get(quanta); c.op(ADD); c.i64(h.quanta()); c.op(GT); c.trap_if();
-    c.i64(h.occupancy()); c.get(first); c.op(ADD); c.set(address);
+    c.i64(h.extent_map_base()); c.get(first); c.op(ADD); c.set(address);
     c.load_from(address, 0x31, 0); c.i64(DIRECT_START); c.op(NE); c.trap_if();
     c.get(address); c.i64(1); c.op(ADD); c.set(address);
     c.get(quanta); c.i64(1); c.op(SUB); c.set(remaining);
@@ -576,7 +572,7 @@ mod tests {
                     refusals += 1;
                 }
             }
-            let map = &memory[heap.occupancy() as usize..][..used.len()];
+            let map = &memory[heap.extent_map_base() as usize..][..used.len()];
             assert!(map.iter().zip(&used).all(|(&byte, &occupied)| (byte != 0) == occupied));
         }
         assert!(releases > 32 && refusals > 32);
@@ -584,26 +580,25 @@ mod tests {
 
     #[test]
     fn layout_regions_are_ordered_and_fit_their_pages() {
-        for heap in [Heap::DEFAULT, Heap { pages: 5, slots: 128, stack: 4096 }, Heap { pages: 16_384, slots: 1_048_576, stack: 65_536 }] {
+        for heap in [Heap::DEFAULT, Heap { pages: 5, stack: 4096 }, Heap { pages: 16_384, stack: 65_536 }] {
             let h = heap.checked().expect("supported sizes");
             assert!(h.stack_low() >= 1024 && h.stack_low() < STACK_HIGH && (STACK_HIGH as u64) <= HEAP_LOW);
             assert_eq!(h.heap_bytes() % QUANTUM, 0);
-            assert!(h.occupancy() >= LAST_POSITION + 8);
-            assert!(h.occupancy() + h.quanta() <= h.metadata_pages() as u64 * 65_536);
-            assert!(h.occupancy() + h.quanta() < 1 << 31 && h.heap_high() <= 1 << 30);
+            assert!(h.extent_map_base() >= LAST_POSITION + 8);
+            assert!(h.extent_map_base() + h.quanta() <= h.metadata_pages() as u64 * 65_536);
+            assert!(h.extent_map_base() + h.quanta() < 1 << 31 && h.heap_high() <= 1 << 30);
         }
-        assert_eq!((Heap::DEFAULT.occupancy(), Heap::DEFAULT.metadata_pages()), (64, 1));
+        assert_eq!((Heap::DEFAULT.extent_map_base(), Heap::DEFAULT.metadata_pages()), (64, 1));
     }
     #[test]
     fn unsupported_sizes_are_refused() {
-        for heap in [Heap { pages: 2, ..Heap::DEFAULT }, Heap { pages: 16_385, ..Heap::DEFAULT }, Heap { slots: 96, ..Heap::DEFAULT },
-            Heap { slots: 32, ..Heap::DEFAULT }, Heap { stack: 1020, ..Heap::DEFAULT }, Heap { stack: 65_544, ..Heap::DEFAULT }] {
+        for heap in [Heap { pages: 2, ..Heap::DEFAULT }, Heap { pages: 16_385, ..Heap::DEFAULT }, Heap { stack: 1020, ..Heap::DEFAULT }, Heap { stack: 65_544, ..Heap::DEFAULT }] {
             assert!(heap.checked().is_err(), "{heap:?}");
         }
     }
     #[test]
     fn a_thread_can_build_with_its_own_sizes() {
-        let chosen = Heap { pages: 9, slots: 256, stack: 2048 };
+        let chosen = Heap { pages: 9, stack: 2048 };
         assert_eq!(with_heap(chosen, heap), chosen);
         assert_eq!(heap(), Heap::DEFAULT);
     }

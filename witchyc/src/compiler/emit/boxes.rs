@@ -111,7 +111,7 @@ impl Emitter<'_> {
             out.push(0xad); // i64.extend_i32_u, the raw pointer register carrier
             return;
         }
-        if op == BoxOp::FromBuffer {
+        if op == BoxOp::FromAllocation {
             // Reading the allocation's address does not access any element.
             debug_assert!(self.layouts.buffers()[id as usize].direct);
             let word = self.box_word(out, op, &args[0]);

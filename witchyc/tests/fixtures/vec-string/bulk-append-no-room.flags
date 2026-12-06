@@ -1,2 +1,2 @@
-build: --heap-pages=3 --slots=64
+build: --heap-pages=3
 run: --fuel=400000000

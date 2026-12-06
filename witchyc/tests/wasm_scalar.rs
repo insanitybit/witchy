@@ -935,20 +935,18 @@ fn pointer_heap_uses_a_private_extent_map() {
     assert!(report.contains("\"runtime_profile\":\"witchy.buffer.v2\""));
     assert!(report.contains("\"frame_memory\":{\"pages\":3,\"maximum_pages\":3,\"stack_low\":50176,\"stack_high\":66560,\"stack_alignment\":8,\"allocator\":true,\"memory_exported\":true}"));
     assert!(report.contains("\"imports\":{\"print\":0,\"authorize\":3}"));
-    assert!(report.contains("\"try_alloc\":14,\"capacity\":15,\"try_release\":16"), "{report}");
-    assert!(report.contains("\"metadata_slots\":0"));
-    assert!(report.contains("\"initialization_bitmap_low\":3136,\"initialization_bitmap_high\":3136"));
+    assert!(report.contains("\"try_alloc\":14,\"try_release\":16"), "{report}");
+    assert!(report.contains("\"extent_map_base\":64,\"extent_map_end\":3136"));
     assert!(report.contains("\"element\":\"U8\",\"stride\":1,\"alignment\":1,\"initialized_operations\":true,\"element_carriers\":1"));
 }
 
 #[test]
-fn boxes_use_a_wasm_heap_without_generation_slots_or_cell_bits() {
+fn boxes_use_the_wasm_pointer_heap() {
     let source = "fn main(out: Console<Write>, arena: Allocator):\n    let r: Result<Box<U64>, U64> = memory.try_box(&arena, 37)\n    match move r:\n        Ok(owner):\n            out.print_int(memory.unbox(move owner))\n        Err(value):\n            out.print_int(value)\n";
     let (_, report) = witchy_two::wasm::compile_report(source).unwrap();
-    assert!(report.contains("\"metadata_slots\":0,"));
-    assert!(report.contains("\"generation_max\":0,"));
+    assert!(report.contains("\"contract\":\"witchy.pointer-heap.v1\""));
     // The default heap has 3072 quanta. Its private extent map ends at byte 3136.
-    assert!(report.contains("\"initialization_bitmap_low\":3136,\"initialization_bitmap_high\":3136,"));
+    assert!(report.contains("\"extent_map_base\":64,\"extent_map_end\":3136,"));
 }
 
 #[test]
@@ -957,11 +955,15 @@ fn allocator_only_empty_type_table_and_nonheap_buffer_borrows_remain_distinct() 
     // Allocator state has its own memory (2026-11-14).
     assert_eq!(wasm_section_payload(&bytes, 5).unwrap(), &[2, 1, 3, 3, 1, 1, 1]);
     assert!(report.contains("\"imports\":{\"print\":null,\"authorize\":0}"));
-    assert!(report.contains("\"helpers\":{\"type_info\":8,\"validate\":9,\"try_alloc\":10,\"capacity\":11,\"try_release\":12,\"slot_prepare\":13}"));
-    assert!(report.contains("\"type_ids\":[]"));
+    assert!(report.contains("\"helpers\":{\"try_alloc\":10,\"try_release\":12}"));
+    assert!(report.contains("\"layouts\":[]"));
     let error = compile(&format!("{DRAIN_U8}fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 0)\n    match move r:\n        Ok(b):\n            let consumed = drain(move b)\n        Err(code):\n            return\n")).unwrap_err();
     assert_eq!(error.code, "W0403");
     assert!(error.message.contains("Wasm storage operations require Allocation<T>"));
+    linear_w0401_refuses(
+        "fn old(storage: &Buffer<U8>) -> *const U8:\n    return memory.as_ptr(storage)\nfn main():\n    return\n",
+        "forming a raw allocation pointer requires Allocation<T>",
+    );
     // An unreached function is not emitted (2026-11-15), so it selects no frame either.
     let (bytes, report) = witchy_two::wasm::compile_report("fn unused(b: &mut Buffer<U8>):\n    return\nfn main():\n    return\n").unwrap();
     assert!(wasm_section_payload(&bytes, 5).is_none());
