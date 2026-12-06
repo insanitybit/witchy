@@ -1,5 +1,8 @@
 //! Environment grants are snapshotted at binding time.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::env_names;
 use super::global::{Global, Table};
 use core::{
@@ -106,7 +109,7 @@ pub(super) fn witchy_bind_env(option: &CStr) -> bool {
 
 fn check(valid: bool) {
     if !valid {
-        unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+        hardware_trap::trap()
     }
 }
 

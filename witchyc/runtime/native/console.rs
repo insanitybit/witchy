@@ -45,7 +45,7 @@ static mut LINE_START: bool = true;
 unsafe extern "C" {
     fn setvbuf(
         stream: *mut core::ffi::c_void,
-        buffer: *mut u8,
+        buffer: *mut core::ffi::c_char,
         mode: core::ffi::c_int,
         size: usize,
     ) -> core::ffi::c_int;

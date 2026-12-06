@@ -1,5 +1,8 @@
 //! Guest output staging and broker commit.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::Global;
 use core::{
     ffi::{c_int, c_void},
@@ -51,7 +54,7 @@ unsafe extern "C" {
 }
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 fn status(result: c_int) -> u64 {

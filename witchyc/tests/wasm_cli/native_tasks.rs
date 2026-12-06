@@ -88,16 +88,11 @@ fn main(allocator: Allocator, out: Console<Write>):
 }
 
 fn build_task(fixture: &Fixture) {
-    let target = if cfg!(target_os = "macos") {
-        "--target=macos-arm64"
-    } else {
-        "--target=linux-arm64"
-    };
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "main.wy", "-o", "task", target])
+        .args(["build", "main.wy", "-o", "task", "--target=native"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");

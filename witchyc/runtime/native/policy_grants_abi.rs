@@ -1,3 +1,6 @@
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::State;
 use super::policy_grants::Grants;
 use core::ffi::CStr;
@@ -11,7 +14,7 @@ const POLICY_GRANTS: u64 = 16384;
 static GRANTS: State<Grants> = State::new(Grants::new());
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 pub(super) fn witchy_bind_policy_grant(text: &CStr) -> bool {

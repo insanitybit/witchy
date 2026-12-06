@@ -1,5 +1,8 @@
 //! Bounded UTF-8 launch arguments and guest selection.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::{Global, State, Table};
 use core::ffi::CStr;
 
@@ -126,7 +129,7 @@ extern "C" fn witchy_args_fit(words: u32, bytes: u32) -> bool {
 
 fn check_grant(grant: u64) {
     if grant != ARGS {
-        unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+        hardware_trap::trap()
     }
 }
 

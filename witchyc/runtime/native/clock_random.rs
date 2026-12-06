@@ -1,5 +1,8 @@
 //! Native clock and platform randomness adapters.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use core::{ffi::c_int, mem::MaybeUninit};
 
 #[repr(C)]
@@ -27,7 +30,7 @@ unsafe extern "C" {
 }
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 #[unsafe(no_mangle)]

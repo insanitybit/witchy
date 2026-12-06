@@ -1,5 +1,8 @@
 //! FIFO for accepted sockets waiting for the active worker.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::{Global, State};
 use super::sys;
 use core::ffi::{CStr, c_int};
@@ -800,7 +803,7 @@ static GROUPS: State<[NetworkGroup; GROUP_SLOTS]> = State::new(
 static NEXT_GROUP: Global<u64> = Global::new(GROUP_BASE);
 
 fn socket_trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 fn live_group(groups: &mut [NetworkGroup; GROUP_SLOTS], handle: u64) -> Option<&mut NetworkGroup> {
@@ -1357,7 +1360,7 @@ pub(super) unsafe fn launch_connections(
     #[cfg(target_os = "macos")]
     const ROOT_FLAGS: c_int = 0x2110_0000;
     #[cfg(target_os = "linux")]
-    const ROOT_FLAGS: c_int = 0o40000 | 0o2000000 | 0o100000;
+    const ROOT_FLAGS: c_int = super::sys::linux_abi::O_DIRECTORY | 0o2000000 | super::sys::linux_abi::O_NOFOLLOW;
     // SAFETY: called only with a directory argument that is not null, which
     // the launcher passes as a C string.
     let open_root = |path: *const c_char| {

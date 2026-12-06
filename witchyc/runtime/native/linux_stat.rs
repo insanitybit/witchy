@@ -1,4 +1,4 @@
-//! Linux AArch64 descriptor metadata. The libc `stat` layout is target ABI,
+//! Linux descriptor metadata. The libc `stat` layout is target ABI,
 //! never a guest-controlled value; callers use only initialized fields.
 use core::ffi::{CStr, c_char, c_int};
 
@@ -12,6 +12,8 @@ pub(super) struct Dirent {
 }
 
 #[repr(C)]
+#[cfg(target_arch = "aarch64")]
+#[derive(Default)]
 pub(super) struct Stat {
     pub(super) device: u64,
     pub(super) inode: u64,
@@ -29,38 +31,48 @@ pub(super) struct Stat {
     reserved: [u32; 2],
 }
 
+#[repr(C)]
+#[cfg(target_arch = "x86_64")]
+#[derive(Default)]
+pub(super) struct Stat {
+    pub(super) device: u64,
+    pub(super) inode: u64,
+    pub(super) links: u64,
+    pub(super) mode: u32,
+    pub(super) uid: u32,
+    gid: u32,
+    pad: i32,
+    rdev: u64,
+    pub(super) size: i64,
+    block_size: i64,
+    blocks: i64,
+    times: [[i64; 2]; 3],
+    reserved: [i64; 3],
+}
+
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<Stat>() == 128 && align_of::<Stat>() == 8);
     assert!(offset_of!(Dirent, kind) == 18);
     assert!(offset_of!(Dirent, name) == 19);
+    assert!(align_of::<Stat>() == 8);
     assert!(offset_of!(Stat, device) == 0);
     assert!(offset_of!(Stat, inode) == 8);
-    assert!(offset_of!(Stat, mode) == 16);
-    assert!(offset_of!(Stat, links) == 20);
-    assert!(offset_of!(Stat, uid) == 24);
     assert!(offset_of!(Stat, size) == 48);
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert!(size_of::<Stat>() == 128);
+        assert!(offset_of!(Stat, mode) == 16);
+        assert!(offset_of!(Stat, links) == 20);
+        assert!(offset_of!(Stat, uid) == 24);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert!(size_of::<Stat>() == 144);
+        assert!(offset_of!(Stat, links) == 16);
+        assert!(offset_of!(Stat, mode) == 24);
+        assert!(offset_of!(Stat, uid) == 28);
+    }
 };
-
-impl Stat {
-    /// What a call fills in. Every field is an integer, so zero is a value of each.
-    const ZERO: Self = Self {
-        device: 0,
-        inode: 0,
-        mode: 0,
-        links: 0,
-        uid: 0,
-        gid: 0,
-        rdev: 0,
-        pad1: 0,
-        size: 0,
-        block_size: 0,
-        pad2: 0,
-        blocks: 0,
-        times: [[0; 2]; 3],
-        reserved: [0; 2],
-    };
-}
 
 unsafe extern "C" {
     fn fstat(fd: c_int, info: *mut Stat) -> c_int;
@@ -71,7 +83,7 @@ unsafe extern "C" {
 /// Open without following a symlink in any component. On kernels without
 /// openat2, fail closed instead of falling back to final-component checks.
 pub(super) fn open_no_symlinks(path: &CStr) -> c_int {
-    openat_no_symlinks(-100, path, 0o2000000 | 0o100000 | 0o4000)
+    openat_no_symlinks(-100, path, 0o2000000 | super::sys::linux_abi::O_NOFOLLOW | 0o4000)
 }
 
 /// Opens `path` under the directory `base`, or as `open` does when `base` is
@@ -99,11 +111,11 @@ pub(super) fn openat_no_symlinks(base: c_int, path: &CStr, flags: c_int) -> c_in
     };
     // SAFETY: `openat2` reads `path`, a C string, and `how` for the size
     // given, and keeps neither.
-    unsafe { syscall(437, base, path.as_ptr(), &raw const how, size_of::<How>()) as c_int }
+    unsafe { syscall(super::sys::linux_abi::OPENAT2 as _, base, path.as_ptr(), &raw const how, size_of::<How>()) as c_int }
 }
 
 pub(super) fn stat(fd: c_int) -> Option<Stat> {
-    let mut info = Stat::ZERO;
+    let mut info = Stat::default();
     // SAFETY: the call writes one `Stat`, and `info` is one.
     if unsafe { fstat(fd, &mut info) } != 0 {
         return None;
@@ -113,7 +125,7 @@ pub(super) fn stat(fd: c_int) -> Option<Stat> {
 
 /// The object `name` names under the directory `fd`, a final link not followed.
 pub(super) fn stat_at(fd: c_int, name: &CStr) -> Option<Stat> {
-    let mut info = Stat::ZERO;
+    let mut info = Stat::default();
     // SAFETY: `name` is a C string, and the call writes one `Stat`.
     if unsafe { fstatat(fd, name.as_ptr(), &mut info, 0x100) } != 0 {
         return None;
@@ -144,6 +156,10 @@ fn opening_rejects_symlinks_in_every_path_component() {
     assert_eq!(open(&root.join("real/file-link")), -1);
     let fd = open(&root.join("real/file"));
     assert!(fd >= 0);
+    let info = stat(fd).unwrap();
+    assert_eq!(info.mode & 0o170000, 0o100000);
+    assert_eq!(info.links, 1);
+    assert_eq!(info.size, 2);
     close(fd);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -153,7 +169,7 @@ fn opening_rejects_symlinks_in_every_path_component() {
 fn rooted_open_refuses_parent_escape_and_mount_crossing() {
     use std::os::unix::fs::MetadataExt;
     unsafe extern "C" { fn close(fd: c_int) -> c_int; }
-    let root = openat_no_symlinks(-100, c"/", 0o2000000 | 0o40000);
+    let root = openat_no_symlinks(-100, c"/", 0o2000000 | super::sys::linux_abi::O_DIRECTORY);
     assert!(root >= 0);
     assert_eq!(openat_no_symlinks(root, c"../etc", 0o2000000), -1);
     // /proc is normally a separate mount in Linux containers. If this host has

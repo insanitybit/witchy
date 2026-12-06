@@ -42,7 +42,7 @@ fn element(pos: &mut FuncCursor, buffer: Value, index: i64) -> Value {
 fn optimize(function: ir::Function) -> ir::Function {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed").expect("a setting");
-    let isa = cranelift_codegen::isa::lookup_by_name("aarch64-apple-darwin").expect("arm64").finish(settings::Flags::new(flags)).expect("an isa");
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host()).expect("native ISA").finish(settings::Flags::new(flags)).expect("an isa");
     let mut context = Context::for_function(function);
     context.optimize(&*isa, &mut Default::default()).expect("optimizes");
     cranelift_codegen::verify_function(&context.func, isa.flags()).expect("verifies");

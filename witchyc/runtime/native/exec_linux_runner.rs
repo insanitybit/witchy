@@ -345,13 +345,13 @@ fn warden_runs_granted_program_and_reaps_runner() {
     let executable = std::env::current_exe().unwrap();
     let parent = CString::new(executable.parent().unwrap().as_os_str().as_bytes()).unwrap();
     let name = CString::new(executable.file_name().unwrap().as_bytes()).unwrap();
-    let directory = sys::open(&parent, 0o40000 | 0o2000000);
+    let directory = sys::open(&parent, super::sys::linux_abi::O_DIRECTORY | 0o2000000);
     assert!(directory >= 0);
     assert!(exec_programs::witchy_exec_setup(directory, &[name.as_c_str()], 4096));
     assert!(witchy_exec_start_runner());
     let identity = std::fs::metadata(&executable).unwrap();
     assert!(witchy_exec_program(identity.dev(), identity.ino()));
-    let cwd = sys::open(c"/tmp", 0o40000 | 0o2000000);
+    let cwd = sys::open(c"/tmp", super::sys::linux_abi::O_DIRECTORY | 0o2000000);
     assert!(cwd >= 0);
     assert!(witchy_exec_set_cwd(cwd));
     let mut channel = [-1; 2];
@@ -392,7 +392,7 @@ fn warden_cleans_up_after_runner_is_killed() {
     let executable = std::env::current_exe().unwrap();
     let parent = CString::new(executable.parent().unwrap().as_os_str().as_bytes()).unwrap();
     let name = CString::new(executable.file_name().unwrap().as_bytes()).unwrap();
-    let directory = sys::open(&parent, 0o40000 | 0o2000000);
+    let directory = sys::open(&parent, super::sys::linux_abi::O_DIRECTORY | 0o2000000);
     assert!(directory >= 0);
     assert!(exec_programs::witchy_exec_setup(directory, &[name.as_c_str()], 4096));
     assert!(witchy_exec_start_runner());

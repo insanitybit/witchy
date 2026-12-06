@@ -1,5 +1,8 @@
 //! Native timer handles and deadlines. Timers are polled on the guest thread.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 // A proof checks a table of eight places: the solver does not finish 4096.
 const SLOTS: usize = if cfg!(kani) { 8 } else { 4096 };
 const TIMER_BIT: u64 = 1 << 48;
@@ -52,7 +55,7 @@ impl Timers {
 }
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 #[unsafe(no_mangle)]

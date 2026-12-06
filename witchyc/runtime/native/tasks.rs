@@ -1,6 +1,9 @@
 //! Cooperative tasks on guarded stacks. Only the launching thread may
 //! access these globals. No Rust reference spans a context switch.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::Global;
 #[path = "task_switch.rs"]
 mod task_switch;
@@ -15,9 +18,6 @@ use core::{
 
 const SLOTS: usize = 256;
 const LANES: usize = 256;
-const CONTEXT_X19: usize = 0;
-const CONTEXT_LR: usize = 11;
-const CONTEXT_SP: usize = 20;
 
 #[repr(C, align(16))]
 struct Context([usize; 22]);
@@ -90,7 +90,7 @@ static mut CURRENT: *mut Task = ptr::null_mut();
 static NEXT: Global<u64> = Global::new(SLOTS as u64);
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 fn slot(handle: u64) -> *mut *mut Task {
@@ -179,13 +179,10 @@ unsafe extern "C" fn witchy_task_spawn(
         unsafe { munmap(mapping, size) };
         return 0;
     }
-    let mut context = [0; 22];
-    context[CONTEXT_X19] = task.expose_provenance();
-    context[CONTEXT_LR] = (witchy_task_bootstrap as *const ()).expose_provenance();
-    context[CONTEXT_SP] = unsafe { start.add(stack) }.expose_provenance();
+    let context = unsafe { task_switch::initial(task, start.add(stack)) };
     unsafe {
         task.write(Task {
-            task: Context(context),
+            task: context,
             caller: Context([0; 22]),
             parent: ptr::null_mut(),
             handle,

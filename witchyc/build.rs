@@ -3,15 +3,18 @@ use std::{env, path::{Path, PathBuf}, process::Command};
 // Build the fixed runtime once, then embed its objects in witchyc.
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(kani)");
+    println!("cargo:rustc-check-cfg=cfg(witchy_native_host)");
 
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
-        return;
-    }
-    let macos = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => true,
-        Ok("linux") if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") => false,
+    let macos = match (
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
+        env::var("CARGO_CFG_TARGET_ENV").as_deref(),
+    ) {
+        (Ok("macos"), Ok("aarch64"), _) => true,
+        (Ok("linux"), Ok("aarch64" | "x86_64"), Ok("gnu")) => false,
         _ => return,
     };
+    println!("cargo:rustc-cfg=witchy_native_host");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     println!("cargo:rustc-check-cfg=cfg(witchy_native_aws_lc)");
     println!("cargo:rerun-if-env-changed=WITCHY_NATIVE_AWS_LC_ROOT");

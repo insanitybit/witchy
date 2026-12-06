@@ -1,5 +1,8 @@
 //! Native ML-DSA signing through the pinned AWS-LC provider.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::{Global, Table};
 use core::ffi::{CStr, c_char, c_int};
 
@@ -373,7 +376,7 @@ unsafe extern "C" fn witchy_secret_hmac_sha384(
 }
 
 pub(super) fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 /// One named secret of the program, or one issued from the store. Each field

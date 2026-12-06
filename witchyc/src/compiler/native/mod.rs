@@ -40,6 +40,8 @@ pub(super) const BROKERED: bool = cfg!(any(target_os = "macos", target_os = "lin
 
 pub(super) const TARGET: &str = if cfg!(target_os = "macos") {
     "macos-arm64"
+} else if cfg!(target_arch = "x86_64") {
+    "linux-x86-64"
 } else {
     "linux-arm64"
 };
@@ -139,7 +141,7 @@ pub(super) fn compile(
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "stderr" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net" | "net-arg"
                         | "listen" | "socket" | "dir" | "locked-dir" | "locked-link" | "file" | "input" | "exec" | "exec-env" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "sqlite" | "end") {
-                        return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for linux-arm64 (native secrets need a compiler built with the AWS-LC FIPS module)")));
+                        return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for {TARGET} (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
                 }
             }

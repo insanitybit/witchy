@@ -661,7 +661,7 @@ fn linux_native_tls_record_crypto_preserves_output_on_failed_authentication() {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .args(["build", "tests/fixtures/crypto/tls-aead.wy", "-o"])
         .arg(&executable)
-        .arg("--target=linux-arm64")
+        .arg("--target=native")
         .output().unwrap());
     assert_eq!(
         success(Command::new(executable).arg("--output").output().unwrap()),

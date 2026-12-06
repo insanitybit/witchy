@@ -132,7 +132,7 @@ fn broker_reads_only_the_granted_directory() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("allowed"), b"safe").unwrap();
     let name = CString::new(root.as_os_str().as_bytes()).unwrap();
-    let fd = unsafe { open(name.as_ptr(), 0o40000 | 0o2000000) };
+    let fd = unsafe { open(name.as_ptr(), sys::linux_abi::O_DIRECTORY | 0o2000000) };
     assert!(fd >= 0);
     let mut port = 0;
     let mut relay = -1;
@@ -219,7 +219,7 @@ fn confined_broker_runs_only_the_granted_executable() {
     let executable = std::env::current_exe().unwrap();
     let parent = CString::new(executable.parent().unwrap().as_os_str().as_bytes()).unwrap();
     let name = CString::new(executable.file_name().unwrap().as_bytes()).unwrap();
-    let fd = unsafe { open(parent.as_ptr(), 0o40000 | 0o2000000) };
+    let fd = unsafe { open(parent.as_ptr(), sys::linux_abi::O_DIRECTORY | 0o2000000) };
     assert!(fd >= 0);
     assert!(exec_programs::witchy_exec_setup(fd, &[name.as_c_str()], 1_048_576));
     let mut port = 0;

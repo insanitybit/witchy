@@ -1,5 +1,8 @@
 //! Guest-visible Exec capabilities and run handles. Broker operations are
 //! serialized by the guest thread; handles are never recycled in a run.
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::broker_transport::{
     witchy_broker_exec_args, witchy_broker_exec_env, witchy_broker_exec_input,
     witchy_broker_exec_out, witchy_broker_exec_run,
@@ -108,7 +111,7 @@ static BYTES_LEFT: Global<u64> = Global::new(1048576);
 static BYTES_GRANTED: Global<u64> = Global::new(1048576);
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 fn allocate(kind: u8) -> &'static mut Entry {

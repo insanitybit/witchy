@@ -778,7 +778,7 @@ fn native_float_bits_and_pointer_owner_results_match_existing_fixtures() {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+#[cfg(all(witchy_native_host, target_os = "linux"))]
 #[path = "wasm_cli/native_linux.rs"]
 mod native_linux;
 
@@ -786,15 +786,15 @@ mod native_linux;
 #[path = "wasm_cli/native_macos.rs"]
 mod native_macos;
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_file_reads.rs"]
 mod native_file_reads;
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_local_service.rs"]
 mod native_local_service;
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_tasks.rs"]
 mod native_tasks;
 
@@ -802,6 +802,6 @@ mod native_tasks;
 #[path = "wasm_cli/native_manifest.rs"]
 mod native_manifest;
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_exit_status.rs"]
 mod native_exit_status;

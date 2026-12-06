@@ -5,7 +5,7 @@ use core::ffi::{CStr, c_int};
 #[cfg(target_os = "macos")]
 const DIRECTORY_FLAGS: c_int = 0x2110_0000;
 #[cfg(target_os = "linux")]
-const DIRECTORY_FLAGS: c_int = 0o40000 | 0o2000000 | 0o100000;
+const DIRECTORY_FLAGS: c_int = super::sys::linux_abi::O_DIRECTORY | 0o2000000 | super::sys::linux_abi::O_NOFOLLOW;
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;

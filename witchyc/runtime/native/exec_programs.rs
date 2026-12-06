@@ -17,7 +17,7 @@ pub(super) const MAX_PROGRAMS: usize = 16;
 #[cfg(target_os = "macos")]
 const OPEN_FLAGS: c_int = 0x0100_0000 | 0x2000_0000 | 0x4;
 #[cfg(target_os = "linux")]
-const OPEN_FLAGS: c_int = 0o2000000 | 0o100000 | 0o4000;
+const OPEN_FLAGS: c_int = 0o2000000 | super::sys::linux_abi::O_NOFOLLOW | 0o4000;
 
 #[derive(Copy, Clone)]
 pub(super) struct Program {
@@ -283,7 +283,7 @@ fn setup_records_opened_executable_identity() {
     #[cfg(target_os = "macos")]
     const DIR_FLAGS: c_int = 0x0010_0000 | 0x0100_0000;
     #[cfg(target_os = "linux")]
-    const DIR_FLAGS: c_int = 0o40000 | 0o2000000;
+    const DIR_FLAGS: c_int = super::sys::linux_abi::O_DIRECTORY | 0o2000000;
     let fd = sys::open(&root_name, DIR_FLAGS);
     assert!(fd >= 0);
     assert!(witchy_exec_setup(fd, &[name.as_c_str(), link.as_c_str()], 42));

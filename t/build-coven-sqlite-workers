@@ -14,7 +14,8 @@ case "$destination" in /*) ;; *) destination="$PWD/$destination" ;; esac
 case "$(uname -sm)" in
     'Darwin arm64') target=macos-arm64 ;;
     'Linux aarch64') target=linux-arm64 ;;
-    *) echo "Coven native SQLite workers require macOS or Linux ARM64" >&2; exit 2 ;;
+    'Linux x86_64') target=linux-x86-64 ;;
+    *) echo "Coven native SQLite workers require macOS arm64, Linux arm64, or Linux x86-64" >&2; exit 2 ;;
 esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../coven/witchy2" && pwd)
 workers="$root/native-sqlite-workers.tsv"

@@ -1,5 +1,8 @@
 //! Public digest adapter for the selected platform crypto provider.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 #[cfg(witchy_native_aws_lc)]
 unsafe extern "C" {
     // The call takes no argument and reads only the provider's own state.
@@ -108,7 +111,7 @@ unsafe extern "C" fn witchy_public_digest(
     capacity: u64,
 ) -> u64 {
     if !matches!(mode, 256 | 384 | 512) {
-        unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+        hardware_trap::trap()
     }
     if let Some(error) = span_error(mode, length, capacity) {
         return error;

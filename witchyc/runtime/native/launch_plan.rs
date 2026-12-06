@@ -586,7 +586,7 @@ pub(super) mod opening {
     #[cfg(target_os = "macos")]
     const DIRECTORY: c_int = 0x0010_0000;
     #[cfg(target_os = "linux")]
-    const DIRECTORY: c_int = 0o40000;
+    const DIRECTORY: c_int = crate::sys::linux_abi::O_DIRECTORY;
     #[cfg(target_os = "macos")]
     const CLOEXEC: c_int = 0x0100_0000;
     #[cfg(target_os = "linux")]

@@ -1,5 +1,8 @@
 //! Read-only file grants are snapshotted before entering the sandbox.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::Global;
 #[cfg(target_os = "linux")]
 use super::linux_stat::stat;
@@ -35,7 +38,7 @@ struct Snapshot {
 static FILE: Global<Option<Snapshot>> = Global::new(None);
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 /// Snapshot a regular descriptor from its start. The caller retains the

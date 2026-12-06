@@ -21,7 +21,7 @@ if [ "${1:-}" = "--native" ]; then
 set -eu
 lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
 case "$(uname -sm)" in
-    'Darwin arm64'|'Linux aarch64')
+    'Darwin arm64'|'Linux aarch64'|'Linux x86_64')
         runtime_target=${CARGO_TARGET_DIR:-"$PWD/witchyc/target"}/native-runtime
         case "$runtime_target" in /*) ;; *) runtime_target="$PWD/$runtime_target" ;; esac
         set -- rustc --release --locked --manifest-path witchyc/runtime/Cargo.toml \

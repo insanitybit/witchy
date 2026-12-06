@@ -4,6 +4,7 @@ mod global;
 mod sys;
 #[path = "../../../runtime/native/linux_sandbox.rs"]
 mod linux_sandbox;
+use sys::linux_abi as abi;
 use std::ffi::{c_int, c_long, c_void};
 unsafe extern "C" {
     fn witchy_install_sandbox_with_relay(
@@ -44,22 +45,22 @@ fn main() {
             if open(c"/etc/passwd".as_ptr(), 0) >= 0 {
                 _exit(73);
             }
-            if syscall(64, (pair[1] as u64) | (1u64 << 32), &byte, 1usize) >= 0 {
+            if syscall(abi::WRITE as c_long, (pair[1] as u64) | (1u64 << 32), &byte, 1usize) >= 0 {
                 _exit(74);
             }
-            if syscall(198, 2i32, 1i32, 0i32) >= 0 {
+            if syscall(abi::SOCKET as c_long, 2i32, 1i32, 0i32) >= 0 {
                 _exit(75);
             }
-            if syscall(222, 0u64, 4096usize, 7i32, 0x22i32, -1i32, 0u64) >= 0 {
+            if syscall(abi::MMAP as c_long, 0u64, 4096usize, 7i32, 0x22i32, -1i32, 0u64) >= 0 {
                 _exit(76);
             }
             let page = getauxval(6); // AT_PAGESZ
-            let address = syscall(222, 0u64, page, 3u64, 0x22u64, -1i64, 0u64);
-            if address < 0 || syscall(226, address, page, 0u64) != 0 {
+            let address = syscall(abi::MMAP as c_long, 0u64, page, 3u64, 0x22u64, -1i64, 0u64);
+            if address < 0 || syscall(abi::MPROTECT as c_long, address, page, 0u64) != 0 {
                 _exit(77);
             }
             for protection in [3, 7, 1u64 << 32] {
-                if syscall(226, address, page, protection) >= 0 {
+                if syscall(abi::MPROTECT as c_long, address, page, protection) >= 0 {
                     _exit(78);
                 }
             }

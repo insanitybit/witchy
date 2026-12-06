@@ -4,6 +4,7 @@ mod global;
 mod sys;
 #[path = "../../../runtime/native/linux_sandbox.rs"]
 mod linux_sandbox;
+use sys::linux_abi as abi;
 use std::ffi::{c_char, c_int, c_long, c_void};
 unsafe extern "C" {
     fn witchy_confine_broker(
@@ -33,7 +34,7 @@ fn main() {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
     unsafe {
-        let dir = open(path.as_ptr(), 0o40000);
+        let dir = open(path.as_ptr(), abi::O_DIRECTORY);
         assert!(dir >= 0);
         let mut pair = [-1; 2];
         assert_eq!(socketpair(1, 1, 0, pair.as_mut_ptr()), 0);
@@ -58,10 +59,10 @@ fn main() {
             if open(c"/etc/passwd".as_ptr(), 0) >= 0 {
                 _exit(74);
             }
-            if syscall(198, 2i32, 1i32, 0i32) >= 0 {
+            if syscall(abi::SOCKET as c_long, 2i32, 1i32, 0i32) >= 0 {
                 _exit(75);
             }
-            if syscall(222, 0u64, 4096usize, 7i32, 0x22i32, -1i32, 0u64) >= 0 {
+            if syscall(abi::MMAP as c_long, 0u64, 4096usize, 7i32, 0x22i32, -1i32, 0u64) >= 0 {
                 _exit(76);
             }
             if write(pair[1], (&raw const byte).cast(), 1) != 1 {
@@ -85,18 +86,18 @@ fn main() {
             if !witchy_confine_broker(-1, -1, -1, &raw const port, 1, -1, -1) {
                 _exit(78);
             }
-            let stream = syscall(198, 2i32, 1i32, 0i32);
+            let stream = syscall(abi::SOCKET as c_long, 2i32, 1i32, 0i32);
             if stream < 0 {
                 _exit(79);
             }
-            if syscall(198, 1i32, 1i32, 0i32) >= 0 {
+            if syscall(abi::SOCKET as c_long, 1i32, 1i32, 0i32) >= 0 {
                 _exit(80);
             }
-            if syscall(198, 2i32, 2i32, 0i32) >= 0 {
+            if syscall(abi::SOCKET as c_long, 2i32, 2i32, 0i32) >= 0 {
                 _exit(81);
             }
             if syscall(
-                206,
+                abi::SENDTO as c_long,
                 stream,
                 &raw const byte,
                 1usize,

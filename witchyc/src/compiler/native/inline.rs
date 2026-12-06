@@ -388,7 +388,7 @@ mod tests {
         // So the mid-end sees the three reads as one.
         let mut flags = cranelift_codegen::settings::builder();
         cranelift_codegen::settings::Configurable::set(&mut flags, "opt_level", "speed").expect("a setting");
-        let isa = cranelift_codegen::isa::lookup_by_name("aarch64-apple-darwin").expect("arm64").finish(cranelift_codegen::settings::Flags::new(flags)).expect("an isa");
+        let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host()).expect("native ISA").finish(cranelift_codegen::settings::Flags::new(flags)).expect("an isa");
         context.optimize(&*isa, &mut Default::default()).expect("optimizes");
         let loads = context.func.layout.blocks().flat_map(|block| context.func.layout.block_insts(block)).filter(|&inst| context.func.dfg.insts[inst].opcode() == ir::Opcode::Load).count();
         assert_eq!(loads, 1);

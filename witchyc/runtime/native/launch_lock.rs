@@ -101,7 +101,7 @@ pub(in super::super) fn bind(root: c_int, wait_ms: u64) -> bool {
     #[cfg(target_os = "macos")]
     const FLAGS: c_int = 0x0010_0000 | 0x0100_0000;
     #[cfg(target_os = "linux")]
-    const FLAGS: c_int = 0o40000 | 0o2000000;
+    const FLAGS: c_int = crate::sys::linux_abi::O_DIRECTORY | 0o2000000;
     let mut fd = sys::openat(root, c".", FLAGS);
     if (0..=2).contains(&fd) {
         let moved = sys::duplicate_close_on_exec(fd, 3);

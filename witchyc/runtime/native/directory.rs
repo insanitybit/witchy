@@ -1,5 +1,8 @@
 //! Guest directory handles and path staging on the serialized guest thread.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::{Global, State};
 use core::ffi::c_int;
 
@@ -87,7 +90,7 @@ unsafe extern "C" {
 }
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 pub(super) fn file_slot(handle: u64, close: bool) -> u32 {

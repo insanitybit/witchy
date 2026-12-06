@@ -470,7 +470,7 @@ impl Session {
             // request names the compiler inputs' key and the manifest's digest, and both are
             // checked against the snapshot the build reads and again before publication.
             ["build-native", input, output, manifest, key, manifest_id] => {
-                #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+                #[cfg(witchy_native_host)]
                 {
                     let input = Path::new(input);
                     let selected = binding()?;
@@ -492,10 +492,10 @@ impl Session {
                     PROOF_TIME.set((times.proof_ns, 0));
                     reply.stdout = format!("{}\n", times.json());
                 }
-                #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))))]
+                #[cfg(not(witchy_native_host))]
                 {
                     let _ = (input, output, manifest, key, manifest_id);
-                    return Err("W0401: a manifest-bound native build requires witchyc built for macos-arm64 or linux-arm64".into());
+                    return Err("W0401: a manifest-bound native build requires witchyc built for a supported native host".into());
                 }
             }
             ["build", input, output, pages, stack, expected @ ..] if expected.len() <= 1 => {

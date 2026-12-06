@@ -1,11 +1,12 @@
-//! Linux AArch64 Landlock and seccomp adapter.
+//! Linux Landlock and seccomp adapter.
 
 use super::global::Global;
+use super::sys::linux_abi as abi;
 use super::sys::{self, Stream, perror};
 use core::ffi::{c_char, c_int, c_long, c_void};
 
 #[cfg(not(target_endian = "little"))]
-compile_error!("native seccomp argument offsets require little-endian AArch64");
+compile_error!("native seccomp argument offsets require a little-endian architecture");
 
 unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
@@ -22,7 +23,7 @@ unsafe extern "C" {
 fn close_range(first: u32, last: u32) -> c_long {
     // SAFETY: the call takes three integers and closes descriptors, which
     // touches no memory.
-    unsafe { syscall(CLOSE_RANGE, first, last, 0u32) }
+    unsafe { syscall(abi::CLOSE_RANGE as c_long, first, last, 0u32) }
 }
 
 /// `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`. Zero on success.
@@ -43,7 +44,7 @@ fn landlock_abi() -> c_long {
     // SAFETY: a version query passes no attribute for the kernel to read.
     unsafe {
         syscall(
-            LANDLOCK_CREATE_RULESET,
+            abi::LANDLOCK_CREATE_RULESET as c_long,
             core::ptr::null::<u64>(),
             0usize,
             ABI_QUERY,
@@ -54,14 +55,8 @@ fn landlock_abi() -> c_long {
 /// `landlock_restrict_self(rules, 0)`. Zero on success.
 fn landlock_restrict_self(rules: c_int) -> c_long {
     // SAFETY: the call takes a descriptor and a flags word.
-    unsafe { syscall(LANDLOCK_RESTRICT_SELF, rules, 0u32) }
+    unsafe { syscall(abi::LANDLOCK_RESTRICT_SELF as c_long, rules, 0u32) }
 }
-
-const LANDLOCK_CREATE_RULESET: c_long = 444;
-const LANDLOCK_ADD_RULE: c_long = 445;
-const LANDLOCK_RESTRICT_SELF: c_long = 446;
-const CLOSE_RANGE: c_long = 436;
-const SECCOMP: c_long = 277;
 
 /// Close every inherited descriptor except granted streams and explicitly
 /// retained descriptors, even when descriptor numbers are sparse.
@@ -135,14 +130,13 @@ pub(super) fn allow_mldsa_cleanup() {
 }
 
 fn add_crypto_entropy_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
-    const GETRANDOM: u32 = 278;
     if SIGNING.get() {
-        code.syscall(GETRANDOM, &[result(allow)]);
+        code.syscall(abi::GETRANDOM, &[result(allow)]);
     } else if ML_DSA_CLEANUP.get() {
         // The provider overwrites its DRBG state at shutdown with
         // nonblocking entropy after running the ML-DSA self-test.
         const GRND_NONBLOCK: u32 = 1;
-        code.syscall(GETRANDOM, &[
+        code.syscall(abi::GETRANDOM, &[
             load(36), // flags high word
             equal(0, 1, 0),
             result(deny),
@@ -155,14 +149,13 @@ fn add_crypto_entropy_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
 }
 
 fn add_crypto_futex_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
-    const FUTEX: u32 = 98;
     if SIGNING.get() {
-        code.syscall(FUTEX, &[result(allow)]);
+        code.syscall(abi::FUTEX, &[result(allow)]);
     } else if PUBLIC_VERIFICATION.get() {
         // glibc's pthread_once wakes a private futex when AWS-LC finishes
         // initialization. This operation cannot wake another process.
         const WAKE_PRIVATE: u32 = 129;
-        code.syscall(FUTEX, &[
+        code.syscall(abi::FUTEX, &[
             load(28), // operation high word
             equal(0, 1, 0),
             result(deny),
@@ -189,7 +182,7 @@ fn restrict_filesystem() -> bool {
     let rights: u64 = (1 << 15) - 1;
     let rules = unsafe {
         syscall(
-            LANDLOCK_CREATE_RULESET,
+            abi::LANDLOCK_CREATE_RULESET as c_long,
             &raw const rights,
             size_of::<u64>(),
             0u32,
@@ -267,30 +260,30 @@ fn restrict_syscalls(output: bool, allocator: bool) -> bool {
     let mut code = FilterBuilder::new();
     code.add(&[
         load(4),                  // seccomp_data.arch
-        equal(0xc000_00b7, 1, 0), // AUDIT_ARCH_AARCH64
+        equal(abi::AUDIT_ARCH, 1, 0),
         result(KILL),
         load(0),         // seccomp_data.nr
-        equal(93, 0, 1), // exit
+        equal(abi::EXIT, 0, 1), // exit
         result(ALLOW),
-        equal(94, 0, 1), // exit_group
+        equal(abi::EXIT_GROUP, 0, 1), // exit_group
         result(ALLOW),
-        equal(64, 0, 6), // write
+        equal(abi::WRITE, 0, 6), // write
         load(16),        // args[0] low word
         equal(1, 0, 1),  // stdout
         result(write),
         equal(2, 0, 1),  // stderr
         result(stderr),
         result(DENY),
-        equal(214, 0, 1), // brk
+        equal(abi::BRK, 0, 1), // brk
         result(allocate),
-        equal(215, 0, 1), // munmap
+        equal(abi::MUNMAP, 0, 1), // munmap
         result(allocate),
     ]);
     add_crypto_entropy_rule(&mut code, ALLOW, DENY);
     add_crypto_futex_rule(&mut code, ALLOW, DENY);
-    code.syscall(226, &remove_memory_access(allocate, DENY)); // mprotect
+    code.syscall(abi::MPROTECT, &remove_memory_access(allocate, DENY)); // mprotect
     code.add(&[
-        equal(222, 0, 13), // mmap
+        equal(abi::MMAP, 0, 13), // mmap
         load(36),          // args[2] high word
         equal(0, 1, 0),
         result(DENY),
@@ -313,7 +306,7 @@ fn restrict_syscalls(output: bool, allocator: bool) -> bool {
     false
 }
 
-// Linux AArch64's brokered guest is confined to the granted streams and relay;
+// The Linux brokered guest is confined to the granted streams and relay;
 // the relay owns filesystem and networking access in a separate process.
 fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_int) -> bool {
     const ALLOW: u32 = 0x7fff_0000;
@@ -322,24 +315,24 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
     let mut code = FilterBuilder::new();
     code.add(&[
         load(4),
-        equal(0xc000_00b7, 1, 0),
+        equal(abi::AUDIT_ARCH, 1, 0),
         result(KILL),
         load(0),
-        equal(93, 0, 1),
+        equal(abi::EXIT, 0, 1),
         result(ALLOW), // exit
-        equal(94, 0, 1),
+        equal(abi::EXIT_GROUP, 0, 1),
         result(ALLOW), // exit_group
-        equal(113, 0, 1),
+        equal(abi::CLOCK_GETTIME, 0, 1),
         result(ALLOW), // clock_gettime
-        equal(115, 0, 1),
+        equal(abi::CLOCK_NANOSLEEP, 0, 1),
         result(ALLOW), // clock_nanosleep
-        equal(101, 0, 1),
+        equal(abi::NANOSLEEP, 0, 1),
         result(ALLOW), // nanosleep
-        equal(278, 0, 1),
+        equal(abi::GETRANDOM, 0, 1),
         result(ALLOW), // getrandom
-        equal(139, 0, 1),
+        equal(abi::RT_SIGRETURN, 0, 1),
         result(ALLOW),   // rt_sigreturn
-        equal(64, 0, 11), // write: only granted streams or relay
+        equal(abi::WRITE, 0, 11), // write: only granted streams or relay
         load(20),
         equal(0, 1, 0),
         result(DENY),
@@ -351,7 +344,7 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
         equal(relay as u32, 0, 1),
         result(ALLOW),
         result(DENY),
-        equal(206, 0, 7), // sendto: relay only
+        equal(abi::SENDTO, 0, 7), // sendto: relay only
         load(20),
         equal(0, 1, 0),
         result(DENY),
@@ -359,7 +352,7 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
         equal(relay as u32, 1, 0),
         result(DENY),
         result(ALLOW),
-        equal(63, 0, 9), // read: only stdin or relay
+        equal(abi::READ, 0, 9), // read: only stdin or relay
         load(20),
         equal(0, 1, 0),
         result(DENY),
@@ -369,19 +362,19 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
         equal(relay as u32, 0, 1),
         result(ALLOW),
         result(DENY),
-        equal(214, 0, 1),
+        equal(abi::BRK, 0, 1),
         result(ALLOW), // brk
-        equal(215, 0, 1),
+        equal(abi::MUNMAP, 0, 1),
         result(ALLOW), // munmap
-        equal(233, 0, 1),
+        equal(abi::MADVISE, 0, 1),
         result(ALLOW), // madvise
-        equal(216, 0, 1),
+        equal(abi::MREMAP, 0, 1),
         result(ALLOW),     // mremap
     ]);
     add_crypto_futex_rule(&mut code, ALLOW, DENY);
-    code.syscall(226, &remove_memory_access(if allocator { ALLOW } else { DENY }, DENY)); // mprotect
+    code.syscall(abi::MPROTECT, &remove_memory_access(if allocator { ALLOW } else { DENY }, DENY)); // mprotect
     code.add(&[
-        equal(222, 0, 13), // mmap: anonymous private read/write only
+        equal(abi::MMAP, 0, 13), // mmap: anonymous private read/write only
         load(36),
         equal(0, 1, 0),
         result(DENY),
@@ -448,7 +441,7 @@ impl FilterBuilder {
         };
         // SAFETY: the program names `len` instructions of `code`, which holds
         // at least that many, and the kernel copies them during the call.
-        unsafe { syscall(SECCOMP, 1u32, 0u32, &raw const program) == 0 }
+        unsafe { syscall(abi::SECCOMP as c_long, 1u32, 0u32, &raw const program) == 0 }
     }
 
     /// A proof checks the program where the runtime would install it.
@@ -464,23 +457,28 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     const DENY: u32 = 0x0005_0001;
     const KILL: u32 = 0x8000_0000;
     let mut code = FilterBuilder::new();
-    code.add(&[load(4), equal(0xc000_00b7, 1, 0), result(KILL), load(0)]);
+    code.add(&[load(4), equal(abi::AUDIT_ARCH, 1, 0), result(KILL), load(0)]);
     // Filesystem operations are further restricted by the Landlock ruleset.
     for number in [
-        63, 64, 65, 66, 67, 68, 62, 57, 56, 437, 79, 80, 291, 61, 34, 35, 38, 276, 82, 83, 46, 25,
-        23, 24,
+        abi::READ, abi::WRITE, abi::READV, abi::WRITEV, abi::PREAD64, abi::PWRITE64, abi::LSEEK,
+        abi::CLOSE, abi::OPENAT, abi::OPENAT2, abi::NEWFSTATAT, abi::FSTAT, abi::STATX,
+        abi::GETDENTS64, abi::MKDIRAT, abi::UNLINKAT, abi::RENAMEAT, abi::RENAMEAT2, abi::FSYNC,
+        abi::FDATASYNC, abi::FTRUNCATE, abi::FCNTL, abi::DUP, abi::DUP3,
     ] {
         code.syscall(number, &[result(ALLOW)]);
     }
     if sqlite {
         // SQLite uses the effective owner, POSIX locks and journal setup. Landlock
         // further confines filesystem access to the database directory.
-        for number in [47, 48, 52, 55, 78, 98, 175, 177, 439] {
+        for number in [
+            abi::FALLOCATE, abi::FACCESSAT, abi::FCHMOD, abi::FCHOWN, abi::READLINKAT,
+            abi::FUTEX, abi::GETEUID, abi::GETEGID, abi::FACCESSAT2,
+        ] {
             code.syscall(number, &[result(ALLOW)]);
         }
     }
     code.syscall(
-        424,
+        abi::PIDFD_SEND_SIGNAL,
         &[
             load(16),
             equal(signal_fd as u32, 0, 1),
@@ -488,9 +486,9 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
             result(DENY),
         ],
     );
-    code.syscall(95, &[result(if signal_fd >= 0 { ALLOW } else { DENY })]);
+    code.syscall(abi::WAITID, &[result(if signal_fd >= 0 { ALLOW } else { DENY })]);
     code.syscall(
-        211,
+        abi::SENDMSG,
         &[
             load(16),
             equal(message_fd as u32, 0, 1),
@@ -499,7 +497,7 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
         ],
     );
     code.syscall(
-        198,
+        abi::SOCKET,
         &[
             load(16),
             equal(2, 1, 0),
@@ -521,7 +519,7 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     );
     // sendto may only use an already connected socket, with no destination.
     code.syscall(
-        206,
+        abi::SENDTO,
         &[
             load(52),
             equal(0, 1, 0),
@@ -533,12 +531,15 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
         ],
     );
     for number in [
-        203, 202, 242, 208, 209, 204, 205, 207, 210, 73, 72, 113, 115, 101, 278, 214, 215, 216,
-        233, 134, 135, 139, 172, 178, 174, 93, 94,
+        abi::CONNECT, abi::ACCEPT, abi::ACCEPT4, abi::SETSOCKOPT, abi::GETSOCKOPT,
+        abi::GETSOCKNAME, abi::GETPEERNAME, abi::RECVFROM, abi::SHUTDOWN, abi::PPOLL,
+        abi::PSELECT6, abi::CLOCK_GETTIME, abi::CLOCK_NANOSLEEP, abi::NANOSLEEP, abi::GETRANDOM,
+        abi::BRK, abi::MUNMAP, abi::MREMAP, abi::MADVISE, abi::RT_SIGACTION, abi::RT_SIGPROCMASK,
+        abi::RT_SIGRETURN, abi::GETPID, abi::GETTID, abi::GETUID, abi::EXIT, abi::EXIT_GROUP,
     ] {
         code.syscall(number, &[result(ALLOW)]);
     }
-    for number in [222, 226] {
+    for number in [abi::MMAP, abi::MPROTECT] {
         code.syscall(
             number,
             &[
@@ -554,6 +555,9 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
             ],
         );
     }
+    // glibc on x86-64 can use poll directly instead of ppoll.
+    #[cfg(target_arch = "x86_64")]
+    code.syscall(abi::POLL, &[result(ALLOW)]);
     code.add(&[result(DENY)]);
     code.install()
 }
@@ -628,7 +632,7 @@ unsafe fn confine_broker(
     } else {
         size_of::<u64>()
     };
-    let rules = unsafe { syscall(LANDLOCK_CREATE_RULESET, &raw const attr, size, 0u32) };
+    let rules = unsafe { syscall(abi::LANDLOCK_CREATE_RULESET as c_long, &raw const attr, size, 0u32) };
     if rules < 0 {
         return false;
     }
@@ -642,7 +646,7 @@ unsafe fn confine_broker(
         if parent >= 0 {
             let rule = PathRule { rights, parent };
             ok = ok
-                && unsafe { syscall(LANDLOCK_ADD_RULE, rules, 1u32, &raw const rule, 0u32) == 0 };
+                && unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 1u32, &raw const rule, 0u32) == 0 };
         }
     }
     for i in 0..port_count as usize {
@@ -653,7 +657,7 @@ unsafe fn confine_broker(
             rights: 2,
             port: u64::from(unsafe { *ports.add(i) }),
         };
-        ok = unsafe { syscall(LANDLOCK_ADD_RULE, rules, 2u32, &raw const rule, 0u32) == 0 };
+        ok = unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 2u32, &raw const rule, 0u32) == 0 };
     }
     ok = ok
         && set_no_new_privs() == 0

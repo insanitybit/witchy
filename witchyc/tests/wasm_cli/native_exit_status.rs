@@ -22,12 +22,11 @@ fn main(args: Args, out: Console<Write>) -> Result<(), U64>:
     return Ok(())
 "#).unwrap();
     fs::write(fixture.0.join("tool.grants.toml"), "[launch]\nversion = 1\n[args]\nargs = { count = 4, max-bytes = 8 }\n").unwrap();
-    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "tool.wy", "-o", "tool", target, "--manifest=tool.grants.toml"])
+        .args(["build", "tool.wy", "-o", "tool", "--target=native", "--manifest=tool.grants.toml"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");
@@ -59,12 +58,11 @@ fn native_command_line_words_are_data() {
     let manifest = "[launch]\nversion = 1\n[args]\nargs = { count = 3, max-bytes = 32, command-line = true }\n";
     fs::write(fixture.0.join("words.wy"), source).unwrap();
     fs::write(fixture.0.join("words.toml"), manifest).unwrap();
-    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "words.wy", "-o", "words", target, "--manifest=words.toml"])
+        .args(["build", "words.wy", "-o", "words", "--target=native", "--manifest=words.toml"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");
@@ -102,12 +100,11 @@ fn native_stderr_has_its_own_stream_grant() {
     assert!(!missing.status.success(), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("[stderr].error"), "{missing:?}");
     fs::write(fixture.0.join("tool.toml"), format!("{manifest}[stderr]\nerror = true\n[limits]\noutput-bytes = 4\n")).unwrap();
-    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "tool.wy", "-o", "tool", target, "--manifest=tool.toml"])
+        .args(["build", "tool.wy", "-o", "tool", "--target=native", "--manifest=tool.toml"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");
@@ -154,12 +151,11 @@ fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
         "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n[limits]\nexec-deadline-ms = 3000\n",
         bin.canonicalize().unwrap().display(),
     )).unwrap();
-    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "tool.wy", "-o", "tool", target, "--manifest=launch.toml"])
+        .args(["build", "tool.wy", "-o", "tool", "--target=native", "--manifest=launch.toml"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");

@@ -173,7 +173,7 @@ fn run_program(
     #[cfg(target_os = "macos")]
     const NEW_EXECUTABLE: c_int = 0x0100_0b01;
     #[cfg(target_os = "linux")]
-    const NEW_EXECUTABLE: c_int = 0o2000000 | 0o100000 | 0o301;
+    const NEW_EXECUTABLE: c_int = 0o2000000 | super::sys::linux_abi::O_NOFOLLOW | 0o301;
     let target = sys::openat_mode(temp.fd, program_name, NEW_EXECUTABLE, 0o700);
     if target < 0 {
         return (5, 0);
@@ -642,7 +642,7 @@ fn linux_runner_executes_granted_program() {
     let executable = std::env::current_exe().unwrap();
     let parent = CString::new(executable.parent().unwrap().as_os_str().as_bytes()).unwrap();
     let name = CString::new(executable.file_name().unwrap().as_bytes()).unwrap();
-    let directory = sys::open(&parent, 0o40000 | 0o2000000);
+    let directory = sys::open(&parent, super::sys::linux_abi::O_DIRECTORY | 0o2000000);
     assert!(directory >= 0);
     assert!(exec_programs::witchy_exec_setup(directory, &[name.as_c_str()], 4096));
     assert!(witchy_exec_supervise());

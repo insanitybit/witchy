@@ -79,7 +79,7 @@ fn opening_error(error: c_int) -> c_int {
 #[cfg(target_os = "macos")]
 const DIR: c_int = 0x0010_0000;
 #[cfg(target_os = "linux")]
-const DIR: c_int = 0o40000;
+const DIR: c_int = super::sys::linux_abi::O_DIRECTORY;
 #[cfg(target_os = "macos")]
 const CLOEXEC: c_int = 0x0100_0000;
 #[cfg(target_os = "linux")]
@@ -87,7 +87,7 @@ const CLOEXEC: c_int = 0o2000000;
 #[cfg(target_os = "macos")]
 const NOFOLLOW_ANY: c_int = 0x2000_0000;
 #[cfg(target_os = "linux")]
-const NOFOLLOW_ANY: c_int = 0o100000;
+const NOFOLLOW_ANY: c_int = super::sys::linux_abi::O_NOFOLLOW;
 #[cfg(target_os = "macos")]
 const NONBLOCK: c_int = 0x4;
 #[cfg(target_os = "linux")]

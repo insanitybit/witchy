@@ -141,7 +141,7 @@ pub(super) fn prepare_child(alive_read: c_int, alive_write: c_int, limit: &Limit
         // writes the record; a null mask leaves the signal mask alone.
         && unsafe {
             syscall(
-                73,
+                super::sys::linux_abi::PPOLL as _,
                 &raw mut poll,
                 1usize,
                 &raw const zero,

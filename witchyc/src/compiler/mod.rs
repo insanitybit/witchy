@@ -23,7 +23,7 @@ mod operations;
 mod logical_body;
 mod logical_place;
 mod semantic_types;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(witchy_native_host)]
 mod native;
 mod instances;
 mod call_graph;
@@ -263,7 +263,7 @@ pub fn build_native(input: &std::path::Path, output: &std::path::Path, target: &
 pub fn build_native_with_manifest_digest(input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool,
     manifest: Option<&std::path::Path>, expected_manifest: Option<&str>,
 ) -> Result<(), String> {
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+    #[cfg(witchy_native_host)]
     if native::matches_target(target) {
         return native::build::build_native(input, output, measure, manifest, expected_manifest);
     }

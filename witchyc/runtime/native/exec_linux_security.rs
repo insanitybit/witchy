@@ -32,7 +32,7 @@ pub(super) fn drop_capabilities() -> bool {
         permitted: 0,
         inheritable: 0,
     }; 2];
-    if unsafe { syscall(90, &raw const header, data.as_mut_ptr()) } != 0 {
+    if unsafe { syscall(super::sys::linux_abi::CAPGET as c_long, &raw const header, data.as_mut_ptr()) } != 0 {
         return false;
     }
     let any = data.iter().any(|d| d.effective != 0 || d.permitted != 0);
@@ -58,7 +58,7 @@ pub(super) fn drop_capabilities() -> bool {
     });
     // Inheritable capabilities can be present even when both other sets are
     // empty; explicitly clear them in that case too.
-    (unsafe { syscall(91, &raw const header, data.as_ptr()) }) == 0
+    (unsafe { syscall(super::sys::linux_abi::CAPSET as c_long, &raw const header, data.as_ptr()) }) == 0
 }
 
 #[cfg(test)]
@@ -83,7 +83,7 @@ fn child_loses_all_capabilities() {
             permitted: 1,
             inheritable: 1,
         }; 2];
-        if unsafe { syscall(90, &raw const header, data.as_mut_ptr()) } != 0
+        if unsafe { syscall(super::sys::linux_abi::CAPGET as c_long, &raw const header, data.as_mut_ptr()) } != 0
             || data
                 .iter()
                 .any(|d| d.effective != 0 || d.permitted != 0 || d.inheritable != 0)
@@ -116,7 +116,7 @@ fn inheritable_set_is_cleared_when_permitted_set_is_empty() {
             permitted: 0,
             inheritable: 0,
         }; 2];
-        if unsafe { syscall(90, &raw const header, data.as_mut_ptr()) } != 0 {
+        if unsafe { syscall(super::sys::linux_abi::CAPGET as c_long, &raw const header, data.as_mut_ptr()) } != 0 {
             _exit(1)
         }
         let permitted = data[0].permitted;
@@ -129,13 +129,13 @@ fn inheritable_set_is_cleared_when_permitted_set_is_empty() {
         data[1].effective = 0;
         data[1].permitted = 0;
         data[1].inheritable = 0;
-        if unsafe { syscall(91, &raw const header, data.as_ptr()) } != 0 {
+        if unsafe { syscall(super::sys::linux_abi::CAPSET as c_long, &raw const header, data.as_ptr()) } != 0 {
             _exit(2)
         }
         if !drop_capabilities() {
             _exit(3)
         }
-        if unsafe { syscall(90, &raw const header, data.as_mut_ptr()) } != 0
+        if unsafe { syscall(super::sys::linux_abi::CAPGET as c_long, &raw const header, data.as_mut_ptr()) } != 0
             || data.iter().any(|d| d.inheritable != 0)
         {
             _exit(4)

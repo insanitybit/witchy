@@ -2,6 +2,9 @@
 //! suspend. Forked workers have private heap state. The compiler owns the
 //! lifetime and aliasing discipline for addresses returned to guest code.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use core::{ffi::c_void, ptr};
 
 #[path = "heap_limit.rs"]
@@ -117,7 +120,7 @@ fn say(mut text: [u8; 34], number: u64) {
 #[cfg(not(kani))]
 fn trap() -> ! {
     // The prior runtime used a hardware trap on ABI contract violations.
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 #[cfg(kani)]

@@ -1,5 +1,8 @@
 //! Native stdin and file-backed input grants.
 
+#[path = "hardware_trap.rs"]
+mod hardware_trap;
+
 use super::global::Global;
 use super::file_identity::Identity;
 #[cfg(target_os = "linux")]
@@ -123,7 +126,7 @@ pub(super) fn snapshot_sqlite_input(limit: u64) -> bool {
 }
 
 fn trap() -> ! {
-    unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
+    hardware_trap::trap()
 }
 
 fn next_byte() -> Option<u8> {

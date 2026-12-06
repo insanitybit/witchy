@@ -5,6 +5,10 @@
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 
+#[cfg(target_os = "linux")]
+#[path = "linux_abi.rs"]
+pub(super) mod linux_abi;
+
 mod c {
     use super::{c_char, c_int, c_void};
 
@@ -114,8 +118,7 @@ pub fn renameatx_np(from: c_int, source: &CStr, to: c_int, target: &CStr, flags:
 }
 
 /// As `renameat`, under the kernel's `flags` for an exclusive move or a swap.
-/// The call number is AArch64's, so no other machine has this function.
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(target_os = "linux")]
 pub fn renameat2(
     from: c_int,
     source: &CStr,
@@ -124,7 +127,7 @@ pub fn renameat2(
     flags: u32,
 ) -> core::ffi::c_long {
     // SAFETY: as `renameat`. The call takes these five arguments.
-    unsafe { c_directory::syscall(276, from, source.as_ptr(), to, target.as_ptr(), flags) }
+    unsafe { c_directory::syscall(linux_abi::RENAMEAT2 as _, from, source.as_ptr(), to, target.as_ptr(), flags) }
 }
 
 /// Fills at most `out.len()` bytes with random ones. The count, or a negative
@@ -668,14 +671,14 @@ pub fn clear_ambient_capabilities() -> c_int {
 #[cfg(target_os = "linux")]
 pub fn pidfd_open(pid: c_int) -> c_int {
     // SAFETY: the call reads two numbers.
-    unsafe { c_process::syscall(434, pid, 0u32) as c_int }
+    unsafe { c_process::syscall(linux_abi::PIDFD_OPEN as _, pid, 0u32) as c_int }
 }
 
 /// `pidfd_send_signal(fd, signal, NULL, 0)`: signals the process `fd` names.
 #[cfg(target_os = "linux")]
 pub fn pidfd_send_signal(fd: c_int, signal: i32) -> core::ffi::c_long {
     // SAFETY: a null record asks for the signal's default one, and the rest are numbers.
-    unsafe { c_process::syscall(424, fd, signal, core::ptr::null::<c_void>(), 0u32) }
+    unsafe { c_process::syscall(linux_abi::PIDFD_SEND_SIGNAL as _, fd, signal, core::ptr::null::<c_void>(), 0u32) }
 }
 
 // Pages shared with forked children, the input stream's error mark, and a

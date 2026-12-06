@@ -338,7 +338,7 @@ fn list_children(parent: c_int, out: &mut [c_int]) -> (usize, bool) {
     let Ok(path) = CStr::from_bytes_until_nul(&path) else {
         return (0, true);
     };
-    let fd = sys::open(path, 0o2040000);
+    let fd = sys::open(path, 0o2000000 | super::sys::linux_abi::O_DIRECTORY);
     if fd < 0 {
         let errno = super::errno::get();
         return (0, !matches!(errno, 2 | 3));
@@ -452,7 +452,7 @@ fn still_running(fd: c_int) -> bool {
     };
     unsafe {
         syscall(
-            73,
+            super::sys::linux_abi::PPOLL as _,
             &raw mut probe,
             1usize,
             &raw const zero,

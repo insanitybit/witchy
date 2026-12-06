@@ -1,20 +1,19 @@
-# Native ARM64 builds
+# Native builds
 
 `witchyc build FILE -o EXECUTABLE --target=macos-arm64` uses stock Cranelift
 0.136.3 to emit ARM64 Mach-O and the Apple toolchain to link it. Install the
 macOS Command Line Tools or Xcode on the build machine. The linked executable
-runs with macOS system libraries. On Linux ARM64 with glibc,
-`--target=linux-arm64` emits ELF using the same Cranelift backend and links with
-the system `cc`. The Rust runtime uses the Linux Landlock and seccomp ABIs;
-linking an executable requires a system toolchain. Build on the host of the
-selected target. The default build emits Wasm via `witchyc build FILE -o MODULE.wasm`.
+runs with macOS system libraries. On Linux with glibc, `--target=linux-arm64`
+and `--target=linux-x86-64` emit ELF with the corresponding Cranelift backend
+and link with the system `cc`. The Rust runtime uses Landlock and seccomp.
+Build on the host of the selected target, or let `--target=native` select it.
+The default build emits Wasm via `witchyc build FILE -o MODULE.wasm`.
 Linux uses the same fresh Lean checks and policy pin format, with the RustCrypto
 SHA-2 provider for compiler digests.
 
 ## Compile and run
 
-From the repository root, with an owned target directory and a compatible
-[Wasmtime host build](wasm-production-build.md):
+From `witchyc/`, with an owned target directory:
 
 ```sh
 mbx build --release --locked --target-dir "$COMPILER_TARGET"
@@ -22,32 +21,28 @@ witchyc="$COMPILER_TARGET/release/witchyc"
 work=$(mktemp -d)
 cp examples/native-scalar.wy "$work/scalar.wy"
 
-"$witchyc" build "$work/scalar.wy" -o "$work/scalar" --target=macos-arm64 --measure
+"$witchyc" build "$work/scalar.wy" -o "$work/scalar" --target=native --measure
 "$work/scalar" --output
-"$witchyc" build "$work/scalar.wy" -o "$work/scalar.wasm"
-"$WITCHY_WASMTIME_HOST" "$work/scalar.wasm" --output
 
-sed -i '' 's/value + 1/value + 2/' "$work/scalar.wy"
-"$witchyc" build "$work/scalar.wy" -o "$work/scalar" --target=macos-arm64
+sed 's/value + 1/value + 2/' "$work/scalar.wy" > "$work/edited.wy"
+mv "$work/edited.wy" "$work/scalar.wy"
+"$witchyc" build "$work/scalar.wy" -o "$work/scalar" --target=native
 "$work/scalar" --output
-"$witchyc" build "$work/scalar.wy" -o "$work/scalar.wasm"
-"$WITCHY_WASMTIME_HOST" "$work/scalar.wasm" --output
 ```
 
-Both targets print `42` before the edit and `43` afterward. With a trusted Lean
+The executable prints `42` before the edit and `43` afterward. With a trusted Lean
 4.36.0 installation selected by `WITCHY_WASM_LEAN_ROOT`, or with a configured
 ready binding, build the existing [Tape example](../tests/fixtures/slices/counted-projection.wy):
 
 ```sh
 cp tests/fixtures/slices/counted-projection.wy "$work/tape.wy"
-"$witchyc" build "$work/tape.wy" -o "$work/tape" --target=macos-arm64 --measure
+"$witchyc" build "$work/tape.wy" -o "$work/tape" --target=native --measure
 "$work/tape" --output
-"$witchyc" build "$work/tape.wy" -o "$work/tape.wasm"
-"$WITCHY_WASMTIME_HOST" "$work/tape.wasm" --output
 
 cp "$work/tape" "$work/tape.good"
-sed -i '' 's/invariant used <= 4/invariant used <= 5/' "$work/tape.wy"
-if "$witchyc" build "$work/tape.wy" -o "$work/tape" --target=macos-arm64; then
+sed 's/invariant used <= 4/invariant used <= 5/' "$work/tape.wy" > "$work/edited.wy"
+mv "$work/edited.wy" "$work/tape.wy"
+if "$witchyc" build "$work/tape.wy" -o "$work/tape" --target=native; then
     exit 1
 fi
 cmp "$work/tape.good" "$work/tape"
@@ -78,7 +73,7 @@ also uses admitted proofs for array indexes and slice reads when the proof
 covers all accesses of that kind in the function. Other indexed accesses
 keep their bounds checks.
 
-Both targets use the same source graph and policy gate, checker for ownership
+Native and WebAssembly use the same source graph and policy gate, checker for ownership
 and borrowing, suspension checker, instance selection, and proof admission.
 The native build reuses the existing Wasm-plan trap analysis to validate
 `nopanic`, so a program making that promise must also fit the trap analyzer's

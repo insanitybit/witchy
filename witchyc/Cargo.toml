@@ -48,6 +48,13 @@ cranelift-module = "=0.136.3"
 cranelift-object = { version = "=0.136.3", default-features = false }
 target-lexicon = "=0.13.6"
 
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))'.dependencies]
+cranelift-codegen = { version = "=0.136.3", default-features = false, features = ["std", "x86"] }
+cranelift-frontend = "=0.136.3"
+cranelift-module = "=0.136.3"
+cranelift-object = { version = "=0.136.3", default-features = false }
+target-lexicon = "=0.13.6"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 sha2 = "=0.10.9"
 

@@ -54,16 +54,11 @@ fn main(out: Console<Write>, connection: Socket, service: LocalService) -> Resul
     return Ok(())
 "#;
     fs::write(fixture.0.join("service.wy"), source).unwrap();
-    let target = if cfg!(target_os = "macos") {
-        "--target=macos-arm64"
-    } else {
-        "--target=linux-arm64"
-    };
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "service.wy", "-o", "service", target, "--manifest=service.toml"])
+        .args(["build", "service.wy", "-o", "service", "--target=native", "--manifest=service.toml"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");
