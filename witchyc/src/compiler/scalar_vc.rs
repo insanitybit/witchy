@@ -670,14 +670,25 @@ fn prepare_goals(program: &Program, split_diagnostics: bool, memory_sites: &supe
     }) {
         return Err(super::proof_advice::at_function(error("function contracts require an acyclic selected contract graph"), &program.functions[caller]));
     }
+    // Record proofs check their own calls. The remaining functions only read
+    // shared typed inputs and the completed memory evidence.
+    let work = program.functions.iter().filter(|f| {
+        !f.required
+            && (contracted[f.definition.0 as usize] || f.calls.iter().any(|edge| contracted[edge.definition.0 as usize]))
+            && !f.contract.as_ref().is_some_and(|c| c.record.is_some())
+    }).collect::<Vec<_>>();
+    let check = |f: &&Function| {
+        function(&program.functions, &program.types, f, split_diagnostics, memory_sites.get(&f.definition.0))
+            .map_err(|refusal| super::proof_advice::at_function(refusal, f))
+    };
+    let results = if !split_diagnostics {
+        super::parallel::map(&work, check)
+    } else {
+        work.iter().map(check).collect()
+    };
     let mut goals = Vec::new();
-    for f in &program.functions {
-        if f.required || (!contracted[f.definition.0 as usize] && !f.calls.iter().any(|edge| contracted[edge.definition.0 as usize])) { continue; }
-        // A body the record model proves has each of its calls checked there: what a numeric
-        // callee requires is shown with this body's own contract in view (`record_memory.rs`,
-        // `scalar_called`), and a call it cannot read is stated as never reached.
-        if f.contract.as_ref().is_some_and(|c| c.record.is_some()) { continue; }
-        let (more, covered, indexed, sliced, unreachable) = function(&program.functions, &program.types, f, split_diagnostics, memory_sites.get(&f.definition.0)).map_err(|refusal| super::proof_advice::at_function(refusal, f))?;
+    for (f, result) in work.into_iter().zip(results) {
+        let (more, covered, indexed, sliced, unreachable) = result?;
         goals.extend(more);
         if covered { proved.insert(f.definition.0); }
         if indexed { proved.insert(f.definition.0 | INDEX_PROVED); }
