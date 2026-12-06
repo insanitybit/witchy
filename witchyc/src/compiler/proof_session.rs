@@ -374,6 +374,16 @@ impl Native {
             std::thread::sleep(interval);
         }
     }
+    fn close_checked(&mut self) -> Result<()> {
+        if self.stopped { return Ok(()); }
+        if self.seq < if self.v2 { BODY_OPERATIONS + 1 } else { 8 } {
+            self.seq += 1;
+            self.exchange("STOP", "", "", "closed", "")?;
+        }
+        self.wait_leader()?;
+        self.idle(true)?;
+        self.stop()
+    }
     fn stop(&mut self) -> Result<()> {
         if self.stopped { return Ok(()); }
         // Never retry a group signal after a prior uncertain cleanup/reaped PID.
@@ -645,20 +655,13 @@ impl Session {
     }
     pub(super) fn finish(&mut self) -> Result<()> {
         if let Some(native) = self.native.as_mut() {
-            if native.seq < if native.v2 { BODY_OPERATIONS + 1 } else { 8 } {
-                native.seq += 1;
-                if let Err(e) = native.exchange("STOP", "", "", "closed", "") { self.refuse(); return Err(e); }
-            }
-            // A verified closed frame permits a bounded graceful exit, not an
-            // inference from EPERM or permission to kill a possibly reused PGID.
-            if let Err(e) = native.wait_leader().and_then(|_| native.idle(true)) { self.refuse(); return Err(e); }
-            if let Err(e) = native.stop() { self.refuse(); return Err(e); }
+            if let Err(e) = native.close_checked() { self.refuse(); return Err(e); }
         }
         self.native.take();
         Ok(())
     }
     pub(super) fn validate_idle(&mut self) -> Result<()> {
-        let result = match self.native.as_mut() { Some(native) => native.idle(native.seq == 8), None => Ok(()) };
+        let result = match self.native.as_mut() { Some(native) => native.idle(native.stopped || native.seq == 8), None => Ok(()) };
         if result.is_err() { self.refuse(); }
         result
     }
@@ -819,7 +822,28 @@ impl Session {
             check_owner()?;
             std::thread::scope(|scope| -> Result<()> {
                 let worker = scope.spawn(post_check);
-                Native::verify(&mut [&mut *native], m)?;
+                if staged {
+                    // The only staged post-check callback is for a single request.
+                    // Keep the terminal helper and evidence until the caller audits the
+                    // reply. Publication still checks the binding and source after STOP.
+                    let sdk_root = native.root.clone();
+                    let sdk_scan = scope.spawn(move || {
+                        let begin = Instant::now();
+                        let digest = digest::installation(&sdk_root);
+                        (digest, begin.elapsed().as_nanos())
+                    });
+                    let shutdown = native.idle(false).and_then(|_| native.close_checked());
+                    let (after, ns) = sdk_scan.join().map_err(|_| error("post-CHECK SDK scan panicked"))?;
+                    m.installation_hash_b_ns += ns;
+                    m.installation_snapshots += 1;
+                    if io(after)? != native.sdk || io(digest::file(&native.helper))? != native.helper_id {
+                        return Err(error("native diagnostic startup identity changed"));
+                    }
+                    native.verified = true;
+                    shutdown?;
+                } else {
+                    Native::verify(&mut [&mut *native], m)?;
+                }
                 worker.join().map_err(|_| error("post-check validation worker failed"))??;
                 Ok(())
             })?;
@@ -847,7 +871,7 @@ impl Session {
             }
         }
         let output = result?; // Preserve the primary protocol/proof error before late idle observations.
-        native.idle(native.seq == 8)?;
+        native.idle(native.stopped || native.seq == 8)?;
         Ok((sdk, output, native.helper_id.clone()))
     }
 }
@@ -934,7 +958,7 @@ while IFS= read -r line; do
             reply begin
             case $marker in *FAIL*) reply error; exit 1;; esac
             reply ok;;
-        STOP) reply closed; exit 0;;
+        STOP) reply closed; if [ -f "$here/bad-stop" ]; then exit 1; fi; exit 0;;
         *) exit 2;;
     esac
 done
@@ -972,6 +996,24 @@ done
     }
     impl Drop for Toolchain { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
     fn kept() -> usize { SPARES.with_borrow(|pool| pool.as_ref().map_or(0, |pool| pool.kept.len())) }
+
+    #[test]
+    fn staged_terminal_check_refuses_a_failed_exit_after_closed_reply() {
+        let toolchain = Toolchain::new("bad-stop");
+        fs::write(toolchain.dir.join("bad-stop"), "").unwrap();
+        let binding = &toolchain.binding;
+        let context = bound_context("context", Some(&binding.sdk));
+        let mut session = Session::for_binding(binding.clone()).unwrap();
+        session.native = Some(Native::launch(binding.sdk.clone(), binding.root.clone(),
+            binding.root.clone(), binding.helper.clone(), &context, true, false).unwrap());
+        session.staged = true;
+        session.request("test", &"a".repeat(64));
+        let mut measurements = Measurements::default();
+        let error = session.run_post_check("theorem t : True := trivial\n", "PASS:1",
+            "context", &mut measurements, Some(|| Ok(()))).unwrap_err();
+        assert!(error.message.contains("late child exit"), "{error:?}");
+        assert!(session.poisoned() && take_last_failure().is_some());
+    }
 
     #[test]
     fn a_refusal_starts_verified_spares_that_later_probes_take_without_new_snapshots() {
