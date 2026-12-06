@@ -1,53 +1,29 @@
-fn append_owner(input: Vec<Buffer<U64>>, item: Buffer<U64>) -> Vec<Buffer<U64>>:
-    match vec_push(move input, move item):
-        Ok(grown):
-            return move grown
-        Err(failed):
-            memory.release(failed.item)
-            return move failed.vector
+import vec
 
-// This concrete application owns the element disposition. The generic library
-// never chooses how to destroy T. No representation or proof is exposed here.
-fn drain_owners(input: Vec<Buffer<U64>>) -> U64:
-    var vector = move input
+fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
+    let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
+    let Ok(owner) = move made else Err(_):
+        unreachable
+    return move owner
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Vec<Box<U64>>, U64> = Vec.new(&allocator, 0)
+    let Ok(empty) = move made else Err(_):
+        unreachable
+    var vector = move empty
+    for index in 0..8:
+        if let Err(rejected) = vector.push_mut(&allocator, boxed(&allocator, index)):
+            let _ = memory.unbox(move rejected)
+    let replacement = boxed(&allocator, 100)
+    match vector.replace_mut(3, move replacement):
+        Ok(previous):
+            console.print_int(memory.unbox(move previous))
+        Err(unused):
+            let _ = memory.unbox(move unused)
     var total: U64 = 0
-    while true:
-        match vec_pop(move vector):
-            Ok(popped):
-                vector = move popped.vector
-                match popped.item:
-                    Some(child):
-                        total += memory.read(&child, 0)
-                        memory.release(child)
-                    None:
-                        match vec_release(move vector):
-                            Ok(done):
-                                return total
-                            Err(remaining):
-                                vector = move remaining
-            Err(unchanged):
-                vector = move unchanged
-
-fn main(console: Console<Write>):
-    let created: Result<Vec<Buffer<U64>>, AllocError> = vec_new(0)
-    match created:
-        Ok(empty):
-            var vector = move empty
-            var i: USize = 0
-            while i < 8:
-                var child = memory.alloc(1)
-                memory.init(&mut child, 0, i)
-                vector = append_owner(move vector, move child)
-                i += 1
-            var replacement = memory.alloc(1)
-            memory.init(&mut replacement, 0, 100)
-            match vec_replace(move vector, 3, move replacement):
-                Ok(changed):
-                    console.print_int(memory.read(&changed.previous, 0))
-                    memory.release(changed.previous)
-                    console.print_int(drain_owners(move changed.vector))
-                Err(unchanged):
-                    memory.release(unchanged.replacement)
-                    console.print_int(drain_owners(move unchanged.vector))
-        Err(reason):
-            console.print_int(0)
+    while vector.len() > 0:
+        let Ok(child) = vector.take_last_mut() else Err(_):
+            unreachable
+        total += memory.unbox(move child)
+    vector.release_empty()
+    console.print_int(total)
