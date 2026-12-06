@@ -1,19 +1,21 @@
-fn main(console: Console<Write>):
-    var witness = memory.alloc(1)
-    memory.init(&mut witness, 0, 42)
-    let saved = &witness
-    var data: Buffer<Bool> = memory.alloc(2)
-    let writer = &mut data
-    memory.init(writer, 0, true)
-    memory.init(writer, 1, true)
-    let first = take_true(writer, 0)
-    let again = &mut data
-    let second = take_true(again, 1)
-    if first:
+import cell
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<VacantCell<Bool>, U64> = VacantCell.new(&allocator)
+    let Ok(vacant) = move made else Err(_):
+        unreachable
+    let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
+    let Ok(owner) = move witness else Err(_):
+        unreachable
+    let saved = memory.box_ref(&owner)
+    let filled = vacant.fill(true)
+    let first = filled.extract()
+    if first.value:
         console.print_int(73)
-    if second:
+    let refilled = first.vacant.fill(true)
+    let second = refilled.extract()
+    if second.value:
         console.print_int(74)
-    console.print_int(memory.read(saved, 0))
-    memory.end(saved)
-    memory.release(data)
-    memory.release(witness)
+    second.vacant.close()
+    console.print_int(*saved)
+    let _ = memory.unbox(move owner)
