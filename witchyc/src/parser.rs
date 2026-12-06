@@ -78,7 +78,8 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     // Derive recipes are templates, not declarations: taken out before anything reads tokens.
     let (source, recipes) = recipe::lift(source, modules)?;
     let source = source.as_str();
-    let tokens = static_if::select(lex(source)?, target)?;
+    let tokens = lex(source)?;
+    let tokens = if source.contains("static") { static_if::select(tokens, target)? } else { tokens };
     // The program's own literals: what their `${...}` values may spell (interpolation.rs).
     interpolation::written_names(&tokens)?;
     let (separated, shared_private, renamer, module_constants) = private_types::separate(tokens, modules)?;
