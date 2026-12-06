@@ -6,7 +6,7 @@ payload-file = { type = "path" }
 stage-root = { type = "path" }
 
 [args]
-args = { count = 3, max-bytes = 1024 }
+args = { count = 4, max-bytes = 1024 }
 
 [files]
 payload = { from = "arg", name = "payload-file" }

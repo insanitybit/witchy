@@ -10,6 +10,7 @@ import option
 import span
 import string
 import vec
+import "digest.wy"
 
 fn field<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str) -> Result<Item<G>, U64>:
     let Some(item) = doc.get(table, key) else None:
@@ -276,28 +277,40 @@ fn emit_field<L: Brand>(lock: &Doc<L>, row: Table<L>, key: &str, out: &Console<W
     out.write(value)
     return Ok(())
 
-fn emit_rows<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, out: &Console<Write>) -> Result<(), U64>:
-    for row in rows:
-        out.write("package ")
-        emit_field(lock, *row, "name", out)?
-        out.write(" ")
-        emit_field(lock, *row, "version", out)?
-        out.write(" ")
-        emit_field(lock, *row, "digest", out)?
-        out.write(" ")
-        emit_field(lock, *row, "publisher", out)?
-        out.write(" ")
-        emit_field(lock, *row, "target", out)?
-        out.line("")
-        let requires = array_at(lock, *row, "requires")?
-        var next = lock.first_element(requires)
-        while let Some(item) = next:
-            let Some(value) = lock.str(item) else None:
-                return Err(3)
-            out.write("requires ")
-            out.line(value)
-            next = lock.next(item)
+fn requirements_text<L: Brand>(lock: &Doc<L>, row: Table<L>, text: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    text.clear()
+    let requires = array_at(lock, row, "requires")?
+    var next = lock.first_element(requires)
+    while let Some(item) = next:
+        let Some(value) = lock.str(item) else None:
+            return Err(3)
+        text.push_text(allocator, "requires ")?
+        text.push_text(allocator, value)?
+        text.push_text(allocator, "\n")?
+        next = lock.next(item)
     return Ok(())
+
+fn emit_rows<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var requires: String = String.new(allocator)?:
+        for row in rows:
+            requirements_text(lock, *row, &mut requires, allocator)?
+            let Ok(pin): String = digest.sha384_pin(requires.as_bytes(), allocator) else Err(_):
+                return Err(4)
+            using edge_pin: String = move pin:
+                out.write("package ")
+                emit_field(lock, *row, "name", out)?
+                out.write(" ")
+                emit_field(lock, *row, "version", out)?
+                out.write(" ")
+                emit_field(lock, *row, "digest", out)?
+                out.write(" ")
+                emit_field(lock, *row, "publisher", out)?
+                out.write(" ")
+                emit_field(lock, *row, "target", out)?
+                out.write(" ")
+                out.line(edge_pin.as_str())
+                out.write_string(&requires)
+        return Ok(())
 
 fn graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &mut Vec<Table<L>>, package: Array<L>, snapshot: Span, sequence: U64, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using var index: HashMap<String, U64> = HashMap.for_entries(allocator, lock.array_len(package))?:
@@ -311,7 +324,7 @@ fn graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &mut Vec<Tab
         out.write_bytes(snapshot.as_bytes())
         out.write(" ")
         out.print_int(sequence)
-        emit_rows(lock, rows, out)?
+        emit_rows(lock, rows, out, allocator)?
         out.line("end")
         return Ok(())
 

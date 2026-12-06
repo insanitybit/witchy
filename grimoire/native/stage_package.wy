@@ -1,27 +1,22 @@
 import "@release-files"
 import args
 import console
-import crypto
 import discard
-import encoding
 import fs
 import span
 import string
 import vec
 import "diagnostics.wy"
+import "digest.wy"
 
-fn locked_payload(payload: Span, pin: &String, allocator: &Allocator) -> Bool:
+fn matches_pin(payload: Span, pin: &String, allocator: &Allocator) -> Bool:
     if !pin.span().starts_with_text("sha384:") || pin.byte_len() != 103:
         return false
-    var digest: [U8; 48] = [0; 48]
-    if let Err(_) = crypto.sha384(payload.as_bytes(), digest.slice_mut()):
+    let Ok(received): String = digest.sha384_pin(payload.as_bytes(), allocator) else Err(_):
         return false
-    let Ok(saved): String = String.from_str(allocator, "sha384:") else Err(_):
-        return false
-    using var actual: String = move saved:
-        if let Err(_) = push_hex(&mut actual, allocator, digest.slice()):
-            return false
-        return actual.eq(pin)
+    let matches = received.eq(pin)
+    received.close()
+    return matches
 
 fn send_path(folder: &Dir<Write>, path: Span):
     for byte in path.as_bytes():
@@ -115,7 +110,7 @@ fn publish(root: &Dir<Write>, output: &Console<Write>, allocator: &Allocator, re
 
 fn stage(args: &Args, output: &Console<Write>, folder: &Dir<Write>, payload: Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
     using bytes: Vec<U8> = move payload:
-        if args.count() != 3:
+        if args.count() != 4:
             return Err(2)
         let Ok(name): String = args.get(allocator, 0) else Err(_):
             return Err(2)
@@ -126,13 +121,19 @@ fn stage(args: &Args, output: &Console<Write>, folder: &Dir<Write>, payload: Vec
                 let Ok(pin): String = args.get(allocator, 2) else Err(_):
                     return Err(2)
                 using locked: String = move pin:
-                    if !locked_payload(Span.of(bytes.as_slice()), &locked, allocator):
+                    if !matches_pin(Span.of(bytes.as_slice()), &locked, allocator):
                         return Err(1)
-                    let Ok(release): ReleaseFiles = release_files(move bytes, package.span(), exact.span(), allocator) else Err(_):
-                        return Err(1)
-                    let result = publish(folder, output, allocator, &release)
-                    release.close()
-                    return result
+                    let Ok(requirements): String = args.get(allocator, 3) else Err(_):
+                        return Err(2)
+                    using edge_pin: String = move requirements:
+                        let Ok(release): ReleaseFiles = release_files(move bytes, package.span(), exact.span(), allocator) else Err(_):
+                            return Err(1)
+                        if !matches_pin(release.requirements(), &edge_pin, allocator):
+                            release.close()
+                            return Err(5)
+                        let result = publish(folder, output, allocator, &release)
+                        release.close()
+                        return result
 
 fn capture(input: File<Read>, args: &Args, output: &Console<Write>, folder: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
     let size = input.snapshot_remaining()
@@ -155,11 +156,13 @@ fn main(args: Args, payload: File<Read>, folder: Dir<Write>, out: Console<Write>
     let result = capture(move payload, &args, &out, &folder, &allocator)
     if let Err(code) = result:
         if code == 2:
-            err.line("expected locked package name, version, and SHA-384 digest")
+            err.line("expected locked package name, version, payload pin, and requirements pin")
         else if code == 3:
             err.line("could not publish the staged package")
         else if code == 4:
             err.line("could not clean the private package stage")
+        else if code == 5:
+            err.line("the release requirements differ from the lock")
         else:
             err.line("the release does not match its locked coordinate or bytes")
     return result

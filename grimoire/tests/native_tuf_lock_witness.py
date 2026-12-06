@@ -57,9 +57,11 @@ def exercise(worker):
             expected = [f"manifest {digest(project_text)}", f"lock {digest(lock_text)}",
                         f"snapshot {pin('4')} {version}"]
             for package in rows:
-                expected.append("package " + " ".join(package[key] for key in
-                                                      ("name", "version", "digest", "publisher", "target")))
-                expected.extend(f"requires {requirement}" for requirement in package["requires"])
+                requirements = [f"requires {requirement}" for requirement in package["requires"]]
+                edge_pin = digest("".join(line + "\n" for line in requirements))
+                columns = [package[key] for key in ("name", "version", "digest", "publisher", "target")]
+                expected.append("package " + " ".join([*columns, edge_pin]))
+                expected.extend(requirements)
             assert result.returncode == 0 and not result.stderr, result
             assert result.stdout.decode().splitlines() == expected + ["end"], result.stdout
 
@@ -131,10 +133,10 @@ def exercise_pipeline(reader, stager, builder):
         (prepared / "witchy.lock").write_text(lockfile([package], REGISTRY))
         planned = subprocess.check_output([reader, "--project-root", prepared], env={}, timeout=8)
         _, _, _, package_line, end = planned.decode().splitlines()
-        tag, name, version, locked_digest, _, _ = package_line.split()
+        tag, name, version, locked_digest, _, _, requires_pin = package_line.split()
         assert tag == "package" and end == "end"
         entry = subprocess.check_output(
-            [stager, "--payload-file", payload_file, "--stage-root", staged, "--", name, version, locked_digest],
+            [stager, "--payload-file", payload_file, "--stage-root", staged, "--", name, version, locked_digest, requires_pin],
             env={}, timeout=8,
         ).decode().strip()
         (prepared / "main.packages").write_text(f"{name} {version}: ../staged/{entry} ; requires\n")
@@ -153,7 +155,22 @@ def exercise_pipeline(reader, stager, builder):
             check=True, timeout=125,
         )
         assert subprocess.check_output([prepared / "program"], env={}, timeout=8) == b"42\n"
-    print("Native lock planning supplied the exact coordinates for staging and building the fixture")
+        # Altering the lock can still describe a well-formed graph and keep
+        # the correct payload pin. The authentic release has no such edge.
+        wrong = dict(package, requires=["phantom 1.0.0"])
+        (prepared / "witchy.lock").write_text(lockfile([wrong, row("phantom", "1.0.0")], REGISTRY))
+        altered = subprocess.check_output([reader, "--project-root", prepared], env={}, timeout=8)
+        altered_pin = altered.decode().splitlines()[3].split()[-1]
+        rejected_stage = root / "rejected-stage"
+        rejected_stage.mkdir()
+        refused = subprocess.run(
+            [stager, "--payload-file", payload_file, "--stage-root", rejected_stage,
+             "--", name, version, locked_digest, altered_pin],
+            env={}, timeout=8, capture_output=True,
+        )
+        assert refused.returncode == 5 and b"requirements differ" in refused.stderr, refused
+        assert not refused.stdout and not list(rejected_stage.iterdir()), refused
+    print("Native lock planning drove staging and compilation and rejected a substituted dependency graph")
 
 
 if __name__ == "__main__":

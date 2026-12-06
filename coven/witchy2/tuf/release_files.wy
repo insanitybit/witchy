@@ -16,6 +16,8 @@ type ReleaseLayout:
     entry_index: U64
     body_at: U64
     multi: Bool
+    requires_at: U64
+    requires_end: U64
 
 impl ReleaseFiles:
     pub fn count(view: &ReleaseFiles) -> U64:
@@ -41,6 +43,12 @@ impl ReleaseFiles:
     pub fn entry(view: &ReleaseFiles) -> Result<Span, U64>:
         return view.path(view.layout.entry_index)
 
+    // Canonical "requires NAME VERSION" rows from the same captured payload
+    // as the files. A release with no dependencies has an empty span.
+    pub fn requirements(view: &ReleaseFiles) -> Span:
+        let payload = Span.of(view.bytes.as_slice())
+        return payload.part(view.layout.requires_at, view.layout.requires_end)
+
     pub fn close(view: ReleaseFiles):
         let ReleaseFiles(bytes, layout) = move view
         layout.files.close()
@@ -58,15 +66,17 @@ fn inspect(wire: Span, name: Span, version: Span, allocator: &Allocator) -> Resu
         return Err(1)
     if !header.multi && !header.after_requires.starts_with_text("\n"):
         return Err(1)
+    let requires_end = wire.len() - header.after_requires.len()
+    let requires_at = requires_end - header.requirements.len()
     let capacity: U64 = if header.multi: 4 else: 0
     var files: Vec<PackageFile> = Vec.new(allocator, capacity)?
     if !header.multi:
         let body_at = wire.len() - header.after_requires.len() + 1
-        return Ok(ReleaseLayout(move files, 0, body_at, false))
+        return Ok(ReleaseLayout(move files, 0, body_at, false, requires_at, requires_end))
     let Ok(entry) = package_files(wire, header.after_requires, &mut files, allocator) else Err(_):
         files.close()
         return Err(1)
     if let Err(_) = check_import_closure(wire, header.requirements, &files, entry, allocator):
         files.close()
         return Err(1)
-    return Ok(ReleaseLayout(move files, entry, 0, true))
+    return Ok(ReleaseLayout(move files, entry, 0, true, requires_at, requires_end))

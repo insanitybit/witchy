@@ -16,16 +16,24 @@ def staged_files(root):
             for path in root.rglob("*") if path.is_file()}
 
 
+def requirements_pin(requires):
+    return witchy_release.digest_of(
+        "".join(f"requires {name} {version}\n" for name, version in sorted(requires.items())).encode()
+    )
+
+
 def exercise(binary, limited):
     with TemporaryDirectory() as directory:
         workspace = Path(directory).resolve()
         payload_path = workspace / "payload"
         name, version = "fixture-package", "1.2.3"
 
-        def run(root, payload, *, lock_name=name, lock_version=version, pin=None, executable=binary):
+        def run(root, payload, *, lock_name=name, lock_version=version, pin=None,
+                requires_pin=None, executable=binary):
             return subprocess.run(
                 [executable, "--payload-file", payload_path, "--stage-root", root, "--",
-                 lock_name, lock_version, pin or witchy_release.digest_of(payload)],
+                 lock_name, lock_version, pin or witchy_release.digest_of(payload),
+                 requires_pin or requirements_pin({"peer": "0.1.0"} if payload == second else {})],
                 env={}, capture_output=True, timeout=5,
             )
 
@@ -67,6 +75,10 @@ def exercise(binary, limited):
         ]:
             refused = run(root, second, **options)
             assert refused.returncode == 1 and not refused.stdout and not list(root.iterdir()), refused
+
+        wrong_edges = run(root, second, requires_pin=requirements_pin({}))
+        assert wrong_edges.returncode == 5 and b"requirements differ" in wrong_edges.stderr, wrong_edges
+        assert not wrong_edges.stdout and not list(root.iterdir()), wrong_edges
 
         # Updating the outer digest cannot paper over invalid inner file
         # evidence or hide an unreferenced file in the release.
@@ -123,7 +135,7 @@ def exercise_build(stager, builder):
         bundle.write_bytes(payload)
         admitted = subprocess.run(
             [stager, "--payload-file", bundle, "--stage-root", staged,
-             "--", name, version, witchy_release.digest_of(payload)],
+             "--", name, version, witchy_release.digest_of(payload), requirements_pin({})],
             env={}, capture_output=True, timeout=5,
         )
         assert (admitted.returncode, admitted.stdout, admitted.stderr) == (0, b"files/main.wy\n", b""), admitted
