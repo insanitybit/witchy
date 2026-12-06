@@ -35,7 +35,15 @@ fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
             err.line("could not digest the project's native launch manifest")
     return Err(1)
 
-fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr) -> Result<BuildPlan, U64>:
+fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool) -> Result<BuildPlan, U64>:
+    if local:
+        if let Some(section) = doc.get(doc.root(), "dependencies"):
+            let Some(dependencies) = doc.table(section) else None:
+                err.line("invalid [dependencies] in witchy.toml")
+                return Err(1)
+            if doc.table_len(dependencies) != 0:
+                err.line("build requires a prepared dependency graph for this project")
+                return Err(1)
     let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
         err.line("witchy.toml requires [run].entry")
         return Err(1)
@@ -51,27 +59,53 @@ fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: 
                 return reject_plan(error, err)
             return Ok(BuildPlan(move source, move manifest, move digest))
 
-fn read_plan(tree: &Toml, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr) -> Result<BuildPlan, U64>:
+fn read_plan(tree: &Toml, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool) -> Result<BuildPlan, U64>:
     brand tree.doc() as doc:
-        return prepare(&doc, dir, allocator, err)
+        return prepare(&doc, dir, allocator, err, local)
 
-fn project_plan(dir: &Dir<Read>, allocator: &Allocator, err: &Stderr) -> Result<BuildPlan, U64>:
+fn project_plan(dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool) -> Result<BuildPlan, U64>:
     let Ok(text): String = project.read_control(dir, allocator, "witchy.toml") else Err(_):
         err.line("could not read witchy.toml")
         return Err(1)
     let Ok(tree): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
         err.line("witchy.toml is invalid TOML")
         return Err(1)
-    let plan = read_plan(&tree, dir, allocator, err)
+    let plan = read_plan(&tree, dir, allocator, err, local)
     tree.close()
     return move plan
 
 // Compile a prepared local tree. The caller is responsible for checkout and
 // lock verification and for selecting an output within its authority.
 pub fn build_prepared(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir, sdk: &str, output: &str) -> Result<(), U64>:
-    let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err) else Err(code):
+    let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, false) else Err(code):
         cwd.close()
         return Err(code)
     let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.digest.as_str())
     plan.close()
     return result
+
+pub fn build_local(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir, sdk: &str) -> Result<(), U64>:
+    let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, true) else Err(code):
+        cwd.close()
+        return Err(code)
+    let created = make_target(&cwd, err)
+    if let Err(code) = created:
+        cwd.close()
+        plan.close()
+        return Err(code)
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.digest.as_str())
+    plan.close()
+    return result
+
+fn make_target(cwd: &Dir<Write>, err: &Stderr) -> Result<(), U64>:
+    if let Err(error) = cwd.make_dir("target"):
+        match error:
+            AlreadyExists:
+                let Ok(dir): Dir<Write> = cwd.dir("target") else Err(_):
+                    err.line("target must be a project directory")
+                    return Err(1)
+                dir.close()
+            _:
+                err.line("could not create the target directory")
+                return Err(1)
+    return Ok(())

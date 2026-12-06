@@ -26,7 +26,7 @@ fn build_command(exec: &Exec, allocator: &Allocator, sdk: &str, entry: &str, out
         using digest_arg: String = option(allocator, "--manifest-digest=", digest)?:
             let command = exec.command("witchyc").arg("build").arg(entry).arg("-o").arg(output)
             let with_plan = command.arg("--target=native").arg_string(&manifest_arg).arg_string(&digest_arg)
-            return Ok(with_plan.env("WITCHY_WASM_LEAN_ROOT", sdk))
+            return Ok(with_plan.env("WITCHY_WASM_LEAN_ROOT", sdk).deadline_ms(120000))
 
 // The caller supplies the admitted manifest's digest and the directory where
 // the compiler should read the build graph and publish its output.

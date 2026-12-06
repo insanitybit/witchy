@@ -1,30 +1,41 @@
 # Native Grimoire
 
-The native entry point currently implements `new` for executables, libraries,
-services, and tools. It uses the same files and capability policies as the
-shipped scaffolder. The launch document grants writes in the startup directory.
-The scaffolder writes into a temporary directory and publishes the complete
-tree with an exclusive rename. An existing destination wins, including when
-two scaffolds race. The installed Grimoire command still handles the full CLI.
-
-Use `witchyc` from `t/bootstrap --native` and set `WITCHY_WASM_LEAN_ROOT` to
-the pinned Lean SDK root. Set `target` to `macos-arm64` or `linux-arm64` for
-your build host. From the repository root, choose a fresh working directory
-for the standalone executables and their qualification builds.
+Install the native Grimoire commands and their compiler to a fresh prefix.
+The installed shell entry point dispatches to the native scaffold and build
+executables, each with its own launch grants.
+Use a compiler and pinned Lean SDK from `t/bootstrap --native`; set
+`WITCHY_WASM_LEAN_ROOT` to the SDK root (the parent of the printed `bin`
+directory). Run these commands from the repository root.
 
 ```sh
-work=$(mktemp -d)
-witchyc build grimoire/native/grimoire.wy -o "$work/grimoire" \
-  "--target=$target" --manifest=grimoire/native/grimoire.grants.toml
-sed 's/fs-entries = 8/fs-entries = 3/' grimoire/native/grimoire.grants.toml > "$work/limited.toml"
-witchyc build grimoire/native/grimoire.wy -o "$work/grimoire-limited" \
-  "--target=$target" --manifest="$work/limited.toml"
-python3 grimoire/tests/native_scaffold_witness.py "$work/grimoire" "$work/grimoire-limited"
+prefix="$HOME/.local/witchy-native"
+grimoire/install-native "$prefix" witchyc/target/release/witchyc
+export PATH="$prefix/bin:$PATH"
 ```
 
-Running `"$work/grimoire" new sample --tool` creates `sample` under the
-current directory. Both build and launch use the normal native proof and
-capability checks. Python is used by the optional qualification harness.
+In a workspace separate from the toolchain directory, create and build a local project.
+
+```sh
+grimoire new sample
+grimoire build sample
+(cd sample && ./target/main)
+```
+
+`new` creates executable, library, service and tool scaffolds. The default
+executable scaffold uses a native launch manifest. `build` compiles a local
+native executable without declared dependencies, using the project's reviewed
+grant document. It writes `target/main` inside the project. The project path
+can be the current directory or a subdirectory of the startup directory.
+The full installed CLI remains available via the existing installer while
+native `run`, `test`, and registry workflows are being integrated.
+
+The installer does not replace existing prefixes. Building an executable
+checks proofs with the pinned Lean SDK. To verify a fresh installation and
+check failure preservation in a temporary workspace, run:
+
+```sh
+grimoire/tests/native_install_witness.sh witchyc/target/release/witchyc
+```
 
 ## Prepared native builds
 

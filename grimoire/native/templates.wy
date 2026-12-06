@@ -27,12 +27,6 @@ pub fn app_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &S
             let parts = [
                 "[run]\n",
                 "entry = \"main.wy\"\n",
-                "# Limits, never authority; each is shown as a `limit:` line before the run. Defaults:\n",
-                "# deadline-ms = 1000        # or \"none\" for a service\n",
-                "# fuel = 1000000           # or \"unmetered\"\n",
-                "# output-bytes = 65536\n",
-                "# memory-pages = 4\n",
-                "# net-bytes, file-bytes, fuel-per-connection: with a [listen] or [dirs] grant\n",
                 "\n",
                 "[grants]\n",
                 "document = \"main.grants.toml\"\n",
@@ -49,7 +43,9 @@ pub fn app_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &S
             return render(file, allocator, name, module, parts.slice())
         1:
             let parts = [
-                "# Everything a run may reach, bound to main's parameters by name. Nothing yet.\n",
+                "[launch]\n",
+                "version = 1\n\n",
+                "# Add grants here when main takes capabilities beyond its output.\n",
                 "# [dirs]\n",
                 "# data = { root = \"data\", rights = [\"Read\", \"Write\"] }   # main(data: Dir)\n",
                 "# [listen]\n",

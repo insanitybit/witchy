@@ -170,25 +170,10 @@ fn show_created(out: &Console<Write>, name: &String, module: &String, shape: Sha
     if let Service = shape:
         out.write(", data/")
     out.line("")
-    out.write("next: grimoire build ")
-    out.write_string(name)
-    out.write(" && grimoire test ")
-    out.write_string(name)
-    match shape:
-        Library:
-            out.line("")
-        Tool:
-            out.write(" && printf 'one\\ntwo\\n' | grimoire run ")
-            out.write_string(name)
-            out.line(" -- '> '")
-        App:
-            out.write(" && grimoire run ")
-            out.write_string(name)
-            out.line("")
-        Service:
-            out.write(" && grimoire run ")
-            out.write_string(name)
-            out.line(" (then: curl http://127.0.0.1:8080/)")
+    if let App = shape:
+        out.write("next: cd ")
+        out.write_string(name)
+        out.line(" && grimoire build && ./target/main")
 
 pub fn create(workspace: &Dir<Write>, allocator: &Allocator, out: &Console<Write>, err: &Stderr, name: &String, shape: Shape) -> Result<(), U64>:
     if !valid_name(name):

@@ -1,0 +1,46 @@
+import args
+import console
+import env
+import exec
+import fs
+import span
+import string
+import "build.wy"
+import "diagnostics.wy"
+
+fn args_error(err: &Stderr) -> Result<(), U64>:
+    err.line("usage: grimoire build [PROJECT]")
+    return Err(2)
+
+fn build_project(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    if args.count() == 0:
+        return build_here(move workspace, tools, config, out, err, allocator)
+    if args.count() != 1:
+        workspace.close()
+        return args_error(err)
+    let Ok(saved): String = args.get(allocator, 0) else Err(_):
+        workspace.close()
+        return args_error(err)
+    using path: String = move saved:
+        if path.span().equals_text("."):
+            return build_here(move workspace, tools, config, out, err, allocator)
+        let opened = workspace.dir(path.as_str())
+        workspace.close()
+        let Ok(project): Dir = move opened else Err(_):
+            err.line("could not open the local project directory")
+            return Err(1)
+        return build_here(move project, tools, config, out, err, allocator)
+
+fn build_here(workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
+        workspace.close()
+        err.line("the pinned Lean SDK is required")
+        return Err(1)
+    using sdk: String = move saved_sdk:
+        let built = build.build_local(tools, err, allocator, move workspace, sdk.as_str())
+        built?
+        out.line("target/main")
+        return Ok(())
+
+fn main(args: Args, out: Console<Write>, err: Stderr, workspace: Dir, tools: Exec, config: Env, allocator: Allocator) -> Result<(), U64>:
+    return build_project(&args, move workspace, &tools, &config, &out, &err, &allocator)

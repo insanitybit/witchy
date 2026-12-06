@@ -1,0 +1,67 @@
+#!/bin/sh
+# Install the native frontend and its pinned compiler into a fresh prefix.
+set -eu
+umask 077
+
+if [ "$#" -ne 2 ]; then
+    echo "usage: grimoire/install-native PREFIX WITCHYC" >&2
+    exit 2
+fi
+: "${WITCHY_WASM_LEAN_ROOT:?set WITCHY_WASM_LEAN_ROOT to the pinned Lean SDK}"
+source=$(CDPATH='' cd -- "$(dirname -- "$0")/native" && pwd -P)
+compiler=$2
+case "$compiler" in
+    /*) ;;
+    *) compiler=$PWD/$compiler ;;
+esac
+if [ ! -x "$compiler" ]; then
+    echo "native installer needs an executable witchyc" >&2
+    exit 2
+fi
+
+parent=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)
+leaf=$(basename -- "$1")
+if [ "$leaf" = . ] || [ "$leaf" = .. ] || [ "$leaf" = / ]; then
+    echo "native installer needs a fresh installation prefix" >&2
+    exit 2
+fi
+prefix=$parent/$leaf
+if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+    echo "installation prefix already exists: $prefix" >&2
+    exit 1
+fi
+if printf '%s' "$prefix" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    echo "installation prefix contains a control character" >&2
+    exit 2
+fi
+
+stage=$(mktemp -d "$parent/.witchy-native-install.XXXXXX")
+created=
+cleanup() {
+    rm -rf -- "$stage"
+    if [ -n "$created" ]; then
+        rmdir -- "$prefix" 2>/dev/null || :
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+mkdir -- "$stage/bin"
+cp -- "$compiler" "$stage/bin/witchyc"
+# Escape the literal for the embedded TOML plan, then for sed replacement.
+tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
+sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
+    "$source/grimoire_build.grants.toml" > "$stage/launch.toml"
+"$stage/bin/witchyc" build "$source/grimoire.wy" -o "$stage/bin/grimoire-scaffold" \
+    --target=native "--manifest=$source/grimoire.grants.toml"
+"$stage/bin/witchyc" build "$source/grimoire_build.wy" -o "$stage/bin/grimoire-build" \
+    --target=native "--manifest=$stage/launch.toml"
+cp -- "$source/launch" "$stage/bin/grimoire"
+chmod 700 "$stage/bin/grimoire"
+
+# Claim the prefix exclusively before publishing the complete bin directory.
+mkdir -- "$prefix"
+created=yes
+mv -- "$stage/bin" "$prefix/bin"
+created=
+printf '%s\n' "$prefix/bin/grimoire"

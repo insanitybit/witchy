@@ -1,0 +1,26 @@
+[launch]
+version = 1
+
+[args]
+args = { count = 16, max-bytes = 4096, command-line = true }
+
+[stderr]
+err = true
+
+[dirs]
+workspace = { root = { from = "cwd" }, rights = ["Read", "Write"] }
+
+[env]
+config = ["WITCHY_WASM_LEAN_ROOT"]
+
+[exec]
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchyc"], env = ["WITCHY_WASM_LEAN_ROOT"] }
+
+[limits]
+exec-deadline-ms = 120000
+exec-bytes = 65536
+deadline-ms = 125000
+heap-bytes = 67108864
+fs-bytes = 33619968
+fs-entries = 8
+output-bytes = 65536

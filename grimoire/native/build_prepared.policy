@@ -1,7 +1,7 @@
 <standard>/: *
 @toml: Allocator ; no unchecked ; digest sha384:42a52b15a2aab52745947f12993b6258763f86a8b6f711a69c2b1169f0ca50325e413ddff775d4794d575ed183030024
 build_prepared.wy: Allocator, Args, Dir, Env, Exec, Stderr
-build.wy: Allocator, Dir, Dir<Read>, Exec, Stderr
+build.wy: Allocator, Dir, Dir<Read>, Dir<Write>, Exec, Stderr
 compile.wy: Allocator, Dir<Write>, Exec, Run, Stderr
 project.wy: Allocator, Dir<Read>, File<Read>
 diagnostics.wy: Stderr

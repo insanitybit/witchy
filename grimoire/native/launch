@@ -1,0 +1,18 @@
+#!/bin/sh
+# Dispatch to the native worker with the grants for this command.
+case "$0" in
+    */*) bin=${0%/*} ;;
+    *) bin=. ;;
+esac
+case "${1:-}" in
+    build)
+        shift
+        exec "$bin/grimoire-build" "$@"
+        ;;
+    --help|-h)
+        printf '%s\n' 'usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire build [PROJECT]'
+        ;;
+    *)
+        exec "$bin/grimoire-scaffold" "$@"
+        ;;
+esac
