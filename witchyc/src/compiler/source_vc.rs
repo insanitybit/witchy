@@ -34,7 +34,7 @@ mod tests{
     }
     #[test]
     fn uncontracted_unused_bodies_still_require_memory_proofs() {
-        let source = "fn read(buffer: &Buffer<U64>) -> U64:\n    return memory.get_unchecked(buffer, 0)\nfn main():\n    return\n";
+        let source = "fn read(buffer: &Allocation<U64>) -> U64:\n    return memory.get_unchecked(buffer, 0)\nfn main():\n    return\n";
         let error = prepared(source).err().unwrap();
         assert_eq!(error.code, "W0401");
         assert!(error.message.contains("unchecked memory operation requires an explicit supported contract"));

@@ -454,7 +454,7 @@ mod tests {
     use super::super::concrete::test_layouts;
     fn named(n:&str)->Type {Type::Named(n.into(),vec![])}
     fn result(a:Type,b:Type)->Type {Type::Named("Result".into(),vec![a,b])}
-    fn buffer(t:Type)->Type {Type::Named("Buffer".into(),vec![t])}
+    fn allocation(t:Type)->Type {Type::Named("Allocation".into(),vec![t])}
     #[test]
     fn stored_variants_share_the_bytes_after_the_tag_and_writes_are_guarded_by_it() {
         let (layouts,t)=test_layouts("",&[result(named("U64"),named("U64")),result(named("U8"),named("U64")),result(Type::Unit,named("U64"))]).unwrap();
@@ -501,11 +501,11 @@ mod tests {
         assert!(test_layouts(&records(MAX_DESCRIPTORS-requests.len()+1),&requests).is_err());
     }
     #[test]
-    fn buffer_is_a_nominal_linear_frame_token_and_result_inherits_its_duty() {
-        let (layouts,t)=test_layouts("",&[buffer(named("U8")),buffer(named("U16")),buffer(named("U8")),result(buffer(named("U8")),named("U64"))]).unwrap();
+    fn a_wasm32_allocation_stores_a_pointer_and_result_inherits_ownership() {
+        let (layouts,t)=test_layouts("",&[allocation(named("U8")),allocation(named("U16")),allocation(named("U8")),result(allocation(named("U8")),named("U64"))]).unwrap();
         assert_ne!(t[0],t[1]);assert_eq!(t[0],t[2]);
         let p=layouts.properties(t[0]);assert!(!p.copy&&!p.implicit_discard);
-        assert_eq!(layouts.storage(t[0]).unwrap(),(8,8));
+        assert_eq!(layouts.storage(t[0]).unwrap(),(4,4));
         let cells=layouts.cells(t[0]).unwrap();assert_eq!(cells.len(),1);assert_eq!(cells[0].ty,t[0]);
         assert!(super::super::borrow::Pointee::from_ty(t[0]).is_some());
         let p=layouts.properties(t[3]);assert!(!p.copy&&!p.implicit_discard);
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn buffer_descriptors_share_the_existing_total_type_budget() {
         // Records, arrays, sums and Buffers count together, to `MAX_DESCRIPTORS`.
-        let mut requests=vec![buffer(named("U8"))];
+        let mut requests=vec![allocation(named("U8"))];
         for s in Scalar::ALL {for n in 1..=256 {requests.push(Type::Array{element:Box::new(named(s.layout().name)),length:n});}}
         let records=|n:usize|(0..n).map(|i|format!("type R{i}:\n    v: U8\n")).collect::<String>();
         let fill=MAX_DESCRIPTORS-requests.len();
@@ -536,6 +536,6 @@ mod tests {
         assert!(refused.message.contains("sum types, 1 Buffer types"),"{}",refused.message);
         // What the old limit of 128 refused: a server's imports and a library's own types.
         let source=(0..300).map(|i|format!("type R{i}:\n    value: U8\n")).collect::<String>();
-        test_layouts(&source,&[buffer(named("U8"))]).unwrap();
+        test_layouts(&source,&[allocation(named("U8"))]).unwrap();
     }
 }

@@ -22,9 +22,9 @@ fn only_a_sealed_type_states_an_invariant_and_only_over_its_own_fields(){
 }
 #[test]
 fn the_declaring_file_touches_the_fields_only_under_a_proof(){
-    for unproved in ["fn forge<T>(data: Buffer<T>) -> Vec<T>:\n    return Vec(move data, 7, 7)\n\n",
+    for unproved in ["fn forge<T>(data: Allocation<T>) -> Vec<T>:\n    return Vec(move data, 7, 7)\n\n",
         "fn stretch<T>(vector: &mut Vec<T>):\n    (*vector).length = (*vector).length + 1\n    return\n\n",
-        "fn open<T>(input: Vec<T>) -> Buffer<T>:\n    return move input.data\n\n"]{
+        "fn open<T>(input: Vec<T>) -> Allocation<T>:\n    return move input.data\n\n"]{
         let library=format!("{LIBRARY}{unproved}");
         let explicit=library.replace(unproved,&unproved.replacen(":\n",":\n    ensures true\n",1));
         let name=unproved.strip_prefix("fn ").unwrap().split('<').next().unwrap();
@@ -87,7 +87,7 @@ fn lending_a_sealed_value_to_a_borrow_proved_helper_shows_its_invariant_inside_i
 #[test]
 fn an_unchecked_take_needs_a_proof_and_its_bound_and_occupancy_are_obligations(){
     // Without written clauses the operation still generates the actual body obligation.
-    let bare=format!("{LIBRARY}fn grab<T: Any>(buffer: &mut Buffer<T>) -> T:\n    return memory.take_unchecked(buffer, 0)\n\n");
+    let bare=format!("{LIBRARY}fn grab<T: Any>(buffer: &mut Allocation<T>) -> T:\n    return memory.take_unchecked(buffer, 0)\n\n");
     let implicit=prepared(&bare,"fn main():\n    return\n").unwrap();
     let claim=body(&implicit,"grab");
     assert!(claim.contains("< cap")&&claim.contains("≠ none"),"{claim}");

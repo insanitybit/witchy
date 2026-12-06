@@ -52,7 +52,7 @@ struct SumDefinition { name: String, parameters: Vec<String>, variants: Vec<(Str
 pub(super) struct Buffer { pub element: Ty, pub direct: bool }
 /// Resolved template syntax is semantic, not a second AST type-definition map.
 #[derive(Clone, Debug)]
-enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Buffer(Box<Self>), Allocation(Box<Self>), OwnedBox(Box<Self>), Pointer(PointerKind, Box<Self>),
+enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation(Box<Self>), OwnedBox(Box<Self>), Pointer(PointerKind, Box<Self>),
     Array(Box<Self>, u64), Result(Box<Self>, Box<Self>),
     /// `&mut T` as a value: a unique reference to a storable value.
     Unique(Box<Self>),
@@ -306,8 +306,7 @@ impl Types {
                         let [element] = args.as_slice() else { return Err(error("Box takes one stored type")); };
                         T::OwnedBox(Box::new(self.resolve_inner(element, params, depth + 1, visits)?))
                     },
-                    "Buffer" => { let [t] = args.as_slice() else { return Err(error("Buffer requires one concrete element type")); };
-                        T::Buffer(Box::new(self.resolve_inner(t, params, depth+1, visits)?)) },
+                    "Buffer" => return Err(error("`Buffer<T>` was removed; use `Allocation<T>` or `Box<T>`")),
                     "Allocation" => { let [t] = args.as_slice() else { return Err(error("Allocation requires one concrete element type")); };
                         T::Allocation(Box::new(self.resolve_inner(t, params, depth+1, visits)?)) },
                     "Result" => { let [ok,err] = args.as_slice() else { return Err(error("Result requires two concrete arm types")); };
@@ -357,7 +356,7 @@ impl Types {
                 T::Array(e, _) => pending.push(*e),
                 T::Result(a, b) => { pending.push(*a); pending.push(*b); }
                 T::Anonymous(fields) | T::Union(fields) => pending.extend(fields.into_iter().map(|(_, f)| f)),
-                T::Base(_) | T::Param(_) | T::Buffer(_) | T::Allocation(_) | T::Pointer(_, _) | T::OwnedBox(_) | T::Shared(_) | T::Unique(_) | T::Slice(_) | T::Str => {}
+                T::Base(_) | T::Param(_) | T::Allocation(_) | T::Pointer(_, _) | T::OwnedBox(_) | T::Shared(_) | T::Unique(_) | T::Slice(_) | T::Str => {}
             }
         }
         false
@@ -370,7 +369,6 @@ impl Types {
             T::Sum(id,inner) => T::Sum(id,inner.into_iter().map(|t| Self::instantiate(t,args)).collect()),
             T::Pointer(kind, e) => T::Pointer(kind, Box::new(Self::instantiate(*e,args))),
             T::OwnedBox(e) => T::OwnedBox(Box::new(Self::instantiate(*e,args))),
-            T::Buffer(e) => T::Buffer(Box::new(Self::instantiate(*e,args))),
             T::Allocation(e) => T::Allocation(Box::new(Self::instantiate(*e,args))),
             T::Shared(e) => T::Shared(Box::new(Self::instantiate(*e,args))),
             T::Unique(e) => T::Unique(Box::new(Self::instantiate(*e,args))),
@@ -406,7 +404,7 @@ impl Types {
             T::Base(Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_)) => Ok(Role { leaves: 1, owners: 0 }),
             T::Param(id) => Ok(params[*id]),
             T::Pointer(_, _) => Ok(Role { leaves: 1, owners: 0 }),
-            T::Buffer(element) | T::Allocation(element) | T::OwnedBox(element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 1, owners: 1 }) },
+            T::Allocation(element) | T::OwnedBox(element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 1, owners: 1 }) },
             T::Record(id,args) => { let args = args.iter().map(|t| self.role(t,params,stack,depth+1,visits)).collect::<Result<Vec<_>>>()?;
                 self.roles(*id,&args,stack,depth+1,visits) },
             T::Array(element,n) if (1..=256).contains(n) => { let element=self.role(element,params,stack,depth+1,visits)?;
@@ -474,9 +472,9 @@ impl Types {
                 let element = self.materialize(element, params)?;
                 Ok(Ty::OwnedBox(self.storage_id(element, element == Ty::Unit)?))
             }
-            T::Buffer(element) | T::Allocation(element) => {
+            T::Allocation(element) => {
                 let element = self.materialize(element, params)?;
-                Ok(Ty::Buffer(self.storage_id(element, matches!(ty, T::Allocation(_)))?))
+                Ok(Ty::Buffer(self.storage_id(element, true)?))
             }
             T::Array(element,n) => { let element=self.materialize(element,params)?; self.array(element,*n) },
             T::Result(ok,err) => { let ok=self.materialize(ok,params)?; let err=self.materialize(err,params)?; self.result([ok,err]) },
@@ -1078,7 +1076,7 @@ impl Types {
             T::Param(i) => { if let Some(slot)=solved.get_mut(*i) { if slot.is_none() { *slot=Some(actual); } } }
             T::Pointer(kind, element) => if let Ty::Pointer(actual_kind, b)=actual && *kind == actual_kind { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); },
             T::OwnedBox(element) => if let Ty::OwnedBox(b)=actual { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); },
-            T::Buffer(element) | T::Allocation(element) => if let Ty::Buffer(b)=actual { if self.buffers[b as usize].direct==matches!(pattern,T::Allocation(_)) { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); } },
+            T::Allocation(element) => if let Ty::Buffer(b)=actual { if self.buffers[b as usize].direct { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); } },
             T::Record(id,args) => if let Some(Aggregate{origin:Some((origin,given)),..})=self.get(actual) {
                 if origin==id { for(pattern,actual)in args.iter().zip(given.clone()){ self.settle(pattern,actual,solved,depth+1); } }
             },

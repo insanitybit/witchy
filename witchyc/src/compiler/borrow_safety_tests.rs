@@ -210,7 +210,7 @@ fn wrap(value: &U64) -> Crown:
 #[test]
 fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
     for source in [
-        "fn store(value: Buffer<Result<Result<&U64, U64>, U64>>):\n    return\n",
+        "fn store(value: Allocation<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "type Keep:\n    value: Result<Result<&U64, U64>, U64>\n",
         "type Keep<T>:\n    value: T\n\nfn store(value: Keep<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "fn store(value: .{held: Result<Result<&U64, U64>, U64>}):\n    return\n",
@@ -218,8 +218,8 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
         "fn read(value: &Result<Result<&U64, U64>, U64>):\n    return\n",
         "fn write(value: &mut Result<Result<&U64, U64>, U64>):\n    return\n",
         // The Buffer sees an incomplete recursive sum before Seen is built.
-        "type Tree:\n    Fork(Buffer<Tree>)\n    Seen(Result<Result<&U64, U64>, U64>)\n",
-        "type Tree:\n    Fork(Buffer<Node>)\n    Seen(Result<Result<&U64, U64>, U64>)\n\ntype Node:\n    tree: Tree\n",
+        "type Tree:\n    Fork(Allocation<Tree>)\n    Seen(Result<Result<&U64, U64>, U64>)\n",
+        "type Tree:\n    Fork(Allocation<Node>)\n    Seen(Result<Result<&U64, U64>, U64>)\n\ntype Node:\n    tree: Tree\n",
     ] {
         assert!(checked(&format!("{source}{MAIN}")).is_err(), "{source}");
     }
@@ -231,7 +231,7 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
         "not at a value that holds a reference",
     );
     checked(&format!(
-        "type Tree:\n    Fork(Buffer<Tree>)\n    Leaf(U64)\n{MAIN}"
+        "type Tree:\n    Fork(Allocation<Tree>)\n    Leaf(U64)\n{MAIN}"
     ))
     .unwrap();
 }

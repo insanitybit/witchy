@@ -30,7 +30,7 @@ fn a_plain_type_parameter_still_means_copy_and_refuses_owners(){
 fn an_any_body_cannot_copy_or_drop_its_values(){
     assert!(refused("fn twice<T: Any>(item: T) -> T:\n    return item\n\nfn main():\n    return\n").contains("explicit move"));
     assert!(refused("fn lose<T: Any>(item: T):\n    return\n\nfn main():\n    return\n").contains("discard"));
-    assert!(refused("fn both<T: Any>(item: T, sink: &mut Buffer<T>):\n    memory.init_unchecked(sink, 0, move item)\n    memory.init_unchecked(sink, 1, move item)\n    return\n\nfn main():\n    return\n").contains("moved"));
+    assert!(refused("fn both<T: Any>(item: T, sink: &mut Allocation<T>):\n    memory.init_unchecked(sink, 0, move item)\n    memory.init_unchecked(sink, 1, move item)\n    return\n\nfn main():\n    return\n").contains("moved"));
 }
 #[test]
 fn only_take_and_unchecked_init_touch_cells_that_may_own(){

@@ -13,7 +13,7 @@ fn false_unused_definition_is_valid_and_erased(){
 #[test]
 fn every_unused_definition_is_typed_and_pure(){
     for body in ["unknown < 1","memory.take(buffer, 0)","index && true","memory.capacity(buffer)","memory.frame_unchanged(old(buffer))","forall j in (0, index): true"]{
-        let s=format!("predicate bad<T>(buffer: &Buffer<T>, index: U64):\n    {body}\nfn main():\n    return\n");assert!(normalize(&s).is_err(),"{body}");
+        let s=format!("predicate bad<T>(buffer: &Allocation<T>, index: U64):\n    {body}\nfn main():\n    return\n");assert!(normalize(&s).is_err(),"{body}");
     }
 }
 #[test]
@@ -40,7 +40,7 @@ fn explicit_formal_binding_cannot_be_called_as_a_global_predicate(){
 }
 #[test]
 fn snapshot_paths_are_substituted_without_dropping_old(){
-    let s="predicate equal_before<T>(buffer: &Buffer<T>, other: &Buffer<T>):\n    memory.same_allocation(old(buffer), other)\nfn f<T>(buffer: &Buffer<T>) -> T:\n    requires false\n    ensures equal_before(buffer, old(buffer))\n    proof:\n        auto\n    return memory.get_unchecked(buffer, 0)\nfn main():\n    return\n";
+    let s="predicate equal_before<T>(buffer: &Allocation<T>, other: &Allocation<T>):\n    memory.same_allocation(old(buffer), other)\nfn f<T>(buffer: &Allocation<T>) -> T:\n    requires false\n    ensures equal_before(buffer, old(buffer))\n    proof:\n        auto\n    return memory.get_unchecked(buffer, 0)\nfn main():\n    return\n";
     let p=normalize(s).unwrap();let a::Declaration::Function(f)=&p.declarations[0]else{panic!()};let a::PostconditionKind::Predicate(e)=&f.ensures[0].kind else{panic!()};
     let a::Expression::Call(_,args)=&e.kind else{panic!()};assert!(args.iter().all(|a|matches!(&a.kind,a::Expression::Call(c,_)if matches!(&c.kind,a::Expression::Name(n)if n=="old"))));
 }
@@ -77,7 +77,7 @@ fn unused_acyclic_definition_depth_has_its_own_bound(){
 
 #[test]
 fn preflight_counts_memory_and_old_rendering_scaffolding(){
-    let p=parser::parse("predicate p<T>(b: &Buffer<T>):\n    memory.same_allocation(b, old(b))\nfn main():\n    return\n").unwrap();
+    let p=parser::parse("predicate p<T>(b: &Allocation<T>):\n    memory.same_allocation(b, old(b))\nfn main():\n    return\n").unwrap();
     let c=super::spec_resolve::Catalog::new(&p).unwrap();let d=&c.definitions[0];
     let sizes=d.binders.iter().map(|b|(*b,super::spec_expand::Cost{nodes:1,bytes:1})).collect();
     let cost=super::spec_expand::cost(c.bodies[0].as_ref().unwrap(),&c,&sizes,0).unwrap();
