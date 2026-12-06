@@ -462,9 +462,13 @@ thread_local! {
 /// that has one, at most 20. The build prints them after the first.
 pub(super) fn later_refusals() -> Vec<Diagnostic> { LATER.with(|later| std::mem::take(&mut *later.borrow_mut())) }
 pub(super) fn program(program: &a::Program) -> Result<Program> {
+    program_for_target(program, crate::parser::Target::Wasm)
+}
+
+pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target) -> Result<Program> {
     // A refusal with no place of its own, made while checking one function, is placed at it.
     let mut at = None;
-    checked_program(program, &mut at).map_err(|mut e| {
+    checked_program(program, &mut at, target).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
     })
@@ -486,7 +490,7 @@ impl CheckedDeclarations {
 pub(super) fn reflect(program: &a::Program) -> Result<CheckedDeclarations> {
     let expanded = prepare(program)?;
     let mut at = None;
-    declarations(&expanded, &mut at).map_err(|mut e| {
+    declarations(&expanded, &mut at, crate::parser::Target::Wasm).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
     })

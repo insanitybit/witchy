@@ -801,3 +801,7 @@ mod native_tasks;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[path = "wasm_cli/native_manifest.rs"]
 mod native_manifest;
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[path = "wasm_cli/native_exit_status.rs"]
+mod native_exit_status;

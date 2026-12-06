@@ -179,7 +179,7 @@ fn witchy_run_guest(
             channel: core::ffi::c_int,
         ) -> bool;
         safe fn witchy_allow_allocator();
-        fn witchy_entry(grants: u64);
+        fn witchy_entry_status(grants: u64) -> u64;
     }
     if _deadline_ms != 0 && !deadline::witchy_arm_deadline(_deadline_ms) {
         _stderr.put(c"could not install native deadline\n");
@@ -206,8 +206,8 @@ fn witchy_run_guest(
     // SAFETY: the compiler emits the entry to take the grants its program
     // declares, and the launch admitted exactly those; the process is
     // confined, and the allocator is allowed when the entry may use it.
-    unsafe { witchy_entry(grants) };
-    let status = if output && stdout.flush() < 0 { 2 } else { 0 };
+    let status = unsafe { witchy_entry_status(grants) } as core::ffi::c_int;
+    let status = if output && stdout.flush() < 0 { 2 } else { status };
     heap::report_allocations();
     status
 }

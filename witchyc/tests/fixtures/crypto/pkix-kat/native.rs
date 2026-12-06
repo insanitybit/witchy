@@ -33,7 +33,7 @@ fn verify(name: &[u8], signature: &[u8]) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(_: u64) {
+extern "C" fn witchy_entry_status(_: u64) -> u64 {
     let mut trailing = [0; SIGNATURE.len() + 1];
     trailing[..SIGNATURE.len()].copy_from_slice(SIGNATURE);
     for (name, signature, expected, status) in [
@@ -46,4 +46,5 @@ extern "C" fn witchy_entry(_: u64) {
             unsafe { _exit(status) };
         }
     }
+    0
 }

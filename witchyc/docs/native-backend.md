@@ -1124,7 +1124,7 @@ closure through its callees also remains open.
 The timer ABI confines its `TIMERS` borrows to table lookup, insertion
 or retirement. It copies the deadline before writing to the ABI output.
 The socket worker releases its `SOCKETS` borrow before calling
-`witchy_entry`. The socket close and transfer paths retain a table
+`witchy_entry_status`. The socket close and transfer paths retain a table
 borrow during synchronous broker I/O and budget accounting. Those
 callee paths use the broker transport and libc I/O, with no task switch
 or guest callback in the worker. Group membership edits nest the

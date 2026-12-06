@@ -1,5 +1,6 @@
 use super::{Body, InstBuilder, Result, Value, error};
-use crate::compiler::logical_body::{Expr, InstanceCall, Value as Logical};
+use crate::compiler::logical_body::{Expr, InstanceCall, Ty, Value as Logical};
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_module::Module;
 
 impl Body<'_, '_> {
@@ -62,7 +63,34 @@ impl Body<'_, '_> {
         })
     }
 
+    pub(super) fn emit_entry_return(&mut self, expr: Option<&Expr>) -> Result<()> {
+        let zero = self.constant(0);
+        let status = match expr {
+            Some(expr) if expr.ty == Ty::Unit => {
+                self.abi_lanes(expr)?;
+                zero
+            }
+            Some(expr) => {
+                let lanes = self.abi_lanes(expr)?;
+                let [tag, code] = lanes[..] else {
+                    return Err(error("expected a two-lane result from native main"));
+                };
+                let one = self.constant(1);
+                let offset = self.fb.ins().iadd_imm_s(code, -1);
+                let in_range = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, offset, 99);
+                let failure = self.fb.ins().select(in_range, code, one);
+                self.fb.ins().select(tag, failure, zero)
+            }
+            None => zero,
+        };
+        self.fb.ins().return_(&[status]);
+        Ok(())
+    }
+
     pub(super) fn emit_return(&mut self, expr: &Expr) -> Result<()> {
+        if self.entry_grants.is_some() {
+            return self.emit_entry_return(Some(expr));
+        }
         if self.abi.float_pair_result {
             let vector = self.float_pair_expr(expr)?;
             self.fb.ins().return_(&[vector]);

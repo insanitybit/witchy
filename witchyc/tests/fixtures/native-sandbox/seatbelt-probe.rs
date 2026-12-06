@@ -4,6 +4,9 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
 
 #[unsafe(no_mangle)]
+static witchy_crypto_requirements: u8 = 0;
+
+#[unsafe(no_mangle)]
 static witchy_entry_grants: u64 = cfg!(console) as u64;
 
 #[unsafe(no_mangle)]
@@ -65,7 +68,7 @@ fn expect_error(result: isize, errno: c_int, code: c_int) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(grants: u64) {
+extern "C" fn witchy_entry_status(grants: u64) -> u64 {
     const BAD_FD: c_int = 9;
     const DENIED: c_int = 1;
     const GET_FD: c_int = 1;
@@ -112,4 +115,5 @@ extern "C" fn witchy_entry(grants: u64) {
             expect_error(write(1, b"x".as_ptr(), 1), BAD_FD, 41);
         }
     }
+    0
 }

@@ -19,11 +19,12 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(_: u64) {
+extern "C" fn witchy_entry_status(_: u64) -> u64 {
     let mut signature = [0u8; 3309];
     let message = b"witchy/v2/targets\0release 1\n";
     let result = unsafe { witchy_signer_sign(18, message.as_ptr() as u64, message.len() as u64, signature.as_mut_ptr() as u64, signature.len() as u64) };
     if result != 0 || unsafe { write(1, b"signed\n".as_ptr(), 7) } != 7 {
         unsafe { _exit(11) }
     }
+    0
 }

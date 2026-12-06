@@ -19,7 +19,7 @@ unsafe extern "C" {
     fn _exit(code: c_int) -> !;
 }
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(_: u64) {
+extern "C" fn witchy_entry_status(_: u64) -> u64 {
     unsafe {
         for &byte in b"allowed" {
             witchy_directory(0, 1024, u64::from(byte));
@@ -40,4 +40,5 @@ extern "C" fn witchy_entry(_: u64) {
             _exit(13);
         }
     }
+    0
 }

@@ -46,7 +46,7 @@ fn denied(result: c_long, code: c_int) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(grants: u64) {
+extern "C" fn witchy_entry_status(grants: u64) -> u64 {
     const OPEN_AT: c_long = 56;
     const SOCKET: c_long = 198;
     const GET_PID: c_long = 172;
@@ -104,4 +104,5 @@ extern "C" fn witchy_entry(grants: u64) {
             denied(syscall(BRK, 0i64), 24);
         }
     }
+    0
 }

@@ -80,6 +80,15 @@ accepted and changes nothing: a native launch never follows a link.
 declared argument or a runtime source, which only a manifest-bound native executable
 resolves.
 
+## Process status
+
+A native `main` may return `Result<(), U64>`. `Ok(())` exits with status 0.
+`Err(code)` exits with `code` in the range 1 through 99, or status 1 for any
+other value. Output is flushed after a normal return. A unit entry returns
+status 0 on normal completion. A per-connection entry's failure ends that
+connection while the supervisor continues serving. WebAssembly's entry
+continues to require unit.
+
 ## Compiler checks
 
 Grimoire hashes the native launch document as it reads it. The standalone

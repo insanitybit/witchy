@@ -19,7 +19,7 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(_: u64) {
+extern "C" fn witchy_entry_status(_: u64) -> u64 {
     unsafe {
         // Linux without a crypto provider must return unavailable, not fail to link.
         let mut digest = [0u8; 48];
@@ -35,4 +35,5 @@ extern "C" fn witchy_entry(_: u64) {
             _exit(11);
         }
     }
+    0
 }

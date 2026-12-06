@@ -30,11 +30,15 @@ thread_local! {
     static BODY_CHECKPOINT: std::cell::RefCell<Option<BodyCheckpoint>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn checked_program(program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<Program> {
+pub(super) fn checked_program(
+    program: &a::Program,
+    at: &mut Option<std::ops::Range<usize>>,
+    target: crate::parser::Target,
+) -> Result<Program> {
     let mut expanded = prepare(program)?;
     loop {
         let mut required = BTreeSet::new();
-        let result = check_bodies(&expanded, at, &mut required);
+        let result = check_bodies(&expanded, at, &mut required, target);
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
         // Rebuild signatures too, so every caller consumes the same checked contract.
@@ -45,8 +49,13 @@ pub(super) fn checked_program(program: &a::Program, at: &mut Option<std::ops::Ra
         }
     }
 }
-fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,required:&mut BTreeSet<String>)->Result<Program> {
-    let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at)?;
+fn check_bodies(
+    program: &a::Program,
+    at: &mut Option<std::ops::Range<usize>>,
+    required: &mut BTreeSet<String>,
+    target: crate::parser::Target,
+) -> Result<Program> {
+    let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
     let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
     let blankets: Blankets = program.implements.iter().filter_map(|i| i.target.strip_prefix('#').map(|parameter|
         (i.trait_name.clone(), i.arguments.clone(), parameter.to_string(), i.bounds.first().cloned().unwrap_or_default()))).collect();

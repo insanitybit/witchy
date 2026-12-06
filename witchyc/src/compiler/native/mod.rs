@@ -390,7 +390,8 @@ fn object(
             let (name, linkage) = if i == plan.main as usize {
                 // The runtime provides one mask of checked launch grants.
                 signature.params.push(AbiParam::new(I64));
-                ("witchy_entry".into(), Linkage::Export)
+                signature.returns.push(AbiParam::new(I64));
+                ("witchy_entry_status".into(), Linkage::Export)
             } else {
                 if output_lanes > DIRECT_RESULT_WORDS && !float_pair_result {
                     signature.params.push(AbiParam::new(I64));
@@ -408,10 +409,12 @@ fn object(
                 let label: String = function.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
                 (if named { format!("witchy_function_{i}_{label}") } else { format!("witchy_function_{i}") }, Linkage::Local)
             };
-            if float_pair_result {
-                signature.returns.push(AbiParam::new(F64X2));
-            } else if output_lanes <= DIRECT_RESULT_WORDS {
-                signature.returns.resize(output_lanes as usize, AbiParam::new(I64));
+            if i != plan.main as usize {
+                if float_pair_result {
+                    signature.returns.push(AbiParam::new(F64X2));
+                } else if output_lanes <= DIRECT_RESULT_WORDS {
+                    signature.returns.resize(output_lanes as usize, AbiParam::new(I64));
+                }
             }
             let id = module
                 .declare_function(&name, linkage, &signature)

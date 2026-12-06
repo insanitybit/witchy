@@ -155,7 +155,7 @@ pub(super) fn analyze_target(
         source, starts, &Default::default(), None, None, target,
     )?)?;
     let parse_ns = start.elapsed().as_nanos();
-    let logical = check::program(&syntax)?;
+    let logical = check::program_for_target(&syntax, target)?;
     let checked = Arc::new(CheckedSource {
         syntax: Arc::new(syntax),
         logical,

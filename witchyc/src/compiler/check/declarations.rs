@@ -1,7 +1,11 @@
 use super::invariants::opaque_view;
 use super::*;
 
-pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<CheckedDeclarations> {
+pub(super) fn declarations(
+    program: &a::Program,
+    at: &mut Option<std::ops::Range<usize>>,
+    target: crate::parser::Target,
+) -> Result<CheckedDeclarations> {
     for declaration in &program.declarations {
         let name = match declaration {
             a::Declaration::Function(f) => Some(&f.name),
@@ -129,7 +133,12 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
         let result = layouts.ty_in(&f.result,definition,&f.generics)?;
         let params = if f.name == "main" {
             if result != Ty::Unit {
-                return Err(error("main must return unit"));
+                if target == crate::parser::Target::Wasm {
+                    return Err(error("main must return unit"));
+                }
+                if !layouts.result_sum(result).is_some_and(|sum| sum.arms == [Ty::Unit, Ty::U64]) {
+                    return Err(error("native main must return unit or Result<(), U64>"));
+                }
             }
             if f.parameters.len() > 12 { return Err(error("main accepts at most twelve distinct capabilities")); }
             let mut requested = Vec::new();

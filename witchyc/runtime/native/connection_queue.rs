@@ -215,6 +215,9 @@ impl Queue {
     }
 }
 
+const GUEST_FAILED: c_int = 100;
+const WORKER_RETURNED_ERROR: c_int = 5;
+
 /// Wait for the active worker, accepting pending sockets while queue space
 /// and the remaining connection budget permit it.
 fn witchy_wait_worker(
@@ -269,6 +272,7 @@ fn witchy_wait_worker(
             return match status & 127 {
                 0 if (status >> 8) & 255 == setup_failed => 3,
                 0 if (status >> 8) & 255 == super::deadline::SETUP_TIMED_OUT => 4,
+                0 if (status >> 8) & 255 == GUEST_FAILED => WORKER_RETURNED_ERROR,
                 0 => 0,
                 14 => 2, // SIGALRM
                 _ => 1,
@@ -320,7 +324,7 @@ unsafe fn start_worker(
         fn munmap(address: *mut core::ffi::c_void, length: usize) -> c_int;
         fn fflush(stream: *mut core::ffi::c_void) -> c_int;
         safe fn _exit(code: c_int) -> !;
-        fn witchy_entry(grants: u64);
+        fn witchy_entry_status(grants: u64) -> u64;
         safe fn witchy_allow_allocator();
         safe fn witchy_arm_deadline(milliseconds: u64) -> bool;
         safe fn witchy_run_deadline_left_ms(end: u64, now: u64) -> u64;
@@ -422,8 +426,14 @@ unsafe fn start_worker(
         if allocator {
             witchy_allow_allocator();
         }
-        witchy_entry(grants);
-        _exit(if output && fflush(stdout) < 0 { 2 } else { 0 })
+        let status = witchy_entry_status(grants);
+        _exit(if output && fflush(stdout) < 0 {
+            2
+        } else if status != 0 {
+            GUEST_FAILED
+        } else {
+            0
+        })
     }
 }
 
@@ -600,6 +610,7 @@ unsafe fn serve_connections(
                 }
                 say(c"witchy: a connection's worker did not install its sandbox in time; that connection is closed\n");
             }
+            WORKER_RETURNED_ERROR => say(c"witchy: a connection's program returned an error; that connection is closed\n"),
             _ => {}
         }
         setup_failures = 0;

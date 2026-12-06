@@ -188,7 +188,11 @@ pub(super) fn lower(
         if function.result != Ty::Unit {
             return Err(error("function falls through without a value"));
         }
-        body.fb.ins().return_(&[]);
+        if entry_function {
+            body.emit_entry_return(None)?;
+        } else {
+            body.fb.ins().return_(&[]);
+        }
     }
     body.fb.seal_all_blocks();
     body.fb.finalize(config);

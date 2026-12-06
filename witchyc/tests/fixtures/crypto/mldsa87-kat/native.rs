@@ -25,7 +25,7 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_entry(grants: u64) {
+extern "C" fn witchy_entry_status(grants: u64) -> u64 {
     if grants != 0 {
         _exit(2);
     }
@@ -61,4 +61,5 @@ extern "C" fn witchy_entry(grants: u64) {
     {
         _exit(4);
     }
+    0
 }
