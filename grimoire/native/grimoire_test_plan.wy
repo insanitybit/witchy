@@ -1,0 +1,172 @@
+// Validate the suite and write its data to a private spool before any case runs.
+import discard
+import fs
+import hashmap
+import span
+import string
+import text
+import "@toml"
+import "diagnostics.wy"
+import "digest.wy"
+import "project.wy"
+
+fn main(project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let planned = plan(&project_dir, &spool, &allocator)
+    project_dir.close()
+    spool.close()
+    if let Err(code) = planned:
+        if code == 2:
+            err.line("declare [[test]] with a name, local project and exact stdout")
+        else if code == 3:
+            err.line("duplicate test name")
+        else if code == 4:
+            err.line("test.project must name a directory inside the suite")
+        else:
+            err.line("could not read or stage the test suite")
+    return planned
+
+fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(source): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(_):
+        return Err(1)
+    let Ok(parsed): Toml = Toml.parse_1_0(allocator, move source) else Err(_):
+        return Err(1)
+    let staged = plan_cases(&parsed, project_dir, spool, allocator)
+    parsed.close()
+    return staged
+
+fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    brand suite.doc() as doc:
+        return write_cases(&doc, project_dir, spool, allocator)
+
+fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Some(field) = doc.get(doc.root(), "test") else None:
+        return Err(2)
+    let Some(cases) = doc.array(field) else None:
+        return Err(2)
+    if doc.array_len(cases) == 0:
+        return Err(2)
+    using var names: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
+        var cursor = doc.first_element(cases)
+        var number: U64 = 0
+        while let Some(item) = cursor:
+            let Some(case) = doc.table(item) else None:
+                return Err(2)
+            write_case(doc, case, &mut names, number, project_dir, spool, allocator)?
+            number += 1
+            cursor = doc.next(item)
+        return Ok(())
+
+fn field<G: Brand>(doc: &Doc<G>, case: Table<G>, key: &str) -> Result<Item<G>, U64>:
+    let Some(item) = doc.get(case, key) else None:
+        return Err(2)
+    return Ok(item)
+
+fn case_shape<G: Brand>(doc: &Doc<G>, case: Table<G>) -> Bool:
+    var cursor = doc.first(case)
+    while let Some(item) = cursor:
+        let key = Span.of(doc.key(item).as_bytes())
+        if !key.equals_text("name") && !key.equals_text("project") && !key.equals_text("stdout") && !key.equals_text("stdin") && !key.equals_text("args"):
+            return false
+        cursor = doc.next(item)
+    return true
+
+fn project_path(path: Span) -> Span:
+    var local = path
+    while local.starts_with_text("./"):
+        local = local.part(2, local.len())
+    if local.equals_text("witchy.toml"):
+        return Span.of(".".as_bytes())
+    if local.ends_with_text("/witchy.toml"):
+        return local.part(0, local.len() - 12)
+    return local
+
+fn check_project(root: &Dir<Read>, path: Span, allocator: &Allocator) -> Result<(), U64>:
+    if path.equals_text("."):
+        return Ok(())
+    if path.is_empty() || path.starts_with_text("/"):
+        return Err(4)
+    using name: String = path.to_string(allocator)?:
+        let Ok(directory): Dir<Read> = root.dir_path(&name) else Err(_):
+            return Err(4)
+        directory.close()
+        return Ok(())
+
+fn write_case<G: Brand>(doc: &Doc<G>, case: Table<G>, names: &mut HashMap<String, U64>, number: U64, root: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !case_shape(doc, case):
+        return Err(2)
+    let name_item = field(doc, case, "name")?
+    let Some(name) = doc.str(name_item) else None:
+        return Err(2)
+    let target_item = field(doc, case, "project")?
+    let Some(target) = doc.str(target_item) else None:
+        return Err(2)
+    let expected_item = field(doc, case, "stdout")?
+    let Some(expected) = doc.str(expected_item) else None:
+        return Err(2)
+    if name.as_bytes().len() == 0 || contains_nul(name):
+        return Err(2)
+    if let Err(duplicate) = names.insert(String.from_str(allocator, name)?, number):
+        let Entry(key, _) = move duplicate
+        key.close()
+        return Err(3)
+    let path = project_path(Span.of(target.as_bytes()))
+    check_project(root, path, allocator)?
+    using var slot: String = String.with_capacity(allocator, 24)?:
+        slot.push_u64(allocator, number)?
+        if let Err(_) = spool.make_dir(slot.as_str()):
+            return Err(1)
+        let Ok(directory): Dir<Write> = spool.dir(slot.as_str()) else Err(_):
+            return Err(1)
+        let result = write_inputs(doc, case, &directory, name, path, expected, allocator)
+        directory.close()
+        return result
+
+fn write_inputs<G: Brand>(doc: &Doc<G>, case: Table<G>, directory: &Dir<Write>, name: &str, path: Span, expected: &str, allocator: &Allocator) -> Result<(), U64>:
+    write(directory, "name", name.as_bytes())?
+    write(directory, "project", path.as_bytes())?
+    write(directory, "stdout", expected.as_bytes())?
+    using key: String = digest.sha384_pin(path.as_bytes(), allocator)?:
+        let hash = key.as_bytes()
+        write(directory, "key", hash.part(7, hash.len()))?
+    if let Some(item) = doc.get(case, "stdin"):
+        let Some(input) = doc.str(item) else None:
+            return Err(2)
+        write(directory, "stdin", input.as_bytes())?
+    if let Some(item) = doc.get(case, "args"):
+        let Some(args) = doc.array(item) else None:
+            return Err(2)
+        return write_arguments(doc, args, directory, allocator)
+    return Ok(())
+
+fn contains_nul(text: &str) -> Bool:
+    for byte in text.as_bytes():
+        if *byte == 0:
+            return true
+    return false
+
+fn write_arguments<G: Brand>(doc: &Doc<G>, args: Array<G>, directory: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var path: String = String.with_capacity(allocator, 24)?:
+        var index: U64 = 0
+        var cursor = doc.first_element(args)
+        while let Some(item) = cursor:
+            let Some(word) = doc.str(item) else None:
+                return Err(2)
+            if contains_nul(word):
+                return Err(2)
+            path.clear()
+            path.push_text(allocator, "arg-")?
+            path.push_u64(allocator, index)?
+            write(directory, path.as_str(), word.as_bytes())?
+            index += 1
+            cursor = doc.next(item)
+        return Ok(())
+
+fn write(directory: &Dir<Write>, name: &str, data: &[U8]) -> Result<(), U64>:
+    let Ok(file): File<Write> = directory.create_new(name) else Err(_):
+        return Err(1)
+    if let Err(_) = file.write_bytes(data):
+        file.abandon()
+        return Err(1)
+    if let Err(_) = file.finish():
+        return Err(1)
+    return Ok(())

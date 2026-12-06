@@ -56,9 +56,13 @@ sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
     --target=native "--manifest=$source/grimoire.grants.toml"
 "$stage/bin/witchyc" build "$source/grimoire_build.wy" -o "$stage/bin/grimoire-build" \
     --target=native "--manifest=$stage/launch.toml"
+"$stage/bin/witchyc" build "$source/grimoire_test_plan.wy" -o "$stage/bin/grimoire-test-plan" \
+    --target=native "--manifest=$source/grimoire_test_plan.grants.toml"
 cp -- "$source/launch" "$stage/bin/grimoire"
 chmod 700 "$stage/bin/grimoire"
 cp -- "$source/run-local" "$stage/bin/grimoire-run-local"
+cp -- "$source/run-child" "$stage/bin/grimoire-run-child"
+cp -- "$source/test-local" "$stage/bin/grimoire-test-local"
 
 # Claim the prefix exclusively before publishing the complete bin directory.
 mkdir -- "$prefix"

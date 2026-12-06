@@ -19,47 +19,6 @@ fi
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
 case "$project" in /*) ;; *) project=./$project ;; esac
 CDPATH='' cd -- "$project"
-parent=${TMPDIR:-/tmp}
-case "$parent" in /*) ;; *) parent=/tmp ;; esac
-work=$(/usr/bin/mktemp -d "$parent/grimoire-run.XXXXXX")
-child=
-cleanup() {
-    /bin/rm -rf -- "$work"
-}
-stop() {
-    if [ -n "$child" ]; then
-        kill -TERM "$child" 2>/dev/null || :
-        wait "$child" 2>/dev/null || :
-    fi
-    exit "$1"
-}
-trap cleanup EXIT
-trap 'stop 130' INT
-trap 'stop 143' TERM
-trap 'stop 129' HUP
+. "$bin/grimoire-run-child"
 mode=$("$bin/grimoire-build" --run-output "$work/program")
-case "${mode% *}" in
-    none)
-        if [ "$#" -ne 0 ]; then
-            printf '%s\n' 'the project launch plan grants no arguments' >&2
-            exit 2
-        fi
-        ;;
-    separated)
-        if [ "$#" -ne 0 ]; then set -- -- "$@"; fi
-        ;;
-    command-line) ;;
-    *) exit 1 ;;
-esac
-case "${mode#* }" in
-    stdin) exec 3<&0 ;;
-    closed) exec 3</dev/null ;;
-    *) exit 1 ;;
-esac
-/usr/bin/env -i "$work/program" "$@" <&3 3<&- &
-child=$!
-exec 3<&-
-status=0
-wait "$child" || status=$?
-child=
-exit "$status"
+run_child "$work/program" "$mode" "$@"

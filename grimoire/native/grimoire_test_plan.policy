@@ -1,0 +1,6 @@
+<standard>/: *
+grimoire_test_plan.wy: Allocator, Dir<Read>, Dir<Write>, File<Write>, Stderr
+diagnostics.wy: Stderr
+digest.wy: Allocator
+project.wy: Allocator, Dir<Read>, File<Read>
+@toml: Allocator ; no unchecked ; digest sha384:42a52b15a2aab52745947f12993b6258763f86a8b6f711a69c2b1169f0ca50325e413ddff775d4794d575ed183030024

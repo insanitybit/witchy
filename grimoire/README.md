@@ -25,7 +25,7 @@ comparison detects an intervening edit.
 ## Bootstrap
 
 The [native Grimoire installer](native/README.md) provides project creation,
-local native builds, and local execution without Python or Wasmtime.
+local builds and runs, and executable tests without Python or Wasmtime.
 
 To install the tools into a prefix under your home directory, use `install.py` (docs/coven-http.md, "Install the pre-release tools"): it builds both binaries offline with MBX, places the engine's crypto library beside it, installs Grimoire and Coven with every module they load, and checks the result. To run from checkouts instead:
 

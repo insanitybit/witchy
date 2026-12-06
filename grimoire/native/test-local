@@ -1,0 +1,73 @@
+#!/bin/sh
+# The native planner validates the suite before this launcher runs any case.
+set -eu
+umask 077
+bin=$1
+shift
+if [ "$#" -gt 1 ]; then
+    printf '%s\n' 'usage: grimoire test [PROJECT]' >&2
+    exit 2
+fi
+project=${1:-.}
+case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+case "$project" in /*) ;; *) project=./$project ;; esac
+CDPATH='' cd -- "$project"
+suite=$(pwd -P)
+. "$bin/grimoire-run-child"
+
+/bin/mkdir "$work/cases"
+"$bin/grimoire-test-plan" --spool "$work/cases"
+
+# A sentinel retains trailing line feeds during shell command substitution.
+read_data() {
+    /bin/cat "$1" && printf .
+}
+
+run_case() {
+    case_dir=$1
+    name=$(read_data "$case_dir/name")
+    name=${name%.}
+    target=$(read_data "$case_dir/project")
+    target=${target%.}
+    key=$(/bin/cat "$case_dir/key")
+    binary="$work/program-$key"
+    i=0
+    set --
+    while [ -f "$case_dir/arg-$i" ]; do
+        word=$(read_data "$case_dir/arg-$i")
+        set -- "$@" "${word%.}"
+        i=$((i + 1))
+    done
+    input=$case_dir/stdin
+    if [ ! -f "$input" ]; then input=/dev/null; fi
+
+    CDPATH='' cd -- "./$target"
+    here=$(pwd -P)
+    case "$here" in
+        "$suite"|"$suite"/*) ;;
+        *) printf '%s\n' 'test.project must be inside the suite' >&2; return 1 ;;
+    esac
+    if [ ! -f "$binary" ]; then
+        "$bin/grimoire-build" --run-output "$binary" > "$binary.mode"
+    fi
+    mode=$(/bin/cat "$binary.mode")
+    status=0
+    run_child "$binary" "$mode" "$@" < "$input" > "$work/actual" || status=$?
+    CDPATH='' cd -- "$suite"
+
+    if [ "$status" -ne 0 ]; then
+        printf 'test %s failed with exit %s\n' "$name" "$status" >&2
+        return 1
+    fi
+    if ! /usr/bin/cmp -s "$case_dir/stdout" "$work/actual"; then
+        printf 'test %s failed because stdout differed\n' "$name" >&2
+        return 1
+    fi
+    printf 'ok %s\n' "$name"
+}
+
+case_index=0
+while [ -d "$work/cases/$case_index" ]; do
+    run_case "$work/cases/$case_index"
+    case_index=$((case_index + 1))
+done

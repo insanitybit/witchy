@@ -24,6 +24,14 @@ grimoire() {
 }
 grimoire new fixture-app
 test "$(grimoire run fixture-app)" = 'hello from fixture-app'
+cat >> fixture-app/witchy.toml <<'CASE'
+[[test]]
+name = "greets again"
+project = "./witchy.toml"
+stdout = "hello from fixture-app\n"
+CASE
+test "$(grimoire test fixture-app)" = 'ok greets
+ok greets again'
 test ! -e fixture-app/target
 test -z "$(ls -A "$work/runs")"
 grimoire build fixture-app
@@ -71,6 +79,44 @@ PLAN
 test "$(printf 'hello\n' | grimoire run -- '--word with spaces ')" = '--word with spaces hello'
 test -z "$(ls -A "$work/runs")"
 
+cat >> witchy.toml <<'CASE'
+[[test]]
+name = "preserves newline in argument"
+project = "."
+args = ["lead\n"]
+stdin = "x\n"
+stdout = "lead\nx\n"
+CASE
+test "$(grimoire test .)" = 'ok prefixes
+ok preserves newline in argument'
+
+cp witchy.toml "$work/valid-suite"
+cat >> witchy.toml <<'CASE'
+[[test]]
+name = "prefixes"
+project = "."
+stdout = ""
+CASE
+if grimoire test > "$work/output" 2> "$work/error"; then
+    echo "test accepted a repeated case name" >&2
+    exit 1
+fi
+test ! -s "$work/output"
+grep -q 'duplicate test name' "$work/error"
+cp "$work/valid-suite" witchy.toml
+cat >> witchy.toml <<'CASE'
+[[test]]
+name = "outside the suite"
+project = "../fixture-app"
+stdout = "hello from fixture-app\n"
+CASE
+if grimoire test > "$work/output" 2> "$work/error"; then
+    echo "test accepted a project outside the suite" >&2
+    exit 1
+fi
+test ! -s "$work/output"
+grep -q 'test.project must name a directory inside the suite' "$work/error"
+
 cat > main.wy <<'EXIT_SOURCE'
 fn main() -> Result<(), U64>:
     return Err(23)
@@ -81,4 +127,4 @@ status=0
 grimoire run || status=$?
 test "$status" = 23
 test -z "$(ls -A "$work/runs")"
-printf '%s\n' 'Native installation, scaffold, build, run and artifact preservation passed'
+printf '%s\n' 'Native installation, scaffold, build, run, test and artifact preservation passed'

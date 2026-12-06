@@ -19,6 +19,7 @@ In a workspace separate from the toolchain directory, create and build a local p
 grimoire new sample
 grimoire build sample
 grimoire run sample
+grimoire test sample
 ```
 
 `new` creates executable, library, service and tool scaffolds. The default
@@ -28,8 +29,11 @@ artifact in a private temporary directory, starts it in the project
 directory, and forwards its exit status. Pass program arguments after
 `--`. The run plan supports console input, arguments, directories rooted
 in the project, and loopback listeners. Both commands handle local projects
-without declared dependencies. Use the existing installer for the full CLI
-while native tests and registry workflows are being integrated.
+without declared dependencies. `test` runs the executable cases in `[[test]]`
+from `witchy.toml`. It checks exact stdout bytes, accepts optional stdin and
+arguments, and compiles each case project once per suite. Use the existing
+installer for the full CLI while native `test.wy` package cases and registry
+workflows are being integrated.
 
 The installer does not replace existing prefixes. Building an executable
 checks proofs with the pinned Lean SDK. To verify a fresh installation and
