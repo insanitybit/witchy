@@ -1,0 +1,25 @@
+[launch]
+version = 1
+
+[flags]
+target-file = { type = "path" }
+destination-file = { type = "path" }
+
+[files]
+target = { from = "arg", name = "target-file" }
+destination = { path = { from = "arg", name = "destination-file" }, mode = "create" }
+
+[input]
+input = { stdin = true }
+
+[clock]
+clock = true
+
+[limits]
+deadline-ms = 10000
+heap-bytes = 67108864
+input-bytes = 263170
+file-bytes = 2097152
+fs-bytes = 3145984
+fs-entries = 1
+output-bytes = 384

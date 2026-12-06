@@ -18,7 +18,9 @@ unsafe extern "C" {
     fn free(data: *mut c_void);
 }
 
-const MAX_FILE: usize = 1024 * 1024;
+#[path = "file_snapshot_limit.rs"]
+mod limits;
+pub(super) use limits::{DEFAULT_BYTES, MAX_BYTES};
 const EINTR: c_int = 4;
 
 #[derive(Clone, Copy)]
@@ -70,12 +72,12 @@ pub(super) fn load_bytes(fd: c_int, budget: u64) -> Result<(ptr::NonNull<u8>, us
 }
 
 fn load(fd: c_int, budget: u64) -> Option<Snapshot> {
-    let (bytes, len) = load_bytes(fd, budget.min(MAX_FILE as u64)).ok()?;
+    let (bytes, len) = load_bytes(fd, budget).ok()?;
     Some(Snapshot { bytes, len, cursor: 0 })
 }
 
 /// Snapshot the file a pathname names. A launch with no pathname has no file.
-fn snapshot_file(path: Option<&CStr>) -> bool {
+fn snapshot_file(path: Option<&CStr>, file_bytes: u64) -> bool {
     if FILE.get().is_some() {
         return false;
     }
@@ -92,11 +94,11 @@ fn snapshot_file(path: Option<&CStr>) -> bool {
     if fd < 0 {
         return false;
     }
-    snapshot_opened(fd)
+    snapshot_opened(fd, file_bytes)
 }
 
 /// Consume a file descriptor already opened by the trusted launch resolver.
-pub(super) fn snapshot_opened(fd: c_int) -> bool {
+pub(super) fn snapshot_opened(fd: c_int, file_bytes: u64) -> bool {
     if fd < 0 || FILE.get().is_some() {
         if fd >= 0 {
             close(fd);
@@ -104,7 +106,7 @@ pub(super) fn snapshot_opened(fd: c_int) -> bool {
         return false;
     }
     let previous = super::io_budget::filesystem_total();
-    let loaded = load(fd, previous);
+    let loaded = load(fd, previous.min(file_bytes));
     let closed = close(fd) == 0;
     let Some(snapshot) = loaded else { return false };
     // SAFETY: `load` allocated the bytes, and nothing else has the snapshot yet.
@@ -180,17 +182,22 @@ pub(super) fn witchy_bind_path_grants(
     supplied: u64,
     file_path: Option<&CStr>,
     file_fd: c_int,
+    file_bytes: u64,
     stderr: Stream,
 ) -> bool {
     const READ_FILE: u64 = 256;
     let error = if required & READ_FILE != 0
         && (supplied & READ_FILE == 0
             || !if file_fd >= 0 {
-                snapshot_opened(file_fd)
+                snapshot_opened(file_fd, file_bytes)
             } else {
-                snapshot_file(file_path)
+                snapshot_file(file_path, file_bytes)
             }) {
-        Some(c"File<Read> requires a regular file of at most 1 MiB with one link, reached without symlinks, that is no secret's source\n")
+        if file_bytes == DEFAULT_BYTES {
+            Some(c"File<Read> requires a regular file of at most 1 MiB with one link, reached without symlinks, that is no secret's source\n")
+        } else {
+            Some(c"File<Read> requires a regular file within file-bytes and fs-bytes, with one link, reached without symlinks, that is no secret's source\n")
+        }
     } else {
         let missing = required & !supplied;
         [

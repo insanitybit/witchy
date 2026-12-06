@@ -441,6 +441,7 @@ struct NativeLaunch {
     dir_fd: c_int,
     write_dir_fd: c_int,
     file_fd: c_int,
+    file_bytes: Option<u64>,
     input_fd: c_int,
     exec_fd: c_int,
     output_fd: c_int,
@@ -502,6 +503,7 @@ impl NativeLaunch {
             dir_fd: -1,
             write_dir_fd: -1,
             file_fd: -1,
+            file_bytes: None,
             input_fd: -1,
             exec_fd: -1,
             output_fd: -1,
@@ -760,7 +762,10 @@ impl NativeLaunch {
         if let Some(bytes) = self.heap_bytes {
             super::heap::set_limit(bytes);
         }
-        if !witchy_bind_path_grants(required, grants, paths.file, self.file_fd, err)
+        if !witchy_bind_path_grants(
+            required, grants, paths.file, self.file_fd,
+            self.file_bytes.unwrap_or(super::file_snapshot::DEFAULT_BYTES), err,
+        )
             || !witchy_launch_input(
                 paths.input,
                 self.input_fd,
@@ -1311,6 +1316,15 @@ fn read_manifest(
                         .filter(|&bytes| bytes <= super::heap::MAX_HEAP_BYTES)
                     else { return fail(); };
                     if required & 2 == 0 || mac.heap_bytes.replace(bytes).is_some() {
+                        return fail();
+                    }
+                    continue;
+                }
+                if name == b"file-bytes" {
+                    let Some(bytes) = super::budget::parse_limit(value)
+                        .filter(|&bytes| (1..=super::file_snapshot::MAX_BYTES).contains(&bytes))
+                    else { return fail(); };
+                    if required & 256 == 0 || mac.file_bytes.replace(bytes).is_some() {
                         return fail();
                     }
                     continue;

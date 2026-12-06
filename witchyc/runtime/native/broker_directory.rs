@@ -1064,11 +1064,13 @@ fn witchy_broker_commit_output(
         safe fn fsync(fd: c_int) -> c_int;
     }
     const EINTR: c_int = 4;
-    // O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW.
+    // O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW.
     #[cfg(target_os = "macos")]
-    const FLAGS: c_int = 0x0100_0b02;
+    const FLAGS: c_int = 0x0100_0b00;
     #[cfg(target_os = "linux")]
-    const FLAGS: c_int = CLOEXEC | NOFOLLOW_ANY | 0o302;
+    const FLAGS: c_int = CLOEXEC | NOFOLLOW_ANY | 0o300;
+    // Append replays the staged bytes. Other writes need no read authority.
+    let access = if mode == 2 { 2 } else { 1 }; // O_RDWR or O_WRONLY
     #[cfg(target_os = "macos")]
     let random = || arc4random();
     #[cfg(target_os = "linux")]
@@ -1120,7 +1122,7 @@ fn witchy_broker_commit_output(
     } else {
         None
     };
-    let fd = temp.map_or(-1, |temp| super::sys::openat_mode(staging, temp, FLAGS, 0o600));
+    let fd = temp.map_or(-1, |temp| super::sys::openat_mode(staging, temp, FLAGS | access, 0o600));
     let mut ok = fd >= 0;
     while length != 0 {
         let chunk = length.min(16384);

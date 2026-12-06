@@ -368,6 +368,26 @@ An installed client uses those pinned workers by default. The explicit
 module flags still accept a complete independently pinned set. A worker
 whose bytes differ from its pin is refused.
 
+### Qualify the native extractor
+
+From the repository root, build with the native manifest to grant a bounded
+read of one sealed target and atomic creation of one package file. The 2 MiB
+target ceiling accommodates the encoded envelope around a package of up to
+1 MiB. Standard input carries a bounded request and the pinned trust document.
+
+```sh
+work=$(mktemp -d)
+witchyc build coven/witchy2/tuf_extract.wy -o "$work/extract" --target=native \
+  --manifest=coven/witchy2/tuf_extract.native.grants.toml
+python3 coven/witchy2/tests/native_extract_witness.py "$work/extract" "$aws_lc_dylib"
+```
+
+The optional test uses the AWS-LC FIPS shared library and OpenSSL to create
+ephemeral signing credentials. It checks the extracted bytes, verifies
+refusal of an invalid signature and an incorrect locked payload digest, and
+checks that a repeat invocation preserves the destination. The extractor
+runs with an empty environment during the test.
+
 ### Discover published versions
 
 `coven tuf catalog` uses the same mirror, pins, and local rollback state as

@@ -132,6 +132,9 @@ checked `main`, before proof work:
 - `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
   plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
   argument can choose or add a program.
+- A `File<Read>` snapshots up to 1 MiB by default. A native manifest may
+  set `[limits].file-bytes` from 1 to 2097152 for that file. The run's
+  `fs-bytes` budget still applies.
 - `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create", within =
   SOURCE }`. The directory part is resolved as a directory source is; the leaf is a plain
   name. `replace` (the default) makes or replaces the file whole when it is closed; `create`
