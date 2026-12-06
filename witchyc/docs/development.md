@@ -97,8 +97,10 @@ Check reported skips and actual output when recording execution or proof
 validation.
 
 The ready-binding helper currently builds on macOS ARM64. On Linux ARM64,
-set `WITCHY_WASM_TEST_LEAN_ROOT` to run the four proof-diagnostic cases with
-standalone Lean. Without either test variable they report skips. The
+set `WITCHY_WASM_TEST_LEAN_ROOT` to run the four proof-diagnostic cases and
+the native packed-layout case with standalone Lean. Linux also needs Clang
+and `objdump` for the native vector object case. The proof cases report
+skips when their checker is unavailable. The
 stale-helper session case requires a ready binding because it checks proof
 cache reuse. Set `WITCHY_WASM_LEAN_ROOT` for direct standalone builds and for
 the independent audit command above.

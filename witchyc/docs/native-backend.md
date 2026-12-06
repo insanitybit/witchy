@@ -134,8 +134,10 @@ Nonblocking try_accept returns WouldBlock if no connection is ready.
 Native networking supports blocking and nonblocking TCP with up to 16 live streams per process
 across both grants. Listener endpoints are explicit numeric IPv4 or IPv6 addresses. `Net.only` succeeds only for the exact granted
 endpoint. Closing an owned socket invalidates its handle. A later connection
-gets a fresh handle. Linux ARM64 still refuses native `Net`. Landlock's TCP
-rules match ports and the current seccomp profile denies networking.
+gets a fresh handle. Linux ARM64 also supports outbound `Net` and `Listener`
+in launch manifests. The confined broker handles the network operations.
+Landlock restricts TCP ports and the guest's seccomp profile denies direct
+networking.
 
 Native `File<Read>` uses an explicit `--file=PATH` startup grant on macOS.
 Startup snapshots at most 1 MiB from a regular file, rejecting symlinks in
@@ -1605,9 +1607,9 @@ to a built compiler to benchmark the executable.
 For a standalone vector-ABI object, use
 `witchyc build-object examples/native-simd-object.wy -o add.o`. This entry
 point accepts functions with same-shape vector parameters and result, and a
-single return expression using binary vector operations. It uses host Clang on
-ARM64 Advanced SIMD and x86-64 SSE2. Full native guest executables use the
-targets documented above.
+single return expression using binary vector operations. It selects native
+source branches for the host before invoking Clang for ARM64 Advanced SIMD
+or x86-64 SSE2. Full native guest executables use the targets documented above.
 
 ### Packed binary64
 

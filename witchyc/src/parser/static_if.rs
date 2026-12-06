@@ -16,16 +16,17 @@ pub(crate) fn set_debug_build(enabled: bool) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
     Wasm,
-    MacosArm64,
-    LinuxArm64,
+    Macos,
+    Linux,
+    Native,
 }
 
 impl Target {
     pub(crate) fn native_host() -> Option<Self> {
         if cfg!(target_os = "macos") {
-            Some(Self::MacosArm64)
+            Some(Self::Macos)
         } else if cfg!(target_os = "linux") {
-            Some(Self::LinuxArm64)
+            Some(Self::Linux)
         } else {
             None
         }
@@ -35,7 +36,7 @@ impl Target {
         use crate::ast::PointerWidth::{Bits32, Bits64};
         match self {
             Self::Wasm => Bits32,
-            Self::MacosArm64 | Self::LinuxArm64 => Bits64,
+            Self::Macos | Self::Linux | Self::Native => Bits64,
         }
     }
 }
@@ -83,10 +84,10 @@ fn condition(tokens: &[Token], target: Target, at: &Token) -> Result<bool, Diagn
         }
     } else if name(tokens.get(2), "os") {
         if name(tokens.get(5), "MacOS") {
-            return Ok(target == Target::MacosArm64);
+            return Ok(target == Target::Macos);
         }
         if name(tokens.get(5), "Linux") {
-            return Ok(target == Target::LinuxArm64);
+            return Ok(target == Target::Linux);
         }
     }
     Err(error(at, "unknown static target fact or value"))
@@ -167,8 +168,8 @@ mod tests {
         let source = "fn main():\n    static if target.backend == .Wasm:\n        wasm()\n    else:\n        static if target.os == .MacOS:\n            mac()\n        else:\n            linux()\n";
         for (target, call) in [
             (Target::Wasm, "wasm"),
-            (Target::MacosArm64, "mac"),
-            (Target::LinuxArm64, "linux"),
+            (Target::Macos, "mac"),
+            (Target::Linux, "linux"),
         ] {
             let selected = select(crate::lexer::lex(source).unwrap(), target).unwrap();
             let selected_call = selected.iter().find(|t| name(Some(t), call)).unwrap();

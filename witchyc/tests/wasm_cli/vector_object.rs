@@ -13,8 +13,9 @@ fn linked_pair_add_wraps_each_lane_and_uses_packed_arithmetic() {
     fs::write(
         &source,
         format!(
-            "{}\n{}",
-            include_str!("../../examples/native-simd-object.wy"),
+            "static if target.backend == .Native:\n{}\n{}",
+            include_str!("../../examples/native-simd-object.wy")
+                .lines().map(|line| format!("    {line}\n")).collect::<String>(),
             r#"
 fn classify(a: U8x16, cutoff: U8x16) -> U8x16:
     return a.cmp_gt(cutoff).bit_and(a)

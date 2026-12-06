@@ -147,11 +147,26 @@ done
 wait $server; wait $upstream
 check "$replies" "FIbh03 FIch03 " "a socket server: file and input from their start, Net, Exec, per-connection entries"
 
-# Signing with the AWS-LC FIPS module, when the compiler was built with it (mounted at /awslc).
-if [ -f /awslc/lib/libaws_lc_fips_0_14_4_crypto.a ]; then
+provider=/awslc/lib/libaws_lc_fips_0_14_4_crypto.a
+if [ -f "$provider" ]; then
   : "${WITCHY_RUNTIME_RUST_ARCHIVE:?set to the Rust runtime archive built with witchyc}"
+fi
+if [ -n "${WITCHY_RUNTIME_RUST_ARCHIVE:-}" ]; then
+  # The C probes supply their own entry point. Keep the compiler's archive intact.
+  objcopy --redefine-sym main=witchy_guest_main "$WITCHY_RUNTIME_RUST_ARCHIVE" probe-runtime.a || exit 1
+  link_probe() {
+    set -- "$@" ./probe-runtime.a
+    if [ -f "$provider" ]; then
+      set -- "$@" "$provider" -lpthread
+    fi
+    cc -Wl,--gc-sections -O2 "$@"
+  }
+fi
+
+# Signing with the AWS-LC FIPS module, when the compiler was built with it (mounted at /awslc).
+if [ -f "$provider" ]; then
   printf '464756A985E5DF03739D95DD309C1ED9C5B04254CC294E7E7EB9B9365EE15117' | perl -ne 'print pack("H*", $_)' > seed
-  cc -Wl,--gc-sections -DBORINGSSL_PREFIX=aws_lc_fips_0_14_4 -I/awslc/include -O2 -o signer-probe /w/signer-probe.c "$WITCHY_RUNTIME_RUST_ARCHIVE" /awslc/lib/libaws_lc_fips_0_14_4_crypto.a -lpthread
+  link_probe -DBORINGSSL_PREFIX=aws_lc_fips_0_14_4 -I/awslc/include -o signer-probe /w/signer-probe.c || exit 1
   check "$(./signer-probe 3<seed | tr '\n' ' ')" "fips 1 73615fc5aaa407846b296677b2803e29c3f555db426c69103a3cb45d584730c531ba2d818786b2a9d09b13100e3174f1 sign 0 verify 1 other role 1 " "the FIPS module signs under the guest sandbox: ACVP key, a verified signature, the role's domain only"
   # The language's Signer: the seed from a declared descriptor argument only.
   printf 'fn main(out: Console<Write>, targets: Signer):\n    out.print_int(7)\n    var short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n' > signer.wy
@@ -171,7 +186,8 @@ fi
 # The broker's confinement itself (Landlock per root and port, seccomp), when the sources are
 # mounted at /src.
 if [ -n "${WITCHY_RUNTIME_RUST_ARCHIVE:-}" ]; then
-  cc -Wl,--gc-sections -O2 -o confine-probe /w/confine-probe.c "$WITCHY_RUNTIME_RUST_ARCHIVE" && cp -R notes /w/notes 2>/dev/null
+  link_probe -o confine-probe /w/confine-probe.c || exit 1
+  cp -R notes /w/notes || exit 1
   check "$(./confine-probe)" "confined" "the broker's Landlock and seccomp refuse what is not granted"
 fi
 

@@ -380,11 +380,10 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   lets `sendmsg` use). A directory can only be one this launch already opened under its grant
   checks (the program directory never overlaps a writable grant, and Exec is refused beside a
   secret), so no new check is needed and none is keyed to a path.
-- **Signing on Linux**: the AWS-LC FIPS module (aws-lc-fips-sys 0.14.4) builds offline for
-  Linux aarch64 from the crate's sources in the local cargo cache, in a local image that has
-  cmake, a C compiler and perl (`3b-audit-nydus-linux:local`), with the Go toolchain copied out
-  of the local `golang:1.27.3-alpine` image (statically linked; `GOPROXY=off`), single-threaded
-  (the delocator runs out of the 1.9 GiB VM's memory otherwise). It is the static archive
+- **Signing on Linux** uses the AWS-LC FIPS module (aws-lc-fips-sys 0.14.4).
+  [`build-aws-lc.sh`](../tests/native-linux/build-aws-lc.sh) builds the pinned
+  dependency graph offline with MBX, CMake, a C compiler, Perl, and Go.
+  A single build job bounds memory use. The resulting static archive is
   `libaws_lc_fips_0_14_4_crypto.a` (symbols prefixed `aws_lc_fips_0_14_4_`), linked whole into
   the executable; a compiler built with `WITCHY_NATIVE_AWS_LC_ROOT` pointing at its prefix
   admits `secret`, `store` and `object` records on Linux, with the same `sign/witchy-2/ROLE`

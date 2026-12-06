@@ -48,7 +48,7 @@ bytes private until proof admission succeeds.
 | Shared language rules | Specialization checks reference containment and whether brands appear as runtime values. Ownership, effects, proof reachability and `nopanic` read the checked language representation. None of these checks needs an emitted module or target layout. |
 | Proof admission | Both backends select obligations from the specialized instance plan. Reuse of a Wasm image still admits current proofs. Tests cover proof refusals, changed dependencies, and a native function with a frame that exceeds Wasm's default stack. |
 | Host operations | Shared checking resolves capability rights, implicit arguments, and entry slot identities. Wasm encodes its imports, tags, and padding. The native backend encodes modes for its own runtime and links the object. Native lowering has no dependency on Wasm lowering, layout, or emission. |
-| Build and packaging | Source discovery, snapshot checks and policy gates are shared. The target drivers publish their own artifacts. The Wasm package test driver owns its synthetic guest entry and test catalog. |
+| Build and packaging | Source discovery, snapshot checks and policy gates are shared. The target drivers publish their own artifacts. The Wasm package test driver owns its synthetic guest entry and test catalog. Standalone vector objects select native host facts before lowering with Clang. |
 | Resident state and diagnostics | Checked analysis is keyed by source, file boundaries, and target. Wasm image reuse also checks heap configuration. The session dispatches Wasm diagnostics and builds explicitly. The existing Wasm tool commands and standard-library filenames remain stable for callers. |
 
 ## Qualification

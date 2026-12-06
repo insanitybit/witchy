@@ -1,5 +1,6 @@
 //! Standalone native object lowering for pure vector functions.
 use crate::ast::{Declaration, Expr, Expression, Program, Statement, Type};
+use crate::parser::{self, Target};
 use std::{
     collections::HashSet,
     io::Write,
@@ -125,7 +126,9 @@ pub fn build_object(input: &Path, path: &Path) -> Result<(), String> {
         return Err("source and output must be different files".into());
     }
     let text = std::fs::read_to_string(input).map_err(|e| e.to_string())?;
-    let program = crate::parser::parse(&text).map_err(|e| format!("{}: {}", e.code, e.message))?;
+    let target = Target::native_host().unwrap_or(Target::Native);
+    let program = parser::parse_target(&text, &[], &Default::default(), None, None, target)
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
     let code = source(&program)?;
     let mut compiler = if cfg!(target_os = "macos") {
         let mut command = Command::new("xcrun");
@@ -139,7 +142,7 @@ pub fn build_object(input: &Path, path: &Path) -> Result<(), String> {
         .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("start Clang driver for native vector object: {e}"))?;
     let write = child.stdin.take().unwrap().write_all(code.as_bytes());
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     write.map_err(|e| e.to_string())?;

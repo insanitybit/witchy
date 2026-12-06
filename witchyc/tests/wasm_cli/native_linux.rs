@@ -452,6 +452,10 @@ fn linux_confined_broker_handles_directory_network_and_exec() {
 
 #[test]
 fn linux_native_build_runs_with_the_checked_grants() {
+    let Some(lean) = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT") else {
+        eprintln!("skipped: the packed layout fixture imports proved Vec library code. Configure WITCHY_WASM_TEST_LEAN_ROOT");
+        return;
+    };
     let fixture = Fixture::new();
     fs::write(
         fixture.0.join("input.wy"),
@@ -463,6 +467,7 @@ fn linux_native_build_runs_with_the_checked_grants() {
             .current_dir(&fixture.0)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("WITCHY_WASM_LEAN_ROOT", lean)
             .args(["build", "input.wy", "-o", "program", "--target=linux-arm64"])
             .output()
             .unwrap(),

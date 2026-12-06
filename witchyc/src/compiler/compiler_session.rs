@@ -820,7 +820,7 @@ else:
 "#;
         let old = CACHE.with_borrow_mut(|cache| cache.replace(Arc::new(Mutex::new(Cache::default()))));
         let (wasm, _) = cached_analysis(source, &[], Target::Wasm).unwrap();
-        let (native, _) = cached_analysis(source, &[], Target::MacosArm64).unwrap();
+        let (native, _) = cached_analysis(source, &[], Target::Macos).unwrap();
         let (wasm_hit, _) = cached_analysis(source, &[], Target::Wasm).unwrap();
         CACHE.with_borrow_mut(|cache| *cache = old);
 
