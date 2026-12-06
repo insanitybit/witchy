@@ -320,7 +320,10 @@ impl Native {
                 self.leader_reaped = true;
                 return Err(error("native diagnostic child exited"));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            // CHECK and STOP are on the edit-to-output path. Keep the
+            // request deadline and ownership checks with a shorter reply poll.
+            let interval = if matches!(op, "CHECK" | "STOP") { 1 } else { 5 };
+            std::thread::sleep(Duration::from_millis(interval));
         }
     }
     fn idle(&mut self, allow_clean_exit: bool) -> Result<()> {
@@ -361,7 +364,14 @@ impl Native {
             if start.elapsed() > Duration::from_secs(1) {
                 return Err(error("native diagnostic child exit remains unknown"));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            // After a closed reply the leader normally exits within a few
+            // milliseconds. Back off for a child that remains live.
+            let interval = if start.elapsed() < Duration::from_millis(5) {
+                Duration::from_micros(250)
+            } else {
+                Duration::from_millis(5)
+            };
+            std::thread::sleep(interval);
         }
     }
     fn stop(&mut self) -> Result<()> {
