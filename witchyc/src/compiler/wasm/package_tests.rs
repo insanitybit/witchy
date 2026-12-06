@@ -1,5 +1,5 @@
-//! Compile the selected owner's test entry and adapters against one resolved source snapshot.
-use super::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
+//! Build Wasm package test images and adapters from one resolved source snapshot.
+use crate::compiler::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
 use crate::ast::{Declaration, Expression, Statement};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,8 +23,8 @@ enum Slot {
 impl Slot {
     // The transport accepts these concrete host inputs. A checked Witchy provider can
     // build any language-level fixture from them, including a record with no host inputs.
-    fn transport(ty: super::logical_body::Ty) -> Option<Self> {
-        use super::{
+    fn transport(ty: crate::compiler::logical_body::Ty) -> Option<Self> {
+        use crate::compiler::{
             host::{Host, Right},
             logical_body::{Pointee, Ty},
         };
@@ -328,7 +328,7 @@ fn build_snapshot(
         }
         let mut session =
             proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-        let (receipt, work) = files::build_image(
+        let (receipt, work) = super::build::build_image(
             &path,
             &output.join("production.wasm"),
             None,
@@ -362,7 +362,7 @@ fn build_snapshot(
     }
     graph_bytes.extend(snapshot.policy.as_deref().unwrap_or("").bytes());
     let graph = proof_digest::bytes(&graph_bytes).map_err(|e| e.to_string())?;
-    let direct = super::compiler_session::optional_text(&input.with_extension("direct"))?;
+    let direct = crate::compiler::compiler_session::optional_text(&input.with_extension("direct"))?;
     for p in parts.iter().filter(|p| p.local()) {
         for (_, home) in &p.edges {
             if let Some(name) = parts[*home as usize].package_name()
@@ -385,7 +385,7 @@ fn build_snapshot(
         .collect();
     if let Some((path, _, _, _)) = &ordinary
         && let Some(authorized) =
-            super::compiler_session::optional_text(&path.with_extension("direct"))?
+            crate::compiler::compiler_session::optional_text(&path.with_extension("direct"))?
     {
         for (i, p) in parts
             .iter()
@@ -410,12 +410,13 @@ fn build_snapshot(
         }
     }
     let parse = |text: &str, offsets: &[usize]| {
-        crate::parser::parse_for_tests(
+        crate::parser::parse_target(
             text,
             offsets,
             &members,
             Some(starts.len() as u32 - 1),
             production_module,
+            super::TARGET,
         )
         .map_err(|e| files::render(text, parts, &e))
     };
@@ -434,7 +435,7 @@ fn build_snapshot(
     let lifted =
         methods::lift(discovery.clone()).map_err(|e| files::render(&snapshot.source, parts, &e))?;
     let diagnostic = |e| files::render(&snapshot.source, parts, &e);
-    let declarations = super::check::reflect(&lifted).map_err(diagnostic)?;
+    let declarations = crate::compiler::check::reflect(&lifted).map_err(diagnostic)?;
     let types = &declarations.layouts;
     let reporter = parts.iter().position(|p| p.standard_module("testing"));
     let report = reporter.and_then(|m| declarations.declared(m as u32, "report_result"));
@@ -470,12 +471,12 @@ fn build_snapshot(
                 Ok(sig)
             })
             .transpose()?;
-        use super::logical_body::Ty;
+        use crate::compiler::logical_body::Ty;
         let layout = if let Some(factory) = factory {
             Some(
                 types
                     .get(factory.result)
-                    .filter(|r| matches!(r.kind, super::semantic_types::Kind::Record(_)))
+                    .filter(|r| matches!(r.kind, crate::compiler::semantic_types::Kind::Record(_)))
                     .ok_or_else(|| {
                         format!("{}: the fixture provider must return a record", f.name)
                     })?,
@@ -629,7 +630,7 @@ fn build_snapshot(
         };
         let signature = &declarations.signatures[&entry.name];
         if signature.params != [service("empty_tests")?, service("grant_service")?]
-            || signature.result != super::logical_body::Ty::Unit
+            || signature.result != crate::compiler::logical_body::Ty::Unit
             || !signature.generics.is_empty()
             || entry.suspends
             || entry.defaults.iter().any(Option::is_some)
@@ -735,9 +736,9 @@ fn build_snapshot(
                 }
                 files::render(&source, parts, &e)
             })?;
-        let uses = super::caps::file_uses(
+        let uses = crate::compiler::caps::file_uses(
             &checked.logical,
-            super::caps::main_grant(&checked.syntax),
+            crate::compiler::caps::main_grant(&checked.syntax),
             &names,
         );
         if uses.iter().any(|u| {
@@ -767,9 +768,9 @@ fn build_snapshot(
                     todo.extend(parts[i].edges.iter().map(|(_, to)| *to as usize));
                 }
             }
-            let mut target_uses = super::caps::file_uses(
+            let mut target_uses = crate::compiler::caps::file_uses(
                 &checked.logical,
-                super::caps::main_grant(&checked.syntax),
+                crate::compiler::caps::main_grant(&checked.syntax),
                 &policy_names,
             );
             target_uses.retain(|u| allowed.contains(&u.file));
@@ -780,8 +781,8 @@ fn build_snapshot(
                     .into_iter()
                     .filter(|(n, _)| allowed.contains(n)),
             );
-            let mut violations = super::caps::check_policy(&target_uses, rules)?;
-            violations.extend(super::caps::check_digests(
+            let mut violations = crate::compiler::caps::check_policy(&target_uses, rules)?;
+            violations.extend(crate::compiler::caps::check_digests(
                 &pins.into_iter().collect::<Vec<_>>(),
                 rules,
             )?);
@@ -822,7 +823,7 @@ fn build_snapshot(
         let dest = output.join(format!("{group}.wasm"));
         let mut session =
             proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-        let (receipt, work) = files::build_image(
+        let (receipt, work) = super::build::build_image(
             &input,
             &dest,
             None,
@@ -944,7 +945,7 @@ pub fn check_test_consumer(input: &Path, owner: &Path, output: &Path) -> Result<
         return Err("a consumer rejection cannot import package test members".into());
     }
     let mut session = proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-    files::build_image(
+    super::build::build_image(
         &entry,
         output,
         None,

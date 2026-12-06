@@ -408,7 +408,7 @@ impl Session {
                 });
                 Self::publish(|checker| {
                     wasm::with_heap(approved.heap, || {
-                        files::build_loaded(
+                        wasm::build::build_loaded(
                             &approved.input,
                             output.as_ref(),
                             None,
@@ -440,7 +440,7 @@ impl Session {
                         Ok(())
                     };
                     let mut checker = proof_session::Session::publishing().map_err(proof_error)?;
-                    let result = files::build_native_checked(input, output.as_ref(), checker.as_mut(), Path::new(manifest), manifest_id, &current);
+                    let result = super::native::build::build_native_checked(input, output.as_ref(), checker.as_mut(), Path::new(manifest), manifest_id, &current);
                     if result.is_err() && let Some(checker) = checker.as_mut() {
                         checker.refuse();
                     }
@@ -476,7 +476,7 @@ impl Session {
                         {
                             return Err("compiler inputs changed before build".into());
                         }
-                        files::build_loaded(
+                        wasm::build::build_loaded(
                             input,
                             output.as_ref(),
                             None,
@@ -717,7 +717,7 @@ pub fn qualification_worker(root: &Path) -> io::Result<()> {
             if let Some(session) = &mut checker && !session.available() {
                 session.renew().map_err(proof_error)?;
             }
-            let result = files::build_native_in(input.as_ref(), output.as_ref(), None,
+            let result = super::native::build::build_native_in(input.as_ref(), output.as_ref(), None,
                 checker.as_mut(), false, None, None);
             if result.is_err() && let Some(session) = &mut checker
                 && !session.poisoned() && session.validate_publication().is_err()

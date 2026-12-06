@@ -97,7 +97,6 @@ pub(super) struct Types {
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
     /// Each variant name, with every sum that has a variant of that name and its tag there.
     variants: BTreeMap<String,Vec<(usize,usize)>>,
-    console: bool, input: bool, allocator: bool, heap: bool,
     /// `type Name<T> = Type` declarations, expanded wherever the name is written.
     aliases: BTreeMap<String,(Vec<String>,a::Type)>,
     /// Function type parameters declared `T: Any`: not assumed Copy or droppable.
@@ -471,7 +470,7 @@ impl Types {
     fn materialize(&mut self, ty: &TemplateType, params: &[Ty]) -> Result<Ty> {
         use TemplateType as T;
         match ty {
-            T::Base(t) => { self.console |= *t==Ty::Console; self.input |= *t==Ty::Input; self.allocator |= *t==Ty::Allocator; Ok(*t) },
+            T::Base(t) => Ok(*t),
             T::Param(id) => params.get(*id).copied().ok_or_else(|| error("unbound semantic type parameter has no concrete type")),
             T::Record(id,args) => { let args=args.iter().map(|t| self.materialize(t,params)).collect::<Result<Vec<_>>>()?; self.record(*id,&args) },
             T::Pointer(kind, element) => {
@@ -885,6 +884,30 @@ impl Types {
             if a.origin.as_ref().is_some_and(|(id, _)| !self.definitions[*id].invariants.is_empty()) && self.lends(Ty::Aggregate(index as u32)) {
                 return Err(error("a type that holds a reference states no invariant: no proof reads it yet"));
             }
+        }
+        Ok(())
+    }
+    /// Brand identities can occur in type arguments, but have no runtime value.
+    pub fn validate_brand_values(&self, locals: impl Iterator<Item = Ty>) -> Result<()> {
+        if self.brands.is_empty() {
+            return Ok(());
+        }
+        let mentions_value = |ty| {
+            let ty = match ty {
+                Ty::Borrow { pointee, .. } => pointee.ty(),
+                ty => ty,
+            };
+            self.brand_origin(ty).is_some()
+        };
+        let aggregate_fields = self.aggregates.iter().flat_map(|record| record.fields.iter().map(|field| field.ty));
+        let sum_payloads = self.sums.iter().flat_map(|sum| sum.arms.iter().copied());
+        let pointees = self.element_layouts.iter().map(|layout| layout.element);
+        let slice_elements = self.slices.iter().filter_map(|slice| match slice {
+            SliceType::Elements(ty) => Some(*ty),
+            SliceType::Utf8 => None,
+        });
+        if locals.chain(aggregate_fields).chain(sum_payloads).chain(pointees).chain(slice_elements).any(mentions_value) {
+            return Err(error("a brand is a type argument only, never a value: a type that holds a value of its type parameter (`Option<D>`, `Vec<D>`) cannot take a brand"));
         }
         Ok(())
     }
@@ -1494,13 +1517,9 @@ impl Types {
             }
         }Ok(())
     }
-    pub fn enable_heap(&mut self) { self.heap=true; }
-    pub fn uses_allocator(&self)->bool { self.allocator }
-    pub fn uses_heap(&self)->bool { self.heap||self.allocator }
-    pub fn uses_console(&self)->bool { self.console }
-    pub fn uses_input(&self)->bool { self.input }
-    pub fn templates_receipt(&self)->Option<String> { let entries=self.definitions.iter().filter(|d| !d.parameters.is_empty()).map(|d| {
-        let params=d.parameters.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(",");
-        format!("{{\"name\":\"{}\",\"parameters\":[{params}],\"validation\":\"{}\"}}",d.name,if d.owner {"structural-owning-template"} else {"structural-copyable-template"}) }).collect::<Vec<_>>();
-        if entries.is_empty(){None}else{Some(format!("[{}]",entries.join(",")))} }
+    pub fn generic_records(&self) -> impl Iterator<Item = (&str, &[String], bool)> {
+        self.definitions.iter().filter(|definition| !definition.parameters.is_empty()).map(|definition| {
+            (definition.name.as_str(), definition.parameters.as_slice(), definition.owner)
+        })
+    }
 }

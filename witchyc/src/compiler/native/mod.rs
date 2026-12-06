@@ -1,6 +1,7 @@
 //! Native lowering starts from selected logical instances after source admission.
 mod alias;
 mod body;
+pub(super) mod build;
 mod inline;
 mod layout;
 mod link;
@@ -154,7 +155,7 @@ pub(super) fn compile(
 
     let phase = Instant::now();
     // What the object can run, and the program's own files, are proved (proof_reach.rs).
-    let unreached = catalog.unreached(&plan.instances.iter().map(|i| i.definition.0).collect());
+    let unreached = catalog.unreached_by_plan(&plan);
     let (goals, left_out) = unreached.select(goals);
     let proved = goals.proved_arithmetic.clone();
     let proofs = verify_build(&syntax, source, goals, session, &left_out)?;

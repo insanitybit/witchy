@@ -10,6 +10,7 @@ use std::{sync::Arc, time::Instant};
 
 mod allocator;
 mod allocator_code;
+pub(super) mod build;
 mod borrow;
 mod cell;
 mod concrete;
@@ -22,6 +23,8 @@ mod inline;
 mod ir;
 mod layout;
 mod match_arm;
+mod package_tests;
+pub use package_tests::{build_package_tests, check_test_consumer};
 mod pause;
 mod place;
 mod pointee_layout;
@@ -158,13 +161,16 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
 }
 
 
-fn prepare_wasm(mut logical: logical_body::Program, executable: bool) -> Result<(ir::Program, Option<traps::Promises>), Diagnostic> {
+fn prepare_wasm(
+    mut logical: logical_body::Program, catalog: Option<&proof_reach::Catalog>,
+) -> Result<(ir::Program, Option<traps::Promises>, proof_reach::Unreached), Diagnostic> {
     let main_parameters = logical.main_parameters;
     let secret_slots = std::mem::take(&mut logical.secret_slots);
     let plan = instances::prepare(logical)?;
     let promises = traps::Promises::prepare(&plan);
-    let wasm = concrete::lower_plan(plan, main_parameters, secret_slots, executable)?;
-    Ok((wasm, promises))
+    let unreached = catalog.map(|catalog| catalog.unreached_by_plan(&plan)).unwrap_or_default();
+    let wasm = concrete::lower_plan(plan, main_parameters, secret_slots, catalog.is_some())?;
+    Ok((wasm, promises, unreached))
 }
 
 fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_session::CheckedSource>,
@@ -177,7 +183,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
     // The goals and concrete plan both read the typed body. Keep lowering on
     // this lane, where the build's heap configuration is installed.
     let catalog = executable.then(|| proof_reach::Catalog::of(source, &checked_source.syntax, &logical.functions));
-    let (source_goals, syntax, (mut checked, promises)) = if compiler_session::active() {
+    let (source_goals, syntax, (mut checked, promises, unreached)) = if compiler_session::active() {
         let prepared = checked_source.clone();
         let (goals, planned) = std::thread::scope(|scope| {
             let goals = parallel::spawn(scope, || {
@@ -186,7 +192,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
             });
             let planning = Instant::now();
             let (syntax, logical) = checked_source.into_parts();
-            let checked = prepare_wasm(logical, executable);
+            let checked = prepare_wasm(logical, catalog.as_ref());
             measurements.concrete_planning_ns = planning.elapsed().as_nanos();
             (goals.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), (syntax, checked))
         });
@@ -198,11 +204,10 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
         measurements.vc_generation_ns = phase.elapsed().as_nanos();
         let planning = Instant::now();
         let (syntax, logical) = checked_source.into_parts();
-        let checked = prepare_wasm(logical, executable)?;
+        let checked = prepare_wasm(logical, catalog.as_ref())?;
         measurements.concrete_planning_ns = planning.elapsed().as_nanos();
         (goals, syntax, checked)
     };
-    let unreached = catalog.map(|catalog| catalog.unreached(&checked.definitions.iter().copied().collect())).unwrap_or_default();
     measurements.check_ns = check_ns + start.elapsed().as_nanos();
     let start = Instant::now();
     let (source_goals, left_out) = unreached.select(source_goals);

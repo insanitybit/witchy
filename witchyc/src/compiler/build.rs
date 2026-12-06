@@ -1,5 +1,5 @@
 //! Ordinary publishing builds with bounded helpers and one pinned toolchain selection.
-use super::{files, proof_session::Session, Measurements};
+use super::{files, proof_session::Session, wasm, Measurements};
 use std::path::Path;
 
 pub struct BuildSession {
@@ -14,7 +14,7 @@ impl BuildSession {
     }
     pub fn build(&mut self, input: &Path, output: &Path, expected_source: Option<&str>) -> Result<(String, Measurements), String> {
         self.ready()?;
-        let result = files::build_in(input, output, expected_source, self.checker.as_mut(), false);
+        let result = wasm::build::build_in(input, output, expected_source, self.checker.as_mut(), false);
         if result.is_err() {
             self.failed = true;
             if let Some(checker) = &mut self.checker { checker.refuse(); }
@@ -37,7 +37,7 @@ impl BuildSession {
         #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
         if target == super::native::TARGET {
             self.ready()?;
-            return match files::build_native_in(input, output, Some(expected), self.checker.as_mut(), false, manifest.map(|(path, _)| path), manifest.map(|(_, digest)| digest)) {
+            return match super::native::build::build_native_in(input, output, Some(expected), self.checker.as_mut(), false, manifest.map(|(path, _)| path), manifest.map(|(_, digest)| digest)) {
                 Ok(times) => Ok(format!(r#"{{"schema":"witchy.native-build.v1","request_id":"{id}","measurements":{}}}"#, times.json())),
                 Err(error) => {
                     self.failed = true;

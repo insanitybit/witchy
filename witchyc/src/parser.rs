@@ -70,11 +70,7 @@ fn respan(tokens: &mut [Token], mut place: impl FnMut(&Token) -> std::ops::Range
 
 /// `modules` holds the offset at which each bundled source file starts.
 pub fn parse_modules(source: &str, modules: &[usize]) -> Result<Program, Diagnostic> {
-    parse_for_tests(source, modules, &Default::default(), None, None)
-}
-
-pub(crate) fn parse_for_tests(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>) -> Result<Program, Diagnostic> {
-    parse_target(source, modules, members, test_entry, production_entry, Target::Wasm)
+    parse_target(source, modules, &Default::default(), None, None, Target::Wasm)
 }
 
 pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target) -> Result<Program, Diagnostic> {

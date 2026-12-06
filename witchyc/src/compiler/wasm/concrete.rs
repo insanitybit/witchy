@@ -327,7 +327,6 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
     // bodies reaches the module (an Allocation one names must not make it import the allocator).
     let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
-    probe.layouts.initialize(&plan.types); probe.layouts.input(true); probe.layouts.heap(true, true);
     for i in &plan.unreached {
         let name=i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string();
         let at=i.function.locals.iter().find_map(|l| l.span).map(|(s,e)| s..e).unwrap_or(0..0);

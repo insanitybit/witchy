@@ -387,7 +387,6 @@ impl Checker<'_> {
                 // (`fn() -> (): serve(move socket)`). Its function is the closure record's own
                 // `call_once`, a named non-generic function whose input is the record.
                 if let [allocator, bytes, work] = args {
-                    self.layouts.enable_heap();
                     let saved = self.loans.clone();
                     let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                     self.loans = saved;
@@ -432,7 +431,6 @@ impl Checker<'_> {
                 if matches!(&work.kind, a::Expression::Name(name) if self.signatures.get(&self.function_named(name)).is_some_and(|sig| sig.requires)) {
                     return Err(error("a task's function has no `requires`: nothing shows it when the task starts; check the input in the function instead"));
                 }
-                self.layouts.enable_heap();
                 let saved = self.loans.clone();
                 let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                 self.loans = saved;

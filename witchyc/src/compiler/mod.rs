@@ -1,7 +1,6 @@
 //! Type checking, proof admission, and native and WebAssembly code generation.
 //! The typed program is private to the compiler.
-mod package_tests;
-pub use package_tests::{build_package_tests,check_test_consumer};
+pub use wasm::{build_package_tests, check_test_consumer};
 mod parallel;
 /// The stack a thread that compiles is given (`witchyc` runs on one). The parser's limits on
 /// nesting are what stop a deep program, never the stack; only what is used is touched.
@@ -254,7 +253,7 @@ fn analyze_gated(
 
 /// Check a package imported by a synthetic entry, including proofs and `nopanic` promises.
 pub fn check_package(input: &std::path::Path) -> Result<(), String> {
-    files::check_package(input)
+    wasm::build::check_package(input)
 }
 
 pub fn build_native(input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool, manifest: Option<&std::path::Path>) -> Result<(), String> {
@@ -266,7 +265,7 @@ pub fn build_native_with_manifest_digest(input: &std::path::Path, output: &std::
 ) -> Result<(), String> {
     #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
     if target == native::TARGET {
-        return files::build_native(input, output, measure, manifest, expected_manifest);
+        return native::build::build_native(input, output, measure, manifest, expected_manifest);
     }
     let _ = (input, output, measure, manifest, expected_manifest);
     Err(format!("W0401: {target} requires witchyc built for that host"))
@@ -297,23 +296,23 @@ pub fn inspect(source: &str) -> Result<String, Diagnostic> { wasm::inspect_modul
 /// Compile a bounded source file, then atomically replace the output module.
 /// Refusal never changes the old output. This does not publish proof admission.
 pub fn build(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
-    files::build(input, output, None).map(|_| ())
+    wasm::build::build(input, output, None).map(|_| ())
 }
 
 /// Atomically publish a module and return its scalar checker coverage receipt.
 pub fn build_report(input: &std::path::Path, output: &std::path::Path) -> Result<String, String> {
-    files::build(input, output, None).map(|(report, _)| report)
+    wasm::build::build(input, output, None).map(|(report, _)| report)
 }
 
 pub fn build_with_reviewed_input_key(input: &std::path::Path, output: &std::path::Path, key: &str) -> Result<(), String> {
-    files::build(input, output, Some(key)).map(|_| ())
+    wasm::build::build(input, output, Some(key)).map(|_| ())
 }
 
 pub fn build_measured(
     input: &std::path::Path,
     output: &std::path::Path,
 ) -> Result<Measurements, String> {
-    files::build(input, output, None).map(|(_, measurements)| measurements)
+    wasm::build::build(input, output, None).map(|(_, measurements)| measurements)
 }
 
 /// Each reachable function's capabilities, from the checked source (src/compiler/caps.rs).

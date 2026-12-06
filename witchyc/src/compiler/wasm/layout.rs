@@ -55,8 +55,12 @@ pub(super) struct Layouts {
 }
 impl Layouts {
     pub fn initialize(&mut self, types: &crate::compiler::semantic_types::Types) {
-        self.console_used=types.uses_console(); self.input_used=types.uses_input(); self.allocator_used=types.uses_allocator(); self.heap_operations=types.uses_heap();
-        self.templates=types.templates_receipt();
+        let templates = types.generic_records().map(|(name, parameters, owner)| {
+            let parameters = parameters.iter().map(|parameter| format!(r#""{parameter}""#)).collect::<Vec<_>>().join(",");
+            let validation = if owner { "structural-owning-template" } else { "structural-copyable-template" };
+            format!(r#"{{"name":"{name}","parameters":[{parameters}],"validation":"{validation}"}}"#)
+        }).collect::<Vec<_>>();
+        self.templates = (!templates.is_empty()).then(|| format!("[{}]", templates.join(",")));
     }
     /// Whether the emitted program holds the input grant.
     pub fn input(&mut self, used: bool) { self.input_used = used; }
@@ -65,7 +69,6 @@ impl Layouts {
     pub fn heap(&mut self, allocator: bool, heap: bool) { self.allocator_used = allocator; self.heap_operations = heap; }
     pub fn remember(&mut self, ty: Ty, properties: crate::compiler::properties::Properties) {
         self.traits.entry(ty).or_insert(properties);
-        self.allocator_used |= ty==Ty::Allocator;
     }
     /// The slice type of these elements: `&[T]` is the address of the first and the count.
     pub fn slice(&mut self, element: Ty) -> Result<Ty> {
@@ -252,10 +255,6 @@ impl Layouts {
     pub fn aggregate(&mut self, kind: Kind, fields: Vec<(String, Ty)>) -> Result<Ty> {
         // A record has at most 32 fields and 32 numbers in all; an array alone up to 256 of each.
         let most = if matches!(kind, Kind::Array(..)) { 256 } else { 32 };
-        // A brand (docs/design-brands.md) is a type argument only: nothing holds one as a value.
-        if fields.is_empty() && matches!(&kind, Kind::Record(name) if name.starts_with("Brand#")) {
-            return Err(error("a brand is a type argument only, never a value: a type that holds a value of its type parameter (`Option<D>`, `Vec<D>`) cannot take a brand"));
-        }
         if fields.is_empty() || fields.len() > most {
             return Err(error("aggregate shape limit"));
         }

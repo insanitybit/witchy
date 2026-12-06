@@ -1,0 +1,122 @@
+//! Load, authorize, and publish a native executable from a checked source snapshot.
+
+use crate::compiler::{
+    files::{BuildInput, display, policy_gate, render_build_refusal, starts},
+    proof_digest, proof_session, read_manifest, read_manifest_bytes,
+};
+use std::path::Path;
+
+pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>) -> Result<(), String> {
+    let mut session = proof_session::Session::publishing().map_err(|e| display(&e))?;
+    let result = build_native_in(input, output, None, session.as_mut(), true, manifest, expected_manifest);
+    if result.is_err() && let Some(checker) = &mut session { checker.refuse(); }
+    let times = result?;
+    if measure { println!("{}", times.json()); }
+    Ok(())
+}
+
+pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected: Option<&str>,
+    session: Option<&mut proof_session::Session>, finish: bool,
+    manifest: Option<&Path>, expected_manifest: Option<&str>,
+) -> Result<super::Times, String> {
+    build_native_snapshot(input, output, expected, session, finish, manifest, expected_manifest, &|_| Ok(()))
+}
+
+/// The resident compiler's manifest-bound native build: `current` checks the request's input
+/// key against the snapshot read, and again against the snapshot before publication.
+pub(in crate::compiler) fn build_native_checked(input: &Path, output: &Path, session: Option<&mut proof_session::Session>,
+    manifest: &Path, expected_manifest: &str, current: &dyn Fn(&BuildInput) -> Result<(), String>,
+) -> Result<super::Times, String> {
+    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
+    mut session: Option<&mut proof_session::Session>, finish: bool,
+    manifest: Option<&Path>, expected_manifest: Option<&str>, current: &dyn Fn(&BuildInput) -> Result<(), String>,
+) -> Result<super::Times, String> {
+    let start = std::time::Instant::now();
+    let snapshot = BuildInput::read(input)?;
+    current(&snapshot)?;
+    if let Some(expected) = expected {
+        let actual = proof_digest::bytes(snapshot.source.as_bytes()).map_err(|e| e.to_string())?;
+        if actual != expected { return Err("build request source identity mismatch".into()); }
+    }
+    // The launch manifest is build input: read once, its bytes compared again before
+    // publication, and its digest embedded in the plan (docs/native-trusted-executables.md).
+    let launch = manifest.map(read_manifest).transpose()?;
+    if let Some(expected) = expected_manifest && launch.as_ref().map(|(_, digest)| digest.as_str()) != Some(expected) {
+        return Err("build request manifest identity mismatch".into());
+    }
+    // Refuse replacement of any input file, including an imported source.
+    if let Ok(target) = output.canonicalize()
+        && (snapshot.parts.iter().any(|part| part.identity == target)
+            || input.with_extension("policy").canonicalize().ok().as_ref() == Some(&target)
+            || manifest.and_then(|m| m.canonicalize().ok()).as_ref() == Some(&target))
+    {
+        return Err("source, policy, manifest and executable output must be different files".into());
+    }
+    let gate = policy_gate(input, &snapshot);
+    let read = start.elapsed();
+    let (object, mut times) = super::compile(
+        &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &gate,
+        launch.as_ref().map(|(text, digest)| super::Manifest { text, digest }),
+    ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
+    times.read_ns = read.as_nanos();
+    let image = super::link(output, &object, &mut times)?;
+    let start = std::time::Instant::now();
+    if let Some(checker) = &mut session {
+        checker.validate_publication().map_err(|e| display(&e))?;
+        if finish { checker.finish().map_err(|e| display(&e))?; }
+    }
+    times.proof_ns += start.elapsed().as_nanos();
+
+    let start = std::time::Instant::now();
+    let reread = BuildInput::read(input)?;
+    if reread != snapshot {
+        return Err("source or policy changed during checking; output preserved".into());
+    }
+    current(&reread)?;
+    // Exact equality with the admitted manifest also preserves its UTF-8 and digest.
+    if let (Some(path), Some((text, _))) = (manifest, &launch)
+        && !read_manifest_bytes(path).is_ok_and(|now| now == text.as_bytes())
+    {
+        return Err("launch manifest changed during checking; output preserved".into());
+    }
+    image.publish(output)?;
+    times.publish_ns = start.elapsed().as_nanos();
+    Ok(times)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn native_publication_refuses_a_manifest_changed_after_linking() {
+        use std::cell::Cell;
+
+        let root = std::env::temp_dir().join(format!("witchy-native-manifest-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let input = root.join("main.wy");
+        let manifest = root.join("main.grants.toml");
+        let output = root.join("app");
+        let original = b"[launch]\nversion = 1\n# a\n";
+        fs::write(&input, "fn main(out: Console<Write>):\n    out.print_int(7)\n").unwrap();
+        fs::write(&manifest, original).unwrap();
+        fs::write(&output, b"prior executable").unwrap();
+        let identity = proof_digest::bytes(original).unwrap();
+        let rechecking = Cell::new(false);
+        let result = build_native_checked(&input, &output, None, &manifest, &identity, &|_| {
+            if rechecking.replace(true) {
+                fs::write(&manifest, b"[launch]\nversion = 1\n# b\n").map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        let preserved = fs::read(&output).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(result.err().as_deref(), Some("launch manifest changed during checking; output preserved"));
+        assert_eq!(preserved, b"prior executable");
+    }
+}

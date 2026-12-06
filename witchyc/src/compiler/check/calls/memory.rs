@@ -36,7 +36,6 @@ impl Checker<'_> {
             let source = self.argument(source, Ty::Borrow { mutable: false, pointee: Pointee::Slice(bytes) })?;
             return Ok((self.layouts.str_borrow(), Value::ProofUtf8(Box::new(source))));
         }
-        self.layouts.enable_heap();
         Ok(match method {
             "fresh_position" => {
                 let [allocator] = args else { return Err(error("memory.fresh_position takes an allocator borrow")); };

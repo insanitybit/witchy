@@ -561,51 +561,7 @@ pub(super) fn render(text: &str, parts: &[Part], e: &crate::diagnostic::Diagnost
     }
 }
 
-pub(super) fn build(input: &Path, output: &Path, reviewed_key: Option<&str>) -> Result<(String, super::Measurements), String> {
-    let mut session = super::proof_session::Session::publishing().map_err(|e| display(&e))?;
-    let result = match reviewed_key {
-        Some(key) => build_reviewed(input, output, key, session.as_mut()),
-        None => build_in(input, output, None, session.as_mut(), true),
-    };
-    if result.is_err() { if let Some(session) = &mut session { session.refuse(); } }
-    result
-}
-
-pub(super) fn check_package(input: &Path) -> Result<(), String> {
-    let snapshot = BuildInput::read(input)?;
-    let gate = policy_gate(input, &snapshot);
-    let mut session = super::proof_session::Session::publishing().map_err(|e| display(&e))?;
-    let result = (|| {
-        super::wasm::check_package_bundle(&snapshot.source, &starts(&snapshot.parts), session.as_mut(), &gate)
-            .map_err(|e| render_build_refusal(&snapshot.source, &snapshot.parts, &e))?;
-        if let Some(checker) = &mut session {
-            checker.validate_publication().map_err(|e| display(&e))?;
-            checker.finish().map_err(|e| display(&e))?;
-        }
-        if BuildInput::read(input)? != snapshot {
-            return Err("source or policy changed during package checking".into());
-        }
-        Ok(())
-    })();
-    if result.is_err() { if let Some(session) = &mut session { session.refuse(); } }
-    result
-}
-
-fn build_reviewed(input: &Path, output: &Path, key: &str, session: Option<&mut super::proof_session::Session>) -> Result<(String, super::Measurements), String> {
-    let start = std::time::Instant::now();
-    let snapshot = BuildInput::read(input)?;
-    let binding = super::compiler_session::binding()?;
-    if input_key(&snapshot.parts, snapshot.policy.as_deref(), binding.as_deref())? != key {
-        return Err("compiler inputs changed after grant review; output preserved".into());
-    }
-    build_loaded(input, output, None, session, true, start, &snapshot, None, &|| {
-        if super::compiler_session::binding()? != binding {
-            return Err("proof toolchain changed after grant review; output preserved".into());
-        }
-        Ok(())
-    })
-}
-fn display(e: &crate::diagnostic::Diagnostic) -> String {
+pub(super) fn display(e: &crate::diagnostic::Diagnostic) -> String {
     display_message(e, &e.message)
 }
 fn display_message(e: &crate::diagnostic::Diagnostic, message: &str) -> String {
@@ -643,59 +599,13 @@ impl BuildInput {
     }
 }
 
-pub(super) fn build_in(input: &Path, output: &Path, expected: Option<&str>, session: Option<&mut super::proof_session::Session>, finish: bool) -> Result<(String, super::Measurements), String> {
-    let start = std::time::Instant::now();
-    let snapshot = BuildInput::read(input)?;
-    build_loaded(input, output, expected, session, finish, start, &snapshot, None, &|| Ok(()))
-}
-
-pub(super) fn build_loaded(input: &Path, output: &Path, expected: Option<&str>, mut session: Option<&mut super::proof_session::Session>, finish: bool,
-    start: std::time::Instant, snapshot: &BuildInput, reviewed: Option<std::sync::Arc<super::compiler_session::CheckedSource>>, validate: &dyn Fn() -> Result<(), String>) -> Result<(String, super::Measurements), String> {
-    build_image(input, output, expected, session.take(), finish, start, snapshot, reviewed, validate, &snapshot.source, None)
-}
-
-pub(super) fn build_image(input: &Path, output: &Path, expected: Option<&str>, mut session: Option<&mut super::proof_session::Session>, finish: bool,
-    start: std::time::Instant, snapshot: &BuildInput, reviewed: Option<std::sync::Arc<super::compiler_session::CheckedSource>>, validate: &dyn Fn() -> Result<(), String>,
-    source: &str, test: Option<(&Path, &[u8])>) -> Result<(String, super::Measurements), String> {
-    let parts = &snapshot.parts;
-    let gate = policy_gate(input, snapshot);
-    if let (Ok(input), Ok(output)) = (fs::canonicalize(input), fs::canonicalize(output)) {
-        if input == output { return Err("source and module output must be different files".into()); }
-    }
-    // Keep the existing proof-free ordinary build independent of the platform SHA provider.
-    let source_id = if test.is_some() || expected.is_some() || session.as_ref().is_some_and(|s| s.production()) {
-        Some(super::proof_digest::bytes(source.as_bytes()).map_err(|e| e.to_string())?)
-    } else { None };
-    if expected.is_some() && expected != source_id.as_deref() { return Err("source differs from requested identity".into()); }
-    let read_ns = start.elapsed().as_nanos();
-    let (mut bytes, report, mut measurements) = super::wasm::compile_gated(&source, &starts(&parts), session.as_deref_mut(), Some(&gate), reviewed).map_err(|e| render_build_refusal(source, parts, &e))?;
-    measurements.read_ns = read_ns;
-    if let Some(checker) = session.as_deref_mut() {
-        checker.validate_publication().map_err(|e| display(&e))?;
-        if finish { checker.finish().map_err(|e| display(&e))?; }
-    }
-    // Compare full source bytes, not mtime; publication describes this exact snapshot.
-
-    if let Some((_, section)) = test { bytes.extend_from_slice(section); }
-    let report = if let Some(source_id) = source_id {
-        let wasm_id = super::proof_digest::bytes(&bytes).map_err(|e| e.to_string())?;
-        format!("{},\"source_sha256\":\"{source_id}\",\"wasm_sha256\":\"{wasm_id}\"}}", report.strip_suffix('}').expect("checker JSON"))
-    } else { report };
-    let start = std::time::Instant::now();
-    if &BuildInput::read_under(input, test.map(|(root, _)| root))? != snapshot { return Err("source or policy changed during checking; output preserved".into()); }
-    validate()?;
-    publish(output, &bytes).map_err(|e| format!("{}: {e}", output.display()))?;
-    measurements.publish_ns = start.elapsed().as_nanos();
-    Ok((report, measurements))
-}
-
-fn render_build_refusal(source: &str, parts: &[Part], error: &crate::diagnostic::Diagnostic) -> String {
+pub(super) fn render_build_refusal(source: &str, parts: &[Part], error: &crate::diagnostic::Diagnostic) -> String {
     let mut all = vec![render(source, parts, error)];
     all.extend(super::check::later_refusals().iter().map(|later| render(source, parts, later)));
     all.join("\n")
 }
 
-fn policy_gate(input: &Path, snapshot: &BuildInput)
+pub(super) fn policy_gate(input: &Path, snapshot: &BuildInput)
     -> impl Fn(&crate::ast::Program, &super::logical_body::Program) -> Result<(), String>
 {
     let BuildInput {parts, policy:rules, ..} = snapshot;
@@ -707,13 +617,13 @@ fn policy_gate(input: &Path, snapshot: &BuildInput)
 
     let base = policy.parent().filter(|dir| !dir.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     move |syntax: &crate::ast::Program, logical: &super::logical_body::Program| -> Result<(), String> {
-        // The key law trusts String and Span as the library's (wasm/key_law.rs): each it relied on
+        // The key law trusts String and Span as the library's (`key_law.rs`): each it relied on
         // must be declared in a standard file, not a program's own type of that name (review).
         let edges = parts.iter().enumerate().flat_map(|(from,p)| p.edges.iter().map(move |(alias,to)| (from as u32,alias,*to)));
         if !edges.eq(syntax.imports.iter().filter(|(from,_,_)| (*from as usize)<parts.len()).map(|(from,name,to)| (*from,name,*to))) {
             return Err("module imports must come from the resolved source graph".into());
         }
-        // The key law trusts String and Span as the library's (wasm/key_law.rs): each it relied on
+        // The key law trusts String and Span as the library's (`key_law.rs`): each it relied on
         // must be declared in the library's own file, not a program's own type of that name
         // (review). And what that file reaches must be the library's too (review round 2: a copy
         // of wasm-string.wy with the library's exact text imported an edited wasm-vec.wy beside
@@ -757,97 +667,6 @@ fn policy_gate(input: &Path, snapshot: &BuildInput)
     }
 }
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-pub(super) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>) -> Result<(), String> {
-    let mut session = super::proof_session::Session::publishing().map_err(|e| display(&e))?;
-    let result = build_native_in(input, output, None, session.as_mut(), true, manifest, expected_manifest);
-    if result.is_err() && let Some(checker) = &mut session { checker.refuse(); }
-    let times = result?;
-    if measure { println!("{}", times.json()); }
-    Ok(())
-}
-
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-pub(super) fn build_native_in(input: &Path, output: &Path, expected: Option<&str>,
-    session: Option<&mut super::proof_session::Session>, finish: bool,
-    manifest: Option<&Path>, expected_manifest: Option<&str>,
-) -> Result<super::native::Times, String> {
-    build_native_snapshot(input, output, expected, session, finish, manifest, expected_manifest, &|_| Ok(()))
-}
-
-/// The resident compiler's manifest-bound native build: `current` checks the request's input
-/// key against the snapshot read, and again against the snapshot before publication.
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-pub(super) fn build_native_checked(input: &Path, output: &Path, session: Option<&mut super::proof_session::Session>,
-    manifest: &Path, expected_manifest: &str, current: &dyn Fn(&BuildInput) -> Result<(), String>,
-) -> Result<super::native::Times, String> {
-    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current)
-}
-
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-#[allow(clippy::too_many_arguments)]
-fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
-    mut session: Option<&mut super::proof_session::Session>, finish: bool,
-    manifest: Option<&Path>, expected_manifest: Option<&str>, current: &dyn Fn(&BuildInput) -> Result<(), String>,
-) -> Result<super::native::Times, String> {
-    let start = std::time::Instant::now();
-    let snapshot = BuildInput::read(input)?;
-    current(&snapshot)?;
-    if let Some(expected) = expected {
-        let actual = super::proof_digest::bytes(snapshot.source.as_bytes()).map_err(|e| e.to_string())?;
-        if actual != expected { return Err("build request source identity mismatch".into()); }
-    }
-    // The launch manifest is build input: read once, its bytes compared again before
-    // publication, and its digest embedded in the plan (docs/native-trusted-executables.md).
-    let launch = manifest.map(super::read_manifest).transpose()?;
-    if let Some(expected) = expected_manifest && launch.as_ref().map(|(_, digest)| digest.as_str()) != Some(expected) {
-        return Err("build request manifest identity mismatch".into());
-    }
-    // Refuse replacement of any input file, including an imported source.
-    if let Ok(target) = output.canonicalize()
-        && (snapshot.parts.iter().any(|part| part.identity == target)
-            || input.with_extension("policy").canonicalize().ok().as_ref() == Some(&target)
-            || manifest.and_then(|m| m.canonicalize().ok()).as_ref() == Some(&target))
-    {
-        return Err("source, policy, manifest and executable output must be different files".into());
-    }
-    let gate = policy_gate(input, &snapshot);
-    let read = start.elapsed();
-    let (object, mut times) = super::native::compile(
-        &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &gate,
-        launch.as_ref().map(|(text, digest)| super::native::Manifest { text, digest }),
-    ).map_err(|e| {
-        let mut all = vec![render(&snapshot.source, &snapshot.parts, &e)];
-        all.extend(super::check::later_refusals().iter()
-            .map(|later| render(&snapshot.source, &snapshot.parts, later)));
-        all.join("\n")
-    })?;
-    times.read_ns = read.as_nanos();
-    let image = super::native::link(output, &object, &mut times)?;
-    let start = std::time::Instant::now();
-    if let Some(checker) = &mut session {
-        checker.validate_publication().map_err(|e| display(&e))?;
-        if finish { checker.finish().map_err(|e| display(&e))?; }
-    }
-    times.proof_ns += start.elapsed().as_nanos();
-
-    let start = std::time::Instant::now();
-    let reread = BuildInput::read(input)?;
-    if reread != snapshot {
-        return Err("source or policy changed during checking; output preserved".into());
-    }
-    current(&reread)?;
-    // Exact equality with the admitted manifest also preserves its UTF-8 and digest.
-    if let (Some(path), Some((text, _))) = (manifest, &launch)
-        && !super::read_manifest_bytes(path).is_ok_and(|now| now == text.as_bytes())
-    {
-        return Err("launch manifest changed during checking; output preserved".into());
-    }
-    image.publish(output)?;
-    times.publish_ns = start.elapsed().as_nanos();
-    Ok(times)
-}
-
 pub(super) fn publish(output: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = output
         .parent()
@@ -857,10 +676,10 @@ pub(super) fn publish(output: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // temporary is in the destination directory, so rename is atomic and never
     // crosses filesystems. Failed writes and rename leave the old output intact.
     // The file is not synced to disk: that took 5 to 8 ms of a 20 ms build, and a
-    // module lost to a power failure is rebuilt from its source. A reader still
-    // sees the old module or the whole new one, never part of one.
+    // build output lost to a power failure is rebuilt from its source. A reader sees
+    // either complete version of the output.
     let temporary = parent.join(format!(
-        ".witchy-wasm-{}-{}.tmp",
+        ".witchy-output-{}-{}.tmp",
         std::process::id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
@@ -882,34 +701,6 @@ pub(super) fn publish(output: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-    #[test]
-    fn native_publication_refuses_a_manifest_changed_after_linking() {
-        use std::cell::Cell;
-
-        let root = std::env::temp_dir().join(format!("witchy-native-manifest-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let input = root.join("main.wy");
-        let manifest = root.join("main.grants.toml");
-        let output = root.join("app");
-        let original = b"[launch]\nversion = 1\n# a\n";
-        fs::write(&input, "fn main(out: Console<Write>):\n    out.print_int(7)\n").unwrap();
-        fs::write(&manifest, original).unwrap();
-        fs::write(&output, b"prior executable").unwrap();
-        let identity = super::super::proof_digest::bytes(original).unwrap();
-        let rechecking = Cell::new(false);
-        let result = build_native_checked(&input, &output, None, &manifest, &identity, &|_| {
-            if rechecking.replace(true) {
-                fs::write(&manifest, b"[launch]\nversion = 1\n# b\n").map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        });
-        let preserved = fs::read(&output).unwrap();
-        fs::remove_dir_all(&root).unwrap();
-        assert_eq!(result.err().as_deref(), Some("launch manifest changed during checking; output preserved"));
-        assert_eq!(preserved, b"prior executable");
-    }
 
     #[test]
     fn imports_bundle_each_file_once_before_its_importer_and_locate_diagnostics() {

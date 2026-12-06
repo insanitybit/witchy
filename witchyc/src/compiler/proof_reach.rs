@@ -43,6 +43,10 @@ impl Catalog {
             calls: f.calls.iter().map(|edge| edge.definition.0).collect(), required: f.required,
         }).collect() }
     }
+    pub(super) fn unreached_by_plan(&self, plan: &super::instances::Plan) -> Unreached {
+        let reached = plan.instances.iter().map(|instance| instance.definition.0).collect();
+        self.unreached(&reached)
+    }
     /// The library functions not kept, given the definitions with an emitted instance.
     pub(super) fn unreached(&self, reached: &BTreeSet<u32>) -> Unreached {
         // A build with nothing emitted is not one this rule was made for.
@@ -129,8 +133,7 @@ mod tests {
         let all = names(&prepared.goals);
         let catalog = super::Catalog::of(&source, &syntax, &logical.functions);
         let plan = super::super::instances::prepare(logical).unwrap();
-        let emitted = plan.instances.iter().map(|instance| instance.definition.0).collect();
-        let (kept, left_out) = catalog.unreached(&emitted).select(prepared);
+        let (kept, left_out) = catalog.unreached_by_plan(&plan).select(prepared);
         let kept = names(&kept.goals);
         let left: BTreeSet<String> = all.difference(&kept).cloned().collect();
         // The report names exactly what was left out.

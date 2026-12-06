@@ -227,6 +227,9 @@ pub(super) fn plan(mut p:Program)->Result<Plan>{
     let reached=b.pending.len();b.limit=usize::MAX;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
     b.types.validate_reference_storage()?;
+    b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
+        function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))
+    }))?;
     let unreached=b.pending.split_off(reached).into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
     let instances=b.pending.into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
     Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached})
