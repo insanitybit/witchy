@@ -455,6 +455,26 @@ python3 coven/witchy2/tests/native_selection_checkpoint_witness.py \
   "$work/selector" "$work/selection-checkpoint" "$selector_fixture"
 ```
 
+### Qualify locked selection from staged metadata
+
+`tuf_fetch_staged` acquires the cache lock in its working directory. It runs
+`tuf_fetch_staged_selector` and `tuf_checkpoint_selection` from the launch
+manifest's tool directory. Send a selector request with `"mode":"select"`
+and stage the metadata under `fetch-stage/`. The selector reads the
+timestamp and history floors directly from the locked cache. The
+coordinator returns a verified, absent, or catalog receipt only after the
+checkpoint worker confirms that the matching history is durable.
+
+Use a private cache dedicated to the native staged path. This coordinator
+refuses a cache containing a legacy root cursor or its root history. Legacy
+root storage and network refresh still need integration before this path
+can replace installed fetch.
+
+```sh
+python3 coven/witchy2/tests/native_staged_fetch_witness.py \
+  "$(command -v witchyc)" "$selector_fixture"
+```
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass

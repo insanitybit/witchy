@@ -1,0 +1,13 @@
+import "tuf/fetch_select.wy"
+import fs
+import time
+
+fn main(cache: Dir<Read>, input: Console<Read>, output: Console<Write>, clock: Clock, allocator: Allocator):
+    let Ok(stage): Dir<Read> = cache.dir("fetch-stage") else Err(error):
+        cache.close()
+        report_select_failure(Err(1), &output)
+        return
+    let selected = select(&stage, &cache, &input, &output, clock.now_ms(), &allocator)
+    stage.close()
+    cache.close()
+    report_select_failure(selected, &output)

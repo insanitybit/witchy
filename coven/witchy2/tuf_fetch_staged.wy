@@ -1,0 +1,136 @@
+import "tuf/release_trust.wy"
+import "tuf/signing_input.wy"
+import console
+import console_bytes
+import discard
+import exec
+import fs
+import json_tree
+import span
+import string
+import text
+import vec
+
+type StagedRequest:
+    version: U64
+    catalog: Bool
+    header: String
+    body: Vec<U8>
+
+impl StagedRequest:
+    fn discard(self: StagedRequest):
+        let StagedRequest(version, catalog, header, body) = move self
+        header.close()
+        body.close()
+
+fn main(cache: Dir<Read>, checkpoint: Dir<Write>, tools: Exec, input: Console<Read>, out: Console<Write>, allocator: Allocator):
+    let Ok(parsed): StagedRequest = read_request(&input, &allocator) else Err(code):
+        cache.close()
+        checkpoint.close()
+        out.line("refused")
+        return
+    using request: StagedRequest = move parsed:
+        if let Err(code) = check_cache_layout(&cache, &allocator):
+            cache.close()
+            checkpoint.close()
+            out.line("refused")
+            return
+        let result = select(&tools, move cache, &request, &allocator)
+        let Ok(receipt): String = move result else Err(code):
+            checkpoint.close()
+            out.line("refused")
+            return
+        using answer: String = move receipt:
+            finish(&tools, move checkpoint, request.version, &answer, &out, &allocator)
+
+// A legacy root link is itself a durable rollback floor, even when a later
+// metadata fetch failed before writing a snapshot checkpoint.
+fn check_cache_layout(cache: &Dir<Read>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(names): String = cache.list(allocator) else Err(error):
+        return Err(1)
+    using entries: String = move names:
+        for name in entries.span().lines():
+            if name.equals_text("root.json") || name.equals_text("root.json/") || name.equals_text("root_history") || name.equals_text("root_history/"):
+                return Err(1)
+        return Ok(())
+
+fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<StagedRequest, U64>:
+    let Ok(line): String = input.read_text_frame(allocator, 1024) else Err(reason):
+        return Err(1)
+    using header: String = move line:
+        using request: Json = parse_release_json(&header, allocator)?:
+            let version = declared_integer(&request, "root_version")?
+            let root_size = declared_integer(&request, "root_size")?
+            let trust_size = declared_integer(&request, "trust_size")?
+            let mode = string_field(&request, "mode")?
+            if !mode.equals_text("select") || version == 0 || version >= 9007199254740992:
+                return Err(1)
+            if root_size == 0 || root_size > 512000 || trust_size == 0 || trust_size > 262144:
+                return Err(1)
+            let coordinate = request.field("coordinate")?
+            let catalog: Bool = if let Null = coordinate: true else: false
+            let body = read_signing_bytes(root_size + trust_size, input, allocator)?
+            return Ok(StagedRequest(version, catalog, move header, move body))
+
+fn select(tools: &Exec, cache: Dir<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
+    let catalog = (*request).catalog
+    let receipt_budget: &str = if catalog: "885760" else: "768"
+    let metadata: U64 = 5 * 2097152 + 32768 + 2113728 + 16401
+    let fixed_bytes: U64 = if catalog: metadata + 33554432 else: metadata
+    let root_count = (*request).version - 1
+    let cap: U64 = 1099511627776
+    let cache_budget: U64 = if root_count > (cap - fixed_bytes) / 512000: cap else: root_count * 512000 + fixed_bytes
+    let Ok(budget): String = String.with_capacity(allocator, 16) else Err(code):
+        cache.close()
+        return Err(code)
+    using var bytes: String = move budget:
+        if let Err(code) = bytes.push_u64(allocator, cache_budget):
+            cache.close()
+            return Err(code)
+        let command = tools.command("tuf_fetch_staged_selector").cwd(move cache).arg("--cache-budget").arg_string(&bytes).arg("--receipt-budget").arg(receipt_budget).deadline_ms(22000)
+        let result = command.input_text((*request).header.as_str()).input_text("\n").input((*request).body.as_slice()).run()
+        return captured(move result, allocator)
+
+fn captured(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(run): Run = move result else Err(reason):
+        return Err(1)
+    if run.code() != 0 || run.raw_err_byte() != 256:
+        return Err(1)
+    let Ok(text): String = run.read_text(allocator) else Err(reason):
+        return Err(1)
+    return Ok(move text)
+
+fn finish(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, out: &Console<Write>, allocator: &Allocator):
+    if receipt.equals_text("refused rollback\n"):
+        cache.close()
+        out.line("refused rollback")
+        return
+    let view = receipt.span()
+    if !view.starts_with_text("verified\n") && !view.starts_with_text("absent\n") && !view.starts_with_text("catalog\n"):
+        cache.close()
+        out.line("refused")
+        return
+    let saved = persist(tools, move cache, version, receipt, allocator)
+    if let Ok(done) = saved:
+        out.write_string(receipt)
+    else:
+        out.line("refused")
+
+fn frame(version: U64, size: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var header: String = String.with_capacity(allocator, 32)?:
+        header.push_u64(allocator, version)?
+        header.push_text(allocator, "\n")?
+        header.push_u64(allocator, size)?
+        header.push_text(allocator, "\n")?
+        return Ok(move header)
+
+fn persist(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(prefix): String = frame(version, receipt.byte_len(), allocator) else Err(code):
+        cache.close()
+        return Err(code)
+    using header: String = move prefix:
+        let run = tools.command("tuf_checkpoint_selection").cwd_writable(move cache).input(header.as_bytes()).input(receipt.as_bytes()).deadline_ms(22000).run()
+        using response: String = captured(move run, allocator)?:
+            if response.equals_text("saved\n") || response.equals_text("unchanged\n"):
+                return Ok(())
+            return Err(1)

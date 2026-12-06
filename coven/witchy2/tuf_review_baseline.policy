@@ -48,7 +48,7 @@ tuf/generation.wy: Allocator ; no unchecked ; digest sha384:abc24c3b6d82a8a0a7e1
 tuf/fetch_history.wy: Allocator ; no unchecked ; digest sha384:d3a75c8e114df0b2a78285c80b3ff5ac0a39f567991a997f0d2c5dfd60f2696ce9d320c4a0b8b3457476a00b6093aa2f
 tuf/fetch_role_file.wy: nothing ; no unchecked ; digest sha384:1dbca85bf0165e62f801d299861d1b2f4c937380f69fb77696afbcb42ae9615dd3b5da69e936eb6f7c790b9a325183be
 tuf/fetch_scope.wy: nothing ; no unchecked ; digest sha384:86ceb791c438acede6117b4818c704457d563a112b931cd3f4b3fad840b03dbbacfe01c2a373ffc1b214ba7372ce8974
-tuf/fetch_refresh.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:ecddbe37de6c6d3d773006869f1b51290d1da7edfa0887832ccafa70244cb7e9b04adfd5d265ca6787d1c164b2be33a4
+tuf/fetch_refresh.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:86b898bbf70a37e340f97e1bf3e2f55e1c553061246592cd11a332e76f29360f11aa8ed6c44d416574d390975071a8b6
 tuf/fetch_roots.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:c50b10fa8f00d3f06d7b6d796b2129576902c027ea7ba6e85b3d6cea27fe6e2903b435f0fbf7213501b0595e2a4642bd
 tuf/publication_roots.wy: nothing ; no unchecked ; digest sha384:9bb19d889b4177312ba6b2f8681791fdc0e21f20206d93f451f023c805b586ec3a4a9d5591ef24158731d3a02c16a95a
 tuf/review_generation.wy: Allocator, Dir<Read>, File<Write> ; no unchecked ; digest sha384:f9c1277c2d19e9650614f04f746957c7f7b1a0c959a9fbe731649aa71a748aba5caa6a402151118a552e0ae36555ea96

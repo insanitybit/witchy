@@ -1,0 +1,21 @@
+[launch]
+version = 1
+
+[dirs]
+cache = { root = { from = "cwd" }, rights = ["Read"], lock-ms = 30000 }
+checkpoint = { root = { from = "cwd" }, rights = ["Write"] }
+
+[exec]
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["tuf_fetch_staged_selector", "tuf_checkpoint_selection"] }
+
+[input]
+input = { stdin = true }
+
+[limits]
+deadline-ms = 75000
+exec-deadline-ms = 22000
+exec-bytes = 885792
+heap-bytes = 8388608
+input-bytes = 775170
+output-bytes = 885760
+fs-bytes = 1048576

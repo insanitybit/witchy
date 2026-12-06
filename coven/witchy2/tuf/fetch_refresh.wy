@@ -20,7 +20,7 @@ pub type MetadataWindow:
     retired_at: U64
 
 // True means a request was emitted. False hands fully staged inputs to selection.
-pub fn plan_fetch(source: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], scope: FetchScope, window: MetadataWindow, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<Bool, U64>:
+pub fn plan_fetch(source: &Dir<Read>, cache: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], scope: FetchScope, window: MetadataWindow, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<Bool, U64>:
     if let Err(error) = root.fresh_at(now):
         return Err(1)
     let wire = optional_file(source, "timestamp.json", 16384, allocator)?
@@ -32,7 +32,7 @@ pub fn plan_fetch(source: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], scope
     let Ok(timestamp): Metadata = move parsed else Err(error):
         wire.close()
         return Err(1)
-    let result = with_timestamp(source, root, reserved, &timestamp, &wire, scope, window, output, now, allocator)
+    let result = with_timestamp(source, cache, root, reserved, &timestamp, &wire, scope, window, output, now, allocator)
     timestamp.close()
     wire.close()
     return result
@@ -53,10 +53,10 @@ pub fn optional_file(source: &Dir<Read>, name: Text, limit: U64, allocator: &All
         Err(_):
             return Err(1)
 
-fn with_timestamp(source: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], timestamp: &Metadata, raw: &String, scope: FetchScope, window: MetadataWindow, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<Bool, U64>:
+fn with_timestamp(source: &Dir<Read>, cache: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], timestamp: &Metadata, raw: &String, scope: FetchScope, window: MetadataWindow, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<Bool, U64>:
     if let Err(error) = authenticated(root, timestamp, now, allocator):
         return Err(1)
-    verify_timestamp_floor(source, timestamp, raw, window, allocator)?
+    verify_timestamp_floor(cache, timestamp, raw, window, allocator)?
     let Ok(reference): MetadataReference = snapshot_reference(timestamp, allocator) else Err(error):
         return Err(1)
     let wire = optional_file(source, "snapshot.json", 2097152, allocator)?
