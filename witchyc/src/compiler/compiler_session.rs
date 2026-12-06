@@ -298,7 +298,13 @@ impl Session {
             }
             checker = Some(staged);
         }
-        match build(checker.as_mut()) {
+        let result = if checker.as_ref().is_some_and(|checker| checker.staged_ring_support().is_some()) {
+            std::thread::scope(|scope| {
+                if let Some(checker) = checker.as_mut() { checker.begin_staged_scan(scope); }
+                build(checker.as_mut())
+            })
+        } else { build(checker.as_mut()) };
+        match result {
             Ok((_, measurements)) => {
                 PROOF_TIME.set((measurements.proof_check_ns, measurements.lean_invocations));
                 Ok(())

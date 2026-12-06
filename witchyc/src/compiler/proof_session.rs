@@ -52,10 +52,16 @@ fn io<T>(r: std::io::Result<T>) -> Result<T> { r.map_err(|_| error("native diagn
 // An uncertain writer remains owned here; it is never silently detached or reused.
 static OUTSTANDING_WRITERS: std::sync::Mutex<Vec<(u32, PathBuf, JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
 unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; fn getpgid(pid: i32) -> i32; }
+struct EarlyScan {
+    root: PathBuf,
+    result: mpsc::Receiver<(std::io::Result<String>, u128)>,
+}
+
 pub(super) struct Session {
     native: Option<Native>,
     staged: bool,
     staged_ring: bool,
+    early_scan: Option<EarlyScan>,
     ready: Option<super::ready::Binding>,
     poisoned: bool,
     request: String,
@@ -96,7 +102,7 @@ struct Native {
     /// A full SDK snapshot taken after this helper's LOAD matched `sdk` (see `verify`).
     verified: bool,
 }
-impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
+impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
 fn bound_context(context: &str, generation: Option<&str>) -> String {
     generation.map_or_else(|| context.into(), |sdk|
         format!("{context}:selected_readonly_generation_no_concurrent_mutation:{sdk}"))
@@ -492,6 +498,19 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn begin_staged_scan<'scope, 'env>(&mut self, scope: &'scope std::thread::Scope<'scope, 'env>) {
+        let Some(root) = self.ready.as_ref().filter(|_| self.staged && self.staged_ring).map(|b| b.root.clone()) else { return };
+        let (send, result) = mpsc::sync_channel(1);
+        let scan_root = root.clone();
+        if std::thread::Builder::new().name("proof-sdk-scan".into()).spawn_scoped(scope, move || {
+            let start = Instant::now();
+            let digest = digest::installation(&scan_root);
+            let _ = send.send((digest, start.elapsed().as_nanos()));
+        }).is_ok() {
+            self.early_scan = Some(EarlyScan { root, result });
+        }
+    }
+
     pub(super) fn production(&self) -> bool { self.ready.is_some() }
     /// What a cached proof is tied to: the selected checker record (helper, SDK and helper source hashes).
     pub(super) fn note_cached_proofs(&mut self) { self.used_cached_proofs = true; }
@@ -694,8 +713,14 @@ impl Session {
         }
         let phase = Instant::now();
         let sdk = if self.native.is_none() || per_request_scans || staged {
-            let sdk = io(digest::installation(&root))?;
-            m.installation_hash_a_ns += phase.elapsed().as_nanos();
+            let (digest, duration) = if staged && let Some(early) = self.early_scan.take().filter(|scan| scan.root == root) {
+                early.result.recv().map_err(|_| error("staged SDK scan worker failed"))?
+            } else {
+                let result = digest::installation(&root);
+                (result, phase.elapsed().as_nanos())
+            };
+            let sdk = io(digest)?;
+            m.installation_hash_a_ns += duration;
             m.installation_snapshots += 1;
             sdk
         } else { self.native.as_ref().unwrap().sdk.clone() };
