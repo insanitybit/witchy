@@ -422,6 +422,12 @@ Use the fixture directory exported by the native selector witness. The
 checkpoint test verifies exact bytes, idempotent retries, malformed input
 refusal, and preservation of unrelated files.
 
+A native fetch coordinator can take the same directory `flock` as the legacy
+coordinator by setting `lock-ms = 30000` on its cache directory grant. The
+launcher verifies the directory's owner, mode, and access ACL. Run
+`python3 coven/witchy2/tests/native_cache_lock_witness.py "$(command -v witchyc)"`
+to check contention, independent caches, and lock release on process exit.
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass

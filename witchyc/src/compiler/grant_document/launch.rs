@@ -233,6 +233,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut env_names: Vec<String> = Vec::new();
     let mut secret_sources: Vec<(String, String, String)> = Vec::new();
     let mut store_names: Vec<String> = Vec::new();
+    let mut locks_directory = false;
     for parameter in parameters {
         let (name, ty) = (parameter.name.as_str(), parameter.ty.as_str());
         kinds.entry(if parameter.grantable { "grantable" } else { ty }).or_default().push(name);
@@ -257,7 +258,13 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         let mut wrong = |what: &str| errors.push(format!("[{section}].{name}: {what}"));
         match (section, value) {
             ("dirs", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within` and `identity`, not `{other}`")); continue; }
+                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity` and `lock-ms`, not `{other}`")); continue; }
+                let lock = match table.get("lock-ms") {
+                    None => None,
+                    Some(Value::Number(ms)) if *ms <= 30_000 && !locks_directory => Some(*ms),
+                    Some(_) if locks_directory => { wrong("a launch can lock only one directory"); continue; }
+                    Some(_) => { wrong("`lock-ms` is a maximum wait from 0 to 30000 milliseconds"); continue; }
+                };
                 let (rights, code): (&[&str], &str) = match ty { "Dir<Read>" => (&["Read"], "read"), "Dir<Write>" => (&["Write"], "write"), _ => (&["Read", "Write"], "all") };
                 if let Some(stated) = table.get("rights") {
                     let said: Option<Vec<&str>> = match stated { Value::List(items) => items.iter().map(|i| if let Value::Text(t) = i { Some(t.as_str()) } else { None }).collect(), _ => None };
@@ -280,7 +287,14 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let shown_root = match &within { Some(w) if root.0 == "arg" => format!("the directory given as --{} (restricted to {})", root.1, w.2), _ => root.2.clone() };
                 review.push(format!("{name}: {ty} at {shown_root}{}", if policy == "data-only" { ", data-only names" } else { "" }));
                 let (wk, wv) = within.map(|w| (w.0, w.1)).unwrap_or(("-".into(), "-".into()));
-                records.push(vec!["dir".into(), code.into(), policy.into(), root.0, root.1, wk, wv]);
+                let mut record = vec!["dir".into(), code.into(), policy.into(), root.0, root.1, wk, wv];
+                if let Some(ms) = lock {
+                    locks_directory = true;
+                    record[0] = "locked-dir".into();
+                    record.push(ms.to_string());
+                    review.push(format!("{name}: exclusive lock on the private directory, waiting up to {ms} ms"));
+                }
+                records.push(record);
                 if let Some(value) = table.get("identity") {
                     match identity(&mut flags, name, value) { Ok(record) => { review.push(format!("{name}: opened only if it is the object given as --{} (DEVICE:INODE)", record[2])); records.push(record) } Err(why) => wrong(&why) }
                 }
@@ -614,6 +628,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if kinds.contains_key("LocalService") && !kinds.contains_key("Socket") {
         errors.push("a LocalService requires a Socket entry".into());
     }
+    if locks_directory && kinds.contains_key("Socket") {
+        errors.push("a directory lock requires a process entry, without a Socket parameter".into());
+    }
     if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Stderr" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner" | "LocalService")) {
         errors.push("a socket-entry server takes only directories, File<Read>, Console<Read>, Console<Write>, Net, Exec, Allocator, Clock, Rand, Args, Env, TlsSigner and user capabilities beside its Socket".into());
     }
@@ -799,6 +816,18 @@ mod tests {
         assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
         let too_large = text.replace("768", "1099511627777");
         assert!(planned(&too_large, &entry).unwrap_err().contains("with a maximum"));
+    }
+
+    #[test]
+    fn a_process_manifest_can_lock_one_directory() {
+        let text = "[launch]\nversion = 1\n[dirs]\nstate = { root = \"/tmp/state\", lock-ms = 30000 }\n";
+        let entry = [parameter("state", "Dir<Read>")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("locked-dir\tread\tany\tliteral\t/tmp/state\t-\t-\t30000\n"));
+        assert!(planned(&text.replace("30000", "30001"), &entry).unwrap_err().contains("maximum wait"));
+        let two = format!("{text}output = {{ root = \"/tmp/output\", lock-ms = 0 }}\n");
+        assert!(planned(&two, &[parameter("state", "Dir<Read>"), parameter("output", "Dir<Write>")])
+            .unwrap_err().contains("lock only one directory"));
     }
 
     #[test]

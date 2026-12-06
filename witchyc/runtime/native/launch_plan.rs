@@ -492,7 +492,7 @@ pub(super) fn witchy_launch_arguments(
     for index in 0..launch.record_count as usize {
         let record = launch.records[index];
         let at = match record.field(0).map_or(&b""[..], CStr::to_bytes) {
-            b"dir" | b"secret" => 3,
+            b"dir" | b"locked-dir" | b"secret" => 3,
             b"file" | b"input" | b"exec" | b"local-service" => 1,
             _ => continue,
         };

@@ -954,7 +954,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"sqlite" => super::sqlite_grant::GRANT,
         #[cfg(not(feature = "sqlite"))]
         b"sqlite" => return None,
-        b"dir" => match record.field(1).map(CStr::to_bytes) {
+        b"dir" | b"locked-dir" => match record.field(1).map(CStr::to_bytes) {
             Some(b"read") => 1024,
             Some(b"write") => 4096,
             Some(b"all") => 8192,
@@ -1076,6 +1076,7 @@ fn read_manifest(
     mac.manifest = true;
     let mut grants = 0u64;
     let mut last_opened = -1;
+    let mut state_lock = None;
     #[cfg(feature = "sqlite")]
     let mut sqlite = None;
     // The records whose third field names an identity or object already seen.
@@ -1189,7 +1190,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"dir" => {
+            b"dir" | b"locked-dir" => {
                 let Some([kind, value, within_kind, within_value]) = four(&record, 3) else {
                     return fail();
                 };
@@ -1198,6 +1199,16 @@ fn read_manifest(
                     return fail();
                 }
                 last_opened = fd;
+                if tag == b"locked-dir" {
+                    use super::broker_socket::directory_lock::MAX_WAIT_MS;
+                    let Some(wait) = record.field(7)
+                        .and_then(|text| super::budget::parse_limit(text.to_bytes()))
+                        .filter(|&wait| wait <= MAX_WAIT_MS)
+                    else { return fail(); };
+                    if planned & ENTRY_SOCKET != 0 || state_lock.replace((fd, wait)).is_some() {
+                        return fail();
+                    }
+                }
                 match record.field(2).map(CStr::to_bytes) {
                     Some(b"data-only") => mac.paths.data_only = true,
                     Some(b"any") => {}
@@ -1565,6 +1576,12 @@ fn read_manifest(
     if launch.cwd >= 0 {
         close(launch.cwd);
         launch.cwd = -1;
+    }
+    if let Some((fd, wait)) = state_lock {
+        if !super::broker_socket::directory_lock::bind(fd, wait) {
+            say(c"launch refused: the private state directory is unsafe or its lock is unavailable\n", err);
+            return Err(2);
+        }
     }
     Ok((mac, grants))
 }
