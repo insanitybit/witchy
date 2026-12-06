@@ -38,7 +38,7 @@ impl Checker<'_> {
         }
         self.layouts.enable_heap();
         // Direct storage carries no runtime key, length, or initialization bitmap.
-        if matches!(method, "initialized" | "init" | "read" | "take" | "swap" | "ref" | "mut" | "try_init") {
+        if matches!(method, "init" | "take" | "ref" | "mut" | "try_init") {
             if let Some(Ok(id)) = args.first().map(|arg| self.buffer_argument(arg)) {
                 if self.layouts.buffers()[id as usize].direct {
                     return Err(error(format!("memory.{method} requires runtime cell state; access an Allocation with a storage proof")));
@@ -309,18 +309,14 @@ impl Checker<'_> {
                 let ty = self.layouts.result([Ty::Unit, value.ty])?;
                 (ty, Value::TryRelease(Box::new(value), buffer + 1))
             }
-            "get_unchecked" | "initialized" => {
+            "get_unchecked" => {
                 let [arg, index] = args else {
-                    return Err(error("memory proof read/probe takes shared Buffer reference and U64 index"));
+                    return Err(error("memory.get_unchecked takes a shared allocation reference and a U64 index"));
                 };
                 let buffer = self.buffer_argument(arg)?;
                 let element = self.layouts.buffers()[buffer as usize].element;
-                // A read copies the cell; a probe only looks at its occupancy.
-                if method == "get_unchecked" { self.layouts.copy_storage(element)?; }
-                let (op, ty) = if method == "get_unchecked" {
-                    self.element_limits.push(element);
-                    (StorageOp::GetUnchecked, element)
-                } else { (StorageOp::Initialized, Ty::Bool) };
+                self.layouts.copy_storage(element)?;
+                self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
                     let receiver = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) })?;
@@ -329,7 +325,7 @@ impl Checker<'_> {
                 })();
                 self.loans = saved;
                 let (receiver, index) = checked?;
-                (ty, Value::Storage { op, receiver: Box::new(receiver), index: Box::new(index), value: None, buffer })
+                (element, Value::Storage { op: StorageOp::GetUnchecked, receiver: Box::new(receiver), index: Box::new(index), value: None, buffer })
             }
             "ref_unchecked" | "mut_unchecked" => {
                 let mutable = method == "mut_unchecked";
@@ -602,24 +598,21 @@ impl Checker<'_> {
                 (element, Value::Storage { op, receiver: Box::new(receiver),
                     index: Box::new(index), value, buffer })
             }
-            "init" | "read" | "take" | "swap" => {
-                let op = match method { "init" => StorageOp::Init, "read" => StorageOp::Read,
-                    "take" => StorageOp::Take, _ => StorageOp::Swap };
-                let payload = matches!(op, StorageOp::Init | StorageOp::Swap);
+            "init" | "take" => {
+                let payload = method == "init";
+                let op = if payload { StorageOp::Init } else { StorageOp::Take };
                 if args.len() != if payload { 3 } else { 2 } {
                     return Err(error("typed storage operation takes Buffer borrow, index and optional value"));
                 }
                 let buffer = self.buffer_argument(&args[0])?;
                 let element = self.layouts.buffers()[buffer as usize].element;
-                // Only take moves the cell out. A read copies it, and a guarded
-                // init or swap drops its payload when the guard fails.
-                if op != StorageOp::Take { self.layouts.copy_storage(element)?; }
+                // Guarded initialization drops its payload on failure.
+                if payload { self.layouts.copy_storage(element)?; }
                 self.element_limits.push(element);
                 let ty = self.layouts.result([if op == StorageOp::Init { Ty::Unit } else { element }, Ty::U64])?;
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(&args[0], Ty::Borrow { mutable: op != StorageOp::Read,
-                        pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(&args[0], Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
                     let index = self.expect(&args[1], Ty::U64)?;
                     // Receiver and index ALWAYS execute. Only payload is skipped on normal guard Err.
                     let skipped = self.flow.clone();

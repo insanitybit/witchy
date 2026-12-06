@@ -274,9 +274,12 @@ impl Model<'_>{
             // The sum is shown to fit the type it is written at (a U8 sum below 256), not only a
             // U64: it is emitted with no test and no narrowing once shown.
             if matches!(op,Binary::Add){self.check(s,format!("{v} ≤ {}",match e.ty{Ty::Unsigned(scalar)=>scalar.layout().maximum(),_=>u64::MAX}))?;}if add{self.shown.insert(e as *const Expr as usize);Symbol::Nat(v)}else{Symbol::Prop(v)}},
-        Value::Storage{op,receiver,index,value:None,..} if matches!(op,StorageOp::GetUnchecked|StorageOp::RefUnchecked|StorageOp::Initialized)=>{
+        Value::Storage{op:StorageOp::GetUnchecked|StorageOp::RefUnchecked,receiver,index,value:None,..}=>{
             let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof operation requires buffer"));};let i=nat(&self.value(s,index)?)?.to_owned();self.indices.insert(i.clone());let cap=self.foci[id as usize].cap.clone();let cells=s.cells[&id].clone();
-            if *op==StorageOp::Initialized{Symbol::Prop(self.bind("Prop",format!("({i} < {cap} ∧ {cells} {i} ≠ none)"))?)}else{self.seen.insert(e as *const Expr as usize);self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{cells} {i} ≠ none"))?;Symbol::Slot(format!("{cells} {i}"))}
+            self.seen.insert(e as *const Expr as usize);
+            self.check(s,format!("{i} < {cap}"))?;
+            self.check(s,format!("{cells} {i} ≠ none"))?;
+            Symbol::Slot(format!("{cells} {i}"))
         },
         // A slice of cells `from..to`: in order, within the allocation, and each holding a value
         // (docs/design-slices.md). The slice itself is not followed further by this model.
@@ -963,7 +966,7 @@ impl Model<'_>{
         Ok(Goal{source_name:self.function.name.clone(),statement,nodes:self.nodes,source:Some(identity),prover:Some(prover)})
     }
 }
-fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Capacity(v,_)|Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),Value::Storage{op:StorageOp::Initialized,receiver,index,value:None,..}=>pure_guard(receiver)&&pure_guard(index),_=>false}}
+fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Capacity(v,_)|Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
 fn contains_loop(body:&[Stmt])->bool{body.iter().any(|s|match s{Stmt::While(..)=>true,Stmt::If(_,a,b)=>contains_loop(a)||contains_loop(b),Stmt::Match{arms,..}=>arms.iter().any(|a|contains_loop(&a.body)),_=>false})}
 fn nat(s:&Symbol)->Result<&str>{if let Symbol::Nat(n)=s{Ok(n)}else{Err(error("memory proof expected U64 symbolic value"))}}
 fn prop(s:&Symbol)->Result<&str>{if let Symbol::Prop(n)=s{Ok(n)}else{Err(error("memory proof expected Bool symbolic value"))}}

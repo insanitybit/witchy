@@ -125,10 +125,11 @@ fn add_safety_is_separate_guarded_and_not_assumed_from_result_type() {
     let failure=prepared(&complex).err().unwrap();assert_eq!(failure.code,"W0401");assert!(failure.message.starts_with("record contracts Init payload requires a nontrapping Copy parameter or field"));
 }
 
-const OWNED_UNCHECKED:&str=r#"type Shelf<T>:
-    data: Buffer<T>
+const OWNED_UNCHECKED:&str=r#"sealed type Shelf<T>:
+    data: Allocation<T>
     length: U64
     capacity: U64
+    invariant memory.prefix(data, length, capacity)
 type Refusal<T>:
     shelf: Shelf<T>
     item: T
@@ -146,12 +147,10 @@ fn append<T>(input: Shelf<T>, item: T) -> Result<Shelf<T>, Refusal<T>>:
         auto
     var shelf = move input
     let index = shelf.length
-    let actual = memory.capacity(&shelf.data)
-    if index < actual:
-        if !memory.initialized(&shelf.data, index):
-            memory.init_unchecked(&mut shelf.data, index, item)
-            shelf.length = index + 1
-            return Ok(move shelf)
+    if index < shelf.capacity:
+        memory.init_unchecked(&mut shelf.data, index, item)
+        shelf.length = index + 1
+        return Ok(move shelf)
     return Err(Refusal(move shelf, item))
 "#;
 fn owned_unchecked(extra:&str)->String{format!("{OWNED_UNCHECKED}{extra}fn main():\n    return\n")}
@@ -160,16 +159,16 @@ fn ordinary_owned_body_proves_actual_unsafe_index_empty_payload_and_return_footp
     let source=owned_unchecked("");let original=prepared(&source).unwrap();assert_eq!(original.len(),1);
     let body=&original[0];assert!(body.source.as_ref().unwrap().record);assert!(body.statement.contains("fun j : Nat => if j ="));assert!(body.statement.contains("≠ none"));assert!(body.statement.contains(" = none"));
     for changed in [
-        source.replace("    if index < actual:\n        if !memory.initialized(&shelf.data, index):\n            memory.init_unchecked", "    if true:\n        if !memory.initialized(&shelf.data, index):\n            memory.init_unchecked"),
-        source.replace("if !memory.initialized(&shelf.data, index):", "if true:"),
-        source.replace("memory.init_unchecked(&mut shelf.data, index, item)", "memory.init_unchecked(&mut shelf.data, actual, item)"),
+        source.replace("    if index < shelf.capacity:", "    if true:"),
+        source.replace("invariant memory.prefix(data, length, capacity)", "invariant memory.capacity(data) == capacity"),
+        source.replace("memory.init_unchecked(&mut shelf.data, index, item)", "memory.init_unchecked(&mut shelf.data, shelf.capacity, item)"),
         source.replace("item: T) -> Result<Shelf<T>","item: T, other: T) -> Result<Shelf<T>").replace("memory.init_unchecked(&mut shelf.data, index, item)", "memory.init_unchecked(&mut shelf.data, index, other)"),
         source.replace("memory.unchanged_except(out.data, old(input.data), old(input.length))", "memory.unchanged(out.data, old(input.data))"),
     ]{let changed=prepared(&changed).unwrap();assert_ne!(body.statement,changed[0].statement);}
 }
 #[test]
 fn empty_requires_owned_calls_need_no_invented_history_or_reached_evidence(){
-    let helper="fn ordinary<T>(input: Shelf<T>, item: T) -> Result<Shelf<T>, Refusal<T>>:\n    while false:\n        memory.capacity(&input.data)\n    return append(move input, item)\n";
+    let helper="fn ordinary<T>(input: Shelf<T>, item: T) -> Result<Shelf<T>, Refusal<T>>:\n    while false:\n        let ignored = input.capacity\n    return append(move input, item)\n";
     let source=owned_unchecked(helper);let syntax=crate::compiler::parse(&source).unwrap();let logical=super::check::program(&syntax).unwrap();let proof=super::source_vc::prepare_with_sites(&logical).unwrap();super::concrete::program(logical).unwrap();
     assert_eq!(proof.goals.len(),2);let site=&proof.goals[1];assert_eq!(site.statement,"True");assert_eq!(site.source.as_ref().unwrap().site,Some(0));assert_eq!(site.source.as_ref().unwrap().callee.as_deref(),Some("append"));assert!(proof.sites.is_empty());
     let nontrivial=source.replace("    ensures match result:","    requires input.length < memory.capacity(input.data)\n    ensures match result:");let error=prepared(&nontrivial).err().unwrap();assert_eq!(error.code,"W0401");assert!(error.message.contains("loops"));

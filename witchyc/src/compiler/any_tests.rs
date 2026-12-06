@@ -23,10 +23,8 @@ fn an_any_body_cannot_copy_or_drop_its_values(){
 }
 #[test]
 fn only_take_and_unchecked_init_touch_cells_that_may_own(){
-    for body in ["    return memory.get_unchecked(buffer, 0)\n","    match memory.read(buffer, 0):\n        Ok(item):\n            return move item\n        Err(code):\n            return move spare\n"]{
-        assert!(refused(&format!("fn peek<T: Any>(buffer: &Buffer<T>, spare: T) -> T:\n{body}\nfn main():\n    return\n")).contains("Copy storage"),"{body}");}
-    for body in ["    let _ = memory.init(buffer, 0, move spare)\n    return\n","    memory.swap(buffer, 0, move spare)\n    return\n"]{
-        assert!(refused(&format!("fn put<T: Any>(buffer: &mut Buffer<T>, spare: T):\n{body}\nfn main():\n    return\n")).contains("Copy storage"),"{body}");}
+    assert!(refused("fn peek<T: Any>(storage: &Allocation<T>) -> T:\n    return memory.get_unchecked(storage, 0)\n\nfn main():\n    return\n").contains("Copy storage"));
+    assert!(refused("fn clear<T: Any>(storage: &mut Allocation<T>):\n    memory.take_prefix_unchecked(storage, 1)\n\nfn main():\n    return\n").contains("empties Copy elements only"));
     checked("fn out<T: Any>(buffer: &mut Buffer<T>) -> Result<T, U64>:\n    return memory.take(buffer, 0)\n\nfn main():\n    return\n").unwrap();
     assert!(refused("fn spill<T: Any>(buffer: &mut Buffer<T>):\n    let _ = memory.take(buffer, 0)\n    return\n\nfn main():\n    return\n").contains("discard"));
 }

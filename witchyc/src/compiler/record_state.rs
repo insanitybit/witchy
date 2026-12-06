@@ -90,14 +90,6 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                 out.push((s,if numeric{Symbol::Nat(v)}else{Symbol::Prop(v)}));
             }}Ok(out)
         },
-        Value::Storage{op:StorageOp::Initialized,receiver,index,value:None,..}=>{
-            let mut out=vec![];for(s,receiver)in value(m,s,receiver,needed_after||m.needs_value(index))?{
-                let Symbol::Buffer(focus)=receiver else{return Err(error("record contracts initialized receiver is not an allocation focus"));};
-                for(s,index)in value(m,s,index,needed_after)?{let index=scalar(&index)?;let f=m.live_focus(&s,focus)?;
-                    let text=format!("({index} < {} ∧ {} {index} ≠ none)",f.capacity,f.cells);let p=m.bind("Prop",text)?;out.push((s,Symbol::Prop(p)));
-                }
-            }Ok(out)
-        },
         Value::Storage{op:StorageOp::Take,receiver,index,value:None,..}=>{
             let mut out=vec![];
             // Evaluate actual arguments in source order. In particular, take the

@@ -148,7 +148,7 @@ pub(super) enum Float {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StorageOp { Init, Read, Take, Swap, GetUnchecked, RefUnchecked, Initialized,
+pub(super) enum StorageOp { Init, Take, GetUnchecked, RefUnchecked,
     /// Proved in bounds and occupied: a `&mut` reference to the cell. The proof goes on as if
     /// the cell held any value at all, since the holder of the reference may store one.
     MutUnchecked,
@@ -204,7 +204,7 @@ impl StorageOp {
             | StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked | StorageOp::SliceUnchecked | StorageOp::MovePrefixUnchecked
             | StorageOp::CopyIntoUnchecked | StorageOp::TakePrefixUnchecked | StorageOp::DiscardRangeUnchecked | StorageOp::FillUnchecked
             | StorageOp::InitWordUnchecked | StorageOp::InitSliceUnchecked | StorageOp::ReadWordUnchecked => true,
-            StorageOp::Init | StorageOp::Read | StorageOp::Take | StorageOp::Swap | StorageOp::Initialized
+            StorageOp::Init | StorageOp::Take
             | StorageOp::Ref | StorageOp::TryInit => false,
         }
     }

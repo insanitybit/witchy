@@ -1055,12 +1055,10 @@ fn typed_storage_thirty_carrier_boundary_is_checked_before_payload() {
 
 #[test]
 fn typed_storage_conditional_payload_cannot_forget_other_linear_owner() {
-    for op in ["init", "swap"] {
-        let source = format!("{DRAIN_U8}fn bad(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.{op}(&mut dst, 18446744073709551615, drain(move other))\n    return move dst\nfn main():\n    return\n");
-        linear_w0401_refuses(&source, "still holds an owner when it goes out of scope");
-        let positive = format!("{DRAIN_U8}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let value = drain(move other)\n    let _ = memory.{op}(&mut dst, 18446744073709551615, value)\n    return move dst\nfn main():\n    return\n");
-        compile(&positive).unwrap();
-    }
+    let source = format!("{DRAIN_U8}fn bad(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, drain(move other))\n    return move dst\nfn main():\n    return\n");
+    linear_w0401_refuses(&source, "still holds an owner when it goes out of scope");
+    let positive = format!("{DRAIN_U8}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let value = drain(move other)\n    let _ = memory.init(&mut dst, 18446744073709551615, value)\n    return move dst\nfn main():\n    return\n");
+    compile(&positive).unwrap();
     let index = "fn index(b: Buffer<U8>) -> U64:\n    let consumed = drain(move b)\n    return 18446744073709551615\n";
     compile(&format!("{DRAIN_U8}{index}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move other), 3)\n    return move dst\nfn main():\n    return\n")).unwrap();
     linear_w0401_refuses(&format!("{DRAIN_U8}{index}fn bad(target: Buffer<U8>, index_owner: Buffer<U8>, payload_owner: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move index_owner), drain(move payload_owner))\n    return move dst\nfn main():\n    return\n"), "still holds an owner when it goes out of scope");
@@ -1068,12 +1066,8 @@ fn typed_storage_conditional_payload_cannot_forget_other_linear_owner() {
 
 #[test]
 fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() {
-    for body in [
-        "    let _ = memory.init(&mut dst, memory.capacity(&dst), 1)\n",
-        "    memory.swap(&mut dst, 0, memory.take(&mut dst, 0))\n",
-    ] {
-        linear_w0401_refuses(&format!("fn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n{body}    return move dst\nfn main():\n    return\n"), "overlapping unique call-argument loans");
-    }
+    linear_w0401_refuses("fn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    let _ = memory.init(&mut dst, memory.capacity(&dst), 1)\n    return move dst\nfn main():\n    return\n", "overlapping unique call-argument loans");
+    linear_w0401_refuses("fn bad(dst: &mut Allocation<U8>):\n    let _ = memory.replace_unchecked(dst, 0, memory.take_unchecked(dst, 0))\nfn main():\n    return\n", "overlapping unique call-argument loans");
     // Since 2026-11-15 a plain `&dst` argument is taken last; one made by a call stays lent.
     let source = "fn view(p: &Buffer<U8>) -> &Buffer<U8>:\n    return p\nfn consume(p: &Buffer<U8>, n: Result<(), U64>):\n    return\nfn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    consume(view(&dst), memory.init(&mut dst, 0, 1))\n    return move dst\nfn main():\n    return\n";
     linear_w0401_refuses(source, "a reference into it is still in use");
@@ -1087,13 +1081,15 @@ fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() 
 fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating() {
     for (source, reason) in [
         ("fn main():\n    let _ = memory.init(1, 0, 2)\n", "typed storage requires a Buffer reference"),
-        ("fn main():\n    memory.read(1)\n", "takes Buffer borrow, index and optional value"),
+        ("fn main():\n    memory.read(1)\n", "unsupported memory primitive: `memory.read`"),
+        ("fn main():\n    memory.swap(1, 0, 2)\n", "unsupported memory primitive: `memory.swap`"),
+        ("fn main():\n    memory.initialized(1, 0)\n", "unsupported memory primitive: `memory.initialized`"),
         ("fn bad(p: &mut Buffer<[U8; 31]>):\n    let _ = memory.init(p, 0, [1; 31])\nfn main():\n    return\n", "at most 30 element carriers"),
     ] { linear_w0401_refuses(source, reason); }
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Buffer<U8>):\n    let _ = memory.init(p, 0, true)\nfn main():\n    return\n").unwrap_err();
     assert_eq!(error.code, "W0402"); // invalid payload is checked before any Lean invocation
     // Since 2026-11-15 `&dst` is taken after the other arguments run, and finds `dst` consumed.
-    linear_w0401_refuses(&format!("{DRAIN_U8}fn hold(p: &Buffer<U8>, r: Result<U8, U64>, n: U8):\n    return\nfn bad(dst: Buffer<U8>, other: &Buffer<U8>):\n    hold(&dst, memory.read(other, 0), drain(move dst))\nfn main():\n    return\n"), "use of a moved value");
+    linear_w0401_refuses(&format!("{DRAIN_U8}fn inspect(other: &Buffer<U8>) -> U8:\n    return 0\nfn hold(p: &Buffer<U8>, value: U8, n: U8):\n    return\nfn bad(dst: Buffer<U8>, other: &Buffer<U8>):\n    hold(&dst, inspect(other), drain(move dst))\nfn main():\n    return\n"), "use of a moved value");
 }
 
 const OWNER_VEC: &str = "type Vec<T>:\n    data: Buffer<T>\n    length: U64\n    capacity: U64\n";
@@ -1254,9 +1250,9 @@ fn physical_target_obligations_refuse_after_semantics_before_proof_or_emission()
     linear_w0401_refuses("fn bad(a: [U8; 32], extra: U64):\n    return\nfn main():\n    return\n", "at most 32 scalar parameters");
     let body=(0..257).map(|i|format!("    let local{i} = 1\n")).collect::<String>();
     linear_w0401_refuses(&format!("fn bad():\n{body}fn main():\n    return\n"), "at most 256 scalar locals");
-    for n in [31,32] { for op in ["read","take"] {
-        linear_w0401_refuses(&format!("fn bad(p: &mut Buffer<[U8; {n}]>):\n    let _ = memory.{op}(p, 0)\nfn main():\n    return\n"), "at most 30 element carriers");
-    }}
+    for n in [31, 32] {
+        linear_w0401_refuses(&format!("fn bad(p: &mut Buffer<[U8; {n}]>):\n    let _ = memory.take(p, 0)\nfn main():\n    return\n"), "at most 30 element carriers");
+    }
     let wide="fn bad() -> Result<[U8; 32], U64>:\n    return Err(0)\nfn main():\n    return\n";
     let e=compile(wide).unwrap_err(); assert_eq!(e.code,"W0403");assert!(e.message.contains("32 private carriers"));
     let e=witchy_two::wasm::inspect(wide).unwrap_err();assert_eq!(e.code,"W0403");
@@ -1319,7 +1315,7 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
 fn generic_sccs_keep_scopes_and_propagate_real_target_constraints() {
     compile("fn left<T>(x: T, again: Bool) -> T:\n    if again:\n        return right(x, false)\n    return x\nfn right<U>(x: U, again: Bool) -> U:\n    if again:\n        return left(x, false)\n    return x\nfn main():\n    let a: U8 = left(1,true)\n    let b: U64 = left(2,false)\n").unwrap();
     linear_w0401_refuses("fn grow<T>(x: T):\n    grow([x; 2])\nfn main():\n    return\n", "polymorphic recursion requires identical type substitutions");
-    let transitive="fn read_it<T>(p: &Buffer<T>) -> Result<T,U64>:\n    return memory.read(p, 0)\nfn relay<U>(p: &Buffer<U>) -> Result<U,U64>:\n    return read_it(p)\nfn bad(p: &Buffer<[U8;31]>) -> Result<[U8;31],U64>:\n    return relay(p)\nfn main():\n    return\n";
+    let transitive="fn init_it<T>(p: &mut Buffer<T>, item: T) -> Result<(),U64>:\n    return memory.init(p, 0, item)\nfn relay<U>(p: &mut Buffer<U>, item: U) -> Result<(),U64>:\n    return init_it(p, item)\nfn bad(p: &mut Buffer<[U8;31]>, item: [U8;31]) -> Result<(),U64>:\n    return relay(p, item)\nfn main():\n    return\n";
     linear_w0401_refuses(transitive,"at most 30 element carriers");
     linear_w0401_refuses("fn duo<T>(a: T,b: T) -> T:\n    return a\nfn main():\n    let a: [U8;17] = [1;17]\n    let result = duo(a,a)\n", "at most 32 scalar parameters");
 }
