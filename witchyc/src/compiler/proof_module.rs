@@ -18,7 +18,7 @@ pub(super) const RING_END: &str = "/- witchy-ring-end -/";
 pub(super) fn sizing_marker() -> String { "M".repeat(112) }
 
 #[derive(Clone, Copy)]
-enum RingSupport { Unused, Include, Omit }
+enum RingSupport { Unused, Include, Install, Staged, Omit }
 
 fn utf8_support(goals: &[&Goal]) -> Result<Option<&'static str>> {
     const UTF8: &str = include_str!("../../proof/Witchy/Utf8.lean");
@@ -79,8 +79,15 @@ fn emit_with_support(
     let prelude = include_str!("proof_prelude.lean.in");
     if prelude.matches("namespace WitchyScalar\n").count() != 1 || AUDIT.matches("`WitchyScalar").count() != 1 { return Err(error()); }
     let mut text = String::from(IMPORTS);
-    if matches!(namespace, Namespace::Current) { text.push_str(prelude); }
-    else { text.push_str(&prelude.replace("namespace WitchyScalar\n", &format!("namespace {name}\n"))); }
+    if matches!(ring_support, RingSupport::Staged) {
+        let (required, _) = prelude.split_once("-- Whether a hypothesis").ok_or_else(error)?;
+        text.push_str(required);
+        text.push_str("set_option linter.unusedVariables false\n");
+    } else if matches!(namespace, Namespace::Current) {
+        text.push_str(prelude);
+    } else {
+        text.push_str(&prelude.replace("namespace WitchyScalar\n", &format!("namespace {name}\n")));
+    }
     if let Some(utf8) = utf8_support(goals)? {
         text.push_str(&format!("end {name}\n"));
         text.push_str(utf8);
@@ -88,10 +95,13 @@ fn emit_with_support(
         text.push_str(&format!("namespace {name}\n"));
     }
 
-    if matches!(ring_support, RingSupport::Include) {
+    if matches!(ring_support, RingSupport::Include | RingSupport::Install) {
         let ring = include_str!("../../proof/Witchy/Ring.lean");
         text.push_str(&format!("end {name}\n"));
         text.push_str(ring.strip_prefix("import Lean\n").ok_or_else(error)?);
+        if matches!(ring_support, RingSupport::Install) {
+            text.push_str(include_str!("proof_ring_parametric.lean.in"));
+        }
         text.push_str(&format!("namespace {name}\n"));
     }
 
@@ -108,14 +118,17 @@ fn emit_with_support(
                     rest = optional.split_once(RING_END).ok_or_else(error)?.1;
                 }
             }
-            if matches!(ring_support, RingSupport::Include)
+            if matches!(ring_support, RingSupport::Include | RingSupport::Staged)
                 && rest.contains(RING_START)
                 && goal.source.as_ref().is_some_and(|s| s.memory && s.kind == "function_body")
             {
                 // The candidate must close the whole current goal. Shape
                 // mismatches fall through to the generated proof script.
                 text.push_str("  first\n");
-                for (script, complete) in [(include_str!("proof_ring_direct.lean.in"), true), (rest, false)] {
+                let parametric = matches!(ring_support, RingSupport::Staged)
+                    .then_some((include_str!("proof_ring_apply.lean.in"), true));
+                let fallbacks = [(include_str!("proof_ring_direct.lean.in"), true), (rest, false)];
+                for (script, complete) in parametric.into_iter().chain(fallbacks) {
                     text.push_str("  |\n");
                     for line in script.lines() {
                         text.push_str("  ");
@@ -184,15 +197,17 @@ mod tests {
 
 pub(super) fn stage_ring_support(key: &BodyKey, marker: &str) -> Result<String> {
     let witness = Goal { source_name: "ring_support".into(), statement: "True".into(), nodes: 1, source: None, prover: None };
-    emit_with_support(Namespace::Body(key), &[&witness], None, RingSupport::Include)?.audited(marker)
+    emit_with_support(Namespace::Body(key), &[&witness], None, RingSupport::Install)?.audited(marker)
 }
 
-pub(super) fn use_staged_ring_support(module: &mut Emitted) -> Result<bool> {
-    let prelude = include_str!("proof_prelude.lean.in");
-    let (required, _) = prelude.split_once("-- Whether a hypothesis").ok_or_else(error)?;
-    let ring = include_str!("../../proof/Witchy/Ring.lean").strip_prefix("import Lean\n").ok_or_else(error)?;
-    let full = format!("{IMPORTS}{prelude}end WitchyScalar\n{ring}namespace WitchyScalar\n");
-    let Some(rest) = module.text.strip_prefix(&full) else { return Ok(false) };
-    module.text = format!("{IMPORTS}{required}set_option linter.unusedVariables false\n{rest}");
-    Ok(true)
+pub(super) fn emit_staged_ring(goals: &[&Goal]) -> Result<Option<Emitted>> {
+    if !goals.iter().any(|goal| goal.prover.as_deref().is_some_and(|proof| proof.contains(RING_START)))
+        || utf8_support(goals)?.is_some() {
+        return Ok(None);
+    }
+    let module = emit_with_support(Namespace::Current, goals, None, RingSupport::Staged)?;
+    if module.text.len() + module.audit(&sizing_marker())?.len() > REQUEST_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(module))
 }

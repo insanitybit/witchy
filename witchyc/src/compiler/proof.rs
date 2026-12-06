@@ -999,10 +999,15 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     for range in &batches {
         let references = goals[range.clone()].iter().collect::<Vec<_>>();
         let applied = application.as_ref().filter(|p| range.contains(&p.index)).map(|p| (p.index - range.start, &p.key));
-        let mut emitted = super::proof_module::emit(super::proof_module::Namespace::Current, &references, applied)?;
-        if staged_ring.is_some() {
-            staged_ring_selected = super::proof_module::use_staged_ring_support(&mut emitted)?;
-        }
+        let staged_module = if staged_ring.is_some() {
+            super::proof_module::emit_staged_ring(&references)?
+        } else { None };
+        let emitted = if let Some(module) = staged_module {
+            staged_ring_selected = true;
+            module
+        } else {
+            super::proof_module::emit(super::proof_module::Namespace::Current, &references, applied)?
+        };
         let request_id = io(digest::bytes(format!("{source_id}:{model_id}:{audit_id}:{}", emitted.text).as_bytes()))?;
         let marker = format!("{marker_prefix}:{request_id}:{}", references.len());
         let module = emitted.audited(&marker)?;

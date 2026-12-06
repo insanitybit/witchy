@@ -1,0 +1,39 @@
+namespace WitchyRing
+def parametric_prop : Prop := ∀ (α Key : Type) (key : Key) (cap : Nat) (cells : Nat → Option α) (g0 : Nat) (g1 : Nat) (g2 : Nat) (nextGuard entryBound : Prop), (nextGuard ↔ g0 + 1 < g2) → (0 < g2 → g0 < g2 → entryBound) → cap ≤ 18446744073709551615 → (∀ j : Nat, cap ≤ j → cells j = none) → (g0 ≤ 4294967295) → (g1 ≤ 4294967295) → (g2 ≤ 4294967295) → ((g2 = cap)) → ((g1 ≤ g2)) → (((g0 < g2) ∨ (g0 = (0 : Nat)))) → (∀ j : Nat, ((0 : Nat) ≤ j ∧ j < g2) → ((j < cap ∧ cells j ≠ none) ↔ (((g0 ≤ j) ∧ (j < (g0 + g1))) ∨ ((g0 ≤ (j + g2)) ∧ ((j + g2) < (g0 + g1)))))) → let v0 : Prop := (g1 = (0 : Nat)); let v1 : Nat → Option α := (fun j : Nat => if j = g0 then none else cells j); let v4 : Nat := (g0 + (1 : Nat)); let v5 : Nat := (g1 - (1 : Nat)); let v6 : Nat := (g1 - (1 : Nat)); ((v0) → ((key = key)) ∧ ((g2 = g2)) ∧ (((2 : Nat) = (2 : Nat))) ∧ ((g1 = (0 : Nat))) ∧ ((g2 = cap)) ∧ ((g1 ≤ g2)) ∧ (((g0 < g2) ∨ (g0 = (0 : Nat)))) ∧ (∀ j : Nat, ((0 : Nat) ≤ j ∧ j < g2) → ((j < cap ∧ cells j ≠ none) ↔ (((g0 ≤ j) ∧ (j < (g0 + g1))) ∨ ((g0 ≤ (j + g2)) ∧ ((j + g2) < (g0 + g1)))))) ∧ True) ∧ ((¬ v0) → (g0 < cap) ∧ (cells g0 ≠ none) ∧ entryBound ∧ True) ∧ ((¬ v0) → (nextGuard) → (v4 ≤ 18446744073709551615) ∧ (v4 ≤ 4294967295) ∧ ((1 : Nat) ≤ g1) ∧ (v5 ≤ 4294967295) ∧ ((key = key)) ∧ ((g2 = g2)) ∧ (((v5 + (1 : Nat)) = g1)) ∧ ((g2 = cap)) ∧ ((v5 ≤ g2)) ∧ (((v4 < g2) ∨ (v4 = (0 : Nat)))) ∧ (∀ j : Nat, ((0 : Nat) ≤ j ∧ j < g2) → ((j < cap ∧ v1 j ≠ none) ↔ (((v4 ≤ j) ∧ (j < (v4 + v5))) ∨ ((v4 ≤ (j + g2)) ∧ ((j + g2) < (v4 + v5)))))) ∧ True) ∧ ((¬ v0) → (¬ nextGuard) → ((0 : Nat) ≤ 4294967295) ∧ ((1 : Nat) ≤ g1) ∧ (v6 ≤ 4294967295) ∧ ((key = key)) ∧ ((g2 = g2)) ∧ (((v6 + (1 : Nat)) = g1)) ∧ ((g2 = cap)) ∧ ((v6 ≤ g2)) ∧ ((((0 : Nat) < g2) ∨ ((0 : Nat) = (0 : Nat)))) ∧ (∀ j : Nat, ((0 : Nat) ≤ j ∧ j < g2) → ((j < cap ∧ v1 j ≠ none) ↔ ((((0 : Nat) ≤ j) ∧ (j < ((0 : Nat) + v6))) ∨ (((0 : Nat) ≤ (j + g2)) ∧ ((j + g2) < ((0 : Nat) + v6)))))) ∧ True) ∧ True
+theorem parametric : parametric_prop := by
+  unfold parametric_prop
+  intros α Key key cap cells g0 g1 g2 nextGuard entryBound guardIff entryProof hcap0 hout0 hr0 hr1 hr2 hr3 hr4 hr5 hr6 v0 v1 v4 v5 v6
+  subst cap
+  refine ⟨?_, ?_, ?_, ?_, True.intro⟩
+  · intro zero
+    exact ⟨rfl, rfl, rfl, zero, rfl, hr4, hr5, hr6, True.intro⟩
+  · intro nonempty
+    have positive := Nat.pos_of_ne_zero nonempty
+    have capacityPositive := Nat.lt_of_lt_of_le positive hr4
+    have bounded := hr5.elim id (fun zero => zero.symm ▸ capacityPositive)
+    have entry := (hr6 g0 ⟨Nat.zero_le g0, bounded⟩).2
+      (Or.inl ⟨Nat.le_refl g0, Nat.lt_add_of_pos_right positive⟩)
+    refine ⟨entry.1, entry.2, ?_, True.intro⟩
+    exact entryProof capacityPositive bounded
+  · intro nonempty guard
+    have positive := Nat.pos_of_ne_zero nonempty
+    have next := guardIff.mp guard
+    have nextBound := Nat.le_of_lt (Nat.lt_of_lt_of_le next hr2)
+    have lengthBound := Nat.le_trans (Nat.sub_le g1 1) hr4
+    refine ⟨Nat.le_trans nextBound (of_decide_eq_true rfl), nextBound, positive,
+      Nat.le_trans lengthBound hr2, rfl, rfl, Nat.sub_add_cancel positive,
+      rfl, lengthBound, Or.inl next, ?_, True.intro⟩
+    intro j bound
+    exact WitchyRing.pop_front_cells_next cells g2 g0 g1 j bound.2 hr4 positive next (hr6 j bound)
+  · intro nonempty guard
+    have positive := Nat.pos_of_ne_zero nonempty
+    have capacityPositive := Nat.lt_of_lt_of_le positive hr4
+    have bounded := hr5.elim id (fun zero => zero.symm ▸ capacityPositive)
+    have notNext := fun next => guard (guardIff.mpr next)
+    have wrap : g0 + 1 = g2 := Nat.le_antisymm (Nat.succ_le_of_lt bounded) (Nat.le_of_not_gt notNext)
+    have lengthBound := Nat.le_trans (Nat.sub_le g1 1) hr4
+    refine ⟨Nat.zero_le _, positive, Nat.le_trans lengthBound hr2, rfl, rfl,
+      Nat.sub_add_cancel positive, rfl, lengthBound, Or.inr rfl, ?_, True.intro⟩
+    intro j bound
+    exact WitchyRing.pop_front_cells_wrap cells g2 g0 g1 j bound.2 hr4 positive wrap (hr6 j bound)
+end WitchyRing
