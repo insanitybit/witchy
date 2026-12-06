@@ -61,12 +61,14 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
     }
     let tracked = logical.functions.iter().filter(|f| syntax.coverage_modules.contains(&f.module))
         .map(|f| f.definition.0).collect();
-    let (syntax, mut checked, proofs, unreached) = check_wasm(source, checked_source, session, true, &mut measurements)?;
-    let start = Instant::now();
-    if !vacant_store::audit() { vacant_store::plain(&mut checked); }
-    let indices = indices::Indices::new(&checked);
-    let (bytes, features) = emit::module(&checked, &indices, &tracked)?;
-    measurements.emit_ns += start.elapsed().as_nanos();
+    let audit = vacant_store::audit();
+    let (syntax, checked, proofs, unreached, (bytes, features, indices)) =
+        check_wasm(source, checked_source, session, true, &mut measurements, |checked| {
+            if !audit { vacant_store::plain(checked); }
+            let indices = indices::Indices::new(checked);
+            let (bytes, features) = emit::module(checked, &indices, &tracked)?;
+            Ok((bytes, features, indices))
+        })?;
     measurements.wasm_bytes = bytes.len();
     let start = Instant::now();
     if bytes.len() > MAX_MODULE_BYTES {
@@ -145,9 +147,10 @@ fn prepare_wasm(mut logical: logical_body::Program, executable: bool) -> Result<
     Ok((wasm, promises))
 }
 
-fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::CheckedSource>,
+fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_session::CheckedSource>,
     session: Option<&mut proof_session::Session>, executable: bool, measurements: &mut Measurements,
-) -> Result<(std::sync::Arc<crate::ast::Program>, ir::Program, proof::Checked, proof_reach::Unreached), Diagnostic> {
+    emit: impl FnOnce(&mut ir::Program) -> Result<T, Diagnostic> + Send,
+) -> Result<(std::sync::Arc<crate::ast::Program>, ir::Program, proof::Checked, proof_reach::Unreached, T), Diagnostic> {
     let logical = &checked_source.logical;
     let check_ns = measurements.primary_typed_check_ns;
     let start = Instant::now();
@@ -184,23 +187,45 @@ fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::Che
     let start = Instant::now();
     let (source_goals, left_out) = unreached.select(source_goals);
     let proved = source_goals.proved_arithmetic.clone();
-    let proofs = verify_build(&syntax, source, source_goals, session, &left_out)?;
+    let heap = allocator::heap();
+    let lower = move || {
+        let start = Instant::now();
+        let result = allocator::with_heap(heap, || {
+            if let Some(promises) = promises { promises.check(&proved)?; }
+            concrete::apply_proofs(&mut checked, &proved);
+            let artifact = emit(&mut checked)?;
+            Ok::<_, Diagnostic>((checked, artifact))
+        });
+        (result, start.elapsed().as_nanos())
+    };
+    let verify = || {
+        let result = verify_build(&syntax, source, source_goals, session, &left_out);
+        measurements.proof_check_ns = start.elapsed().as_nanos();
+        result
+    };
+    let (proofs, (artifact, emit_ns)) = if executable && compiler_session::active() {
+        // These bytes stay private until the current proofs succeed.
+        std::thread::scope(|scope| {
+            let artifact = parallel::spawn(scope, lower);
+            let proofs = verify();
+            (proofs, artifact.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        })
+    } else {
+        let proofs = verify()?;
+        (Ok(proofs), lower())
+    };
+    let proofs = proofs?;
+    let (checked, artifact) = artifact?;
     measurements.lean_invocations = proofs.invocations;
-    measurements.proof_check_ns = start.elapsed().as_nanos();
-    let start = Instant::now();
-    if let Some(promises) = promises {
-        promises.check(&proved)?;
-    }
-    concrete::apply_proofs(&mut checked, &proved);
-    measurements.emit_ns = start.elapsed().as_nanos();
-    Ok((syntax, checked, proofs, unreached))
+    measurements.emit_ns = emit_ns;
+    Ok((syntax, checked, proofs, unreached, artifact))
 }
 
 pub(super) fn check_package_bundle(source: &str, modules: &[usize], mut session: Option<&mut proof_session::Session>,
     gate: Gate,
 ) -> Result<(), Diagnostic> {
     let (checked, mut measurements) = analyze_gated(source, modules, session.as_deref_mut(), Some(gate), None, crate::parser::Target::Wasm)?;
-    check_wasm(source, checked, session, false, &mut measurements).map(|_| ())
+    check_wasm(source, checked, session, false, &mut measurements, |_| Ok(())).map(|_| ())
 }
 
 pub(super) fn inspect_modules(source: &str, modules: &[usize]) -> Result<String, Diagnostic> {
