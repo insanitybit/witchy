@@ -1,7 +1,22 @@
 use crate::diagnostic::Diagnostic;
 use crate::token::{Kind, Token};
 
+#[derive(Clone)]
+struct LexState {
+    tokens: Vec<Token>,
+    indents: Vec<usize>,
+    open: usize,
+}
+
+thread_local! {
+    static PREFIX: std::cell::RefCell<Option<(String, LexState)>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_with_prefix(source, 0)
+}
+
+pub(crate) fn lex_with_prefix(source: &str, split: usize) -> Result<Vec<Token>, Diagnostic> {
     if source.len() > 1_048_576 {
         return Err(Diagnostic::new(
             "W0007",
@@ -13,11 +28,35 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     // tokens consume source bytes, and indentation/newline tokens grow only
     // with the number of source lines. Token positions and spans use usize.
     // About one token per five bytes of source: reserved once rather than grown and copied.
-    let mut tokens = Vec::with_capacity(source.len() / 5);
-    let mut indents = vec![0];
-    let mut offset = 0;
-    // Brackets open at the end of a line: the line goes on (`[` and a value on each line).
-    let mut open = 0usize;
+    let empty = || LexState { tokens: Vec::with_capacity(source.len() / 5), indents: vec![0], open: 0 };
+    let split = split.checked_sub(1).filter(|i| source.as_bytes().get(*i) == Some(&b'\n')).map_or(0, |i| i + 1);
+    let mut state = if split > 0 {
+        let prefix = &source[..split];
+        PREFIX.with_borrow_mut(|slot| {
+            if let Some((previous, saved)) = slot && previous == prefix {
+                return Ok(saved.clone());
+            }
+            let mut next = empty();
+            scan_lines(prefix, 0, &mut next)?;
+            *slot = Some((prefix.to_owned(), next.clone()));
+            Ok(next)
+        })?
+    } else {
+        empty()
+    };
+    scan_lines(&source[split..], split, &mut state)?;
+    let LexState { mut tokens, mut indents, .. } = state;
+    let offset = source.len();
+    while indents.len() > 1 {
+        indents.pop();
+        tokens.push(Token { kind: Kind::Dedent, span: offset..offset });
+    }
+    tokens.push(Token { kind: Kind::End, span: offset..offset });
+    Ok(tokens)
+}
+
+fn scan_lines(source: &str, mut offset: usize, state: &mut LexState) -> Result<(), Diagnostic> {
+    let LexState { tokens, indents, open } = state;
     for raw in source.split_inclusive('\n') {
         let line = raw.trim_end_matches('\n').trim_end_matches('\r');
         let spaces = line.bytes().take_while(|b| *b == b' ').count();
@@ -30,17 +69,17 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ));
         }
         if !body.is_empty() && !body.starts_with("//") {
-            if open == 0 { indentation(&mut tokens, &mut indents, spaces, offset)?; }
+            if *open == 0 { indentation(tokens, indents, spaces, offset)?; }
             let first = tokens.len();
-            scan_line(line, offset, spaces, &mut tokens)?;
+            scan_line(line, offset, spaces, tokens)?;
             for token in &tokens[first..] {
                 match token.kind {
-                    Kind::Symbol("(" | "[" | "{") => open += 1,
-                    Kind::Symbol(")" | "]" | "}") => open = open.saturating_sub(1),
+                    Kind::Symbol("(" | "[" | "{") => *open += 1,
+                    Kind::Symbol(")" | "]" | "}") => *open = open.saturating_sub(1),
                     _ => {}
                 }
             }
-            if open == 0 {
+            if *open == 0 {
                 tokens.push(Token {
                     kind: Kind::Newline,
                     span: offset + line.len()..offset + raw.len(),
@@ -49,18 +88,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         }
         offset += raw.len();
     }
-    while indents.len() > 1 {
-        indents.pop();
-        tokens.push(Token {
-            kind: Kind::Dedent,
-            span: offset..offset,
-        });
-    }
-    tokens.push(Token {
-        kind: Kind::End,
-        span: offset..offset,
-    });
-    Ok(tokens)
+    Ok(())
 }
 
 fn indentation(
@@ -367,4 +395,23 @@ fn string_escaped(line: &str, start: usize, base: usize) -> Result<(String, usiz
         base + start..base + line.len(),
         "unterminated string",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_prefix_keeps_open_brackets_and_indentation() {
+        let prefix = "fn main():\n    let values = [\r\n";
+        let split = prefix.len();
+        for tail in ["        1,\n    ]\n    return\n", "        22,\n    ]\n    return"] {
+            let source = format!("{prefix}{tail}");
+            assert_eq!(lex_with_prefix(&source, split).unwrap(), lex(&source).unwrap());
+        }
+        let invalid = format!("{prefix}\t2\n    ]");
+        let resumed = lex_with_prefix(&invalid, split).unwrap_err();
+        let fresh = lex(&invalid).unwrap_err();
+        assert_eq!((resumed.code, resumed.span, resumed.message), (fresh.code, fresh.span, fresh.message));
+    }
 }

@@ -658,3 +658,8 @@ pub fn toolchain_identity(root: &std::path::Path, bootstrap_source: bool) -> Res
 
 #[cfg(test)]
 mod record_ownership_tests;
+
+
+pub(crate) fn resident_analysis_active() -> bool {
+    compiler_session::active()
+}
