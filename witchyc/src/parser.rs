@@ -81,8 +81,12 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     let tokens = static_if::select(lex(source)?, target)?;
     // The program's own literals: what their `${...}` values may spell (interpolation.rs).
     interpolation::written_names(&tokens)?;
-    let (separated, shared_private, renamer) = private_types::separate(tokens, modules)?;
-    let (tokens, constants) = constant::lift(separated, modules)?;
+    let (separated, shared_private, renamer, module_constants) = private_types::separate(tokens, modules)?;
+    let (tokens, constants) = if module_constants {
+        constant::lift(separated, modules)?
+    } else {
+        (separated, Default::default())
+    };
     let mut parser = Parser {
         quiet: Vec::new(),
         tokens,

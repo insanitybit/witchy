@@ -30,15 +30,15 @@ pub(super) struct Renamer {
 }
 
 /// The tokens with each such name made its declaring file's own, and the names so treated.
-pub(super) fn separate(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>, Shared, Renamer), Diagnostic> {
-    let (renamer, mut tokens) = tables(tokens, modules)?;
-    if renamer.shared.is_empty() { let shared = renamer.shared.clone(); return Ok((tokens, shared, renamer)); }
+pub(super) fn separate(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>, Shared, Renamer, bool), Diagnostic> {
+    let (renamer, mut tokens, module_constants) = tables(tokens, modules)?;
+    if renamer.shared.is_empty() { let shared = renamer.shared.clone(); return Ok((tokens, shared, renamer, module_constants)); }
     renamer.rename(&mut tokens)?;
     let shared = renamer.shared.clone();
-    Ok((tokens, shared, renamer))
+    Ok((tokens, shared, renamer, module_constants))
 }
 
-fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>), Diagnostic> {
+fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>, bool), Diagnostic> {
     let file = |start: usize| modules.iter().filter(|first| **first <= start).count().saturating_sub(1);
     let mut declared: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     // What each file imports, by the name it uses (`import NAME FILE`, written by bundling),
@@ -46,9 +46,11 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>)
     let mut imports: BTreeMap<(usize, String), usize> = BTreeMap::new();
     let mut from: BTreeMap<(usize, String), String> = BTreeMap::new();
     let mut depth = 0usize;
+    let mut module_constants = false;
     let line_start = |tokens: &[Token], at: usize| at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent);
     for at in 0..tokens.len() {
         match &tokens[at].kind {
+            Kind::Name(word) if depth == 0 && matches!(word.as_str(), "let" | "const") => module_constants = true,
             Kind::Indent => depth += 1,
             Kind::Dedent => depth = depth.saturating_sub(1),
             Kind::Name(word) if depth == 0 && word == "import" && line_start(&tokens, at) => {
@@ -101,7 +103,7 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>)
         }
         reaches.insert(start, seen);
     }
-    Ok((Renamer { shared, imports, from, reaches, modules: modules.to_vec() }, tokens))
+    Ok((Renamer { shared, imports, from, reaches, modules: modules.to_vec() }, tokens, module_constants))
 }
 
 impl Renamer {
