@@ -1,67 +1,73 @@
-// Loaded after the Stack's definitions (before its clients). This independently
-// named Buffer operation exposes both checked Take errors as well as its value.
-type Captured<T>:
-    buffer: Buffer<T>
-    element: T
-
-type Refused<T>:
-    buffer: Buffer<T>
+// Exercise the three refusal cases without changing the stack's contents.
+type RefusedTake<T>:
+    stack: Stack<T>
     code: U64
 
-fn extract_at<T>(input: Buffer<T>, index: U64) -> Result<Captured<T>, Refused<T>>:
+fn extract_at<T>(input: Stack<T>, index: U64) -> Result<StackTaken<T>, RefusedTake<T>>:
     ensures match result:
         Ok(out):
-            index < memory.capacity(old(input))
-            memory.cell(old(input), index, out.element)
-            memory.empty(out.buffer, index)
-            memory.unchanged_except(out.buffer, old(input), index)
+            index < old(input.limit)
+            index + 1 == old(input.used)
+            out.stack.used == index
+            memory.cell(old(input.slots), index, out.item)
+            memory.empty(out.stack.slots, index)
+            memory.unchanged_except(out.stack.slots, old(input.slots), index)
         Err(back):
-            (back.code == 1 && index >= memory.capacity(old(input))) || (back.code == 2 && index < memory.capacity(old(input)) && memory.empty(old(input), index))
-            memory.unchanged(back.buffer, old(input))
+            (back.code == 1 && index >= old(input.limit)) || (back.code == 2 && index < old(input.limit) && index >= old(input.used)) || (back.code == 3 && index + 1 < old(input.used))
+            memory.unchanged(back.stack.slots, old(input.slots))
+            back.stack.used == old(input.used)
+            back.stack.limit == old(input.limit)
     proof:
         auto
-    var buffer = move input
-    match memory.take(&mut buffer, index):
+    var stack = move input
+    if index >= stack.limit:
+        return Err(RefusedTake(move stack, 1))
+    if index >= stack.used:
+        return Err(RefusedTake(move stack, 2))
+    if index + 1 < stack.used:
+        return Err(RefusedTake(move stack, 3))
+    let item = memory.take_unchecked(&mut stack.slots, index)
+    stack.used = index
+    return Ok(StackTaken(move stack, item))
+
+fn first<T>(stack: &Stack<T>) -> Result<T, U64>:
+    ensures match result:
         Ok(item):
-            return Ok(Captured(move buffer, item))
+            memory.cell(stack.slots, 0, item)
         Err(code):
-            return Err(Refused(move buffer, code))
+            code == 1
+    proof:
+        auto
+    if (*stack).used > 0:
+        return Ok(memory.get_unchecked(&(*stack).slots, 0))
+    return Err(1)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let allocation: Result<Buffer<U64>, U64> = memory.try_alloc(&allocator, 1)
-    match move allocation:
-        Ok(buffer):
-            var slots = move buffer
-            let _ = memory.init(&mut slots, 0, 73)
-            match extract_at(move slots, 1):
-                Ok(unexpected):
-                    stack_buffer_close(move unexpected.buffer)
-                    console.print_int(991)
-                Err(bounds):
-                    console.print_int(bounds.code)
-                    match memory.read(&bounds.buffer, 0):
-                        Ok(item):
-                            console.print_int(item)
-                        Err(code):
-                            console.print_int(992)
-                    match extract_at(move bounds.buffer, 0):
-                        Ok(taken):
-                            console.print_int(taken.element)
-                            match extract_at(move taken.buffer, 0):
-                                Ok(unexpected):
-                                    stack_buffer_close(move unexpected.buffer)
-                                    console.print_int(993)
-                                Err(empty):
-                                    console.print_int(empty.code)
-                                    match extract_at(move empty.buffer, 18446744073709551615):
-                                        Ok(unexpected):
-                                            stack_buffer_close(move unexpected.buffer)
-                                            console.print_int(994)
-                                        Err(huge):
-                                            console.print_int(huge.code)
-                                            stack_buffer_close(move huge.buffer)
-                        Err(back):
-                            stack_buffer_close(move back.buffer)
-                            console.print_int(995)
-        Err(code):
-            console.print_int(996)
+    let allocation: Result<Stack<U64>, U64> = stack_new(&allocator, 1)
+    let Ok(empty) = move allocation else Err(_):
+        return
+    let Ok(full) = stack_push(move empty, 73) else Err(back):
+        stack_close(move back.stack)
+        unreachable
+    let Err(bounds) = extract_at(move full, 1) else Ok(unexpected):
+        stack_close(move unexpected.stack)
+        unreachable
+    console.print_int(bounds.code)
+    match first(&bounds.stack):
+        Ok(item):
+            console.print_int(item)
+        Err(_):
+            unreachable
+    let Ok(taken) = extract_at(move bounds.stack, 0) else Err(back):
+        stack_close(move back.stack)
+        unreachable
+    console.print_int(taken.item)
+    let Err(vacant) = extract_at(move taken.stack, 0) else Ok(unexpected):
+        stack_close(move unexpected.stack)
+        unreachable
+    console.print_int(vacant.code)
+    let Err(huge) = extract_at(move vacant.stack, 18446744073709551615) else Ok(unexpected):
+        stack_close(move unexpected.stack)
+        unreachable
+    console.print_int(huge.code)
+    stack_close(move huge.stack)

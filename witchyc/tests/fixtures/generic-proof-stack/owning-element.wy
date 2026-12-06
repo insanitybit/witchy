@@ -1,4 +1,3 @@
-// Generic storage remains CopyStorage. An owning Buffer cannot become a stored
-// element merely because the ordinary generic Stack helpers exist.
-fn owning_element(input: Buffer<Buffer<U8>>):
-    stack_buffer_close(move input)
+// This stack requires copyable elements. A box still owns its allocation.
+fn owning_element(input: Stack<Box<U8>>):
+    stack_close(move input)

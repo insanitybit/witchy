@@ -89,9 +89,10 @@ fn checked_take_and_subtraction_follow_actual_operations_under_renaming(){
     let source=include_str!("../../examples/generic-proof-stack.wy");
     let original=stack_prepared(source).unwrap();
     let renamed=source.replace("Stack","Parcel").replace("stack_","parcel_")
-        .replace(".slots",".storage").replace("    slots:","    storage:");
+        .replace(".slots",".storage").replace("    slots:","    storage:")
+        .replace("invariant memory.prefix(slots,", "invariant memory.prefix(storage,");
     let changed=stack_prepared(&renamed).unwrap();
-    for operation in ["push","pop","clear","buffer_close","close"]{
+    for operation in ["push","pop","clear","close"]{
         let body=|goals:&Vec<super::proof::Goal>,name:&str|goals.iter().find(|g|
             g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body")).unwrap().statement.clone();
         assert_eq!(body(&original,&format!("stack_{operation}")),body(&changed,&format!("parcel_{operation}")));
@@ -109,13 +110,13 @@ fn compound_subtraction_must_show_it_cannot_underflow(){
 }
 
 #[test]
-fn checked_take_does_not_skip_unsupported_index_effects(){
+fn allocation_take_keeps_the_receiver_borrow_during_index_evaluation(){
     let source=include_str!("../../examples/generic-proof-stack.wy");
-    // The actual index mutates this same buffer. Neither the old cell snapshot
-    // nor an unverified helper's return can be substituted for its effects.
-    let helper="fn changed_index<T>(slots: &mut Buffer<T>, index: U64) -> U64:\n    let _ = memory.take(slots, index)\n    return index\n\n";
-    let source=format!("{helper}{source}").replace("memory.take(&mut stack.slots, index)",
-        "memory.take(&mut stack.slots, changed_index(&mut stack.slots, index))");
+    // Evaluating the index cannot borrow the same allocation exclusively
+    // while the pending take already holds an exclusive borrow.
+    let helper="fn changed_index<T>(slots: &mut Allocation<T>, index: U64) -> U64:\n    return index\n\n";
+    let source=format!("{helper}{source}").replace("memory.take_unchecked(&mut stack.slots, index)",
+        "memory.take_unchecked(&mut stack.slots, changed_index(&mut stack.slots, index))");
     let error=stack_prepared(&source).err().unwrap();
     assert_eq!(error.code,"W0401");
     assert!(error.message.contains("loan")||error.message.contains("borrow"),"{}",error.message);

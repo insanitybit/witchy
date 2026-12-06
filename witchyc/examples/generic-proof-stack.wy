@@ -1,10 +1,10 @@
-// A fixed-capacity Stack over generic memory. Public headers are untrusted:
-// operations check the physical capacity and the selected cell explicitly.
-// T is CopyStorage; this example does not store owning elements.
-type Stack<T>:
-    slots: Buffer<T>
+// A fixed-capacity stack owns a contiguous allocation. Its initialized
+// prefix is described by the element count and the allocation capacity.
+sealed type Stack<T>:
+    slots: Allocation<T>
     used: U64
     limit: U64
+    invariant memory.prefix(slots, used, limit)
 
 type StackRefusal<T>:
     stack: Stack<T>
@@ -15,7 +15,15 @@ type StackTaken<T>:
     item: T
 
 fn stack_new<T>(allocator: &Allocator, limit: U64) -> Result<Stack<T>, U64>:
-    let allocation: Result<Buffer<T>, U64> = memory.try_alloc(allocator, limit)
+    ensures match result:
+        Ok(out):
+            out.used == 0
+            out.limit == limit
+        Err(code):
+            true
+    proof:
+        auto
+    let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, limit)
     match move allocation:
         Ok(slots):
             return Ok(Stack(move slots, 0, limit))
@@ -28,8 +36,6 @@ fn stack_push<T>(input: Stack<T>, item: T) -> Result<Stack<T>, StackRefusal<T>>:
             memory.same_allocation(out.slots, old(input.slots))
             out.used == old(input.used) + 1
             out.limit == old(input.limit)
-            out.limit == memory.capacity(out.slots)
-            out.used <= out.limit
             memory.cell(out.slots, old(input.used), item)
             memory.unchanged_except(out.slots, old(input.slots), old(input.used))
         Err(back):
@@ -42,14 +48,10 @@ fn stack_push<T>(input: Stack<T>, item: T) -> Result<Stack<T>, StackRefusal<T>>:
         auto
     var stack = move input
     let index = stack.used
-    let actual = memory.capacity(&stack.slots)
-    if stack.limit != actual || index > actual:
-        return Err(StackRefusal(move stack, item))
-    if index < actual:
-        if !memory.initialized(&stack.slots, index):
-            memory.init_unchecked(&mut stack.slots, index, item)
-            stack.used = index + 1
-            return Ok(move stack)
+    if index < stack.limit:
+        memory.init_unchecked(&mut stack.slots, index, item)
+        stack.used = index + 1
+        return Ok(move stack)
     return Err(StackRefusal(move stack, item))
 
 fn stack_pop<T>(input: Stack<T>) -> Result<StackTaken<T>, Stack<T>>:
@@ -58,8 +60,6 @@ fn stack_pop<T>(input: Stack<T>) -> Result<StackTaken<T>, Stack<T>>:
             memory.same_allocation(out.stack.slots, old(input.slots))
             out.stack.used + 1 == old(input.used)
             out.stack.limit == old(input.limit)
-            out.stack.limit == memory.capacity(out.stack.slots)
-            out.stack.used < out.stack.limit
             memory.cell(old(input.slots), out.stack.used, out.item)
             memory.empty(out.stack.slots, out.stack.used)
             memory.unchanged_except(out.stack.slots, old(input.slots), out.stack.used)
@@ -71,52 +71,29 @@ fn stack_pop<T>(input: Stack<T>) -> Result<StackTaken<T>, Stack<T>>:
     proof:
         auto
     var stack = move input
-    let actual = memory.capacity(&stack.slots)
-    if stack.limit != actual || stack.used > actual:
-        return Err(move stack)
     if stack.used > 0:
         let index = stack.used - 1
-        match memory.take(&mut stack.slots, index):
-            Ok(item):
-                stack.used = index
-                return Ok(StackTaken(move stack, item))
-            Err(code):
-                return Err(move stack)
+        let item = memory.take_unchecked(&mut stack.slots, index)
+        stack.used = index
+        return Ok(StackTaken(move stack, item))
     return Err(move stack)
 
-fn stack_clear<T>(slots: &mut Buffer<T>):
-    ensures memory.empty_all(slots)
-    ensures memory.same_allocation(slots, old(slots))
-    ensures memory.capacity(slots) == memory.capacity(old(slots))
+fn stack_clear<T>(slots: &mut Allocation<T>, used: U64, limit: U64):
+    requires memory.prefix(slots, used, limit)
+    ensures memory.prefix(slots, 0, limit)
     proof:
         auto
-    let limit = memory.capacity(slots)
-    var index: U64 = 0
-    while index < limit:
-        invariant index <= limit
-        invariant memory.empty_range(slots, 0, index)
-        invariant memory.unchanged_from(slots, old(slots), index)
-        let _ = memory.take(slots, index)
-        index += 1
-    return
-
-fn stack_buffer_close<T>(input: Buffer<T>):
-    ensures memory.released(old(input))
-    proof:
-        auto
-    var slots = move input
-    stack_clear(&mut slots)
-    match memory.try_release(move slots):
-        Ok:
-            return
-        Err(back):
-            stack_buffer_close(move back)
+    memory.take_prefix_unchecked(slots, used)
 
 fn stack_close<T>(input: Stack<T>):
     ensures memory.released(old(input.slots))
     proof:
         auto
-    stack_buffer_close(move input.slots)
+    let used = input.used
+    let limit = input.limit
+    var slots = move input.slots
+    stack_clear(&mut slots, used, limit)
+    memory.release_allocation(move slots, limit)
 
 // Copyable results expose the actual two popped elements to concrete callers.
 type StackPair<T>:
@@ -154,146 +131,45 @@ fn stack_roundtrip<T>(allocator: &Allocator, first: T, second: T) -> Result<Stac
         Err(code):
             return Err(code)
 
-// This client also checks ordinary runtime refusals. A successful proof does
-// not supply a representation invariant for a record with arbitrary headers.
+// Exercise full and empty stacks, allocation failure, and storage reuse.
 fn stack_boundaries(console: &Console<Write>, allocator: &Allocator):
     let zero: Result<Stack<U64>, U64> = stack_new(allocator, 0)
-    match move zero:
-        Ok(empty):
-            match stack_push(move empty, 7):
-                Ok(unexpected):
-                    stack_close(move unexpected)
-                    console.print_int(901)
-                Err(back):
-                    console.print_int(back.item)
-                    console.print_int(back.stack.used)
-                    match stack_pop(move back.stack):
-                        Ok(unexpected):
-                            stack_close(move unexpected.stack)
-                            console.print_int(902)
-                        Err(kept):
-                            console.print_int(kept.used)
-                            stack_close(move kept)
-        Err(code):
-            console.print_int(903)
+    let Ok(empty) = move zero else Err(_):
+        unreachable
+    let Err(no_room) = stack_push(move empty, 7) else Ok(unexpected):
+        unreachable
+    console.print_int(no_room.item)
+    console.print_int(no_room.stack.used)
+    let Err(kept) = stack_pop(move no_room.stack) else Ok(unexpected_take):
+        unreachable
+    console.print_int(kept.used)
+    stack_close(move kept)
+
     let one: Result<Stack<U64>, U64> = stack_new(allocator, 1)
-    match move one:
-        Ok(empty):
-            match stack_push(move empty, 11):
-                Ok(full):
-                    match stack_push(move full, 99):
-                        Ok(unexpected):
-                            stack_close(move unexpected)
-                            console.print_int(904)
-                        Err(back):
-                            console.print_int(back.item)
-                            console.print_int(back.stack.used)
-                            match stack_pop(move back.stack):
-                                Ok(taken):
-                                    console.print_int(taken.item)
-                                    console.print_int(taken.stack.used)
-                                    match stack_push(move taken.stack, 17):
-                                        Ok(reused):
-                                            match stack_pop(move reused):
-                                                Ok(again):
-                                                    console.print_int(again.item)
-                                                    stack_close(move again.stack)
-                                                Err(kept):
-                                                    stack_close(move kept)
-                                                    console.print_int(905)
-                                        Err(rejected):
-                                            stack_close(move rejected.stack)
-                                            console.print_int(906)
-                                Err(kept):
-                                    stack_close(move kept)
-                                    console.print_int(907)
-                Err(back):
-                    stack_close(move back.stack)
-                    console.print_int(908)
-        Err(code):
-            console.print_int(909)
-    let hole: Result<Stack<U64>, U64> = stack_new(allocator, 1)
-    match move hole:
-        Ok(empty):
-            var sparse = move empty
-            sparse.used = 1
-            match stack_pop(move sparse):
-                Ok(unexpected):
-                    stack_close(move unexpected.stack)
-                    console.print_int(910)
-                Err(back):
-                    console.print_int(back.used)
-                    if memory.initialized(&back.slots, 0):
-                        console.print_int(911)
-                    else:
-                        console.print_int(0)
-                    stack_close(move back)
-        Err(code):
-            console.print_int(912)
-    let malformed: Result<Stack<U64>, U64> = stack_new(allocator, 1)
-    match move malformed:
-        Ok(empty):
-            var forged = move empty
-            forged.limit = 99
-            match stack_push(move forged, 31):
-                Ok(unexpected):
-                    stack_close(move unexpected)
-                    console.print_int(913)
-                Err(back):
-                    console.print_int(back.item)
-                    console.print_int(back.stack.limit)
-                    match stack_pop(move back.stack):
-                        Ok(unexpected):
-                            stack_close(move unexpected.stack)
-                            console.print_int(914)
-                        Err(kept):
-                            console.print_int(kept.limit)
-                            stack_close(move kept)
-        Err(code):
-            console.print_int(915)
-    let oversized: Result<Stack<U64>, U64> = stack_new(allocator, 1)
-    match move oversized:
-        Ok(empty):
-            var forged = move empty
-            forged.used = 18446744073709551615
-            match stack_pop(move forged):
-                Ok(unexpected):
-                    stack_close(move unexpected.stack)
-                    console.print_int(916)
-                Err(kept):
-                    console.print_int(kept.used)
-                    stack_close(move kept)
-        Err(code):
-            console.print_int(917)
-    let occupied: Result<Buffer<U64>, U64> = memory.try_alloc(allocator, 2)
-    match move occupied:
-        Ok(slots):
-            var storage = move slots
-            let _ = memory.init(&mut storage, 0, 41)
-            let input: Stack<U64> = Stack(move storage, 0, 2)
-            match stack_push(move input, 99):
-                Ok(unexpected):
-                    stack_close(move unexpected)
-                    console.print_int(918)
-                Err(back):
-                    console.print_int(back.item)
-                    console.print_int(back.stack.used)
-                    match memory.read(&back.stack.slots, 0):
-                        Ok(item):
-                            console.print_int(item)
-                        Err(code):
-                            console.print_int(919)
-                    stack_close(move back.stack)
-        Err(code):
-            console.print_int(920)
+    let Ok(spare) = move one else Err(_):
+        unreachable
+    let Ok(full) = stack_push(move spare, 11) else Err(unexpected_refusal):
+        unreachable
+    let Err(rejected) = stack_push(move full, 99) else Ok(unexpected_full):
+        unreachable
+    console.print_int(rejected.item)
+    console.print_int(rejected.stack.used)
+    let Ok(taken) = stack_pop(move rejected.stack) else Err(unexpected_empty):
+        unreachable
+    console.print_int(taken.item)
+    console.print_int(taken.stack.used)
+    let Ok(reused) = stack_push(move taken.stack, 17) else Err(unexpected_push):
+        unreachable
+    let Ok(again) = stack_pop(move reused) else Err(unexpected_pop):
+        unreachable
+    console.print_int(again.item)
+    stack_close(move again.stack)
+
     let impossible: Result<Stack<U64>, U64> = stack_new(allocator, 18446744073709551615)
-    match move impossible:
-        Ok(unexpected):
-            stack_close(move unexpected)
-            console.print_int(921)
-        Err(code):
-            console.print_int(1)
-    // More cycles than the allocator's metadata slots checks actual cleanup.
+    let Err(_) = move impossible else Ok(unexpected_allocation):
+        unreachable
+    console.print_int(1)
+    // Exercise repeated allocation and release.
     let loop_first: U64 = 11
     let loop_second: U64 = 17
     var cycles: U64 = 0
