@@ -2,16 +2,37 @@ type Entry:
     byte: U8
     word: U64
 
-fn main(console: Console<Write>):
-    var data: Buffer<Entry> = memory.alloc(1)
+sealed type Taken<T>:
+    backing: Allocation<T>
+    first: T
+    second: T
+    invariant memory.prefix(backing, 0, 1)
+
+fn take_twice<T>(allocator: &Allocator, first: T, second: T) -> Result<Taken<T>, U64>:
+    ensures true
+    proof:
+        auto
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(storage) = move made else Err(code):
+        return Err(code)
+    var backing = move storage
+    memory.init_unchecked(&mut backing, 0, first)
+    let first_item = memory.take_unchecked(&mut backing, 0)
+    let second_item = memory.take_unchecked(&mut backing, 0)
+    return Ok(Taken(move backing, first_item, second_item))
+
+fn release<T>(storage: Taken<T>):
+    ensures memory.released(old(storage.backing))
+    proof:
+        auto
+    memory.release_allocation(move storage.backing, 1)
+
+fn main(console: Console<Write>, allocator: Allocator):
     let zero: U8 = 0
-    memory.init(&mut data, 0, Entry(zero, 4294967297))
-    let first: Entry = memory.take(&mut data, 0)
-    console.print_int(first.word)
-    discard(move first)
-    // Deliberately leave the element uninitialized after the first take.
-    let second: Entry = memory.take(&mut data, 0)
-    console.print_int(second.word)
-    discard(move second)
-    memory.release(data)
+    let result = take_twice(&allocator, Entry(zero, 4294967297), Entry(zero, 8589934595))
+    let Ok(taken) = move result else Err(_):
+        unreachable
+    console.print_int(taken.first.word)
+    console.print_int(taken.second.word)
+    release(move taken)
     console.print_int(42)
