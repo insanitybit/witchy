@@ -62,6 +62,7 @@ pub(super) struct Session {
     staged: bool,
     staged_ring: bool,
     early_scan: Option<EarlyScan>,
+    early_compiler_hash: Option<EarlyScan>,
     ready: Option<super::ready::Binding>,
     poisoned: bool,
     request: String,
@@ -102,7 +103,7 @@ struct Native {
     /// A full SDK snapshot taken after this helper's LOAD matched `sdk` (see `verify`).
     verified: bool,
 }
-impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
+impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, early_compiler_hash: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
 fn bound_context(context: &str, generation: Option<&str>) -> String {
     generation.map_or_else(|| context.into(), |sdk|
         format!("{context}:selected_readonly_generation_no_concurrent_mutation:{sdk}"))
@@ -500,6 +501,17 @@ impl Session {
 
     pub(super) fn begin_staged_scan<'scope, 'env>(&mut self, scope: &'scope std::thread::Scope<'scope, 'env>) {
         let Some(root) = self.ready.as_ref().filter(|_| self.staged && self.staged_ring).map(|b| b.root.clone()) else { return };
+        if let Ok(path) = std::env::current_exe() {
+            let (send, result) = mpsc::sync_channel(1);
+            let executable = path.clone();
+            if std::thread::Builder::new().name("proof-compiler-hash".into()).spawn_scoped(scope, move || {
+                let start = Instant::now();
+                let digest = digest::file(&executable);
+                let _ = send.send((digest, start.elapsed().as_nanos()));
+            }).is_ok() {
+                self.early_compiler_hash = Some(EarlyScan { root: path, result });
+            }
+        }
         let (send, result) = mpsc::sync_channel(1);
         let scan_root = root.clone();
         if std::thread::Builder::new().name("proof-sdk-scan".into()).spawn_scoped(scope, move || {
@@ -509,6 +521,10 @@ impl Session {
         }).is_ok() {
             self.early_scan = Some(EarlyScan { root, result });
         }
+    }
+
+    pub(super) fn take_early_compiler_hash(&mut self, path: &Path) -> Option<(std::io::Result<String>, u128)> {
+        self.early_compiler_hash.take().filter(|scan| scan.root == path)?.result.recv().ok()
     }
 
     pub(super) fn production(&self) -> bool { self.ready.is_some() }

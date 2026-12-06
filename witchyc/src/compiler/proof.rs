@@ -1018,8 +1018,14 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     measurements.module_build_ns = phase.elapsed().as_nanos();
     let phase = Instant::now();
     let compiler_path = io(std::env::current_exe())?;
-    let compiler_id = io(digest::file(&compiler_path))?;
-    measurements.compiler_hash_a_ns = phase.elapsed().as_nanos();
+    let (compiler_id, hash_ns) = session.as_deref_mut()
+        .and_then(|session| session.take_early_compiler_hash(&compiler_path))
+        .unwrap_or_else(|| {
+            let digest = digest::file(&compiler_path);
+            (digest, phase.elapsed().as_nanos())
+        });
+    let compiler_id = io(compiler_id)?;
+    measurements.compiler_hash_a_ns = hash_ns;
     measurements.compiler_hashes += 1;
     let invocations = requests.len();
     let merge = |all: &mut Vec<String>, request: usize, dependencies: String| {
