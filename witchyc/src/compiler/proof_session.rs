@@ -54,6 +54,7 @@ static OUTSTANDING_WRITERS: std::sync::Mutex<Vec<(u32, PathBuf, JoinHandle<()>)>
 unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; fn getpgid(pid: i32) -> i32; }
 pub(super) struct Session {
     native: Option<Native>,
+    staged: bool,
     ready: Option<super::ready::Binding>,
     poisoned: bool,
     request: String,
@@ -94,7 +95,11 @@ struct Native {
     /// A full SDK snapshot taken after this helper's LOAD matched `sdk` (see `verify`).
     verified: bool,
 }
-impl Default for Session { fn default() -> Self { Self { native: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
+impl Default for Session { fn default() -> Self { Self { native: None, staged: false, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
+fn bound_context(context: &str, generation: Option<&str>) -> String {
+    generation.map_or_else(|| context.into(), |sdk|
+        format!("{context}:selected_readonly_generation_no_concurrent_mutation:{sdk}"))
+}
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
 use super::proof_wire2::BODY_OPERATIONS;
 
@@ -448,6 +453,26 @@ impl Session {
         session.ready = Some(binding);
         Ok(session)
     }
+    /// A single-use LOAD, with the ordinary identity bracket repeated when the
+    /// subsequent proof request consumes it.
+    pub(super) fn stage(&mut self) -> Result<()> {
+        let binding = self.ready.as_ref().ok_or_else(|| error("preload requires a ready binding"))?;
+        binding.validate()?;
+        let compiler = io(digest::file(&io(std::env::current_exe())?))?;
+        let imports = io(digest::bytes(super::proof::IMPORTS.as_bytes()))?;
+        let audit = io(digest::bytes(super::proof::AUDIT.as_bytes()))?;
+        let sdk = io(digest::installation(&binding.root))?;
+        if sdk != binding.sdk { return Err(error("preload SDK identity differs")); }
+        let context = bound_context(&super::proof::checker_context(&compiler, &imports, &audit), Some(&sdk));
+        let mut native = Native::launch(sdk, binding.root.clone(), binding.root.clone(),
+            binding.helper.clone(), &context, true, false)?;
+        if native.helper_id != binding.helper_id { return Err(error("preload helper identity differs")); }
+        Native::verify(&mut [&mut native], &mut Measurements::default())?;
+        self.native = Some(native);
+        self.staged = true;
+        Ok(())
+    }
+
     pub(super) fn production(&self) -> bool { self.ready.is_some() }
     /// What a cached proof is tied to: the selected checker record (helper, SDK and helper source hashes).
     pub(super) fn note_cached_proofs(&mut self) { self.used_cached_proofs = true; }
@@ -610,8 +635,7 @@ impl Session {
         Ok(())
     }
     fn run_inner(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements) -> Result<(String, String, String)> {
-        let context = self.expected_generation.as_ref().map(|expected|
-            format!("{context}:selected_readonly_generation_no_concurrent_mutation:{expected}")).unwrap_or_else(|| context.into());
+        let context = bound_context(context, self.expected_generation.as_deref());
         let phase = Instant::now();
         if let Some(binding) = &self.ready { binding.validate()?; }
         let configured = match &self.ready { Some(binding) => binding.root.clone(), None =>
@@ -620,6 +644,12 @@ impl Session {
         if !configured.is_absolute() { return Err(error("native diagnostic root must be absolute")); }
         let root = io(fs::canonicalize(&configured))?;
         m.configuration_ns += phase.elapsed().as_nanos();
+        let staged = std::mem::take(&mut self.staged);
+        if staged {
+            let native = self.native.as_mut().expect("staged helper");
+            native.idle(false)?;
+            native.verified = false;
+        }
         let per_request_scans = self.expected_generation.is_none();
         if self.native.is_none() && !per_request_scans && self.ready.is_some() && self.independent.is_empty() && self.pending_body.is_none() {
             // A kept helper was launched for this same selection and verified (`Spares`).
@@ -641,7 +671,7 @@ impl Session {
             }
         }
         let phase = Instant::now();
-        let sdk = if self.native.is_none() || per_request_scans {
+        let sdk = if self.native.is_none() || per_request_scans || staged {
             let sdk = io(digest::installation(&root))?;
             m.installation_hash_a_ns += phase.elapsed().as_nanos();
             m.installation_snapshots += 1;

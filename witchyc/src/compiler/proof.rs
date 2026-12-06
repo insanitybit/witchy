@@ -12,6 +12,10 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: &'static str) -> Diagnostic { Diagnostic::new("W0402", 0..0, message) }
 fn io<T>(result: std::io::Result<T>) -> Result<T> { result.map_err(|_| error("fresh scalar proof tool or identity I/O refused")) }
 const MODEL: &str = "witchy.scalar.ghost.v1: unsigned parameters are Nat with ScalarLayout upper bounds; + is Nat addition; - is saturating Nat subtraction; logical expressions are Prop; no runtime refinement asserted";
+pub(super) fn checker_context(compiler: &str, imports: &str, audit: &str) -> String {
+    format!("{compiler}:{imports}:{audit}")
+}
+
 pub(super) const AUDIT: &str = include_str!("proof_audit.lean.in");
 // Fixed generated-language imports; keep the real audit controls on this closure.
 pub(super) const IMPORTS: &str = concat!(
@@ -1016,7 +1020,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     };
     let mut all = Vec::new();
     let (installation_id, dependencies, native_id) = if let Some(session) = session {
-        let context = format!("{compiler_id}:{imports_id}:{audit_id}");
+        let context = checker_context(&compiler_id, &imports_id, &audit_id);
         let (mut sdk, mut helper) = (String::new(), String::new());
         let mut queued_until = 0;
         for (request, (module, marker, count)) in requests.iter().enumerate() {

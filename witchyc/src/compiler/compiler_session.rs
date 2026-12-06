@@ -234,6 +234,7 @@ impl Approval {
 #[derive(Default)]
 struct Session {
     approvals: Mutex<BTreeMap<String, Approval>>,
+    staged_checker: Mutex<Option<proof_session::Session>>,
 }
 fn proof_error(e: Diagnostic) -> String {
     format!("{}: {}", e.code, e.message)
@@ -273,11 +274,18 @@ impl Session {
     // A resident compiler keeps its typed inputs and code, never an unfinished
     // checker's authority over a later output.
     fn publish(
+        staged: Option<proof_session::Session>,
         build: impl FnOnce(
             Option<&mut proof_session::Session>,
         ) -> Result<(String, super::Measurements), String>,
     ) -> Result<(), String> {
         let mut checker = proof_session::Session::publishing().map_err(proof_error)?;
+        if let Some(staged) = staged {
+            if staged.cache_identity() != checker.as_ref().and_then(|s| s.cache_identity()) {
+                return Err("proof checker binding changed after preload".into());
+            }
+            checker = Some(staged);
+        }
         match build(checker.as_mut()) {
             Ok((_, measurements)) => {
                 PROOF_TIME.set((measurements.proof_check_ns, measurements.lean_invocations));
@@ -295,6 +303,16 @@ impl Session {
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let mut reply = Reply::default();
         match args.as_slice() {
+            ["prepare-proof-checker"] => {
+                let mut staged = self.staged_checker.lock().unwrap();
+                if staged.is_some() {
+                    return Err("a proof checker is already preloaded".into());
+                }
+                let mut checker = proof_session::Session::publishing().map_err(proof_error)?
+                    .ok_or("no selected proof checker binding")?;
+                checker.stage().map_err(proof_error)?;
+                *staged = Some(checker);
+            }
             ["input-key", input] => {
                 let input = Path::new(input);
                 let (_, parts) = files::read_bundle(input)?;
@@ -414,7 +432,7 @@ impl Session {
                         cache.proof_free_builds += u64::from(approved.proof_free);
                     }
                 });
-                Self::publish(|checker| {
+                Self::publish(None, |checker| {
                     wasm::with_heap(approved.heap, || {
                         wasm::build::build_loaded(
                             &approved.input,
@@ -469,7 +487,8 @@ impl Session {
                 }
                 .checked()?;
                 let input = Path::new(input);
-                Self::publish(|checker| {
+                let staged = self.staged_checker.lock().unwrap().take();
+                Self::publish(staged, |checker| {
                     wasm::with_heap(heap, || {
                         let start = Instant::now();
                         let (source, parts) = files::read_bundle(input)?;
