@@ -954,14 +954,43 @@ for _name in dir(RegistryRun):
         setattr(SnapshotRun, _name, None)
 
 
+def prepare_fetch_module(case):
+    """Build the fetch worker in parallel with publication, which checks the manifest."""
+    pid = os.fork()
+    if pid:
+        return pid
+    status = 1
+    try:
+        coven = case.load_coven()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                coven.build_module("fetch", Path(directory) / "fetch.wasm", coven.FETCH_BUILD)
+        finally:
+            coven.compiler_client().close()
+        status = 0
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    finally:
+        os._exit(status)
+
+
 def make_locked_project(destination):
     """One genuine publication, operator snapshot and first lock serve both kinds of test."""
     case = SnapshotRun()
     try:
         case.setUp()
         case.use_policy_signatures(packages=True)
-        case.publish()
-        case.snapshot()
+        # Coven shares its verified build cache across processes on macOS.
+        fetch = prepare_fetch_module(case) if sys.platform == "darwin" else None
+        try:
+            case.publish()
+            case.snapshot()
+        finally:
+            if fetch is not None:
+                _, status = os.waitpid(fetch, 0)
+        if fetch is not None and status:
+            raise RuntimeError("registry fixture fetch worker could not be built")
         registry = case.root / "registry"
         locked = case.grimoire("lock", "consumer/app", first_use=True)
         case.assertEqual(locked.returncode, 0, locked.stderr)
