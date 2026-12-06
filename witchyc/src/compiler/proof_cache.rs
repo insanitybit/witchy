@@ -185,6 +185,20 @@ mod handle {
         pub(super) fn inside(&self, _: &str) -> Option<Self> { None }
     }
 }
+// Pure key derivation only. Each build still opens and reads the current
+// proof journals and resolves refusals before accepting any cache hit.
+#[derive(Default)]
+struct KeyMemo {
+    binding: String,
+    entries: HashMap<String, HashMap<String, (bool, String)>>,
+    bytes: usize,
+    count: usize,
+}
+
+thread_local! {
+    static KEY_MEMO: RefCell<KeyMemo> = RefCell::new(KeyMemo::default());
+}
+
 pub(super) struct Cache { directory: Directory, binding: String, known: RefCell<Option<HashMap<String, String>>>, refused: RefCell<Option<HashMap<String, String>>> }
 /// Whether every name of an `axioms=` list is in the allowlist.
 fn allowlisted(axioms: &str) -> bool { axioms.split(',').filter(|name| !name.is_empty()).all(|name| AXIOMS.contains(&name)) }
@@ -229,6 +243,37 @@ impl Cache {
     /// Bind imported function evidence to its source and transitive import inputs.
     /// The goal exactly as Lean would see it alone, with the audit and the checker identity.
     fn key(&self, goal: &Goal) -> Result<String> {
+        if !super::compiler_session::active() {
+            return self.derive_key(goal);
+        }
+        KEY_MEMO.with_borrow_mut(|memo| {
+            if memo.binding != self.binding {
+                *memo = KeyMemo { binding: self.binding.clone(), ..Default::default() };
+            }
+            if let Some(key) = memo.entries.get(goal.statement.as_str())
+                .and_then(|scripts| scripts.get(goal.prover.as_deref().unwrap_or("")))
+                .and_then(|(has_prover, key)| (*has_prover == goal.prover.is_some()).then_some(key)) {
+                return Ok(key.clone());
+            }
+            let key = self.derive_key(goal)?;
+            let script = goal.prover.as_deref().unwrap_or("");
+            let cost = goal.statement.len() + script.len();
+            if cost <= 128 * 1024 {
+                if memo.bytes + cost > 2 * 1024 * 1024 || memo.count >= 2048 {
+                    memo.entries.clear();
+                    memo.bytes = 0;
+                    memo.count = 0;
+                }
+                memo.entries.entry(goal.statement.clone()).or_default()
+                    .insert(script.to_owned(), (goal.prover.is_some(), key.clone()));
+                memo.bytes += cost;
+                memo.count += 1;
+            }
+            Ok(key)
+        })
+    }
+
+    fn derive_key(&self, goal: &Goal) -> Result<String> {
         let module = super::proof_module::emit(super::proof_module::Namespace::Current, &[goal], None)?.audited("WITCHY_PROOF_CACHE_V1")?;
         let key = format!("{SCHEMA}\0{}\0{module}", self.binding);
         digest::bytes(key.as_bytes()).map_err(|_| error("proof cache key I/O"))
