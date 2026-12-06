@@ -1,6 +1,6 @@
 //! Type and ownership checks for the `memory` namespace primitives.
 use super::*;
-use crate::compiler::logical_body::PointerKind;
+use crate::compiler::logical_body::{EntryGrant, PointerKind};
 
 impl Checker<'_> {
     fn follow_cell(&mut self, args: &[a::Expr], op: crate::compiler::operations::BoxOp) -> Result<(Ty, Value)> {
@@ -262,7 +262,7 @@ impl Checker<'_> {
                 let [given] = args else { return Err(error("memory.share takes one `&Allocator`, `&Clock` or `&Rand`")); };
                 use crate::compiler::host::Host;
                 let (ty, pointee, value) = match self.hint(given) {
-                    Some(Ty::Borrow { pointee: Pointee::Host(host @ (Host::Clock | Host::Rand)), .. }) => (Ty::Host(host), Pointee::Host(host), Value::EntryHost(host, host.code())),
+                    Some(Ty::Borrow { pointee: Pointee::Host(host @ (Host::Clock | Host::Rand)), .. }) => (Ty::Host(host), Pointee::Host(host), Value::EntryHost(host, EntryGrant::Default)),
                     _ => (Ty::Allocator, Pointee::Allocator, Value::EntryAllocator),
                 };
                 let saved = self.loans.clone();

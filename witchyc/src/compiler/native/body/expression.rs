@@ -635,7 +635,7 @@ impl Body<'_, '_> {
                     HostOp::GroupAdd => 16,
                     HostOp::GroupTake => 17,
                     HostOp::NetWait => 18,
-                    _ => return Err(error(format_args!("host operation {} has no native lowering", op.import()))),
+                    _ => return Err(error(format_args!("host operation {op:?} has no native lowering"))),
                 };
                 let mut args = vec![self.constant(opcode)];
                 if let Some(receiver) = receiver {
@@ -657,8 +657,13 @@ impl Body<'_, '_> {
                 value
             }
             #[cfg(witchy_native_aws_lc)]
-            Logical::EntryHost(crate::compiler::host::Host::Signer | crate::compiler::host::Host::TlsSigner |
-                crate::compiler::host::Host::Secret(crate::compiler::host::Right::Read | crate::compiler::host::Right::Write), slot) => self.constant(*slot),
+            Logical::EntryHost(host @ (crate::compiler::host::Host::Signer | crate::compiler::host::Host::TlsSigner |
+                crate::compiler::host::Host::Secret(crate::compiler::host::Right::Read | crate::compiler::host::Right::Write)),
+                crate::compiler::logical_body::EntryGrant::FixedSlot(ordinal)) => {
+                let kind = host.slot_kind().expect("fixed-slot capability");
+                // The native runtime resolves the ordinal and validates the kind on use.
+                self.constant(16 * (*ordinal + 1) + u64::from(kind))
+            }
             Logical::EntryHost(host, _) => {
                 let bit = super::super::host_grant(*host)
                     .ok_or_else(|| error(format_args!("{} has no native launch grant", host.name())))?;
@@ -671,7 +676,7 @@ impl Body<'_, '_> {
                 }
             }
             Logical::Host(op, ..) => {
-                return Err(error(format_args!("host operation {} has no native lowering", op.import())));
+                return Err(error(format_args!("host operation {op:?} has no native lowering")));
             }
             Logical::BoxOp(op, id, args) => return self.box_operation(expr.ty, *op, *id, args),
             Logical::TaskSpawn { allocator, bytes, entry } =>

@@ -1,6 +1,7 @@
 use super::invariants::{element_clauses, guarded_names, invariant_clauses, invariant_escape};
 use super::diagnostics::missing_main;
 use super::*;
+use crate::compiler::logical_body::EntryGrant;
 
 pub(super) fn checked_program(program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<Program> {
     let mut expanded = prepare(program)?;
@@ -365,7 +366,7 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
             checker.record_proof = contract.as_ref().and_then(|c|c.record.as_ref()).map(|record|(sig.params.len() as u32,record.element));
             let mut entry = Vec::new();
             if f.name == "main" {
-                // Each secret parameter is its slot, numbered in order (`host::secret_slot`).
+                // Fixed secrets and package test directories are numbered in parameter order.
                 let mut slots = 0;
                 let mut dirs = 0;
                 for (name, source_ty) in &f.parameters {
@@ -373,12 +374,21 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
                     let local = checker.new_local(ty, false, None)?;
                     if { checker.local_names.insert(local.id, name.clone()); checker.scope.insert(name.clone(), local).is_some() } { return Err(error("duplicate main capability name")); }
                     let kind = match ty { Ty::Console => Value::EntryConsole, Ty::Input => Value::EntryInput,
-                        Ty::Host(host) if let Some(kind) = host.slot_kind() => { slots += 1; Value::EntryHost(host, crate::compiler::host::secret_slot(slots - 1, kind)) }
-                        Ty::Host(host @ crate::compiler::host::Host::Dir(_)) if program.test_adapter == Some(f.module) => {
-                            dirs += 1;
-                            Value::EntryHost(host, 16 * dirs + host.code())
+                        Ty::Host(host) => {
+                            let grant = if host.slot_kind().is_some() {
+                                let ordinal = slots;
+                                slots += 1;
+                                EntryGrant::FixedSlot(ordinal)
+                            } else if matches!(host, crate::compiler::host::Host::Dir(_)) && program.test_adapter == Some(f.module) {
+                                let ordinal = dirs;
+                                dirs += 1;
+                                EntryGrant::TestDirectory(ordinal)
+                            } else {
+                                EntryGrant::Default
+                            };
+                            Value::EntryHost(host, grant)
                         }
-                        Ty::Host(host) => Value::EntryHost(host, host.code()), _ => Value::EntryAllocator };
+                        _ => Value::EntryAllocator };
                     entry.push(Stmt::Set(local.id, Expr { ty, kind }));
                 }
             }

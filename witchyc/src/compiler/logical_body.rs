@@ -41,6 +41,15 @@ impl Ty {
     }
 }
 
+/// Which authority a synthetic entry binding requests. Target drivers encode it
+/// when invoking their own launch runtimes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryGrant {
+    Default,
+    TestDirectory(u64),
+    FixedSlot(u64),
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Expr {
     pub ty: Ty,
@@ -60,7 +69,7 @@ pub(super) enum Value {
     EntryAllocator,
     /// One of `main`'s host capabilities: a directory with one right, the clock, randomness;
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
-    EntryHost(super::host::Host, u64),
+    EntryHost(super::host::Host, EntryGrant),
     TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32 },
     /// Read the incarnation-bearing token as inert data, under a shared loan.
     Storage { op: StorageOp, receiver: Box<Expr>, index: Box<Expr>, value: Option<Box<Expr>>, buffer: u32 },

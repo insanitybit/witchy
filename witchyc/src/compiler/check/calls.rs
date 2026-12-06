@@ -452,7 +452,7 @@ impl Checker<'_> {
                 let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Task), input_ty])?;
                 (ty, Value::TaskSpawn { allocator: Box::new(allocator), bytes: Box::new(bytes), entry: Box::new(entry) })
             }
-            // `provider.raw_sha256(data, digest)`: a public operation (host.rs `Family::Crypto`),
+            // `provider.raw_sha256(data, digest)`: a public host operation,
             // computed by the host on the slices given. No receiver, so no authority: any
             // function may call one, a `pure fn` too. Each slice is lent for the call only.
             a::Expression::Field(receiver, method) if matches!(&receiver.kind, a::Expression::Name(name) if name == "provider")

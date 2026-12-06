@@ -17,6 +17,7 @@ mod emit;
 mod forward;
 mod frame;
 mod indices;
+mod imports;
 mod inline;
 mod ir;
 mod layout;

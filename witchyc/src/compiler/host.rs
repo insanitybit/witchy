@@ -1,19 +1,8 @@
-//! Host capabilities beyond the console and allocator (book: capabilities-authority.md):
-//! a directory subtree and one file in it, each with one right (cookbook-files.md); the
-//! wall clock; and randomness.
+//! Host capabilities and the operations available to checked Witchy programs.
 //!
-//! A value of one of these types is a handle the host issued. Source cannot make one: the only
-//! ways to get one are `main`'s parameters and the operations below, which take an existing
-//! handle. Every operation is one host import of the type (i64, i64) -> (i64). Most pass one
-//! number; the bulk operations (`raw_read`, `raw_write`, `raw_send`, `raw_recv`) pass a checked
-//! `&[U8]` or `&mut [U8]` as `address | length << 32`, and the host reads or writes exactly
-//! that range of the program's memory (memory 0, exported as `memory`; the allocator's is
-//! never exported), checking it against the memory's size. They give back
-//! `count | error << 32`, so a partial transfer says how far it got. The host checks each
-//! handle's kind and right again on every call.
-//!
-//! Each family is one grant of the host: its authorizer, which hands `main` its value, and
-//! its operations, imported together in this order when a program uses the family.
+//! Programs acquire handles through entry grants or operations that consume or borrow
+//! existing handles. Each backend supplies those handles and lowers the typed operations
+//! using its own runtime calling convention.
 
 /// What a directory or file allows. `All` is the book's bare `Dir`: both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,15 +25,6 @@ pub(super) enum Host { Dir(Right), File(Right), Clock, Rand, Env,
     /// name like a fixed secret. It signs messages that begin with its role's domain and gives
     /// its public key; it has no operation that reads the key, and no `Secret` narrows to it.
     Signer, TlsSigner, Mldsa87Signer, Sqlite, LocalService, P384Key }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Family { Files,
-    /// An optional file-family extension. Its only operation requires a read handle.
-    FileSnapshot, Clock, Rand, Env, Net, Exec, Secrets, Grants, Args, Sqlite, LocalService,
-    /// Public computation on bytes the program passes (SHA-256, SHA-384, ML-DSA-65 verification): no
-    /// authorizer and no handle, imported when an emitted function calls one, granted to every
-    /// run. It confers nothing: the result is a function of the bytes given.
-    Crypto }
 
 impl Right {
     pub fn named(name: &str) -> Option<Self> { match name { "Read" => Some(Self::Read), "Write" => Some(Self::Write), _ => None } }
@@ -89,69 +69,16 @@ impl Host {
     pub fn views(self) -> &'static [&'static str] {
         match self { Self::Dir(Right::All) => &["Dir<Read>", "Dir<Write>"], Self::Secret(Right::All) => &["Secret<Reveal>", "Secret<Seal>"], _ => &[] }
     }
-    pub fn family(self) -> Family {
-        match self { Self::Dir(_) | Self::File(_) => Family::Files, Self::Clock => Family::Clock, Self::Rand | Self::P384Key => Family::Rand, Self::Env => Family::Env, Self::Args => Family::Args, Self::Net | Self::Socket | Self::Listener | Self::Group => Family::Net,
-            // Never asked: a task has no host functions (`imported`).
-            Self::Task => Family::Grants, Self::Exec | Self::Run => Family::Exec, Self::Secret(_) | Self::SecretStore | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer => Family::Secrets, Self::Grants => Family::Grants, Self::Sqlite => Family::Sqlite, Self::LocalService => Family::LocalService }
-    }
-    /// Whether the host issues values of this type, so holding one imports its family.
-    pub fn imported(self) -> bool { self != Self::Task }
     /// The capabilities `main` may be given: the roots of each family. A single file is a root
     /// too (`--file`, `--write-file`): the least authority for a program that needs one file.
     /// A fixed secret is a root too (`main(signing: Secret<Seal>)`), with exactly one right:
     /// each such parameter is its own slot, bound by its name (`secret_slot`).
     pub fn root(self) -> bool { matches!(self, Self::Dir(_) | Self::File(Right::Read | Right::Write) | Self::Clock | Self::Rand | Self::Env | Self::Args | Self::Net | Self::Listener | Self::Socket | Self::Exec | Self::SecretStore | Self::Grants | Self::Secret(Right::Read | Right::Write) | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer | Self::Sqlite | Self::LocalService) }
-    /// The number the family's authorizer takes for this root: a directory's right, or 3 and 4
-    /// for the granted file to read and the granted file to write; 1 for the granted listening
-    /// address, which shares the network family with `Net`; 2 for the one connection an
-    /// instance of a per-connection program is started for (`main(connection: Socket)`).
-    pub fn code(self) -> u64 { match self { Self::Dir(right) => right.code(), Self::File(Right::Read) => 3, Self::File(Right::Write) => 4, Self::Listener => 1, Self::Socket => 2, _ => 0 } }
     /// A fixed slot's kind, for `main`'s parameters bound by name: 0 `Secret<Reveal>`, 1
     /// `Secret<Seal>`, 2 `Signer`. None: not a slot (a bare `Secret` or a store is never one).
     pub fn slot_kind(self) -> Option<u8> {
         match self { Self::Secret(Right::Read) => Some(0), Self::Secret(Right::Write) => Some(1), Self::Signer => Some(2), Self::TlsSigner => Some(3), Self::Mldsa87Signer => Some(4), _ => None }
     }
-}
-
-/// The number `secret_authorize` takes for `main`'s slot parameter at `index` (its place
-/// among `main`'s `Secret<...>` and `Signer` parameters, the order of the module's
-/// `witchy.secret-slots` section) of `kind` (`Host::slot_kind`): `16 * (index + 1) + kind`. 0
-/// is the `SecretStore`. The host checks the index and kind against the section and its plan.
-pub(super) fn secret_slot(index: usize, kind: u8) -> u64 { 16 * (index as u64 + 1) + u64::from(kind) }
-
-impl Family {
-    pub const ALL: [Self; 13] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::Sqlite, Self::LocalService, Self::Crypto];
-    /// The family's authorizer import, which hands `main` its value; a public family has none.
-    pub fn authorize(self) -> Option<&'static str> {
-        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::Sqlite => "sqlite_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot => return None })
-    }
-    /// How many imports the family has: its authorizer, if any, then one per operation.
-    pub fn imports(self) -> u32 { u32::from(self.authorize().is_some()) + self.ops().len() as u32 }
-    pub fn ops(self) -> &'static [HostOp] {
-        use HostOp::*;
-        match self {
-            Self::Files => &[PathByte, OpenFile, OpenDir, MakeDir, Status, ReadByte, WriteByte, Close, Abandon,
-                Probe, OpenList, Remove, OpenAppend, OpenNew, RenameFrom, Rename, ReadBulk, WriteBulk],
-            Self::FileSnapshot => &[SnapshotRemaining],
-            Self::Clock => &[ClockNow, ClockTimer, ClockTimerEnd],
-            Self::Rand => &[RandNext, RandP384Agree, RandP384Start, RandP384Public, RandP384Finish, RandP384Close],
-            Self::Env => &[EnvNameByte, EnvLookup, EnvValueByte],
-            Self::Args => &[ArgsCount, ArgsSelect, ArgsByte],
-            Self::Net => &[NetAddrByte, NetOnly, NetConnect, NetStatus, NetSendByte, NetRecvByte, NetClose, NetAccept, NetSend, NetRecv,
-                NetGroup, GroupAdd, GroupTake, NetWait, NetTryRecv, NetTrySend, NetTryAccept, NetHandle, NetPoll, NetAcceptedOn],
-            Self::Exec => &[ExecNameByte, ExecOnly, ExecArgByte, ExecArgEnd, ExecRun, ExecStatus, ExecOutByte, ExecCode,
-                ExecInputByte, ExecDeadline, ExecOutputLimit, ExecErrByte, ExecCwd, ExecEnvNameByte, ExecEnvValueByte, ExecEnvEnd],
-            Self::Secrets => &[SecretNameByte, SecretGet, SecretStatus, SecretByte, SecretMessageByte, SecretHmac,
-                SecretDigestByte, SignerPublicKey, SignerSign, TlsSignerSign, SecretHmacSha384, Mldsa87SignerPublicKey, Mldsa87SignerSign],
-            Self::Grants => &[GrantNameByte, GrantLookup],
-            Self::Sqlite => &[SqliteRun],
-            Self::LocalService => &[LocalExchange],
-            Self::Crypto => &[Sha256, Sha384, MlDsa65Verify, Sha512, MlDsa87Verify,
-                Aes128GcmSeal, Aes128GcmOpen, Aes256GcmSeal, Aes256GcmOpen, VerifyTag48, X509P384Verify,
-                P256Verify, RsaPkcs1Sha256Verify],
-        }
-    }
-    pub fn ordinal(self) -> usize { Self::ALL.iter().position(|f| *f == self).expect("listed") }
 }
 
 /// What an operation's number operand is: none (0), fixed by the receiver's type, or given.
@@ -163,15 +90,14 @@ pub(super) enum Operand { None, Fixed(u64), Given(super::scalar::Scalar),
     Words,
     /// A handle given away: the value is moved to the host (a socket into a group).
     Handle(Host),
-    /// Several byte slices, each `&[U8]` (false) or `&mut [U8]` (true), in order: one number
-    /// each (`address | length << 32`). The host checks every range before it reads or writes.
+    /// Several byte slices, each `&[U8]` (false) or `&mut [U8]` (true), in order.
     Slices(&'static [bool]) }
 
 /// What an operation gives back in source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Out { Nothing, Number, Handle(Host) }
 
-/// The operations, each one import. The first operand is a handle; the second a number.
+/// The host operations available in checked code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HostOp {
     /// Add one byte to the directory's path being built. 0.
@@ -386,87 +312,6 @@ pub(super) enum HostOp {
 }
 
 impl HostOp {
-    pub fn import(self) -> &'static str {
-        match self {
-            Self::PathByte => "fs_path_byte", Self::OpenFile => "fs_open_file", Self::OpenDir => "fs_open_dir",
-            Self::MakeDir => "fs_make_dir", Self::Status => "fs_status", Self::ReadByte => "fs_read_u8",
-            Self::WriteByte => "fs_write_u8", Self::Close => "fs_close", Self::Abandon => "fs_abandon",
-            Self::Probe => "fs_probe", Self::OpenList => "fs_open_list", Self::Remove => "fs_remove",
-            Self::OpenAppend => "fs_open_append", Self::OpenNew => "fs_open_new",
-            Self::RenameFrom => "fs_rename_from", Self::Rename => "fs_rename", Self::ReadBulk => "fs_read", Self::WriteBulk => "fs_write",
-            Self::SnapshotRemaining => "fs_snapshot_remaining",
-            Self::ClockNow => "clock_now_ms", Self::ClockTimer => "clock_timer", Self::ClockTimerEnd => "clock_timer_end", Self::RandNext => "rand_u64", Self::GrantNameByte => "grant_name_byte", Self::GrantLookup => "grant_lookup",
-            Self::RandP384Agree => "rand_p384_agree",
-            Self::RandP384Start => "rand_p384_start",
-            Self::RandP384Public => "rand_p384_public",
-            Self::RandP384Finish => "rand_p384_finish",
-            Self::RandP384Close => "rand_p384_close",
-            Self::EnvNameByte => "env_name_byte", Self::EnvLookup => "env_lookup", Self::EnvValueByte => "env_value_byte",
-            Self::ArgsCount => "args_count", Self::ArgsSelect => "args_select", Self::ArgsByte => "args_byte",
-            Self::NetAddrByte => "net_addr_byte", Self::NetOnly => "net_only", Self::NetConnect => "net_connect", Self::NetStatus => "net_status",
-            Self::NetSendByte => "net_send_u8", Self::NetRecvByte => "net_recv_u8", Self::NetClose => "net_close", Self::NetAccept => "net_accept",
-            Self::NetSend => "net_send", Self::NetRecv => "net_recv",
-            Self::NetGroup => "net_group", Self::GroupAdd => "net_group_add", Self::GroupTake => "net_group_take", Self::NetWait => "net_wait",
-            Self::NetTryRecv => "net_try_recv", Self::NetTrySend => "net_try_send", Self::NetTryAccept => "net_try_accept",
-            Self::NetHandle => "net_handle", Self::NetPoll => "net_poll", Self::NetAcceptedOn => "net_accepted_on",
-            Self::ExecNameByte => "exec_name_byte", Self::ExecOnly => "exec_only", Self::ExecArgByte => "exec_arg_byte", Self::ExecArgEnd => "exec_arg_end",
-            Self::ExecRun => "exec_run", Self::ExecStatus => "exec_status", Self::ExecOutByte => "exec_out_u8", Self::ExecCode => "exec_code",
-            Self::ExecInputByte => "exec_input_u8", Self::ExecDeadline => "exec_deadline_ms", Self::ExecOutputLimit => "exec_output_limit", Self::ExecErrByte => "exec_err_u8",
-            Self::ExecCwd => "exec_cwd", Self::ExecEnvNameByte => "exec_env_name_u8", Self::ExecEnvValueByte => "exec_env_value_u8", Self::ExecEnvEnd => "exec_env_end",
-            Self::SecretNameByte => "secret_name_byte", Self::SecretGet => "secret_get", Self::SecretStatus => "secret_status", Self::SecretByte => "secret_byte",
-            Self::SecretMessageByte => "secret_message_byte", Self::SecretHmac => "secret_hmac", Self::SecretDigestByte => "secret_digest_byte",
-            Self::SecretHmacSha384 => "secret_hmac_sha384",
-            Self::SignerPublicKey => "signer_public_key", Self::SignerSign => "signer_sign", Self::TlsSignerSign => "tls_signer_sign",
-            Self::Mldsa87SignerPublicKey => "mldsa87_signer_public_key", Self::Mldsa87SignerSign => "mldsa87_signer_sign",
-            Self::Aes128GcmSeal => "crypto_tls13_aes128gcm_seal",
-            Self::Aes128GcmOpen => "crypto_tls13_aes128gcm_open",
-            Self::Aes256GcmSeal => "crypto_tls13_aes256gcm_seal",
-            Self::Aes256GcmOpen => "crypto_tls13_aes256gcm_open",
-            Self::VerifyTag48 => "crypto_verify_tag48",
-            Self::X509P384Verify => "crypto_x509_p384_verify",
-            Self::P256Verify => "crypto_p256_verify",
-            Self::RsaPkcs1Sha256Verify => "crypto_rsa_pkcs1_sha256_verify",
-            Self::SqliteRun => "sqlite_run", Self::LocalExchange => "local_service_exchange",
-            Self::Sha512 => "crypto_sha512", Self::MlDsa87Verify => "crypto_mldsa87_verify",
-            Self::Sha256 => "crypto_sha256", Self::Sha384 => "crypto_sha384", Self::MlDsa65Verify => "crypto_mldsa65_verify",
-        }
-    }
-    pub fn family(self) -> Family {
-        match self {
-            Self::SnapshotRemaining => Family::FileSnapshot,
-            Self::ClockNow | Self::ClockTimer | Self::ClockTimerEnd => Family::Clock, Self::RandNext | Self::RandP384Agree | Self::RandP384Start | Self::RandP384Public | Self::RandP384Finish | Self::RandP384Close => Family::Rand, Self::GrantNameByte | Self::GrantLookup => Family::Grants,
-            Self::EnvNameByte | Self::EnvLookup | Self::EnvValueByte => Family::Env,
-            Self::ArgsCount | Self::ArgsSelect | Self::ArgsByte => Family::Args,
-            Self::NetAddrByte | Self::NetOnly | Self::NetConnect | Self::NetStatus | Self::NetSendByte | Self::NetRecvByte | Self::NetClose | Self::NetAccept | Self::NetSend | Self::NetRecv
-                | Self::NetGroup | Self::GroupAdd | Self::GroupTake | Self::NetWait | Self::NetTryRecv | Self::NetTrySend | Self::NetTryAccept
-                | Self::NetHandle | Self::NetPoll | Self::NetAcceptedOn => Family::Net,
-            Self::ExecNameByte | Self::ExecOnly | Self::ExecArgByte | Self::ExecArgEnd | Self::ExecRun | Self::ExecStatus | Self::ExecOutByte | Self::ExecCode
-                | Self::ExecInputByte | Self::ExecDeadline | Self::ExecOutputLimit | Self::ExecErrByte
-                | Self::ExecCwd | Self::ExecEnvNameByte | Self::ExecEnvValueByte | Self::ExecEnvEnd => Family::Exec,
-            Self::SecretNameByte | Self::SecretGet | Self::SecretStatus | Self::SecretByte | Self::SecretMessageByte | Self::SecretHmac | Self::SecretDigestByte
-                | Self::SignerPublicKey | Self::SignerSign | Self::TlsSignerSign | Self::SecretHmacSha384
-                | Self::Mldsa87SignerPublicKey | Self::Mldsa87SignerSign => Family::Secrets,
-            Self::SqliteRun => Family::Sqlite, Self::LocalExchange => Family::LocalService,
-            Self::Sha256 | Self::Sha384 | Self::MlDsa65Verify | Self::Sha512 | Self::MlDsa87Verify
-                | Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen
-                | Self::VerifyTag48 | Self::X509P384Verify | Self::P256Verify | Self::RsaPkcs1Sha256Verify => Family::Crypto,
-            _ => Family::Files,
-        }
-    }
-    /// The position of the operation's import after its family's authorizer.
-    pub fn ordinal(self) -> u32 { self.family().ops().iter().position(|op| *op == self).expect("listed") as u32 }
-    /// Its import's index from the family's first import: past the authorizer, if any.
-    pub fn offset(self) -> u32 { u32::from(self.family().authorize().is_some()) + self.ordinal() }
-    /// Host operations take i64 parameters and return one i64.
-    pub fn arity(self) -> usize {
-        match self {
-            Self::SignerSign | Self::TlsSignerSign | Self::MlDsa65Verify | Self::MlDsa87Verify
-                | Self::RandP384Finish | Self::P256Verify | Self::SecretHmacSha384 | Self::Mldsa87SignerSign | Self::LocalExchange => 3,
-            Self::RandP384Agree | Self::RsaPkcs1Sha256Verify => 4,
-            Self::SqliteRun | Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen | Self::X509P384Verify => 5,
-            _ => 2,
-        }
-    }
     /// A public operation, `provider.raw_sha256(data, digest)`: no receiver, so no authority; the
     /// slices it takes, in order.
     pub fn public(name: &str) -> Option<(Self, &'static [bool])> {
@@ -493,7 +338,7 @@ impl HostOp {
     /// handle allows it, so the host enforces the same right the type does.
     pub fn method(name: &str, on: Host) -> Option<(Self, Operand, Out)> {
         use super::scalar::Scalar;
-        let files = on.family() == Family::Files;
+        let files = matches!(on, Host::Dir(_) | Host::File(_));
         let (reads, writes) = match on { Host::Dir(right) => (right.reads(), right.writes()), _ => (false, false) };
         Some(match (name, on) {
             ("raw_path_byte", Host::Dir(_)) => (Self::PathByte, Operand::Given(Scalar::U8), Out::Nothing),

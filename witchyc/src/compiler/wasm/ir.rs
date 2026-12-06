@@ -167,7 +167,7 @@ pub(super) struct Program {
     pub input: bool,
     /// Per host family (`Family::ALL` order): whether an emitted function holds one of its
     /// values, and so whether its imports are present.
-    pub host: [bool; crate::compiler::host::Family::ALL.len()],
+    pub host: [bool; super::imports::Family::ALL.len()],
     pub layouts: super::layout::Layouts,
     pub semantic_receipt: String,
     pub selected_definitions: Vec<(String,usize)>,

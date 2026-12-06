@@ -108,7 +108,7 @@ impl Lower<'_> {
         let kind=match e.kind {
             s::Value::StaticStr(bytes)=>{self.layouts.static_text=true; c::Value::StaticStr(bytes)},
             s::Value::Unit=>c::Value::Unit,s::Value::U64(n)=>c::Value::U64(n),s::Value::Bool(b)=>c::Value::Bool(b),
-            s::Value::EntryConsole=>c::Value::EntryConsole,s::Value::TaskWord=>c::Value::TaskWord,s::Value::InTask=>c::Value::InTask,s::Value::EntryInput=>c::Value::EntryInput,s::Value::EntryHost(h,code)=>c::Value::EntryHost(h,code),s::Value::EntryAllocator=>c::Value::EntryAllocator,
+            s::Value::EntryConsole=>c::Value::EntryConsole,s::Value::TaskWord=>c::Value::TaskWord,s::Value::InTask=>c::Value::InTask,s::Value::EntryInput=>c::Value::EntryInput,s::Value::EntryHost(host,grant)=>c::Value::EntryHost(host,host.authorizer_operand(grant)),s::Value::EntryAllocator=>c::Value::EntryAllocator,
             s::Value::ReadPlace(p)=>c::Value::ReadPlace(self.place(p,locals)?),
             s::Value::Address(p)=>c::Value::Address(self.place(p,locals)?),
             s::Value::Stored(p,v)=>{let v=self.expr(*v,locals)?;c::Value::Stored(self.place(p,locals)?,Box::new(v))},
@@ -282,7 +282,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     let output=plan.instances.iter().any(|i|i.function.locals.iter().any(|l|matches!(l.ty,s::Ty::Console|s::Ty::Borrow{pointee:s::Pointee::Console,..})));
     lower.layouts.output(output);
     // Likewise the file imports: present when an emitted function holds a directory or file.
-    let mut host=[false;crate::compiler::host::Family::ALL.len()];
+    let mut host=[false;super::imports::Family::ALL.len()];
     for local in plan.instances.iter().flat_map(|i|i.function.locals.iter()) {
         if let s::Ty::Host(h)|s::Ty::Borrow{pointee:s::Pointee::Host(h),..}=local.ty && h.imported() { host[h.family().ordinal()]=true; }
     }
@@ -357,7 +357,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
-    use crate::compiler::host::Family;
+    use super::imports::Family;
     for family in [Family::FileSnapshot, Family::Crypto] {
         if program.functions.iter().any(|f| super::pause::any_expr(&f.body, &|e| matches!(e.kind, c::Value::Host(op, ..) if op.family() == family))) {
             program.host[family.ordinal()] = true;
@@ -399,7 +399,7 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
     if program.output && !held.contains(&s::Ty::Console) { return refuse("the output functions (`Console<Write>`)",&|t| t==s::Ty::Console); }
     if program.input && !held.contains(&s::Ty::Input) { return refuse("the input functions (`Console<Read>`)",&|t| t==s::Ty::Input); }
     if program.layouts.uses_heap() && !held.contains(&s::Ty::Allocator) { return refuse("the allocator (`Allocator`)",&|t| t==s::Ty::Allocator); }
-    for family in crate::compiler::host::Family::ALL {
+    for family in super::imports::Family::ALL {
         // Public crypto needs no grant. The snapshot query shares the checked Files grant.
         if family.authorize().is_none() || !program.host[family.ordinal()] { continue; }
         if !held.iter().any(|t| matches!(t,s::Ty::Host(h) if h.imported() && h.family()==family)) { return refuse(&format!("the {family:?} host functions"),&|t| matches!(t,s::Ty::Host(h) if h.imported() && h.family()==family)); }

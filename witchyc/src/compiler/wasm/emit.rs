@@ -140,7 +140,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
             name(&mut imports, profile); name(&mut imports, "read_run");
             imports.extend([0, 2]);
         }
-        for family in crate::compiler::host::Family::ALL {
+        for family in super::imports::Family::ALL {
             if indices.host[family.ordinal()].is_none() { continue; }
             // Type 2, (i64) -> (i64): a code in (a directory's right), `main`'s value out. Then
             // the operations, each of type 1, (i64, i64) -> (i64). None gives the host a view
