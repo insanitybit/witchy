@@ -45,6 +45,22 @@ impl Family {
     pub(super) fn ordinal(self) -> usize { Self::ALL.iter().position(|f| *f == self).expect("listed") }
 }
 
+fn open_right(right: Right) -> u64 {
+    match right {
+        Right::Read => 0,
+        Right::Write => 1,
+        Right::All => 2,
+    }
+}
+
+pub(super) fn argument(argument: crate::compiler::host::ImplicitArgument) -> u64 {
+    use crate::compiler::host::ImplicitArgument;
+    match argument {
+        ImplicitArgument::OpenRight(right) => open_right(right),
+        ImplicitArgument::StoreLookup { sealed } => u64::from(sealed),
+    }
+}
+
 impl Host {
     pub(super) fn family(self) -> Family {
         match self { Self::Dir(_) | Self::File(_) => Family::Files, Self::Clock => Family::Clock, Self::Rand | Self::P384Key => Family::Rand, Self::Env => Family::Env, Self::Args => Family::Args, Self::Net | Self::Socket | Self::Listener | Self::Group => Family::Net,
@@ -57,7 +73,7 @@ impl Host {
     /// for the granted file to read and the granted file to write; 1 for the granted listening
     /// address, which shares the network family with `Net`; 2 for the one connection an
     /// instance of a per-connection program is started for (`main(connection: Socket)`).
-    pub(super) fn code(self) -> u64 { match self { Self::Dir(right) => right.code(), Self::File(Right::Read) => 3, Self::File(Right::Write) => 4, Self::Listener => 1, Self::Socket => 2, _ => 0 } }
+    pub(super) fn code(self) -> u64 { match self { Self::Dir(right) => open_right(right), Self::File(Right::Read) => 3, Self::File(Right::Write) => 4, Self::Listener => 1, Self::Socket => 2, _ => 0 } }
     pub(super) fn authorizer_operand(self, grant: EntryGrant) -> u64 {
         match grant {
             EntryGrant::Default => self.code(),

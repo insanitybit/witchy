@@ -276,7 +276,7 @@ impl Context<'_> {
     pub(super) fn walk(&mut self, e: &Expr) -> Result<()> {
         self.count()?;
         match &e.kind {
-            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::TaskWord | Value::InTask | Value::EntryHost(..) => {}
+            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::TaskWord | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
             // A `&mut` reference that is kept, not handed straight to one operation: a store through it
             // may come at any later point.
             Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { mutable: true, .. }) => { self.place(place)?; self.lend_under(place.root, Vec::new()); }

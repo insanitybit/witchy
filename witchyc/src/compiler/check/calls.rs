@@ -504,28 +504,29 @@ impl Checker<'_> {
                     }
                 }
                 let number = match (operand, args.first()) {
-                    (crate::compiler::host::Operand::Given(Scalar::U64), Some(arg)) => self.expect(arg, Ty::U64),
-                    (crate::compiler::host::Operand::Given(scalar), Some(arg)) => self.expect(arg, Ty::Unsigned(scalar)).map(|e| Expr { ty: Ty::U64, kind: Value::Widen(Box::new(e)) }),
-                    (crate::compiler::host::Operand::Fixed(code), _) => Ok(Expr { ty: Ty::U64, kind: Value::U64(code) }),
+                    (crate::compiler::host::Operand::Given(Scalar::U64), Some(arg)) => self.expect(arg, Ty::U64).map(Some),
+                    (crate::compiler::host::Operand::Given(scalar), Some(arg)) => self.expect(arg, Ty::Unsigned(scalar)).map(|e| Expr { ty: Ty::U64, kind: Value::Widen(Box::new(e)) }).map(Some),
+                    (crate::compiler::host::Operand::Implicit(argument), _) => Ok(Some(Expr { ty: Ty::U64, kind: Value::HostArgument(argument) })),
                     // The slice is lent for the call only: the result is a number.
                     (crate::compiler::host::Operand::Bytes(mutable), Some(arg)) => {
                         let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
-                        self.expect(arg, Ty::Borrow { mutable, pointee: Pointee::Slice(id) })
+                        self.expect(arg, Ty::Borrow { mutable, pointee: Pointee::Slice(id) }).map(Some)
                     }
                     (crate::compiler::host::Operand::Words, Some(arg)) => {
                         let Ty::Slice(id) = self.layouts.slice_of(Ty::U64)? else { unreachable!() };
-                        self.expect(arg, Ty::Borrow { mutable: true, pointee: Pointee::Slice(id) })
+                        self.expect(arg, Ty::Borrow { mutable: true, pointee: Pointee::Slice(id) }).map(Some)
                     }
                     // A handle given to the host: the value is moved, as any argument taken by value.
                     (crate::compiler::host::Operand::Handle(given), Some(arg)) => {
                         let moved = if matches!(&arg.kind, a::Expression::Unary("move", _)) { arg.clone() } else { a::Expr { kind: a::Expression::Unary("move", Box::new(arg.clone())), span: arg.span.clone() } };
-                        self.expect(&moved, Ty::Host(given))
+                        self.expect(&moved, Ty::Host(given)).map(Some)
                     }
-                    _ => Ok(Expr { ty: Ty::U64, kind: Value::U64(0) }),
+                    (crate::compiler::host::Operand::None | crate::compiler::host::Operand::Slices(_), _) => Ok(None),
+                    _ => unreachable!("checked host argument count"),
                 };
                 self.loans = saved;
-                let operands = if matches!(operand, crate::compiler::host::Operand::Slices(_)) { given } else { vec![number?] };
-                let mut operands = operands;
+                let mut operands = given;
+                if let Some(arg) = number? { operands.push(arg); }
                 if let Some(handle) = receiver_value { operands.insert(0, handle); }
                 (result, Value::Host(op, receiver_place, operands))
             }

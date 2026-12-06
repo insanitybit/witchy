@@ -40,8 +40,6 @@ impl Right {
     pub fn named(name: &str) -> Option<Self> { match name { "Read" => Some(Self::Read), "Write" => Some(Self::Write), _ => None } }
     pub fn reads(self) -> bool { self != Self::Write }
     pub fn writes(self) -> bool { self != Self::Read }
-    /// How the host is told which right an open asks for; it checks the handle allows it.
-    pub fn code(self) -> u64 { match self { Self::Read => 0, Self::Write => 1, Self::All => 2 } }
 }
 
 /// Whether a value of type `given` may be used where `wanted` is expected by dropping rights:
@@ -97,9 +95,16 @@ impl Host {
     }
 }
 
-/// What an operation's number operand is: none (0), fixed by the receiver's type, or given.
+/// A runtime operand derived from the chosen operation and receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Operand { None, Fixed(u64), Given(super::scalar::Scalar),
+pub(super) enum ImplicitArgument {
+    OpenRight(Right),
+    StoreLookup { sealed: bool },
+}
+
+/// The operand selected for a host operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Operand { None, Implicit(ImplicitArgument), Given(super::scalar::Scalar),
     /// A `&[U8]` (false) or `&mut [U8]` (true): the range the host reads or fills.
     Bytes(bool),
     /// A `&mut [U64]` the host reads and fills (a wait's entries).
@@ -359,8 +364,8 @@ impl HostOp {
         Some(match (name, on) {
             ("raw_path_byte", Host::Dir(_)) => (Self::PathByte, Operand::Given(Scalar::U8), Out::Nothing),
             // A file has one right: a full `Dir` opens through its `Dir<Read>` or `Dir<Write>` view.
-            ("raw_open_file", Host::Dir(right @ (Right::Read | Right::Write))) => (Self::OpenFile, Operand::Fixed(right.code()), Out::Handle(Host::File(right))),
-            ("raw_open_dir", Host::Dir(right)) => (Self::OpenDir, Operand::Fixed(right.code()), Out::Handle(Host::Dir(right))),
+            ("raw_open_file", Host::Dir(right @ (Right::Read | Right::Write))) => (Self::OpenFile, Operand::Implicit(ImplicitArgument::OpenRight(right)), Out::Handle(Host::File(right))),
+            ("raw_open_dir", Host::Dir(right)) => (Self::OpenDir, Operand::Implicit(ImplicitArgument::OpenRight(right)), Out::Handle(Host::Dir(right))),
             ("raw_make_dir", Host::Dir(_)) if writes => (Self::MakeDir, Operand::None, Out::Number),
             ("raw_status", _) if files => (Self::Status, Operand::None, Out::Number),
             ("raw_read_byte", Host::File(Right::Read)) => (Self::ReadByte, Operand::None, Out::Number),
@@ -419,8 +424,8 @@ impl HostOp {
             ("raw_name_byte", Host::SecretStore) => (Self::SecretNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             // The full secret, which the run must have granted for reading; or its sealing view,
             // whichever way it was granted. The host is told which and checks it.
-            ("raw_get", Host::SecretStore) => (Self::SecretGet, Operand::Fixed(0), Out::Handle(Host::Secret(Right::All))),
-            ("raw_get_sealed", Host::SecretStore) => (Self::SecretGet, Operand::Fixed(1), Out::Handle(Host::Secret(Right::Write))),
+            ("raw_get", Host::SecretStore) => (Self::SecretGet, Operand::Implicit(ImplicitArgument::StoreLookup { sealed: false }), Out::Handle(Host::Secret(Right::All))),
+            ("raw_get_sealed", Host::SecretStore) => (Self::SecretGet, Operand::Implicit(ImplicitArgument::StoreLookup { sealed: true }), Out::Handle(Host::Secret(Right::Write))),
             ("raw_status", Host::SecretStore | Host::Secret(_)) => (Self::SecretStatus, Operand::None, Out::Number),
             // Reading the bytes is `Reveal`'s alone; signing needs only `Seal`.
             ("raw_byte", Host::Secret(Right::Read | Right::All)) => (Self::SecretByte, Operand::Given(Scalar::U64), Out::Number),

@@ -162,6 +162,7 @@ impl Lower<'_> {
                 debug_assert!(call.result==e.ty || matches!((call.result,e.ty),(s::Ty::Borrow{mutable:true,pointee:given},s::Ty::Borrow{mutable:false,pointee:wanted}) if given==wanted), "{:?} as {:?}", call.result, e.ty);
                 c::Value::Call(call.instance.expect("registered concrete call instance"),call.args.into_iter().map(|a|self.expr(a,locals)).collect::<Result<_>>()?)},
             s::Value::Read(p,r)=>c::Value::Read(self.place(p,locals)?,r),
+            s::Value::HostArgument(argument)=>c::Value::U64(super::imports::argument(argument)),
             s::Value::Host(op,p,vs)=>c::Value::Host(op,p.map(|p|self.place(p,locals)).transpose()?,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Print(p,v,w)=>c::Value::Print(self.place(p,locals)?,Box::new(self.expr(*v,locals)?),w),
             s::Value::Exchange(a,b)=>c::Value::Exchange(self.place(a,locals)?,self.place(b,locals)?),

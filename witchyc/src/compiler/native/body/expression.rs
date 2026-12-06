@@ -8,6 +8,7 @@ impl Body<'_, '_> {
         use crate::compiler::host::HostOp;
         let value = match &expr.kind {
             Logical::Unit => return Ok(vec![]),
+            Logical::HostArgument(_) => return Err(error("implicit host argument outside its native call")),
             Logical::U64(n) => self.fb.ins().iconst(I64, *n as i64),
             Logical::Bool(b) => self.fb.ins().iconst(I64, i64::from(*b)),
             Logical::EntryConsole => self.entry_grant(1)?,
@@ -348,13 +349,19 @@ impl Body<'_, '_> {
                 use crate::compiler::host::HostOp;
                 let location = self.locate(receiver)?;
                 let handle = self.read_location(location)?[0];
-                let input = if operands.is_empty() { self.constant(0) } else { self.one(&operands[0])? };
-                let mode = match op {
-                    HostOp::SecretNameByte => self.constant(0),
-                    HostOp::SecretGet => self.fb.ins().iadd_imm_s(input, 1),
-                    HostOp::SecretStatus => self.constant(3),
+                let (input, mode) = match op {
+                    HostOp::SecretNameByte => (self.one(&operands[0])?, 0),
+                    HostOp::SecretGet => {
+                        use crate::compiler::host::ImplicitArgument;
+                        let Logical::HostArgument(ImplicitArgument::StoreLookup { sealed }) = operands[0].kind else {
+                            return Err(error("invalid native secret lookup access"));
+                        };
+                        (self.constant(0), if sealed { 2 } else { 1 })
+                    }
+                    HostOp::SecretStatus => (self.constant(0), 3),
                     _ => unreachable!(),
                 };
+                let mode = self.constant(mode);
                 let result = self.runtime_value(super::storage::Runtime::SecretStore, &[handle, input, mode])?;
                 if expr.ty == Ty::Unit { return Ok(vec![]); }
                 result

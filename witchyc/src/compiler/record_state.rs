@@ -355,7 +355,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::TaskSpawn{allocator,bytes,entry}=>{value(allocator,out);value(bytes,out);value(entry,out);},
         Value::TaskStep(v,w)=>{value(v,out);value(w,out);},
         Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)=>value(v,out),
-        Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..)=>{},
+        Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn walk(body:&[Stmt],out:&mut ProofOnlyNodes){for s in body{match s{
         Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>value(v,out),Stmt::StorePlace(p,op,v)=>{if op.is_some(){out.arithmetic.insert(s as *const Stmt as usize);}place(p,out);value(v,out);},Stmt::Replace(_,p,v)=>{place(p,out);value(v,out);},

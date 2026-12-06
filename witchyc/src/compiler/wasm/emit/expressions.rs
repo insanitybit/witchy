@@ -399,6 +399,11 @@ impl Emitter<'_> {
                         out.extend([0x42, 32, 0x86, 0x84]); // i64.const 32, i64.shl, i64.or
                     }
                 }
+                // The import keeps its fixed signature even when the source method
+                // has no operand beyond the handle.
+                let passed = usize::from(receiver.is_some()) + operands.len();
+                debug_assert!(passed <= op.arity());
+                for _ in passed..op.arity() { out.extend([0x42, 0]); }
                 call(out, self.indices.host[op.family().ordinal()].expect("typed host import") + op.offset());
                 if expr.ty == Ty::Unit { out.push(0x1a); }
             }

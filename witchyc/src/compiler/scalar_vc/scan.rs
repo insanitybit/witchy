@@ -172,7 +172,7 @@ impl Scan<'_> {
             | Value::EntryAllocator
             | Value::TaskWord
             | Value::InTask
-            | Value::EntryHost(..) => {}
+            | Value::EntryHost(..) | Value::HostArgument(_) => {}
             Value::ReadPlace(place) | Value::Move { place, .. } | Value::Address(place) => {
                 self.place(place);
                 if matches!(e.ty, Ty::Borrow { mutable: true, .. }) {

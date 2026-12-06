@@ -191,7 +191,7 @@ impl Builder {
             Value::Storage{op,receiver,index,value,buffer}=>Value::Storage{op,receiver:Box::new(self.expr(*receiver,owner,args)?),index:Box::new(self.expr(*index,owner,args)?),value:value.map(|v|self.expr(*v,owner,args).map(Box::new)).transpose()?,buffer:self.buffer(buffer,owner,args)?},
             // Leaves only, named one by one: a new kind of value that holds expressions or places
             // must say how its types are made concrete (a catch-all once skipped slices).
-            leaf @ (Value::StaticStr(_)|Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..))=>leaf,
+            leaf @ (Value::StaticStr(_)|Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_))=>leaf,
         };Ok(e)
     }
     fn block(&mut self,body:Vec<Stmt>,owner:FunctionId,args:&[Ty])->Result<Vec<Stmt>>{body.into_iter().map(|s|Ok(match s{

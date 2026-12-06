@@ -58,6 +58,8 @@ pub(super) struct Expr {
 
 #[derive(Clone, Debug)]
 pub(super) enum Value {
+    /// An implicit operand of a host call. Source expressions cannot construct one.
+    HostArgument(super::host::ImplicitArgument),
     /// Immutable UTF-8 bytes stored for the lifetime of the executable.
     StaticStr(std::sync::Arc<str>),
     Unit,

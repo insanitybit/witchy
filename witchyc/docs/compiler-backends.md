@@ -22,6 +22,23 @@ test-image format and its runtime adapter. Its lowered representation is
 private. A resident Wasm build can overlap proof preparation with backend
 lowering.
 
+## Deliberate target differences
+
+- Wasm uses a 32-bit linear memory address. Native ARM64 uses the 64-bit host
+  address width. `Usize` follows that width, and `static if` can select source
+  for the requested backend or operating system.
+- The Wasm backend owns linear memory, frame limits, imports and fixed import
+  signatures. The native backend owns machine frames, object linking and the
+  native launch runtime. Runtime capability support is checked by the selected
+  backend.
+- Checked host operations carry authority and typed arguments. Wasm adds any
+  padding its import signatures require when it emits a call.
+- The Wasm package test driver publishes guest images and its test catalog.
+  Package discovery, ownership checks and proof admission are shared compiler
+  services.
+- Wasm images are reusable only for the matching heap configuration and target.
+  A cache hit still goes through proof admission for the current source.
+
 ## Boundary audit
 
 | Area | What to verify |
