@@ -3,6 +3,9 @@
 use super::sys;
 use core::ffi::c_int;
 
+#[path = "file_limits.rs"]
+pub(super) mod file_limits;
+
 const EINTR: c_int = 4;
 
 /// Writes all of `bytes` to the descriptor, retrying interrupted calls.
@@ -216,7 +219,7 @@ extern "C" fn witchy_broker_directory_list(channel: c_int, slot: u32, source: u8
 }
 
 pub(super) fn witchy_broker_file_commit(channel: c_int, slot: u32, data: &[u8]) -> c_int {
-    if data.len() > 1024 * 1024 {
+    if data.len() > file_limits::MAX_BYTES as usize {
         return IO_ERROR;
     }
     let [a, b, c, d] = (data.len() as u32).to_be_bytes();

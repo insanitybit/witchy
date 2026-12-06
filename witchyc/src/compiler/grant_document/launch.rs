@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 #[path = "../../../runtime/native/exec_deadline_limits.rs"]
 mod exec_deadline;
 
-#[path = "../../../runtime/native/file_snapshot_limit.rs"]
-mod file_snapshot_limit;
+#[path = "../../../runtime/native/file_limits.rs"]
+mod file_limits;
 
 #[path = "../../../runtime/native/heap_limit.rs"]
 mod heap_limit;
@@ -515,7 +515,8 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "output-bytes" => (takes(&["Console<Write>"]) || takes(&["Stderr"]), 1 << 40),
             "input-bytes" => (takes(&["Console<Read>"]), 1 << 40),
             "fs-bytes" => (takes(&["File<Read>", "File<Write>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
-            "file-bytes" => (takes(&["File<Read>"]), file_snapshot_limit::MAX_BYTES),
+            "file-bytes" => (takes(&["File<Read>"]), file_limits::MAX_BYTES),
+            "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_BYTES),
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
             "net-bytes" => (takes(&["Net", "Listener", "Socket"]), 1 << 40),
             "exec-bytes" => (takes(&["Exec"]), 256 << 20),
@@ -530,10 +531,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             // Beside the run's own: each connection's worker and broker start with this much.
             "fs-bytes-per-connection" => (takes(&["Socket"]) && takes(&["File<Read>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "fs-entries-per-connection" => (takes(&["Socket"]) && takes(&["Dir", "Dir<Write>"]), 1 << 40),
-            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, fs-entries, net-bytes, exec-bytes, exec-deadline-ms, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
+            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, write-file-bytes, fs-entries, net-bytes, exec-bytes, exec-deadline-ms, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
         };
         if !applies { errors.push(format!("[limits].{key} limits a grant main does not take")); continue; }
-        let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-deadline-ms" | "exec-processes" | "file-bytes");
+        let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-deadline-ms" | "exec-processes" | "file-bytes" | "write-file-bytes");
         match value {
             Value::Number(n) if *n <= most && (!positive || *n > 0) => {
                 records.push(vec!["limit".into(), key.clone(), n.to_string()]);
@@ -689,6 +690,23 @@ mod tests {
         let wire = planned(text, &entry).unwrap();
         assert!(wire.contains("limit\tfile-bytes\t2097152\n"));
         let wrong_grant = planned(text, &[parameter("target", "File<Write>")]).unwrap_err();
+        assert!(wrong_grant.contains("limits a grant main does not take"));
+        for invalid in ["0", "2097153"] {
+            let error = planned(&text.replace("2097152", invalid), &entry).unwrap_err();
+            assert!(error.contains("from 1 to 2097152"), "{error}");
+        }
+    }
+
+    #[test]
+    fn staged_write_limit_applies_only_to_a_direct_write_file_grant() {
+        let text = "[launch]\nversion = 1\n[files]\ntarget = \"/tmp/release\"\n[limits]\nwrite-file-bytes = 2097152\n";
+        let entry = [parameter("target", "File<Write>")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("limit\twrite-file-bytes\t2097152\n"));
+        let directory = text.replace("[files]", "[dirs]").replace(
+            "target = \"/tmp/release\"", "target = { root = \"/tmp\", rights = [\"Write\"] }",
+        );
+        let wrong_grant = planned(&directory, &[parameter("target", "Dir<Write>")]).unwrap_err();
         assert!(wrong_grant.contains("limits a grant main does not take"));
         for invalid in ["0", "2097153"] {
             let error = planned(&text.replace("2097152", invalid), &entry).unwrap_err();

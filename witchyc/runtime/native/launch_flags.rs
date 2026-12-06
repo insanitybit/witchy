@@ -442,6 +442,7 @@ struct NativeLaunch {
     write_dir_fd: c_int,
     file_fd: c_int,
     file_bytes: Option<u64>,
+    write_file_bytes: Option<usize>,
     input_fd: c_int,
     exec_fd: c_int,
     output_fd: c_int,
@@ -504,6 +505,7 @@ impl NativeLaunch {
             write_dir_fd: -1,
             file_fd: -1,
             file_bytes: None,
+            write_file_bytes: None,
             input_fd: -1,
             exec_fd: -1,
             output_fd: -1,
@@ -761,6 +763,9 @@ impl NativeLaunch {
         grants &= required;
         if let Some(bytes) = self.heap_bytes {
             super::heap::set_limit(bytes);
+        }
+        if let Some(bytes) = self.write_file_bytes {
+            super::broker_directory::set_root_output_limit(bytes);
         }
         if !witchy_bind_path_grants(
             required, grants, paths.file, self.file_fd,
@@ -1325,6 +1330,15 @@ fn read_manifest(
                         .filter(|&bytes| (1..=super::file_snapshot::MAX_BYTES).contains(&bytes))
                     else { return fail(); };
                     if required & 256 == 0 || mac.file_bytes.replace(bytes).is_some() {
+                        return fail();
+                    }
+                    continue;
+                }
+                if name == b"write-file-bytes" {
+                    let Some(bytes) = super::budget::parse_limit(value)
+                        .filter(|&bytes| (1..=super::broker_directory::MAX_BYTES).contains(&bytes))
+                    else { return fail(); };
+                    if required & 2048 == 0 || mac.write_file_bytes.replace(bytes as usize).is_some() {
                         return fail();
                     }
                     continue;

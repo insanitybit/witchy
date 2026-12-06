@@ -7,6 +7,7 @@ use core::{
 };
 
 use super::{
+    broker_directory::{DEFAULT_BYTES, MAX_BYTES, root_output_limit},
     broker_transport::{witchy_broker_file_commit, witchy_broker_output_open},
     file_reader::channel,
     io_budget::{witchy_filesystem_charge, witchy_filesystem_remaining},
@@ -14,7 +15,7 @@ use super::{
 
 const SLOTS: usize = 16;
 const ROOT: u64 = 2048;
-const CAPACITY: usize = 1024 * 1024;
+const DIRECTORY_CAPACITY: usize = DEFAULT_BYTES as usize;
 const IO: u64 = 5;
 const TOO_LARGE: u64 = 3;
 
@@ -33,7 +34,7 @@ impl Output {
     };
 }
 
-static mut ROOT_BYTES: [u8; CAPACITY] = [0; CAPACITY];
+static mut ROOT_BYTES: [u8; MAX_BYTES as usize] = [0; MAX_BYTES as usize];
 static ROOT_OUTPUT: Global<Output> = Global::new(Output {
     handle: ROOT,
     length: 0,
@@ -79,7 +80,7 @@ unsafe extern "C" fn witchy_open_directory_output(
         if outputs[slot].handle != 0 {
             continue;
         }
-        let bytes = unsafe { malloc(CAPACITY) }.cast::<u8>();
+        let bytes = unsafe { malloc(DIRECTORY_CAPACITY) }.cast::<u8>();
         if bytes.is_null() {
             return IO;
         }
@@ -110,11 +111,11 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
     if (1..=IO).contains(&handle) && matches!(op, 0 | 3 | 4) {
         return if op == 0 { handle } else { 0 };
     }
-    let (slot, mut output) = if handle == ROOT {
-        (SLOTS, ROOT_OUTPUT.get())
+    let (slot, mut output, capacity) = if handle == ROOT {
+        (SLOTS, ROOT_OUTPUT.get(), root_output_limit())
     } else {
         let slot = handle as usize % SLOTS;
-        (slot, OUTPUTS.get()[slot])
+        (slot, OUTPUTS.get()[slot], DIRECTORY_CAPACITY)
     };
     if handle == 0 || output.handle != handle {
         trap();
@@ -133,7 +134,7 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
         0 => return 0,
         3 | 4 => {
             let result = if op == 3 {
-                // SAFETY: a live output owns `CAPACITY` bytes at `bytes`, of
+                // SAFETY: a live output owns `capacity` bytes at `bytes`, of
                 // which writes have initialized the first `length`.
                 let staged = unsafe { core::slice::from_raw_parts(output.bytes, output.length) };
                 witchy_broker_file_commit(channel, slot as u32, staged)
@@ -153,7 +154,7 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
         1 | 2 => {}
         _ => trap(),
     }
-    let available = ((CAPACITY - output.length) as u64).min(witchy_filesystem_remaining());
+    let available = ((capacity - output.length) as u64).min(witchy_filesystem_remaining());
     if op == 1 {
         let Ok(byte) = u8::try_from(value) else {
             trap()
@@ -161,7 +162,7 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
         if available == 0 {
             return TOO_LARGE;
         }
-        // SAFETY: a live output owns `CAPACITY` bytes at `bytes`, and its
+        // SAFETY: a live output owns `capacity` bytes at `bytes`, and its
         // length is short of that, since something is available.
         unsafe { output.bytes.add(output.length).write(byte) };
         output.length += 1;

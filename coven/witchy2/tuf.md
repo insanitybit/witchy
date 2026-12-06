@@ -368,6 +368,27 @@ An installed client uses those pinned workers by default. The explicit
 module flags still accept a complete independently pinned set. A worker
 whose bytes differ from its pin is refused.
 
+### Qualify the native HTTPS downloader
+
+Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Set the manifest's
+endpoint to the mirror's HTTPS host and port before building. The manifest
+binds one CA file and one atomic output file. The downloader accepts its
+request on standard input and can stage up to 2 MiB of response bytes.
+
+From the repository root, run the optional test with a Python TLS 1.3
+implementation and a native compiler configured for the pinned AWS-LC FIPS
+provider and Lean.
+
+```sh
+python3 coven/witchy2/tests/native_download_witness.py "$(command -v witchyc)"
+```
+
+The test uses an independent TLS 1.3 server with an ephemeral CA. It checks
+the exact bytes at the 2 MiB ceiling, the 1 MiB default, trust-pin and short
+response refusal, and preservation of a prior output.
+Pass the optional fixture directory exported by the extractor test to
+verify a signed release after downloading it over native HTTPS.
+
 ### Qualify the native extractor
 
 From the repository root, build with the native manifest to grant a bounded
@@ -387,6 +408,8 @@ ephemeral signing credentials. It checks the extracted bytes, verifies
 refusal of an invalid signature and an incorrect locked payload digest, and
 checks that a repeat invocation preserves the destination. The extractor
 runs with an empty environment during the test.
+Give the test an optional new directory as its third argument to export the
+signed target, extraction request, expected receipt, and package bytes.
 
 ### Discover published versions
 

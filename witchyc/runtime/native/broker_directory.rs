@@ -4,11 +4,24 @@
 use super::linux_stat::{Stat, stat};
 #[cfg(target_os = "macos")]
 use super::seatbelt::{Stat, stat};
-use super::global::Table;
+use super::global::{Global, Table};
 use core::{
     ffi::{CStr, c_char, c_int, c_void},
     mem::MaybeUninit,
 };
+
+pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_BYTES};
+
+static ROOT_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
+
+// Set once at launch before either the broker or the guest can start.
+pub(super) fn set_root_output_limit(bytes: usize) {
+    ROOT_OUTPUT_LIMIT.set(bytes);
+}
+
+pub(super) fn root_output_limit() -> usize {
+    ROOT_OUTPUT_LIMIT.get()
+}
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
@@ -1494,7 +1507,8 @@ pub(super) fn witchy_broker_output_request(
     } else {
         0
     };
-    if length > 1024 * 1024 {
+    let limit = if slot == 16 { root_output_limit() } else { DEFAULT_BYTES as usize };
+    if length > limit {
         return false;
     }
     let temporary = if staging >= 0 && slot < 16 {

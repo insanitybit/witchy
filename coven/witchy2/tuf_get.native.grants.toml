@@ -1,0 +1,32 @@
+[launch]
+version = 1
+
+[flags]
+ca-file = { type = "path" }
+destination-file = { type = "path" }
+
+[files]
+roots = { from = "arg", name = "ca-file" }
+file = { path = { from = "arg", name = "destination-file" }, mode = "create" }
+
+[input]
+input = { stdin = true }
+
+[net]
+net = ["registry.example.test:443"]
+
+[clock]
+clock = true
+
+[rand]
+rng = true
+
+[limits]
+deadline-ms = 15000
+heap-bytes = 67108864
+input-bytes = 1025
+net-bytes = 3145728
+write-file-bytes = 2097152
+fs-bytes = 2621696
+fs-entries = 1
+output-bytes = 32

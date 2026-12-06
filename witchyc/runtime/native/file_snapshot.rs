@@ -18,9 +18,7 @@ unsafe extern "C" {
     fn free(data: *mut c_void);
 }
 
-#[path = "file_snapshot_limit.rs"]
-mod limits;
-pub(super) use limits::{DEFAULT_BYTES, MAX_BYTES};
+pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_BYTES};
 const EINTR: c_int = 4;
 
 #[derive(Clone, Copy)]

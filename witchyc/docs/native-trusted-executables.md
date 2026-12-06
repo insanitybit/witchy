@@ -138,7 +138,9 @@ checked `main`, before proof work:
 - `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create", within =
   SOURCE }`. The directory part is resolved as a directory source is; the leaf is a plain
   name. `replace` (the default) makes or replaces the file whole when it is closed; `create`
-  makes it only if absent. A descriptor cannot name a written file. Combinations the runtime cannot keep apart are refused: two parameters of one
+  makes it only if absent. A descriptor cannot name a written file. An output can stage up to
+  1 MiB by default. `[limits].write-file-bytes` sets the limit for a direct `File<Write>`
+  from 1 to 2097152. The run's `fs-bytes` budget also applies. Combinations the runtime cannot keep apart are refused: two parameters of one
   kind (other than secrets and user capabilities), any directory pair other than one
   `Dir<Read>` with one `Dir<Write>`, data-only with two directories, and native secrets with
   `Exec`. A secret beside a `File<Read>`, `Console<Read>`, a directory of any rights or a written
