@@ -174,6 +174,27 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                 .ok_or_else(|| error("record proof exchange requires a modeled right place"))?;
             Ok(vec![(after, Symbol::Unit)])
         }
+        Value::Storage { op: StorageOp::TakePrefixUnchecked, receiver, index, .. } if !m.is_caller() => {
+            let mut out = Vec::new();
+            for (s, receiver) in value(m, s, receiver, true)? {
+                let Symbol::Buffer(id) = receiver else {
+                    return Err(error("prefix discard requires an allocation focus"));
+                };
+                for (mut s, count) in value(m, s, index, true)? {
+                    let count = scalar(&count)?;
+                    let focus = m.live_focus(&s, id)?;
+                    m.check(&s, format!("{count} ≤ {}", focus.capacity), false)?;
+                    m.check(&s, format!("∀ j : Nat, j < {count} → {} j ≠ none", focus.cells), true)?;
+                    let emptied = m.bind("Nat → Option α", format!(
+                        "(fun j : Nat => if j < {count} then none else {} j)", focus.cells,
+                    ))?;
+                    m.seen_unchecked(e);
+                    s.foci.get_mut(&id).expect("live allocation").cells = emptied;
+                    out.push((s, Symbol::Unit));
+                }
+            }
+            Ok(out)
+        }
         Value::Storage { op: StorageOp::ReleaseAllocation, receiver, index, .. } if !m.is_caller() => {
             let mut out = Vec::new();
             for (s, owner) in value(m, s, receiver, true)? {

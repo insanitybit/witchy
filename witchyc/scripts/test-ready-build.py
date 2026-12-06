@@ -129,11 +129,11 @@ try:
     assert images and all(Path(image).is_relative_to(Path(root)) for image in images)
     report['loaded_sdk_images']=images;save()
     second=request(proc,lemma+vec,'valid-edit')
-    for record, count in [(first, 7), (second, 8)]:
+    for record, count in [(first, 5), (second, 6)]:
         proof=record['check']['selected_generation_kernel_checks']
         assert len(record['check']['obligations']) == count
         assert proof['admission_reuse'] is False and proof['body_interface_reuse'] is False
-        assert any(goal.get('function') == 'close' and goal.get('callee') == 'clear'
+        assert any(goal.get('function') == 'close' and goal['goal_kind'] == 'function_body'
                    for goal in record['check']['obligations'])
         assert proof['verified_immutable'] is False and proof['sdk_path_currentness'] is False
         assert 'body_install_ns' not in proof and output.read_bytes()==reference

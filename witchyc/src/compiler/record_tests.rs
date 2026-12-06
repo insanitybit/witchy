@@ -182,3 +182,20 @@ fn dead_owned_unsafe_nodes_are_audited_and_unproved_or_unsupported_contexts_refu
     let unproved="fn hidden<T>(input: Shelf<T>, item: T) -> Result<Shelf<T>, Refusal<T>>:\n    var shelf = move input\n    if false:\n        memory.init_unchecked(&mut shelf.data, 0, item)\n    return Ok(move shelf)\n";let hidden=prepared(&owned_unchecked(unproved)).unwrap();assert!(hidden.iter().any(|g|g.source.as_ref().is_some_and(|s|s.function=="hidden") && g.statement.contains("False")));
     let unsupported=source.replace("memory.init_unchecked(&mut shelf.data, index, item)","memory.get_unchecked(&shelf.data, index)");assert_eq!(prepared(&unsupported).err().unwrap().code,"W0401");
 }
+
+#[test]
+fn discarding_a_copy_prefix_proves_it_is_initialized_and_release_proves_the_rest_empty() {
+    let fixture = include_str!("../../tests/fixtures/ready-vec.wy");
+    let declarations = &fixture[..fixture.find("type Pair:").unwrap()];
+    let close = &fixture[fixture.find("fn close<T>").unwrap()..fixture.find("fn report(").unwrap()];
+    let statement = |body: &str| {
+        let source = format!("{declarations}{body}fn main():\n    return\n");
+        prepared(&source).unwrap().pop().unwrap().statement
+    };
+    let valid = statement(close);
+    assert!(valid.contains("j ≠ none"), "{valid}");
+    assert!(valid.contains("j = none"), "{valid}");
+    let too_many = close.replace("memory.take_prefix_unchecked(&mut data, length)",
+        "memory.take_prefix_unchecked(&mut data, capacity)");
+    assert_ne!(valid, statement(&too_many));
+}

@@ -45,15 +45,8 @@ fn close<T>(input: Vec<T>):
     let length = input.length
     let capacity = input.capacity
     var data = move input.data
-    clear(&mut data, length, capacity)
+    memory.take_prefix_unchecked(&mut data, length)
     memory.release_allocation(move data, capacity)
-
-fn clear<T>(data: &mut Allocation<T>, length: U64, capacity: U64):
-    requires memory.prefix(data, length, capacity)
-    ensures memory.prefix(data, 0, capacity)
-    proof:
-        auto
-    memory.take_prefix_unchecked(data, length)
 
 fn report(console: &Console<Write>, first_refused: U64, second_refused: U64, length: U64, capacity: U64):
     console.print_int(first_refused)
