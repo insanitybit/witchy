@@ -126,7 +126,7 @@ pub(super) fn compile(
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "allocator" | "clock" | "rand" | "env" | "args" | "grant" | "net"
-                        | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "limit" | "identity" | "end") {
+                        | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "limit" | "identity" | "local-service" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for linux-arm64 (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
                 }
@@ -151,6 +151,9 @@ pub(super) fn compile(
     let phase = Instant::now();
     let plan = instances::prepare(logical)?;
     let grants = entry_grants(&plan)?;
+    if grants & (1 << 20) != 0 && launch.is_none() {
+        return Err(error("a native LocalService requires an embedded launch manifest"));
+    }
     times.plan_ns = phase.elapsed().as_nanos();
 
     let phase = Instant::now();
@@ -220,6 +223,7 @@ fn host_grant(host: super::host::Host) -> Option<u64> {
         Host::Net => 4,
         Host::Listener => 512,
         Host::Socket => 131072,
+        Host::LocalService => 1 << 20,
         Host::Dir(Right::Read) => 1024,
         Host::Dir(Right::Write) => 4096,
         Host::Dir(Right::All) => 8192,

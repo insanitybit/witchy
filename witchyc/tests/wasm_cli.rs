@@ -791,6 +791,10 @@ mod native_macos;
 mod native_file_reads;
 
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[path = "wasm_cli/native_local_service.rs"]
+mod native_local_service;
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
 #[path = "wasm_cli/native_tasks.rs"]
 mod native_tasks;
 

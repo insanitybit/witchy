@@ -890,6 +890,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"store" => 65536,
         b"socket" => 131072,
         b"exec" => 262144,
+        b"local-service" => super::broker_socket::local_service::GRANT,
         b"dir" => match record.field(1).map(CStr::to_bytes) {
             Some(b"read") => 1024,
             Some(b"write") => 4096,
@@ -987,7 +988,8 @@ fn read_manifest(
         let Some(grant) = manifest_grant(record) else {
             return fail();
         };
-        const UNIQUE: u64 = 1024 | 4096 | 8192 | 256 | 2048 | 8 | 64 | 512 | 262144 | 131072;
+        const UNIQUE: u64 = 1024 | 4096 | 8192 | 256 | 2048 | 8 | 64 | 512 | 262144 | 131072
+            | super::broker_socket::local_service::GRANT;
         if grant & planned & UNIQUE != 0 {
             return fail();
         }
@@ -1076,6 +1078,17 @@ fn read_manifest(
             b"socket" => {
                 mac.listener = record.raw(1);
                 mac.connection.enabled = true;
+            }
+            b"local-service" => {
+                use super::launch_plan::{descriptor_number, witchy_launch_take};
+                let (Some(kind), Some(descriptor), Some(reply)) = (record.field(1), record.field(2), record.field(3)) else {
+                    return fail();
+                };
+                let Some(descriptor) = descriptor_number(descriptor.to_bytes()) else { return fail() };
+                let Some(reply) = super::budget::parse_limit(reply.to_bytes()).and_then(|n| usize::try_from(n).ok()) else { return fail() };
+                if kind != c"fd" || !super::broker_socket::local_service::bind(witchy_launch_take(launch, descriptor), reply) {
+                    return fail();
+                }
             }
             b"dir" => {
                 let Some([kind, value, within_kind, within_value]) = four(&record, 3) else {

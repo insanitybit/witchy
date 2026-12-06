@@ -73,7 +73,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut review = vec![format!("manifest sha256 {digest}, launch plan version {PLAN_VERSION}")];
     for section in document.keys() {
-        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths") {
+        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service") {
             errors.push(format!("[{section}] is not a grant section"));
         }
     }
@@ -223,6 +223,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "Console<Read>" => "input", "Args" => "args",
             "Exec" => "exec",
             "Socket" => "listen",
+            "LocalService" => "local_service",
             other => { errors.push(format!("{name}: {other} cannot be granted by a launch manifest")); continue }
         } };
         let Some(value) = document.get(section).and_then(|entries| entries.get(name)) else {
@@ -331,6 +332,20 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 for endpoint in &endpoints { records.push(vec!["net".into(), endpoint.clone()]); }
                 review.push(format!("{name}: Net, dialing only {}", endpoints.join(", ")));
             }
+            ("local_service", Value::Text(endpoint)) => {
+                let Some(fd) = endpoint.strip_prefix("fd:").and_then(|n| n.parse::<u32>().ok())
+                    .filter(|fd| (3..=1023).contains(fd) && *endpoint == format!("fd:{fd}")) else {
+                    wrong("a LocalService requires a connected Unix stream `fd:N` (3 to 1023)");
+                    continue;
+                };
+                let reply = match document.get("limits").and_then(|limits| limits.get("local-service-reply-bytes")) {
+                    Some(Value::Number(n)) if (1..=20 * 1024 * 1024).contains(n) => *n,
+                    None => 16_384,
+                    _ => { wrong("local-service-reply-bytes must be between 1 and 20971520"); continue; }
+                };
+                records.push(vec!["local-service".into(), "fd".into(), fd.to_string(), reply.to_string()]);
+                review.push(format!("{name}: LocalService, one request per connection to inherited Unix stream fd:{fd}, at most {reply} reply bytes"));
+            }
             // `main(connection: Socket)`: the executable listens and runs `main` once for each
             // connection it accepts, in a new sandboxed worker.
             ("listen", Value::Text(address)) if ty == "Socket" => match listener(address) {
@@ -420,6 +435,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let takes = |kinds_: &[&str]| kinds_.iter().any(|k| kinds.contains_key(k));
     let mut shown_limits = Vec::new();
     for (key, value) in document.get("limits").into_iter().flatten() {
+        if key == "local-service-reply-bytes" {
+            if !takes(&["LocalService"]) { errors.push(format!("[limits].{key} requires a LocalService")); }
+            continue;
+        }
         let (applies, most): (bool, u64) = match key.as_str() {
             "deadline-ms" => (true, u64::from(u32::MAX)),
             "output-bytes" => (takes(&["Console<Write>"]), 1 << 40),
@@ -457,7 +476,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     // its own copy from the start; outbound endpoints and programs are the launch's. A written
     // file is one object every connection would share. TlsSigner handles are
     // usable in workers. Each signs through the fixed TLS server operation.
-    if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner")) {
+    if kinds.contains_key("LocalService") && !kinds.contains_key("Socket") {
+        errors.push("a LocalService requires a Socket entry".into());
+    }
+    if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner" | "LocalService")) {
         errors.push("a socket-entry server takes only directories, File<Read>, Console<Read>, Console<Write>, Net, Exec, Allocator, Clock, Rand, Args, Env, TlsSigner and user capabilities beside its Socket".into());
     }
     if kinds.contains_key("Socket") && kinds.contains_key("Console<Read>") {

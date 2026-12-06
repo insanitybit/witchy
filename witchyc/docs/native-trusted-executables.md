@@ -48,7 +48,8 @@ would embed, with each source and limit and no resolved value.
 
 The manifest is a [grant document](../src/compiler/grant_document.rs): the same parser, sections
 and parameter mapping that `wasm-grants` reads (`[dirs]`, `[files]`, `[input]`, `[env]`,
-`[args]`, `[net]`, `[listen]`, `[clock]`, `[rand]`, `[secrets]`, `[user_caps]`, `[paths]`).
+`[args]`, `[net]`, `[listen]`, `[clock]`, `[rand]`, `[secrets]`, `[local_service]`,
+`[user_caps]`, `[paths]`).
 A manifest adds:
 
 - `[launch] version = 1`, required, the only entry of that section.
@@ -149,6 +150,13 @@ checked `main`, before proof work:
     key is loaded at launch. The worker uses it through the fixed TLS
     signing operation. Other secret grants, `Listener`, and
     `File<Write>`/`File` are refused beside a `Socket`.
+  - A `LocalService` binds an inherited connected Unix stream, for example
+    `[local_service]` with `transactions = "fd:5"`. Only the broker keeps the
+    descriptor. Each worker can exchange one message by the connection deadline.
+    The request and reserved reply capacity count against the network budget.
+    `local-service-reply-bytes` in `[limits]` defaults to 16384 and may be set as
+    high as 20971520. An incomplete exchange retires the stream. Later workers
+    receive a failed exchange without sending another request.
 - Source-only fields (comments, review text, the document's path) are stripped. What remains is
   the plan, embedded as `witchy_launch_plan`: read-only data, tab-separated records, one per
   line, beginning `witchy-launch-plan\t1\tMANIFEST_SHA256` and ending `end`. A development build

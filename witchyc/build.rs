@@ -39,6 +39,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     println!("cargo:rerun-if-changed=runtime/native");
     println!("cargo:rerun-if-changed=src/compiler/exec_env_policy.rs");
+    println!("cargo:rerun-if-changed=src/compiler/local_service_protocol.rs");
     println!("cargo:rerun-if-changed=src/compiler/pkix.rs");
     println!("cargo:rerun-if-changed=src/compiler/pkix/ffi.rs");
     println!("cargo:rerun-if-changed=src/compiler/tls_signature.rs");

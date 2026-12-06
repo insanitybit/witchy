@@ -349,6 +349,9 @@ unsafe fn start_worker(
         ..NETWORK.get()
     });
     super::file_reader::bind_channel(channel);
+    if !super::broker_socket::local_service::start_worker() {
+        _exit(setup_failed);
+    }
     for i in 0..queue.len {
         let at = (queue.head + i) % queue.capacity;
         close(queue.slots[at]);
@@ -531,7 +534,7 @@ unsafe fn serve_connections(
             close(connection);
             return fail(c"witchy: could not block supervisor stop signals\n");
         }
-        let broker = witchy_net_connection_broker(connection, slot, relay);
+        let broker = witchy_net_connection_broker(connection, slot, relay, timeout);
         *channel = broker;
         if broker < 0 {
             stop_signals(2);
@@ -562,6 +565,7 @@ unsafe fn serve_connections(
         stop_signals(1);
         let cleaned =
             witchy_broker_stop_checked(channel, *relay, matches!(result, -1 | 1 | 2 | 3 | 4));
+        let cleaned = super::broker_socket::local_service::retire_interrupted() && cleaned;
         #[cfg(target_os = "linux")]
         let cleaned = {
             let swept = grants & 262144 == 0 || witchy_exec_sweep_own();
@@ -1308,7 +1312,7 @@ pub(super) unsafe fn launch_connections(
     {
         return fail(c"native Socket entry reads its input once, before the first connection: it requires --input-bytes of at most 16 MiB covering all of it\n");
     }
-    let keep = [root_fd, write_fd, exec_fd];
+    let keep = [root_fd, write_fd, exec_fd, super::broker_socket::local_service::descriptor()];
     #[cfg(target_os = "linux")]
     use super::linux_sandbox::witchy_close_inherited_keeping;
     #[cfg(target_os = "macos")]
@@ -1432,7 +1436,8 @@ pub(super) unsafe fn launch_connections(
     let status = if sys::getrlimit(RLIMIT_NOFILE, &mut descriptors) != 0 {
         2
     } else {
-        let room = descriptors.current.saturating_sub(RESERVED_DESCRIPTORS);
+        let service_descriptor = u64::from(super::broker_socket::local_service::descriptor() >= 0);
+        let room = descriptors.current.saturating_sub(RESERVED_DESCRIPTORS + service_descriptor);
         let waiting = waiting.min(room);
         if endpoint_text.to_bytes().rsplit(|&byte| byte == b':').next()
             .is_some_and(|number| number.iter().all(|&digit| digit == b'0'))
@@ -1494,7 +1499,8 @@ fn connection_launch_allowed(
         | 8192
         | 16384
         | 262144
-        | super::tls_grant::TLS_SIGNER;
+        | super::tls_grant::TLS_SIGNER
+        | super::broker_socket::local_service::GRANT;
     if per_connection != (required & ENTRY_SOCKET != 0) {
         return false;
     }

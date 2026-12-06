@@ -129,6 +129,7 @@ fn relay(
     while let Some((operation, count, frame_slot)) = witchy_broker_read_request(channel) {
         let slot = frame_slot as usize;
         let ok = match operation {
+            local_service::EXCHANGE => local_service::relay(channel, frame_slot, count),
             32 => {
                 let base = if slot == SLOTS {
                     if count != 0 { write_root } else { root }

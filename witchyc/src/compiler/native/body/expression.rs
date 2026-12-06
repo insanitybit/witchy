@@ -621,6 +621,13 @@ impl Body<'_, '_> {
                 let location = self.locate(receiver)?;
                 return self.read_location(location);
             }
+            Logical::Host(HostOp::LocalExchange, Some(receiver), operands) if super::super::BROKERED => {
+                let location = self.locate(receiver)?;
+                let handle = self.read_location(location)?[0];
+                let (request, length) = self.slice(&operands[0])?;
+                let (reply, capacity) = self.slice(&operands[1])?;
+                self.runtime_value(super::storage::Runtime::LocalExchange, &[handle, request, length, reply, capacity])?
+            }
             Logical::Host(op, receiver, operands) if super::super::BROKERED => {
                 use crate::compiler::host::HostOp;
                 use super::storage::Runtime;

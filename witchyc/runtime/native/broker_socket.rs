@@ -216,7 +216,10 @@ pub(super) fn witchy_net_accept_connection(listener: c_int, timeout: u32) -> c_i
 
 /// Consumes an accepted stream. On success returns the private channel and
 /// writes the broker PID. Only the single-threaded supervisor calls this.
-pub(super) fn witchy_net_connection_broker(stream: c_int, slot: u32, relay: &mut c_int) -> c_int {
+#[path = "local_service.rs"]
+pub(super) mod local_service;
+
+pub(super) fn witchy_net_connection_broker(stream: c_int, slot: u32, relay: &mut c_int, timeout: u64) -> c_int {
     unsafe extern "C" {
         fn fork() -> c_int;
         safe fn dup2(source: c_int, target: c_int) -> c_int;
@@ -243,12 +246,15 @@ pub(super) fn witchy_net_connection_broker(stream: c_int, slot: u32, relay: &mut
     if child == 0 {
         close(parent);
         let roots = SERVER_ROOTS.get();
-        let mut keep = [-1; 19];
+        let mut keep = [-1; 20];
         keep[0] = worker;
         keep[1] = roots.root;
         keep[2] = roots.write_root;
-        let count = super::exec_programs::witchy_exec_descriptors(&mut keep[3..]);
-        if dup2(stream, 0) < 0 || !close_inherited(false, true, &keep[..count + 3]) {
+        keep[3] = local_service::descriptor();
+        let count = super::exec_programs::witchy_exec_descriptors(&mut keep[4..]);
+        if dup2(stream, 0) < 0 || !close_inherited(false, true, &keep[..count + 4])
+            || !local_service::begin_connection(timeout)
+        {
             _exit(2);
         }
         close(2);

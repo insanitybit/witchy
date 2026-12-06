@@ -9,9 +9,9 @@ use wasmtime::{Caller, Linker};
 
 use super::{Network, State, guest_range, reject};
 
-pub(super) const REQUEST_LIMIT: usize = 1_048_576 + 16_384;
-pub(super) const REPLY_LIMIT: usize = 16_384;
-pub(super) const MAX_REPLY_LIMIT: usize = 20 * 1024 * 1024;
+#[path = "../../../src/compiler/local_service_protocol.rs"]
+mod protocol;
+pub(super) use protocol::{MAX_REPLY_LIMIT, REPLY_LIMIT};
 pub(super) const HANDLE: i64 = 6;
 
 pub(super) struct Grant {
@@ -78,9 +78,8 @@ pub(super) fn register(linker: &mut Linker<State>, namespace: &str) -> wasmtime:
         let (data, state) = memory.data_and_store_mut(&mut caller);
         let service = state.local_service.as_mut().ok_or_else(|| reject("invalid local service capability"))?;
         if !service.take_exchange(handle) { return Err(reject("invalid or already used local service capability")); }
-        if !(1..=REQUEST_LIMIT).contains(&length) || !(1..=service.reply_limit).contains(&capacity) { return Ok(0); }
+        let Some(charge) = protocol::exchange_cost(length, capacity, service.reply_limit) else { return Ok(0) };
         let network = &mut state.network;
-        let charge = (length + capacity + 8) as u64;
         if charge > network.budget.saturating_sub(network.used) {
             Network::full(network.budget, network.share);
             return Ok(0);
@@ -104,10 +103,8 @@ fn exchange(stream: &mut UnixStream, request: &[u8], capacity: usize, until: Ins
     write_all(stream, request, until)?;
     let mut len = [0; 4];
     read_exact(stream, &mut len, until)?;
-    let length = u32::from_be_bytes(len) as usize;
-    if length == 0 || length > capacity {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
-    }
+    let length = protocol::reply_length(len, capacity)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
     let mut reply = vec![0; length];
     read_exact(stream, &mut reply, until)?;
     Ok(reply)

@@ -343,7 +343,7 @@ pub(super) fn witchy_launch_read(embedded: &CStr, launch: &mut Launch) -> bool {
     true
 }
 
-fn descriptor_number(value: &[u8]) -> Option<c_int> {
+pub(super) fn descriptor_number(value: &[u8]) -> Option<c_int> {
     if value.is_empty() || value.len() > 4 || value[0] == b'0' {
         return None;
     }
@@ -471,7 +471,7 @@ pub(super) fn witchy_launch_arguments(
         let record = launch.records[index];
         let at = match record.field(0).map_or(&b""[..], CStr::to_bytes) {
             b"dir" | b"secret" => 3,
-            b"file" | b"input" | b"exec" => 1,
+            b"file" | b"input" | b"exec" | b"local-service" => 1,
             _ => continue,
         };
         if at + 1 >= record.count as usize {

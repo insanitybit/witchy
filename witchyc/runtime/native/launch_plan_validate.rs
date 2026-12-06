@@ -32,7 +32,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
         b"output" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
         b"file" | b"input" | b"secret" => 5,
-        b"exec" => 4,
+        b"exec" | b"local-service" => 4,
         b"write-file" => 6,
         _ => return None,
     })

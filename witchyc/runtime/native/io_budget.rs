@@ -94,19 +94,30 @@ pub(super) fn witchy_budget_configure(
     true
 }
 
-fn charge(network: bool, bytes: u64) {
-    unsafe extern "C" {
-        safe fn exit(status: i32) -> !;
-    }
+fn try_charge(network: bool, bytes: u64) -> bool {
     let mut connection = CONNECTION.get();
     let Some((new_total, new_connection)) =
         budget::debit(total(network), *connection.counter(network), bytes)
     else {
-        exit(2)
+        return false;
     };
     set_total(network, new_total);
     *connection.counter(network) = new_connection;
     CONNECTION.set(connection);
+    true
+}
+
+pub(super) fn try_charge_network(bytes: u64) -> bool {
+    try_charge(true, bytes)
+}
+
+fn charge(network: bool, bytes: u64) {
+    unsafe extern "C" {
+        safe fn exit(status: i32) -> !;
+    }
+    if !try_charge(network, bytes) {
+        exit(2);
+    }
 }
 
 #[unsafe(no_mangle)]
