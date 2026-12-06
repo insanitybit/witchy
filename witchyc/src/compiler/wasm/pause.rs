@@ -20,7 +20,7 @@ use crate::diagnostic::Diagnostic;
 type Result<T> = std::result::Result<T, Diagnostic>;
 
 /// What the emitter needs to know about tasks in a program.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct Tasks {
     /// Per function: whether it may pause, and so is emitted resumable.
     pub pausing: Vec<bool>,

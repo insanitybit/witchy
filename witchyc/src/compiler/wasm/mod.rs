@@ -45,6 +45,16 @@ pub(super) fn analyze(source: &str, starts: &[usize]) -> Result<(Arc<compiler_se
     compiler_session::cached_analysis(source, starts, TARGET)
 }
 
+/// A session-local emission result keyed by all inputs to the emitter.
+/// Proof review and publication still run for the current build.
+pub(super) struct Emission {
+    program: ir::Program,
+    heap: Heap,
+    coverage: std::collections::BTreeSet<u32>,
+    bytes: Vec<u8>,
+    features: Vec<String>,
+}
+
 pub(super) struct Image {
     pub heap: Heap,
     pub wasm: Vec<u8>,
@@ -85,11 +95,29 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
     let tracked = logical.functions.iter().filter(|f| syntax.coverage_modules.contains(&f.module))
         .map(|f| f.definition.0).collect();
     let audit = vacant_store::audit();
+    let emission = if cache_image { compiler_session::emission() } else { None };
     let (syntax, checked, proofs, unreached, (bytes, features, indices)) =
         check_wasm(source, checked_source, session, true, &mut measurements, |checked| {
             if !audit { vacant_store::plain(checked); }
             let indices = indices::Indices::new(checked);
-            let (bytes, features) = emit::module(checked, &indices, &tracked)?;
+            let (bytes, features) = if let Some(emission) = &emission {
+                let heap = allocator::heap();
+                let mut saved = emission.lock().unwrap();
+                if let Some(hit) = saved.as_ref().filter(|hit|
+                    hit.heap == heap && hit.coverage == tracked && &hit.program == checked)
+                {
+                    (hit.bytes.clone(), hit.features.clone())
+                } else {
+                    let (bytes, features) = emit::module(checked, &indices, &tracked)?;
+                    *saved = Some(Emission {
+                        program: checked.clone(), heap, coverage: tracked.clone(),
+                        bytes: bytes.clone(), features: features.clone(),
+                    });
+                    (bytes, features)
+                }
+            } else {
+                emit::module(checked, &indices, &tracked)?
+            };
             Ok((bytes, features, indices))
         })?;
     measurements.wasm_bytes = bytes.len();

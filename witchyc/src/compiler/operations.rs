@@ -1,5 +1,5 @@
 //! Semantic operators shared by logical and concrete bodies.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Binary {
     Add,
     Sub,

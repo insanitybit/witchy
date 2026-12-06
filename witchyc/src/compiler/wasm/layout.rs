@@ -19,14 +19,14 @@ pub(super) enum Kind {
     Record(String),
     Array(Ty, u32),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Field {
     pub name: String,
     pub ty: Ty,
     pub slot: u32,
     pub byte_offset: u64,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Aggregate {
     pub kind: Kind,
     pub fields: Vec<Field>,
@@ -36,7 +36,7 @@ pub(super) struct Aggregate {
     /// A view carries a loan and can be materialized in an addressable stack frame.
     pub view: bool,
 }
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub(super) struct Layouts {
     pub aggregates: Vec<Aggregate>,
     sums: Vec<super::sum::Sum>,

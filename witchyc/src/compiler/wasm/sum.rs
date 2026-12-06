@@ -1,7 +1,7 @@
 //! Concrete logical alternatives with a private physical register representation.
 use super::ir::Ty;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sum {
     /// The type as written, for the layout receipt.
     pub name: String,

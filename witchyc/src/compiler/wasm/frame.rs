@@ -9,7 +9,7 @@ pub(super) fn low() -> u32 { super::allocator::heap().stack_low() }
 pub(super) const ALIGNMENT: u32 = 8;
 pub(super) const PAGES: u32 = 2;
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub(super) struct Frame {
     pub slots: BTreeMap<u32, u32>,
     pub roots: BTreeMap<u32, u32>,

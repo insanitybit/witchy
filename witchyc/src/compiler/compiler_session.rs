@@ -58,6 +58,7 @@ struct Analysis {
 #[derive(Default)]
 struct Cache {
     entries: VecDeque<Analysis>,
+    emission: Arc<Mutex<Option<wasm::Emission>>>,
     hits: u64,
     misses: u64,
     reused_images: u64,
@@ -149,6 +150,13 @@ pub(super) fn analyze_target(
         prepared: Default::default(),
     });
     Ok((checked, parse_ns))
+}
+
+pub(super) fn emission() -> Option<Arc<Mutex<Option<wasm::Emission>>>> {
+    CACHE.with_borrow(|slot| {
+        let shared = slot.as_ref()?;
+        Some(shared.lock().unwrap().emission.clone())
+    })
 }
 
 pub(super) fn active() -> bool {

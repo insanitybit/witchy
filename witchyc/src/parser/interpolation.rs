@@ -125,8 +125,9 @@ impl Parser {
         }
         if values.is_empty() { return self.text_literal(runs.remove(0), span); }
         // The record and its `Format`. Text pieces are written as literals of the program.
-        // The second and later at one span (a recipe's expansion) get a count, so names differ.
-        let record = if self.formats == 0 { format!("Format#{}", span.start) } else { format!("Format#{}_{}", span.start, self.formats) };
+        // Share the counter with nested interpolations and derive recipes. The
+        // source span still locates diagnostics and does not enter the name.
+        let record = format!("Format#{}", self.formats);
         self.formats += 1;
         let parameters: Vec<String> = (0..values.len()).map(|i| format!("P{i}")).collect();
         let quoted = |run: &str| format!("\"{}\"", run.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t"));

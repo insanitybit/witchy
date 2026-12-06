@@ -32,13 +32,13 @@ impl Ty {
     pub const U64: Self = Self::Unsigned(Scalar::U64);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Expr {
     pub ty: Ty,
     pub kind: Value,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Value {
     /// Immutable UTF-8 bytes stored for the lifetime of the executable.
     StaticStr(std::sync::Arc<str>),
@@ -121,7 +121,7 @@ pub(super) enum Value {
     Pause(Box<Expr>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Stmt {
     Set(u32, Expr),
     StorePlace(Place, Option<Binary>, Expr),
@@ -143,7 +143,7 @@ pub(super) enum Stmt {
     MatchRef { value: Expr, offsets: Vec<u32>, arms: Vec<super::match_arm::Arm>, tag: Option<u32> },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Function {
     pub params: Vec<Ty>,
     pub result: Ty,
@@ -158,7 +158,7 @@ pub(super) struct Function {
     pub overwrites: std::collections::BTreeSet<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Program {
     pub functions: Vec<Function>,
     pub main: u32,
