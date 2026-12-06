@@ -1,39 +1,22 @@
-fn main(console: Console<Write>):
-    let allocation: Result<Vec<U8>, AllocError> = vec_new(0)
-    match allocation:
-        Ok(vector):
-            let last: U8 = 0
-            match vec_push(move vector, last):
-                Ok(once):
-                    let zero: U8 = 255
-                    match vec_push(move once, zero):
-                        Ok(grown):
-                            match vec_pop(move grown):
-                                Ok(back):
-                                    match back.item:
-                                        Some(item):
-                                            console.print_int(U8.to_u64(item))
-                                        None:
-                                            console.print_int(90)
-                                    match vec_pop(move back.vector):
-                                        Ok(front):
-                                            match front.item:
-                                                Some(item):
-                                                    console.print_int(U8.to_u64(item))
-                                                None:
-                                                    console.print_int(91)
-                                            match vec_release(move front.vector):
-                                                Ok(done):
-                                                    console.print_int(42)
-                                                Err(kept):
-                                                    discard(move kept)
-                                        Err(kept):
-                                            discard(move kept)
-                                Err(kept):
-                                    discard(move kept)
-                        Err(failed):
-                            discard(move failed)
-                Err(failed):
-                    discard(move failed)
-        Err(reason):
-            console.print_int(92)
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let allocation: Result<Vec<U8>, U64> = Vec.new(&allocator, 0)
+    let Ok(empty) = move allocation else Err(_):
+        console.print_int(92)
+        return
+    var vector = move empty
+    let first: U8 = 0
+    let last: U8 = 255
+    let Ok(_) = vector.push_mut(&allocator, first) else Err(_):
+        vector.close()
+        return
+    let Ok(_) = vector.push_mut(&allocator, last) else Err(_):
+        vector.close()
+        return
+    while vector.len() > 0:
+        let Ok(value) = vector.take_last_mut() else Err(_):
+            unreachable
+        console.print_int(U8.to_u64(value))
+    vector.release_empty()
+    console.print_int(42)

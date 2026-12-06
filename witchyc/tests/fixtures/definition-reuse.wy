@@ -7,12 +7,12 @@ fn unused_checked(value: U64) -> U64:
     ensures result == value
     return value
 
-fn main(console: Console<Write>):
+fn main(console: Console<Write>, allocator: Allocator):
     let observed = checked(73)
-    assert observed == 73
+    if observed != 73:
+        unreachable
     console.print_int(observed)
-    var buffer = memory.alloc(1)
-    memory.init(&mut buffer, 0, 37)
-    console.print_int(memory.read(&buffer, 0))
-    memory.release(buffer)
-    discard(move console)
+    let made: Result<Box<U64>, U64> = memory.try_box(&allocator, 37)
+    let Ok(owner) = move made else Err(_):
+        unreachable
+    console.print_int(memory.unbox(move owner))

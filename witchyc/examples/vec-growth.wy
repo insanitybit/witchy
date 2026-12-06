@@ -1,24 +1,17 @@
-fn main(console: Console<Write>):
-    let created: Result<Vec<U64>, AllocError> = vec_new(1)
-    match created:
-        Ok(initial):
-            match vec_push_spare(move initial, 73):
-                Ok(occupied):
-                    match vec_reserve(move occupied, 8):
-                        Ok(grown):
-                            match vec_pop(move grown):
-                                Ok(popped):
-                                    match popped.item:
-                                        Some(item):
-                                            console.print_int(item)
-                                        None:
-                                            console.print_int(0)
-                                    discard(vec_release(move popped.vector))
-                                Err(unchanged):
-                                    discard(vec_release(move unchanged))
-                        Err(failed):
-                            discard(vec_release(move failed.vector))
-                Err(failed):
-                    discard(vec_release(move failed.vector))
-        Err(reason):
-            console.print_int(0)
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Vec<U64>, U64> = Vec.new(&allocator, 1)
+    let Ok(empty) = move made else Err(_):
+        console.print_int(0)
+        return
+    var vector = move empty
+    let Ok(_) = vector.push_spare_mut(73) else Err(_):
+        unreachable
+    let Ok(_) = vector.reserve_mut(&allocator, 8) else Err(_):
+        vector.close()
+        return
+    let Ok(item) = vector.take_last_mut() else Err(_):
+        unreachable
+    console.print_int(item)
+    vector.release_empty()
