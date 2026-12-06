@@ -1,0 +1,436 @@
+// The four project templates. Names are validated before reaching this module.
+import fs
+import string
+
+pub type Shape:
+    App
+    Library
+    Service
+    Tool
+
+pub fn app_name(index: U64) -> Text:
+    match index:
+        0:
+            return "witchy.toml"
+        1:
+            return "main.grants.toml"
+        2:
+            return "main.policy"
+        3:
+            return "main.wy"
+        _:
+            return ""
+
+pub fn app_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &String, module: &String) -> Result<(), U64>:
+    match index:
+        0:
+            let parts = [
+                "[run]\n",
+                "entry = \"main.wy\"\n",
+                "# Limits, never authority; each is shown as a `limit:` line before the run. Defaults:\n",
+                "# deadline-ms = 1000        # or \"none\" for a service\n",
+                "# fuel = 1000000           # or \"unmetered\"\n",
+                "# output-bytes = 65536\n",
+                "# memory-pages = 4\n",
+                "# net-bytes, file-bytes, fuel-per-connection: with a [listen] or [dirs] grant\n",
+                "\n",
+                "[grants]\n",
+                "document = \"main.grants.toml\"\n",
+                "output = true\n",
+                "# allocator = true   # when main takes an Allocator\n",
+                "\n",
+                "[[test]]\n",
+                "name = \"greets\"\n",
+                "project = \".\"\n",
+                "stdout = \"hello from ",
+                "@name@",
+                "\\n\"\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        1:
+            let parts = [
+                "# Everything a run may reach, bound to main's parameters by name. Nothing yet.\n",
+                "# [dirs]\n",
+                "# data = { root = \"data\", rights = [\"Read\", \"Write\"] }   # main(data: Dir)\n",
+                "# [listen]\n",
+                "# listener = \"127.0.0.1:8080\"                          # main(listener: Listener)\n",
+                "# [clock]\n",
+                "# clock = true                                         # main(clock: Clock)\n",
+                "# [input]\n",
+                "# input = { stdin = true }                             # main(input: Console<Read>, allocator: Allocator); or a file: input = \"requests.txt\"\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        2:
+            let parts = [
+                "# What each file of the program may use; every build applies it.\n",
+                "<standard>/: *\n",
+                "main.wy: Console<Write>\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        3:
+            let parts = [
+                "import console\n",
+                "\n",
+                "fn main(console: Console<Write>):\n",
+                "    console.line(\"hello from ",
+                "@name@",
+                "\")\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        _:
+            return Err(1)
+
+pub fn library_name(index: U64) -> Text:
+    match index:
+        0:
+            return "witchy.toml"
+        1:
+            return "@module@.wy"
+        2:
+            return "test.wy"
+        _:
+            return ""
+
+pub fn library_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &String, module: &String) -> Result<(), U64>:
+    match index:
+        0:
+            let parts = [
+                "[package]\n",
+                "name = \"",
+                "@name@",
+                "\"\n",
+                "version = \"0.1.0\"\n",
+                "source = \"",
+                "@module@",
+                ".wy\"\n",
+                "\n",
+                "# A dependency is a registry package at an exact version:\n",
+                "# [dependencies]\n",
+                "# other = \"1.0.0\"\n",
+                "\n",
+                "# How long one native test case may run (25 to 4000; default 100):\n",
+                "# [tests]\n",
+                "# case-deadline-ms = 100\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        1:
+            let parts = [
+                "// ",
+                "@name@",
+                ": what a program that imports \"@",
+                "@name@",
+                "\" may call.\n",
+                "pub fn doubled(value: U64) -> U64:\n",
+                "    return value + value\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        2:
+            let parts = [
+                "// Native tests: `grimoire test`. A case may take `&Allocator` (a fresh heap), a `U64`,\n",
+                "// `&Console<Read>`, `&Dir<Read>` or `&Dir<Write>`; see docs/package-tests.md.\n",
+                "import \"",
+                "@module@",
+                ".wy\"\n",
+                "import testing\n",
+                "\n",
+                "test fn doubles() -> Result<(), Failure>:\n",
+                "    return testing.eq_u64(",
+                "@module@",
+                ".doubled(21), 42)\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        _:
+            return Err(1)
+
+pub fn service_name(index: U64) -> Text:
+    match index:
+        0:
+            return "witchy.toml"
+        1:
+            return "main.grants.toml"
+        2:
+            return "main.policy"
+        3:
+            return "main.wy"
+        4:
+            return "reply.wy"
+        5:
+            return "test.wy"
+        _:
+            return ""
+
+pub fn service_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &String, module: &String) -> Result<(), U64>:
+    match index:
+        0:
+            let parts = [
+                "[run]\n",
+                "entry = \"main.wy\"\n",
+                "# Limits, never authority; each is shown as a `limit:` line before the run.\n",
+                "# A service runs until it is stopped (Ctrl-C, SIGTERM) or its launcher ends.\n",
+                "deadline-ms = \"none\"\n",
+                "# Each connection's own: reaching one closes that connection, and the service goes on.\n",
+                "fuel-per-connection = 1000000\n",
+                "connection-deadline-ms = 10000\n",
+                "# The byte budgets are the whole run's unless a connection is given its own:\n",
+                "# net-bytes-per-connection = 65536\n",
+                "# file-bytes-per-connection = 65536\n",
+                "# file-entries-per-connection = 16\n",
+                "# output-bytes-per-connection = 4096\n",
+                "# and beside a connection's own, the run's may be \"unlimited\":\n",
+                "# net-bytes = \"unlimited\"\n",
+                "# file-bytes = \"unlimited\"\n",
+                "# How many connections' instances run at once (default 1):\n",
+                "# connections-in-parallel = 1\n",
+                "\n",
+                "[grants]\n",
+                "document = \"main.grants.toml\"\n",
+                "allocator = true\n",
+                "# output = true   # with console: Console<Write> in main, for a log on standard output\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        1:
+            let parts = [
+                "# Everything a run may reach, bound to main's parameters by name.\n",
+                "[listen]\n",
+                "# main(connection: Socket): the engine accepts on this address and runs main once for each connection.\n",
+                "connection = \"127.0.0.1:8080\"\n",
+                "[dirs]\n",
+                "# main(data: Dir): what outlives a connection. Nothing is kept in memory between them.\n",
+                "data = { root = \"data\", rights = [\"Read\", \"Write\"] }\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        2:
+            let parts = [
+                "# What each file of the program may use; every build applies it.\n",
+                "<standard>/: *\n",
+                "main.wy: Allocator, Dir, Socket\n",
+                "reply.wy: nothing\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        3:
+            let parts = [
+                "// ",
+                "@name@",
+                ": a service. main takes a Socket, so the engine accepts each connection on the\n",
+                "// granted address and runs main once for it, in a new instance: memory, heap and handles\n",
+                "// are new each time. A connection that traps, or runs out of its instructions or its time,\n",
+                "// ends alone, and the service goes on. State that outlives a connection is kept in `data`.\n",
+                "//\n",
+                "// The other shape is a Listener loop: main(listener: Listener) accepts in a loop of its own,\n",
+                "// in one instance, and may keep state in memory across requests. Choose it only for that.\n",
+                "// Its cost: a trap, a request that spins, or a slow client takes the whole service down,\n",
+                "// since one instance stopped part-way is never run again. Here each connection is isolated,\n",
+                "// and state is only what the granted directory holds.\n",
+                "import fs\n",
+                "import net\n",
+                "import span\n",
+                "import vec\n",
+                "import \"reply.wy\"\n",
+                "\n",
+                "fn main(connection: Socket, data: Dir, allocator: Allocator):\n",
+                "    let zero: U8 = 0\n",
+                "    let Ok(room): Vec<U8> = Vec.filled(&allocator, 1024, zero) else Err(_):\n",
+                "        connection.close()\n",
+                "        return\n",
+                "    var request = move room\n",
+                "    let Ok(got): U64 = connection.read_some(request.as_mut_slice()) else Err(_):\n",
+                "        request.close()\n",
+                "        connection.close()\n",
+                "        return\n",
+                "    let status = reply.status(Span.of(request.as_slice().part(0, got)))\n",
+                "    request.close()\n",
+                "    // What outlives this connection goes to the granted directory: a line for each request.\n",
+                "    if let Ok(log) = data.append(\"requests.log\"):\n",
+                "        let _ = log.write(reply.logged(status))\n",
+                "        let _ = log.finish()\n",
+                "    let _ = connection.send(reply.answer(status))\n",
+                "    connection.close()\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        4:
+            let parts = [
+                "// What the service answers, from the request's bytes alone: no connection, no directory.\n",
+                "// test.wy checks it natively.\n",
+                "import span\n",
+                "\n",
+                "// 200 for `GET /`, 404 for another path, 400 for anything else.\n",
+                "pub fn status(request: Span) -> U64:\n",
+                "    if request.starts_with_text(\"GET / \"):\n",
+                "        return 200\n",
+                "    if request.starts_with_text(\"GET /\"):\n",
+                "        return 404\n",
+                "    return 400\n",
+                "\n",
+                "// The whole answer for a status.\n",
+                "pub fn answer(status: U64) -> Text:\n",
+                "    if status == 200:\n",
+                "        return \"HTTP/1.1 200 OK\\r\\nconnection: close\\r\\ncontent-length: ",
+                "@greeting-size@",
+                "\\r\\n\\r\\nhello from ",
+                "@name@",
+                "\\n\"\n",
+                "    if status == 404:\n",
+                "        return \"HTTP/1.1 404 Not Found\\r\\nconnection: close\\r\\ncontent-length: 0\\r\\n\\r\\n\"\n",
+                "    return \"HTTP/1.1 400 Bad Request\\r\\nconnection: close\\r\\ncontent-length: 0\\r\\n\\r\\n\"\n",
+                "\n",
+                "// The line kept in the directory for a status.\n",
+                "pub fn logged(status: U64) -> Text:\n",
+                "    if status == 200:\n",
+                "        return \"200\\n\"\n",
+                "    if status == 404:\n",
+                "        return \"404\\n\"\n",
+                "    return \"400\\n\"\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        5:
+            let parts = [
+                "// Native tests: `grimoire test`. The answer is checked as a function of the request's bytes;\n",
+                "// a case cannot be given a connection (docs/package-tests.md).\n",
+                "import \"reply.wy\"\n",
+                "import span\n",
+                "import string\n",
+                "import testing\n",
+                "\n",
+                "fn status_of(allocator: &Allocator, request: Text) -> Result<U64, U64>:\n",
+                "    var text = String.new(allocator)?\n",
+                "    if let Err(code) = text.push_text(allocator, request):\n",
+                "        text.close()\n",
+                "        return Err(code)\n",
+                "    let status = reply.status(text.span())\n",
+                "    text.close()\n",
+                "    return Ok(status)\n",
+                "\n",
+                "test fn answers_the_root(allocator: &Allocator) -> Result<(), Failure>:\n",
+                "    let status = testing.set_up(status_of(allocator, \"GET / HTTP/1.1\\r\\n\\r\\n\"))?\n",
+                "    return testing.eq_u64(status, 200)\n",
+                "\n",
+                "test fn another_path_is_not_found(allocator: &Allocator) -> Result<(), Failure>:\n",
+                "    let status = testing.set_up(status_of(allocator, \"GET /missing HTTP/1.1\\r\\n\\r\\n\"))?\n",
+                "    return testing.eq_u64(status, 404)\n",
+                "\n",
+                "test fn anything_else_is_a_bad_request(allocator: &Allocator) -> Result<(), Failure>:\n",
+                "    let status = testing.set_up(status_of(allocator, \"POST / HTTP/1.1\\r\\n\\r\\n\"))?\n",
+                "    return testing.eq_u64(status, 400)\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        _:
+            return Err(1)
+
+pub fn tool_name(index: U64) -> Text:
+    match index:
+        0:
+            return "witchy.toml"
+        1:
+            return "main.grants.toml"
+        2:
+            return "main.policy"
+        3:
+            return "main.wy"
+        _:
+            return ""
+
+pub fn tool_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &String, module: &String) -> Result<(), U64>:
+    match index:
+        0:
+            let parts = [
+                "[run]\n",
+                "entry = \"main.wy\"\n",
+                "# Limits, never authority; each is shown as a `limit:` line before the run. Defaults:\n",
+                "# deadline-ms = 1000\n",
+                "# fuel = 1000000           # about 5 KiB of input; or \"unmetered\"\n",
+                "# input-bytes = 65536      # standard input is a stream: or \"unlimited\"\n",
+                "# output-bytes = 65536\n",
+                "# heap-pages = 3           # a longer line needs a bigger heap\n",
+                "\n",
+                "[grants]\n",
+                "document = \"main.grants.toml\"\n",
+                "output = true\n",
+                "allocator = true\n",
+                "\n",
+                "[[test]]\n",
+                "name = \"prefixes\"\n",
+                "project = \".\"\n",
+                "args = [\"> \"]\n",
+                "stdin = \"one\\ntwo\\n\"\n",
+                "stdout = \"> one\\n> two\\n\"\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        1:
+            let parts = [
+                "# Everything a run may reach, bound to main's parameters by name.\n",
+                "[args]\n",
+                "# main(args: Args): the words after `--`, at most one of at most 256 bytes.\n",
+                "args = { count = 1, max-bytes = 256 }\n",
+                "[input]\n",
+                "# main(input: Console<Read>): this launch's standard input, read as the program asks for it.\n",
+                "input = { stdin = true }\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        2:
+            let parts = [
+                "# What each file of the program may use; every build applies it.\n",
+                "<standard>/: *\n",
+                "main.wy: Allocator, Args, Console<Read>, Console<Write>\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        3:
+            let parts = [
+                "// ",
+                "@name@",
+                ": a tool in a pipe. It writes each line of its standard input with the word it is\n",
+                "// given before it: printf 'one\\ntwo\\n' | grimoire run ",
+                "@name@",
+                " -- '> '\n",
+                "import args\n",
+                "import console\n",
+                "import string\n",
+                "\n",
+                "fn main(args: Args, input: Console<Read>, console: Console<Write>, allocator: Allocator):\n",
+                "    let Ok(prefix): String = args.get(&allocator, 0) else Err(_):\n",
+                "        console.line(\"usage: ",
+                "@name@",
+                " PREFIX < lines\")\n",
+                "        return\n",
+                "    let Ok(made): String = String.new(&allocator) else Err(_):\n",
+                "        prefix.close()\n",
+                "        return\n",
+                "    var line = move made\n",
+                "    while true:\n",
+                "        line.clear()\n",
+                "        match input.read_line(&allocator, &mut line):\n",
+                "            .Line:\n",
+                "                console.write_string(&prefix)\n",
+                "                console.write_string(&line)\n",
+                "                console.line(\"\")\n",
+                "            .End:\n",
+                "                break\n",
+                "            .NotText:\n",
+                "                // A line that is not UTF-8 is skipped.\n",
+                "                continue\n",
+                "            .NoRoom:\n",
+                "                console.line(\"",
+                "@name@",
+                ": a line too long for the heap ([run] heap-pages)\")\n",
+                "                break\n",
+                "    line.close()\n",
+                "    prefix.close()\n",
+            ]
+            return render(file, allocator, name, module, parts.slice())
+        _:
+            return Err(1)
+
+fn render(file: &File<Write>, allocator: &Allocator, name: &String, module: &String, parts: &[Text]) -> Result<(), U64>:
+    using var text: String = String.new(allocator)?:
+        for element in parts:
+            let part = *element
+            if part == "@name@":
+                text.push_string(allocator, name)?
+            else if part == "@module@":
+                text.push_string(allocator, module)?
+            else if part == "@greeting-size@":
+                text.push_decimal(allocator, name.byte_len() + 12)?
+            else:
+                text.push_text(allocator, part)?
+        if let Err(_) = file.write_string(&text):
+            return Err(1)
+        return Ok(())

@@ -1,0 +1,4 @@
+<standard>/: *
+grimoire.wy: Allocator, Args, Console<Write>, Dir<Write>
+scaffold.wy: Allocator, Console<Write>, Dir<Write>, File<Write>
+templates.wy: Allocator, File<Write>

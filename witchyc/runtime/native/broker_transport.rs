@@ -48,6 +48,8 @@ const REFUSED: c_int = -2;
 const TIMED_OUT: c_int = -3;
 const WOULD_BLOCK: c_int = -4;
 pub(super) const FILE_OPEN_SNAPSHOT: u8 = 33;
+pub(super) const REMOVE_EMPTY_DIR: u8 = 35;
+pub(super) const RENAME_NEW: u8 = 36;
 
 pub(super) fn witchy_broker_reply(channel: c_int, status: u8, length: usize) -> bool {
     let [hi, lo] = (length as u16).to_be_bytes();
@@ -236,10 +238,9 @@ pub(super) fn witchy_broker_directory_change(
     channel: c_int,
     source: u32,
     path: &[u8],
-    remove: bool,
+    operation: u8,
 ) -> c_int {
     let mut code = [0u8];
-    let operation = if remove { 21 } else { 17 };
     let count = exchange(channel, operation, source, Bytes(path), Some(&mut code));
     if count == 1 { c_int::from(code[0]) } else { 5 }
 }
@@ -266,7 +267,9 @@ extern "C" fn witchy_broker_output_drop(channel: c_int, slot: u32) -> c_int {
     exchange(channel, 19, slot, Count(0), None)
 }
 
-pub(super) fn witchy_broker_rename(channel: c_int, source: u32, from: &[u8], to: &[u8]) -> c_int {
+pub(super) fn witchy_broker_rename(
+    channel: c_int, source: u32, from: &[u8], to: &[u8], exclusive: bool,
+) -> c_int {
     let mut packed = [0u8; 16384];
     let Some(total) = from
         .len()
@@ -285,7 +288,8 @@ pub(super) fn witchy_broker_rename(channel: c_int, source: u32, from: &[u8], to:
     packed[2..2 + from.len()].copy_from_slice(from);
     packed[2 + from.len()..total].copy_from_slice(to);
     let mut code = [0u8];
-    if exchange(channel, 23, source, Bytes(&packed[..total]), Some(&mut code)) == 1 {
+    let operation = if exclusive { RENAME_NEW } else { 23 };
+    if exchange(channel, operation, source, Bytes(&packed[..total]), Some(&mut code)) == 1 {
         c_int::from(code[0])
     } else {
         5

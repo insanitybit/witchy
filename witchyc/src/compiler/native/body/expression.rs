@@ -265,6 +265,8 @@ impl Body<'_, '_> {
                     HostOp::OpenAppend => 11,
                     HostOp::RenameFrom => 12,
                     HostOp::Rename => 13,
+                    HostOp::RemoveEmptyDir => 17,
+                    HostOp::RenameNew => 18,
                     _ => return Err(error("unsupported native directory operation")),
                 };
                 let location = self.locate(receiver)?;

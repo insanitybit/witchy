@@ -148,6 +148,8 @@ pub(super) enum HostOp {
     OpenList,
     /// Remove the file at the path built so far. An error code, or 0.
     Remove,
+    /// Remove an empty directory. An error code, or 0.
+    RemoveEmptyDir,
     /// The file at the path built so far, to be written starting from its present contents.
     OpenAppend,
     /// A new file at the path built so far: `finish` fails with "already exists" if something
@@ -158,6 +160,8 @@ pub(super) enum HostOp {
     /// Move the file or directory kept by `RenameFrom` to the path built so far, both inside
     /// this directory; a file already there is replaced. An error code, or 0.
     Rename,
+    /// Move an entry to an unoccupied path. An error code, or 0.
+    RenameNew,
     /// Up to the slice's length from a file being read, into the slice: the count, 0 at the end.
     ReadBulk,
     /// Unread bytes in the Wasmtime host's admitted read snapshot.
@@ -380,10 +384,12 @@ impl HostOp {
             ("raw_probe", Host::Dir(_)) if reads => (Self::Probe, Operand::None, Out::Number),
             ("raw_open_list", Host::Dir(_)) if reads => (Self::OpenList, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_remove", Host::Dir(_)) if writes => (Self::Remove, Operand::None, Out::Number),
+            ("raw_remove_empty_dir", Host::Dir(_)) if writes => (Self::RemoveEmptyDir, Operand::None, Out::Number),
             ("raw_open_append", Host::Dir(_)) if writes => (Self::OpenAppend, Operand::None, Out::Handle(Host::File(Right::Write))),
             ("raw_open_new", Host::Dir(_)) if writes => (Self::OpenNew, Operand::None, Out::Handle(Host::File(Right::Write))),
             ("raw_rename_from", Host::Dir(_)) if writes => (Self::RenameFrom, Operand::None, Out::Nothing),
             ("raw_rename", Host::Dir(_)) if writes => (Self::Rename, Operand::None, Out::Number),
+            ("raw_rename_new", Host::Dir(_)) if writes => (Self::RenameNew, Operand::None, Out::Number),
             ("now_ms", Host::Clock) => (Self::ClockNow, Operand::None, Out::Number),
             ("raw_timer", Host::Clock) => (Self::ClockTimer, Operand::Given(Scalar::U64), Out::Number),
             ("raw_timer_end", Host::Clock) => (Self::ClockTimerEnd, Operand::Given(Scalar::U64), Out::Nothing),

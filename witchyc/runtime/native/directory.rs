@@ -5,7 +5,7 @@ use core::ffi::c_int;
 
 use super::broker_transport::{
     witchy_broker_directory_change, witchy_broker_file_open, witchy_broker_file_probe,
-    witchy_broker_rename,
+    witchy_broker_rename, REMOVE_EMPTY_DIR,
 };
 use super::file_reader::channel;
 
@@ -107,7 +107,7 @@ pub(super) fn file_slot(handle: u64, close: bool) -> u32 {
 #[unsafe(no_mangle)]
 extern "C" fn witchy_directory(op: u64, handle: u64, value: u64) -> u64 {
     let channel = channel();
-    if channel < 0 || op > 16 {
+    if channel < 0 || op > 18 {
         trap();
     }
     if (1..=IO).contains(&handle) && matches!(op, 2 | 3) {
@@ -149,7 +149,7 @@ extern "C" fn witchy_directory(op: u64, handle: u64, value: u64) -> u64 {
         let write_ok = !write || witchy_broker_root_close(channel, true) >= 0;
         return if read_ok && write_ok { 0 } else { IO };
     }
-    if ((7..=15).contains(&op) && !write) || (!read && matches!(op, 1 | 4 | 5 | 6 | 14 | 16)) {
+    if (!write && matches!(op, 7..=15 | 17 | 18)) || (!read && matches!(op, 1 | 4 | 5 | 6 | 14 | 16)) {
         trap();
     }
     let place = if source != SLOTS {
@@ -184,7 +184,7 @@ fn staged(
         return 0;
     }
     let len = core::mem::take(&mut path.len);
-    if op == 13 {
+    if matches!(op, 13 | 18) {
         let from_len = core::mem::take(&mut from.len);
         if from_len >= PATH_CAPACITY - 1 || len >= PATH_CAPACITY - 1 {
             return 2;
@@ -194,6 +194,7 @@ fn staged(
             source as u32,
             &from.bytes[1..1 + from_len],
             &path.bytes[1..1 + len],
+            op == 18,
         ) as u64;
     }
     if op != 6 && (len == 0 || len == PATH_CAPACITY - 1) {
@@ -203,9 +204,13 @@ fn staged(
     // `Path::push` keeps the source byte and `len` path bytes inside the array.
     let bytes = &path.bytes[..len + 1];
     match op {
-        7 | 10 => {
-            return witchy_broker_directory_change(channel, source as u32, &bytes[1..], op == 10)
-                as u64;
+        7 | 10 | 17 => {
+            let operation = match op {
+                7 => 17,
+                10 => 21,
+                _ => REMOVE_EMPTY_DIR,
+            };
+            return witchy_broker_directory_change(channel, source as u32, &bytes[1..], operation) as u64;
         }
         8 | 9 | 11 => {
             return unsafe {

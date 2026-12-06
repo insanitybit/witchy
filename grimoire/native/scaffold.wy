@@ -1,0 +1,217 @@
+import console
+import fs
+import string
+import "templates.wy"
+
+fn lowercase(byte: U8) -> Bool:
+    return byte >= 97 && byte <= 122
+
+fn valid_name(name: &String) -> Bool:
+    let bytes = name.as_bytes()
+    if bytes.len() == 0 || bytes.len() > 64 || !lowercase(bytes[0]):
+        return false
+    for at in bytes:
+        let byte = *at
+        if !lowercase(byte) && !(byte >= 48 && byte <= 57) && byte != 45:
+            return false
+    return true
+
+fn build_module(module: &mut String, allocator: &Allocator, name: &String) -> Result<(), U64>:
+    for at in name.as_bytes():
+        let byte = *at
+        let value: U8 = if byte == 45: 95 else: byte
+        module.push_ascii(allocator, U8.to_u64(value), 1)?
+    return Ok(())
+
+fn send(dir: &Dir<Write>, path: &String):
+    for byte in path.as_bytes():
+        dir.raw_path_byte(*byte)
+
+fn file_name(shape: Shape, index: U64) -> Text:
+    match shape:
+        App:
+            return templates.app_name(index)
+        Library:
+            return templates.library_name(index)
+        Service:
+            return templates.service_name(index)
+        Tool:
+            return templates.tool_name(index)
+
+fn write_contents(shape: Shape, file: &File<Write>, allocator: &Allocator, name: &String, module: &String, index: U64) -> Result<(), U64>:
+    match shape:
+        App:
+            return templates.app_write(index, file, allocator, name, module)
+        Library:
+            return templates.library_write(index, file, allocator, name, module)
+        Service:
+            return templates.service_write(index, file, allocator, name, module)
+        Tool:
+            return templates.tool_write(index, file, allocator, name, module)
+
+fn file_path(path: &mut String, allocator: &Allocator, shape: Shape, index: U64, module: &String) -> Result<(), U64>:
+    let name = file_name(shape, index)
+    path.clear()
+    if name == "@module@.wy":
+        path.push_string(allocator, module)?
+        return path.push_text(allocator, ".wy")
+    return path.push_text(allocator, name)
+
+fn write_file(project: &Dir<Write>, allocator: &Allocator, name: &String, module: &String, path: &String, shape: Shape, index: U64) -> Result<(), U64>:
+    send(project, path)
+    let file = project.raw_open_new()
+    if file.raw_status() != 0:
+        file.abandon()
+        return Err(1)
+    if let Err(_) = write_contents(shape, &file, allocator, name, module, index):
+        file.abandon()
+        return Err(1)
+    if let Err(_) = file.finish():
+        return Err(1)
+    return Ok(())
+
+// The attempted count excludes the file whose publication failed.
+fn populate(project: &Dir<Write>, allocator: &Allocator, name: &String, module: &String, path: &mut String, shape: Shape) -> Result<U64, U64>:
+    var written: U64 = 0
+    while file_name(shape, written) != "":
+        if let Err(_) = file_path(path, allocator, shape, written, module):
+            return Err(written)
+        if let Err(_) = write_file(project, allocator, name, module, path, shape, written):
+            return Err(written)
+        written += 1
+    if let Service = shape:
+        if let Err(_) = project.make_dir("data"):
+            return Err(written)
+    return Ok(written)
+
+fn remove_empty_dir(root: &Dir<Write>, name: &String) -> Bool:
+    send(root, name)
+    return root.raw_remove_empty_dir() == 0
+
+fn clear_stage(project: &Dir<Write>, allocator: &Allocator, module: &String, path: &mut String, shape: Shape, written: U64, data: Bool) -> Bool:
+    var clean = true
+    for index in 0..written:
+        if let Err(_) = file_path(path, allocator, shape, index, module):
+            clean = false
+        else if let Err(_) = project.remove_path(path):
+            clean = false
+    if data:
+        path.clear()
+        if let Err(_) = path.push_text(allocator, "data"):
+            return false
+        send(project, path)
+        clean = project.raw_remove_empty_dir() == 0 && clean
+    return clean
+
+fn make_stage(workspace: &Dir<Write>, allocator: &Allocator, name: &String, stage: &mut String) -> Result<(), U64>:
+    for sequence in 0..64:
+        stage.clear()
+        stage.push_text(allocator, ".grimoire-")?
+        stage.push_string(allocator, name)?
+        stage.push_text(allocator, "-")?
+        stage.push_decimal(allocator, sequence)?
+        send(workspace, stage)
+        let code = workspace.raw_make_dir()
+        if code == 0:
+            return Ok(())
+        if code != 6:
+            return Err(1)
+    return Err(1)
+
+fn service_data(shape: Shape) -> Bool:
+    if let Service = shape:
+        return true
+    return false
+
+// The status outside the broker's file error range means rollback was incomplete.
+fn publish(workspace: &Dir<Write>, allocator: &Allocator, name: &String, module: &String, stage: &String, path: &mut String, shape: Shape) -> U64:
+    send(workspace, stage)
+    let project = workspace.raw_open_dir()
+    if project.raw_status() != 0:
+        project.close()
+        if !remove_empty_dir(workspace, stage):
+            return 7
+        return 1
+    let result = populate(&project, allocator, name, module, path, shape)
+    var clean = true
+    var result_code: U64 = 1
+    match result:
+        Ok(written):
+            send(workspace, stage)
+            workspace.raw_rename_from()
+            send(workspace, name)
+            result_code = workspace.raw_rename_new()
+            if result_code != 0:
+                clean = clear_stage(&project, allocator, module, path, shape, written, service_data(shape))
+        Err(written):
+            clean = clear_stage(&project, allocator, module, path, shape, written, false)
+    project.close()
+    if result_code != 0:
+        if !remove_empty_dir(workspace, stage) || !clean:
+            return 7
+    return result_code
+
+fn show_created(out: &Console<Write>, name: &String, module: &String, shape: Shape):
+    out.write("created ")
+    out.write_string(name)
+    out.write("/: ")
+    var index: U64 = 0
+    while file_name(shape, index) != "":
+        if index != 0:
+            out.write(", ")
+        let path = file_name(shape, index)
+        if path == "@module@.wy":
+            out.write_string(module)
+            out.write(".wy")
+        else:
+            out.write(path)
+        index += 1
+    if let Service = shape:
+        out.write(", data/")
+    out.line("")
+    out.write("next: grimoire build ")
+    out.write_string(name)
+    out.write(" && grimoire test ")
+    out.write_string(name)
+    match shape:
+        Library:
+            out.line("")
+        Tool:
+            out.write(" && printf 'one\\ntwo\\n' | grimoire run ")
+            out.write_string(name)
+            out.line(" -- '> '")
+        App:
+            out.write(" && grimoire run ")
+            out.write_string(name)
+            out.line("")
+        Service:
+            out.write(" && grimoire run ")
+            out.write_string(name)
+            out.line(" (then: curl http://127.0.0.1:8080/)")
+
+pub fn create(workspace: &Dir<Write>, allocator: &Allocator, out: &Console<Write>, name: &String, shape: Shape) -> Result<(), U64>:
+    if !valid_name(name):
+        out.line("a project name is a lowercase letter, then up to 63 lowercase letters, digits or `-`")
+        return Err(1)
+    using var module: String = String.with_capacity(allocator, 64)?:
+        using var stage: String = String.with_capacity(allocator, 80)?:
+            using var path: String = String.with_capacity(allocator, 68)?:
+                build_module(&mut module, allocator, name)?
+                if let Err(_) = make_stage(workspace, allocator, name, &mut stage):
+                    out.line("could not prepare the project directory")
+                    return Err(1)
+                let status = publish(workspace, allocator, name, &module, &stage, &mut path, shape)
+                if status == 6:
+                    out.write_string(name)
+                    out.line(" exists: `grimoire new` writes a new directory and replaces nothing")
+                    return Err(1)
+                if status == 7:
+                    out.write("could not finish the project; check ")
+                    out.write_string(&stage)
+                    out.line(" for incomplete files")
+                    return Err(1)
+                if status != 0:
+                    out.line("could not write the project")
+                    return Err(1)
+                show_created(out, name, &module, shape)
+                return Ok(())

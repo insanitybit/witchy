@@ -594,8 +594,10 @@ fn rename_entries(
     to: c_int,
     to_name: &CStr,
     data_only: bool,
+    exclusive: bool,
 ) -> u8 {
     const ENOENT: c_int = 2;
+    const EEXIST: c_int = 17;
     let source = match entry_stat(from, from_name) {
         Ok(info) => info,
         Err(ENOENT) => return 1,
@@ -612,9 +614,11 @@ fn rename_entries(
     if code != 0 {
         return code;
     }
-    let code = protected_tree(to, to_name, 64, &mut guarded);
-    if code != 0 {
-        return code;
+    if !exclusive {
+        let code = protected_tree(to, to_name, 64, &mut guarded);
+        if code != 0 {
+            return code;
+        }
     }
     let mut remaining = 65536;
     let device = if data_only {
@@ -628,6 +632,7 @@ fn rename_entries(
         None
     };
     match entry_stat(to, to_name) {
+        Ok(_) if exclusive => return 6,
         Ok(info) => {
             if info.mode & 0o170000 == 0o100000 && (info.links != 1 || protected_identity(&info)) {
                 return 2;
@@ -644,6 +649,15 @@ fn rename_entries(
         Err(ENOENT) => {}
         Err(_) => return 5,
     }
+    if exclusive {
+        return if rename_with(from, from_name, to, to_name, RENAME_EXCLUSIVE) {
+            0
+        } else if super::errno::get() == EEXIST {
+            6
+        } else {
+            5
+        };
+    }
     if super::sys::renameat(from, from_name, to, to_name) == 0 {
         0
     } else {
@@ -658,6 +672,7 @@ pub(super) fn witchy_broker_rename_rooted(
     bytes: &mut [u8],
     count: usize,
     data_only: u32,
+    exclusive: bool,
 ) -> u8 {
     use super::broker_path::relative_path;
     if !(4..16384).contains(&count) {
@@ -696,7 +711,7 @@ pub(super) fn witchy_broker_rename_rooted(
             // Opening each parent stored its name with a NUL.
             let code = match (text(&from_name), text(&to_name)) {
                 (Some(from_name), Some(to_name)) => {
-                    rename_entries(root, from, from_name, to, to_name, data_only != 0)
+                    rename_entries(root, from, from_name, to, to_name, data_only != 0, exclusive)
                 }
                 _ => 5,
             };
@@ -710,6 +725,12 @@ pub(super) fn witchy_broker_rename_rooted(
     code
 }
 
+pub(super) enum DirectoryChange {
+    Make,
+    RemoveFile,
+    RemoveEmptyDir,
+}
+
 /// `path` begins with the `len` path bytes and has one more byte after them
 /// for the terminator.
 pub(super) fn witchy_broker_modify_directory(
@@ -717,7 +738,7 @@ pub(super) fn witchy_broker_modify_directory(
     path: &mut [u8],
     len: usize,
     data_only: u32,
-    create: bool,
+    change: DirectoryChange,
     entries: &mut u64,
 ) -> u8 {
     if len >= 16383 {
@@ -739,8 +760,11 @@ pub(super) fn witchy_broker_modify_directory(
     }
     // Opening the parent stored the name with a NUL.
     let code = match text(&leaf) {
-        Some(leaf) if create => create_directory(parent, leaf, entries),
-        Some(leaf) => remove_file(parent, leaf),
+        Some(leaf) => match change {
+            DirectoryChange::Make => create_directory(parent, leaf, entries),
+            DirectoryChange::RemoveFile => remove_file(parent, leaf),
+            DirectoryChange::RemoveEmptyDir => remove_empty_directory(parent, leaf),
+        },
         None => 5,
     };
     close(parent);
@@ -763,6 +787,24 @@ fn create_directory(parent: c_int, leaf: &CStr, entries: &mut u64) -> u8 {
         6
     } else {
         5
+    }
+}
+
+fn remove_empty_directory(parent: c_int, leaf: &CStr) -> u8 {
+    #[cfg(target_os = "macos")]
+    const AT_REMOVEDIR: c_int = 0x80;
+    #[cfg(target_os = "linux")]
+    const AT_REMOVEDIR: c_int = 0x200;
+    const ENOENT: c_int = 2;
+    const ENOTDIR: c_int = 20;
+    if super::sys::unlinkat(parent, leaf, AT_REMOVEDIR) == 0 {
+        0
+    } else {
+        match super::errno::get() {
+            ENOENT => 1,
+            ENOTDIR => 4,
+            _ => 5,
+        }
     }
 }
 
@@ -804,7 +846,7 @@ fn protected_tree_finds_secrets_inside_nested_directory() {
     let mut remaining = 100;
     assert_eq!(protected_tree(root_fd, c"nested", 64, &mut remaining), 2);
     assert_eq!(
-        rename_entries(root_fd, root_fd, c"nested", root_fd, c"moved", false),
+        rename_entries(root_fd, root_fd, c"nested", root_fd, c"moved", false, false),
         2
     );
     let nested_fd = super::sys::openat(root_fd, c"nested", DIRECTORY | CLOEXEC);
@@ -909,6 +951,11 @@ fn append_bytes(target: c_int, staged: c_int, scratch: &mut [u8; 16384]) -> u8 {
     }
 }
 
+#[cfg(target_os = "macos")]
+const RENAME_EXCLUSIVE: u32 = 4;
+#[cfg(target_os = "linux")]
+const RENAME_EXCLUSIVE: u32 = 1;
+
 /// Moves `source` onto `target` as the kernel's `flags` for the call direct.
 fn rename_with(from: c_int, source: &CStr, to: c_int, target: &CStr, flags: u32) -> bool {
     #[cfg(target_os = "macos")]
@@ -931,10 +978,6 @@ fn publish(
     mut ok: bool,
 ) -> u8 {
     const SWAP: u32 = 2;
-    #[cfg(target_os = "macos")]
-    const EXCL: u32 = 4;
-    #[cfg(target_os = "linux")]
-    const EXCL: u32 = 1;
     const EXISTS: c_int = 17;
     const MISSING: c_int = 2;
     let rename = |flags| rename_with(staging, temp, parent, name, flags);
@@ -944,7 +987,7 @@ fn publish(
     let mut code = 5;
     let available = super::entry_budget::available(*entries);
     if ok && super::entry_budget::limited(*entries) {
-        if available && rename(EXCL) {
+        if available && rename(RENAME_EXCLUSIVE) {
             super::entry_budget::spend(entries);
             close(fd);
             return 0;
@@ -967,7 +1010,7 @@ fn publish(
         close(fd);
     } else {
         if ok && mode == 2 {
-            if rename(EXCL) {
+            if rename(RENAME_EXCLUSIVE) {
                 close(fd);
                 return 0;
             }
@@ -977,7 +1020,7 @@ fn publish(
         }
         ok &= close(fd) == 0;
         if ok && mode == 1 {
-            if rename(EXCL) {
+            if rename(RENAME_EXCLUSIVE) {
                 return 0;
             }
             if super::errno::get() == EXISTS {

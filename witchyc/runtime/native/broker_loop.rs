@@ -180,7 +180,7 @@ fn relay(
                             .get(..answer)
                             .is_some_and(|bytes| witchy_broker_send(channel, bytes)))
             }
-            17 | 21 | 23 => {
+            17 | 21 | 23 | REMOVE_EMPTY_DIR | RENAME_NEW => {
                 let writable = if slot == SLOTS {
                     write_root
                 } else if kinds.get(slot).is_some_and(|kind| kind & 4 != 0) {
@@ -195,17 +195,18 @@ fn relay(
                 {
                     break;
                 }
-                let code = if operation == 23 {
-                    witchy_broker_rename_rooted(writable, &mut scratch, count, mode)
-                } else {
-                    witchy_broker_modify_directory(
-                        writable,
-                        &mut scratch,
-                        count,
-                        mode,
-                        operation == 17,
-                        entries,
-                    )
+                let code = match operation {
+                    23 | RENAME_NEW => {
+                        witchy_broker_rename_rooted(writable, &mut scratch, count, mode, operation == RENAME_NEW)
+                    }
+                    _ => {
+                        let change = match operation {
+                            17 => DirectoryChange::Make,
+                            21 => DirectoryChange::RemoveFile,
+                            _ => DirectoryChange::RemoveEmptyDir,
+                        };
+                        witchy_broker_modify_directory(writable, &mut scratch, count, mode, change, entries)
+                    }
                 };
                 witchy_broker_reply(channel, 0, 1) && witchy_broker_send(channel, &[code])
             }

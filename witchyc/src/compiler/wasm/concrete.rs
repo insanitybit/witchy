@@ -163,6 +163,8 @@ impl Lower<'_> {
                 c::Value::Call(call.instance.expect("registered concrete call instance"),call.args.into_iter().map(|a|self.expr(a,locals)).collect::<Result<_>>()?)},
             s::Value::Read(p,r)=>c::Value::Read(self.place(p,locals)?,r),
             s::Value::HostArgument(argument)=>c::Value::U64(super::imports::argument(argument)),
+            s::Value::Host(crate::compiler::host::HostOp::RemoveEmptyDir | crate::compiler::host::HostOp::RenameNew, ..) =>
+                return Err(error("exclusive entry moves and empty directory removal require a native target")),
             s::Value::Host(op,p,vs)=>c::Value::Host(op,p.map(|p|self.place(p,locals)).transpose()?,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Print(p,v,w)=>c::Value::Print(self.place(p,locals)?,Box::new(self.expr(*v,locals)?),w),
             s::Value::Exchange(a,b)=>c::Value::Exchange(self.place(a,locals)?,self.place(b,locals)?),
