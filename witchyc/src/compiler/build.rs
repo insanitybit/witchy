@@ -35,7 +35,7 @@ impl BuildSession {
 
     fn native_reply(&mut self, input: &Path, output: &Path, expected: &str, id: &str, target: &str, manifest: Option<(&Path, &str)>) -> Result<String, String> {
         #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-        if target == super::native::TARGET {
+        if super::native::matches_target(target) {
             self.ready()?;
             return match super::native::build::build_native_in(input, output, Some(expected), self.checker.as_mut(), false, manifest.map(|(path, _)| path), manifest.map(|(_, digest)| digest)) {
                 Ok(times) => Ok(format!(r#"{{"schema":"witchy.native-build.v1","request_id":"{id}","measurements":{}}}"#, times.json())),

@@ -1,6 +1,10 @@
 use std::{env, fs, process::ExitCode};
 
-const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<macos-arm64|linux-arm64> [--manifest=GRANTS.toml [--manifest-digest=SHA256]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<macos-arm64|linux-arm64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
+const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64> [--manifest=GRANTS.toml [--manifest-digest=SHA256]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
+
+fn is_native_target(argument: &str) -> bool {
+    matches!(argument, "--target=native" | "--target=macos-arm64" | "--target=linux-arm64")
+}
 
 fn main() -> ExitCode {
     // The front end recurses over the program's expressions and blocks. Its syntax limits bound
@@ -71,16 +75,16 @@ fn run() -> ExitCode {
     // (docs/native-trusted-executables.md); once, and only on native builds.
     let manifests: Vec<String> = args.iter().filter_map(|arg| arg.strip_prefix("--manifest=")).map(str::to_owned).collect();
     if !manifests.is_empty() {
-        let native = args.iter().any(|arg| matches!(arg.as_str(), "--target=macos-arm64" | "--target=linux-arm64"));
+        let native = args.iter().any(|arg| is_native_target(arg));
         if manifests.len() != 1 || manifests[0].is_empty() || !native || !matches!(args.first().map(String::as_str), Some("build" | "build-session")) {
-            eprintln!("--manifest=PATH is given once, on a native build or build-session (--target=macos-arm64)");
+            eprintln!("--manifest=PATH is given once, on a native build or build-session (--target=native)");
             return ExitCode::FAILURE;
         }
         args.retain(|arg| !arg.starts_with("--manifest="));
     }
     let manifest = manifests.first().map(std::path::Path::new);
     if let [command, input, flag, output, target, rest @ ..] = args.as_slice()
-        && command == "build" && flag == "-o" && matches!(target.as_str(), "--target=macos-arm64" | "--target=linux-arm64") && !input.starts_with('-')
+        && command == "build" && flag == "-o" && is_native_target(target) && !input.starts_with('-')
     {
         let mut measure = false;
         let mut digest = None;

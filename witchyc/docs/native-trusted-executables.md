@@ -21,9 +21,12 @@ version = 1
 ```
 
 ```sh
-witchyc build hello.wy -o hello --target=macos-arm64 --manifest=hello.grants.toml
+witchyc build hello.wy -o hello --target=native --manifest=hello.grants.toml
 ./hello
 ```
+
+`--target=native` selects the native target supported by the running compiler.
+Use `--target=macos-arm64` or `--target=linux-arm64` to require that host explicitly.
 
 `Console<Write>` and `Allocator` need no entry, as in a `wasm-grants` document. A tool that
 reads an operator-selected project:

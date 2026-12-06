@@ -264,7 +264,7 @@ pub fn build_native_with_manifest_digest(input: &std::path::Path, output: &std::
     manifest: Option<&std::path::Path>, expected_manifest: Option<&str>,
 ) -> Result<(), String> {
     #[cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-    if target == native::TARGET {
+    if native::matches_target(target) {
         return native::build::build_native(input, output, measure, manifest, expected_manifest);
     }
     let _ = (input, output, measure, manifest, expected_manifest);

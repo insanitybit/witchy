@@ -467,7 +467,7 @@ fn linux_native_build_runs_with_the_checked_grants() {
             .current_dir(&fixture.0)
             .env_clear()
             .env("WITCHY_WASM_LEAN_ROOT", lean)
-            .args(["build", "input.wy", "-o", "program", "--target=linux-arm64"])
+            .args(["build", "input.wy", "-o", "program", "--target=native"])
             .output()
             .unwrap(),
     );

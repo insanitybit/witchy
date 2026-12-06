@@ -293,7 +293,7 @@ fn manifest_changes_cannot_replace_the_prior_executable() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
     let mut child = Command::new(super::compiler_path()).current_dir(&fixture.0)
-        .args(["build-session", "app.wy", "-o", "app", "--target=macos-arm64", "--manifest=app.grants.toml"])
+        .args(["build-session", "app.wy", "-o", "app", "--target=native", "--manifest=app.grants.toml"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut requests = child.stdin.take().unwrap();
     let mut replies = BufReader::new(child.stdout.take().unwrap());

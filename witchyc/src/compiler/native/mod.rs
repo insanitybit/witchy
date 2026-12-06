@@ -44,6 +44,10 @@ pub(super) const TARGET: &str = if cfg!(target_os = "macos") {
     "linux-arm64"
 };
 
+pub(super) fn matches_target(target: &str) -> bool {
+    target == "native" || target == TARGET
+}
+
 type Result<T> = std::result::Result<T, Diagnostic>;
 
 fn error(message: impl std::fmt::Display) -> Diagnostic {
