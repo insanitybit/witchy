@@ -32,7 +32,7 @@ impl Inventory{
         Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{self.value(a,program);self.value(b,program);},
         Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)=>self.value(v,program),
         Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
-        Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
+        Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
@@ -257,7 +257,6 @@ impl Model<'_>{
             }
             Symbol::Slice(length, selected)
         }
-        Value::Capacity(v,_)=>{let Symbol::Buffer(id)=self.value(s,v)? else{return Err(error("memory proof capacity requires buffer"));};Symbol::Nat(self.foci[id as usize].cap.clone())},
         Value::Not(v)=>{let v=prop(&self.value(s,v)?)?.to_string();Symbol::Prop(self.bind("Prop",format!("(¬ {v})"))?)},
         // Both sides are evaluated. That matches short-circuit evaluation only when the
         // right side cannot trap or write, which holds for comparisons of locals.
@@ -966,7 +965,7 @@ impl Model<'_>{
         Ok(Goal{source_name:self.function.name.clone(),statement,nodes:self.nodes,source:Some(identity),prover:Some(prover)})
     }
 }
-fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Capacity(v,_)|Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
+fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
 fn contains_loop(body:&[Stmt])->bool{body.iter().any(|s|match s{Stmt::While(..)=>true,Stmt::If(_,a,b)=>contains_loop(a)||contains_loop(b),Stmt::Match{arms,..}=>arms.iter().any(|a|contains_loop(&a.body)),_=>false})}
 fn nat(s:&Symbol)->Result<&str>{if let Symbol::Nat(n)=s{Ok(n)}else{Err(error("memory proof expected U64 symbolic value"))}}
 fn prop(s:&Symbol)->Result<&str>{if let Symbol::Prop(n)=s{Ok(n)}else{Err(error("memory proof expected Bool symbolic value"))}}

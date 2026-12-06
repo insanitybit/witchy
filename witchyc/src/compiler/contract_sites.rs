@@ -13,7 +13,7 @@ impl Walk<'_>{
             Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{self.value(a);self.value(b);},
             Value::SliceOf(p,_)=>self.place(p),Value::SliceLen(v)=>self.value(v),
             Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{self.value(a);self.value(b);self.value(c);},
-            Value::Capacity(v,_)|Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
+            Value::TryRelease(v,_)|Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
             Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v);},Value::Print(p,v,_)=>{self.place(p);self.value(v);},Value::Read(p,_)=>self.place(p),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p);}for v in vs{self.value(v);}},Value::Exchange(a,b)=>{self.place(a);self.place(b);}
             Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator);self.value(bytes);self.value(entry);}
             Value::TaskStep(v,w)=>{self.value(v);self.value(w);}

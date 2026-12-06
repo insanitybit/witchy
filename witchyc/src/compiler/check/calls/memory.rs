@@ -38,7 +38,7 @@ impl Checker<'_> {
         }
         self.layouts.enable_heap();
         // Direct storage carries no runtime key, length, or initialization bitmap.
-        if matches!(method, "init" | "take" | "ref" | "mut" | "try_init") {
+        if matches!(method, "init" | "take") {
             if let Some(Ok(id)) = args.first().map(|arg| self.buffer_argument(arg)) {
                 if self.layouts.buffers()[id as usize].direct {
                     return Err(error(format!("memory.{method} requires runtime cell state; access an Allocation with a storage proof")));
@@ -213,16 +213,6 @@ impl Checker<'_> {
                 let result = walk.ty;
                 self.keep(saved, mark, result);
                 (result, Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, id, vec![walk, member, edge, focus]))
-            }
-            "capacity" => {
-                let [arg] = args else { return Err(error("a buffer query takes one shared Buffer reference")); };
-                let buffer = self.buffer_argument(arg)?;
-                if self.layouts.buffers()[buffer as usize].direct { return Err(error("an Allocation carries its capacity only in proofs")); }
-                let saved = self.loans.clone();
-                let value = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) });
-                self.loans = saved;
-                let value = Box::new(value?);
-                (Ty::U64, Value::Capacity(value, buffer + 1))
             }
             // Tasks (library/wasm-tasks.wy). A function with a contract has no proof model
             // for a pause, so it neither pauses nor runs a task.
@@ -623,63 +613,6 @@ impl Checker<'_> {
                 self.loans = saved; // retain enclosing call loans even after an intrinsic error
                 let (receiver, index, value) = checked?;
                 (ty, Value::Storage { op, receiver: Box::new(receiver), index: Box::new(index), value, buffer })
-            }
-            "ref" => {
-                let [arg, index] = args else { return Err(error("memory.ref takes shared Buffer reference and U64 index")); };
-                let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
-                let pointee = Pointee::from_ty(element).ok_or_else(|| error("memory.ref needs a storable element"))?;
-                self.element_limits.push(element);
-                let ty = self.layouts.result([Ty::Borrow { mutable: false, pointee }, Ty::U64])?;
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
-                let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) })?;
-                    let index = self.expect(index, Ty::U64)?;
-                    Ok((receiver, index))
-                })();
-                if checked.is_err() { self.loans = saved.clone(); }
-                let (receiver, index) = checked?;
-                // The buffer stays lent for as long as the reference is used.
-                self.keep(saved, mark, ty);
-                (ty, Value::Storage { op: StorageOp::Ref, receiver: Box::new(receiver), index: Box::new(index), value: None, buffer })
-            }
-            "mut" => {
-                let [arg, index] = args else { return Err(error("memory.mut takes exclusive Buffer reference and U64 index")); };
-                let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
-                let pointee = Pointee::from_ty(element).ok_or_else(|| error("memory.mut needs a storable element"))?;
-                self.element_limits.push(element);
-                let ty = self.layouts.result([Ty::Borrow { mutable: true, pointee }, Ty::U64])?;
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
-                let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
-                    if let Value::Address(place) = &receiver.kind { self.lasting(place, false)?; }
-                    let index = self.expect(index, Ty::U64)?;
-                    Ok((receiver, index))
-                })();
-                if checked.is_err() { self.loans = saved.clone(); }
-                let (receiver, index) = checked?;
-                // The buffer stays uniquely lent for as long as the reference is used.
-                self.keep(saved, mark, ty);
-                (ty, Value::Storage { op: StorageOp::Ref, receiver: Box::new(receiver), index: Box::new(index), value: None, buffer })
-            }
-            "try_init" => {
-                let [arg, index, item] = args else { return Err(error("memory.try_init takes exclusive Buffer reference, U64 index and item")); };
-                let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
-                self.element_limits.push(element);
-                // The item is handed back when the cell is out of range or already full, so it may be an owner.
-                let ty = self.layouts.result([Ty::Unit, element])?;
-                let saved = self.loans.clone();
-                let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
-                    let index = self.expect(index, Ty::U64)?;
-                    let item = self.expect(item, element)?;
-                    Ok((receiver, index, item))
-                })();
-                self.loans = saved;
-                let (receiver, index, item) = checked?;
-                (ty, Value::Storage { op: StorageOp::TryInit, receiver: Box::new(receiver), index: Box::new(index), value: Some(Box::new(item)), buffer })
             }
             _ => return Err(error(format!("unsupported memory primitive: `memory.{method}`"))),
         })

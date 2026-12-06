@@ -164,7 +164,6 @@ impl Builder {
                 let instance=self.register(call.definition,call.substitutions.clone())?;call.instance=Some(instance);self.expand(instance)?;Value::Call(call)
             },
             Value::TryAlloc{allocator,capacity,type_id,direct}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1,direct},
-            Value::Capacity(v,id)=>Value::Capacity(Box::new(self.expr(*v,owner,args)?),self.buffer(id-1,owner,args)?+1),
             Value::TryRelease(v,id)=>Value::TryRelease(Box::new(self.expr(*v,owner,args)?),self.buffer(id-1,owner,args)?+1),
             Value::Storage{op,receiver,index,value,buffer}=>Value::Storage{op,receiver:Box::new(self.expr(*receiver,owner,args)?),index:Box::new(self.expr(*index,owner,args)?),value:value.map(|v|self.expr(*v,owner,args).map(Box::new)).transpose()?,buffer:self.buffer(buffer,owner,args)?},
             // Leaves only, named one by one: a new kind of value that holds expressions or places

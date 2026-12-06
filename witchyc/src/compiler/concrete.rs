@@ -164,7 +164,7 @@ impl Lower<'_> {
             },
             s::Value::Pause(token)=>c::Value::Pause(Box::new(self.expr(*token,locals)?)),
             s::Value::TryAlloc{allocator,capacity,type_id,direct}=>c::Value::TryAlloc{allocator:Box::new(self.expr(*allocator,locals)?),capacity:Box::new(self.expr(*capacity,locals)?),type_id:self.buffer(type_id-1)?+1,direct},
-            s::Value::Capacity(v, id) | s::Value::TryRelease(v, id) => {
+            s::Value::TryRelease(v, id) => {
                 self.buffer(id - 1)?;
                 c::Value::LegacyStorage(Box::new(self.expr(*v, locals)?))
             }

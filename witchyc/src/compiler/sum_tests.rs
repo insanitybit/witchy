@@ -55,12 +55,12 @@ fn declarations_are_closed_and_finite(){
     assert!(crate::compiler::parse("type Mixed:\n    size: U64\n    Dot\n\nfn main():\n    return\n").is_err());
 }
 #[test]
-fn a_sum_is_stored_in_buffer_cells_and_record_fields(){
+fn a_sum_is_stored_in_boxed_cells_and_record_fields(){
     checked("type Tagged:\n    shape: Shape\n    weight: U64\n\nfn weigh(tagged: Tagged) -> U64:\n    match tagged.shape:\n        Circle(r):\n            return r + tagged.weight\n        Square(side):\n            return side\n        Empty:\n            return 0\n").unwrap();
-    checked("fn put(cells: &mut Buffer<Shape>, shape: Shape) -> Result<(), Shape>:\n    return memory.try_init(cells, 0, shape)\n").unwrap();
-    checked("fn get(cells: &mut Buffer<Option<Buffer<U8>>>) -> Result<Option<Buffer<U8>>, U64>:\n    return memory.take(cells, 0)\n").unwrap();
+    checked("fn put(allocator: &Allocator, shape: Shape) -> Result<Box<Shape>, Shape>:\n    return memory.try_box(allocator, shape)\n").unwrap();
+    checked("fn get(cell: Box<Option<Box<U8>>>) -> Option<Box<U8>>:\n    return memory.unbox(move cell)\n").unwrap();
     // A sum that holds a reference lives only in locals.
-    assert!(checked("type Peek:\n    Seen(&U64)\n    Gone\n\nfn keep(cells: Buffer<Peek>) -> Buffer<Peek>:\n    return move cells\n").is_err());
+    assert!(checked("type Peek:\n    Seen(&U64)\n    Gone\n\nfn keep(cell: Box<Peek>) -> Box<Peek>:\n    return move cell\n").is_err());
 }
 #[test]
 fn a_sum_holds_itself_behind_a_buffer(){

@@ -152,10 +152,7 @@ pub(super) enum StorageOp { Init, Take, GetUnchecked, RefUnchecked,
     /// Proved in bounds and occupied: a `&mut` reference to the cell. The proof goes on as if
     /// the cell held any value at all, since the holder of the reference may store one.
     MutUnchecked,
-    /// Checked at run time: a reference to an occupied cell, or an error code.
-    Ref,
-    /// Checked at run time: fill an empty cell, or hand the value back.
-    TryInit, InitUnchecked, TakeUnchecked,
+    InitUnchecked, TakeUnchecked,
     /// Consume a direct owner after proving the original capacity and absence of live elements.
     ReleaseAllocation,
     /// Replace one proved full cell, returning its previous owner without changing occupancy.
@@ -204,8 +201,7 @@ impl StorageOp {
             | StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked | StorageOp::SliceUnchecked | StorageOp::MovePrefixUnchecked
             | StorageOp::CopyIntoUnchecked | StorageOp::TakePrefixUnchecked | StorageOp::DiscardRangeUnchecked | StorageOp::FillUnchecked
             | StorageOp::InitWordUnchecked | StorageOp::InitSliceUnchecked | StorageOp::ReadWordUnchecked => true,
-            StorageOp::Init | StorageOp::Take
-            | StorageOp::Ref | StorageOp::TryInit => false,
+            StorageOp::Init | StorageOp::Take => false,
         }
     }
 }

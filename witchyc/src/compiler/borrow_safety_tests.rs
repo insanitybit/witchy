@@ -66,7 +66,7 @@ fn sealed_ancestors_protect_explicit_reborrow_method_and_intrinsic_routes() {
         "fn tamper(v: &mut Store):\n    let _ = memory.replace_unchecked(&mut (*v).data, 0, 1)\n",
         "fn tamper(v: &mut Store):\n    memory.init_unchecked(&mut (*v).data, 0, 1)\n",
         "fn tamper(v: &mut Store):\n    memory.take_unchecked(&mut (*v).data, 0)\n",
-        "fn tamper(v: &mut Store):\n    memory.try_init(&mut (*v).data, 0, 1)\n",
+        "fn tamper(v: &mut Store):\n    let _ = memory.mut_unchecked(&mut (*v).data, 0)\n",
     ] {
         let error = modules(SEALED, client).expect_err(client);
         assert!(
@@ -320,9 +320,9 @@ fn references_extracted_by_value_still_protect_the_callers_source() {
 
 #[test]
 fn nested_references_keep_owners_live_until_the_last_use() {
-    let library = r#"type View = Result<Result<&Buffer<U64>, U64>, U64>
+    let library = r#"type View = Result<Result<&Box<U64>, U64>, U64>
 
-fn wrap(buffer: &Buffer<U64>) -> View:
+fn wrap(buffer: &Box<U64>) -> View:
     return Ok(Ok(buffer))
 
 fn observe(value: View) -> U64:
@@ -330,7 +330,8 @@ fn observe(value: View) -> U64:
         Ok(inner):
             match inner:
                 Ok(buffer):
-                    return memory.capacity(buffer)
+                    let read = memory.box_ref(buffer)
+                    return *read
                 Err(code):
                     return code
         Err(code):
@@ -339,11 +340,11 @@ fn observe(value: View) -> U64:
 "#;
     refused(
         &format!(
-            "{library}fn close(buffer: Buffer<U64>) -> Result<(), Buffer<U64>>:\n    let held = wrap(&buffer)\n    let closed = memory.try_release(move buffer)\n    let seen = observe(held)\n    return move closed\n{MAIN}"
+            "{library}fn close(buffer: Box<U64>) -> U64:\n    let held = wrap(&buffer)\n    let closed = memory.unbox(move buffer)\n    let seen = observe(held)\n    return closed\n{MAIN}"
         ),
         "this value is lent",
     );
-    checked(&format!("{library}fn close(buffer: Buffer<U64>) -> Result<(), Buffer<U64>>:\n    let held = wrap(&buffer)\n    let seen = observe(held)\n    return memory.try_release(move buffer)\n{MAIN}")).unwrap();
+    checked(&format!("{library}fn close(buffer: Box<U64>) -> U64:\n    let held = wrap(&buffer)\n    let seen = observe(held)\n    return memory.unbox(move buffer)\n{MAIN}")).unwrap();
 }
 
 #[test]

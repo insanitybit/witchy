@@ -2,18 +2,29 @@
 use crate::diagnostic::Diagnostic;
 fn checked(source:&str)->Result<(),Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;super::concrete::program(logical)?;Ok(())}
 fn refused(source:&str)->String{checked(source).expect_err(source).message.to_string()}
-const BOX:&str="type Box:\n    data: Buffer<U8>\n    length: U64\n\n";
-const SIZE_ANY:&str="fn size<T: Any>(buffer: &Buffer<T>) -> U64:\n    return memory.capacity(buffer)\n\n";
-const SIZE_COPY:&str="fn size<T>(buffer: &Buffer<T>) -> U64:\n    return memory.capacity(buffer)\n\n";
-fn main_with_buffer_of_boxes()->&'static str{"fn main(allocator: Allocator):\n    let made: Result<Buffer<Box>, U64> = memory.try_alloc(&allocator, 2)\n    match move made:\n        Ok(buffer):\n            let seen = size(&buffer)\n            hold(move buffer)\n        Err(code):\n            return\n\nfn hold(buffer: Buffer<Box>):\n    match memory.try_release(move buffer):\n        Ok:\n            return\n        Err(rest):\n            hold(move rest)\n"}
+const OBSERVE_ANY:&str="fn inspect<T: Any>(boxed: &Box<T>):\n    let item = memory.box_ref(boxed)\n\n";
+const OBSERVE_COPY:&str="fn inspect<T>(boxed: &Box<T>):\n    let item = memory.box_ref(boxed)\n\n";
+const NESTED_BOX:&str=r#"fn main(allocator: Allocator):
+    let child_result: Result<Box<U8>, U8> = memory.try_box(&allocator, 7)
+    let Ok(child) = move child_result else Err(_):
+        return
+    let parent_result: Result<Box<Box<U8>>, Box<U8>> = memory.try_box(&allocator, move child)
+    match move parent_result:
+        Ok(parent):
+            inspect(&parent)
+            let inner = memory.unbox(move parent)
+            let _ = memory.unbox(move inner)
+        Err(original):
+            let _ = memory.unbox(move original)
+"#;
 #[test]
-fn an_owner_can_be_a_buffer_element_and_pass_through_any_parameters(){
-    checked(&format!("{BOX}{SIZE_ANY}{}",main_with_buffer_of_boxes())).unwrap();
+fn a_box_can_own_another_box_and_pass_through_any_parameters(){
+    checked(&format!("{OBSERVE_ANY}{NESTED_BOX}")).unwrap();
     checked("fn pass<T: Any>(item: T) -> T:\n    return move item\n\nfn main():\n    let x: U64 = pass(3)\n    return\n").unwrap();
 }
 #[test]
 fn a_plain_type_parameter_still_means_copy_and_refuses_owners(){
-    assert!(refused(&format!("{BOX}{SIZE_COPY}{}",main_with_buffer_of_boxes())).contains("Copy storage"));
+    assert!(refused(&format!("{OBSERVE_COPY}{NESTED_BOX}")).contains("Copy storage"));
 }
 #[test]
 fn an_any_body_cannot_copy_or_drop_its_values(){

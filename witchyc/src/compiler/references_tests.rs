@@ -1,6 +1,6 @@
 //! Shared references: what keeps a value lent, when the loan ends, and what each refusal says.
 use crate::diagnostic::Diagnostic;
-const TYPES:&str="type Shelf:\n    items: Buffer<U64>\n    count: U64\n\nfn first(shelf: &Shelf) -> &U64:\n    return memory.ref_unchecked(&(*shelf).items, 0)\n\nfn at(shelf: &Shelf, index: U64) -> Result<&U64, U64>:\n    if index < (*shelf).count:\n        return Ok(memory.ref_unchecked(&(*shelf).items, index))\n    return Err(1)\n\nfn pass(item: &U64) -> &U64:\n    return item\n\nfn bump(shelf: &mut Shelf):\n    (*shelf).count += 1\n    return\n\n";
+const TYPES:&str="type Shelf:\n    items: Box<U64>\n    count: U64\n\nfn first(shelf: &Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n\nfn at(shelf: &Shelf, index: U64) -> Result<&U64, U64>:\n    if index < (*shelf).count:\n        return item_at(&(*shelf).items, index)\n    return Err(1)\n\nfn item_at(item: &Box<U64>, index: U64) -> Result<&U64, U64>:\n    if index == 0:\n        return Ok(memory.box_ref(item))\n    return Err(1)\n\nfn pass(item: &U64) -> &U64:\n    return item\n\nfn bump(shelf: &mut Shelf):\n    (*shelf).count += 1\n    return\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let logical=super::check::program(&super::parse(&source)?)?;super::concrete::program(logical)?;Ok(())
@@ -41,7 +41,7 @@ fn a_reference_does_not_outlive_what_it_borrows(){
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    return first(&shelf)\n").contains("must borrow from a reference parameter"));
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    let item = first(&shelf)\n    return item\n").contains("must borrow from a reference parameter"));
     assert!(refused("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    var item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").contains("bound once"));
-    assert!(refused("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.ref_unchecked(&(*shelf).items, 0)\n").contains("borrows only with `&`"));
+    assert!(refused("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n").contains("borrows only with `&`"));
     // A record may hold a `&` reference (`view_tests`); it is still never stored or pointed at.
     // A shared reference to a view is a type (docs/design-references-to-views.md); `&mut` is not yet.
     checked("type Keep:\n    item: &U64\n\nfn run(keep: &Keep) -> U64:\n    return 0\n").unwrap();
@@ -49,24 +49,22 @@ fn a_reference_does_not_outlive_what_it_borrows(){
     checked("type Keep:\n    item: &U64\n\nfn run(keep: &mut Keep) -> U64:\n    return 0\n").unwrap();
     assert!(checked("type Keep:\n    item: &U64\n\nfn run(keep: &mut Keep, other: &U64):\n    (*keep).item = other\n").is_err());
     assert!(checked("type Keep:\n    item: &mut U64\n\nfn run(keep: Keep) -> U64:\n    return 0\n").is_err());
-    assert!(checked("fn run(items: Buffer<&U64>) -> Buffer<&U64>:\n    return move items\n").is_err());
+    assert!(checked("fn run(items: Box<&U64>) -> Box<&U64>:\n    return move items\n").is_err());
 }
 #[test]
-fn a_checked_cell_reference_lends_its_buffer(){
-    checked("fn run(shelf: &mut Shelf) -> U64:\n    match memory.ref(&(*shelf).items, 0):\n        Ok(item):\n            let seen = *item\n            bump(shelf)\n            return seen\n        Err(code):\n            return code\n").unwrap();
-    assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    match memory.ref(&(*shelf).items, 0):\n        Ok(item):\n            bump(shelf)\n            return *item\n        Err(code):\n            return code\n").contains(LENT));
+fn a_reference_to_a_boxed_field_lends_only_that_field(){
+    checked("fn run(shelf: &mut Shelf) -> U64:\n    match item_at(&(*shelf).items, 0):\n        Ok(item):\n            let seen = *item\n            bump(shelf)\n            return seen\n        Err(code):\n            return code\n").unwrap();
+    assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    match item_at(&(*shelf).items, 0):\n        Ok(item):\n            bump(shelf)\n            return *item\n        Err(code):\n            return code\n").contains(LENT));
     // Another field may be written meanwhile (fields are lent separately); the whole may not.
-    checked("fn run(shelf: &mut Shelf) -> U64:\n    let found = memory.ref(&(*shelf).items, 0)\n    (*shelf).count = 0\n    match found:\n        Ok(item):\n            return *item\n        Err(code):\n            return code\n").unwrap();
-    assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let found = memory.ref(&(*shelf).items, 0)\n    bump(shelf)\n    match found:\n        Ok(item):\n            return *item\n        Err(code):\n            return code\n").contains(LENT));
-    checked("fn run(shelf: &Shelf, index: U64) -> Result<&U64, U64>:\n    return memory.ref(&(*shelf).items, index)\n").unwrap();
-    assert!(refused("fn run(shelf: Shelf) -> Result<&U64, U64>:\n    return memory.ref(&shelf.items, 0)\n").contains("must borrow from a reference parameter"));
+    checked("fn run(shelf: &mut Shelf) -> U64:\n    let found = item_at(&(*shelf).items, 0)\n    (*shelf).count = 0\n    match found:\n        Ok(item):\n            return *item\n        Err(code):\n            return code\n").unwrap();
+    assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let found = item_at(&(*shelf).items, 0)\n    bump(shelf)\n    match found:\n        Ok(item):\n            return *item\n        Err(code):\n            return code\n").contains(LENT));
+    checked("fn run(shelf: &Shelf, index: U64) -> Result<&U64, U64>:\n    return item_at(&(*shelf).items, index)\n").unwrap();
+    assert!(refused("fn run(shelf: Shelf) -> Result<&U64, U64>:\n    return item_at(&shelf.items, 0)\n").contains("must borrow from a reference parameter"));
 }
 #[test]
-fn a_refused_cell_fill_hands_the_owner_back(){
-    let owner="type Box:\n    cells: Buffer<U64>\n\nfn run(slots: &mut Buffer<Box>, item: Box) -> Result<(), Box>:\n    return memory.try_init(slots, 0, move item)\n";
-    checked(owner).unwrap();
-    // The value that comes back is an owner like any other: dropping it is refused.
-    assert!(checked("type Box:\n    cells: Buffer<U64>\n\nfn run(slots: &mut Buffer<Box>, item: Box):\n    match memory.try_init(slots, 0, move item):\n        Ok:\n            return\n        Err(back):\n            return\n").is_err());
+fn a_failed_box_allocation_hands_the_owner_back(){
+    checked("fn run(allocator: &Allocator, item: Box<U64>) -> Result<Box<Box<U64>>, Box<U64>>:\n    return memory.try_box(allocator, move item)\n").unwrap();
+    assert!(refused("fn run(allocator: &Allocator, item: Box<U64>):\n    let result: Result<Box<Box<U64>>, Box<U64>> = memory.try_box(allocator, move item)\n    match move result:\n        Ok(outer):\n            let inner = memory.unbox(move outer)\n            let _ = memory.unbox(move inner)\n        Err(back):\n            return\n").contains("discard"));
 }
 #[test]
 fn a_reference_to_a_place_is_a_value_that_lends_it(){

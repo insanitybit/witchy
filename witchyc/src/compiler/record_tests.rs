@@ -48,7 +48,7 @@ fn distinct_sites_and_forked_paths_are_not_deduplicated(){
     assert!(goals[1].statement.contains(&format!("({flag}) →")));assert!(goals[1].statement.contains(&format!("(¬ {flag}) →")));
 }
 fn fresh_caller(prefix:&str,claimed:&str)->String{
-    let checked=include_str!("../../tests/fixtures/ready-vec.wy");let cleanup=checked[checked.find("fn close<T>").unwrap()..checked.find("fn populate<T>").unwrap()].replace("close(","vec_buffer_close(").replace("fn close<T>","fn vec_buffer_close<T>")+"fn vec_close<T>(input: Vec<T>):\n    vec_buffer_close(move input.data)\n";
+    let checked=include_str!("../../tests/fixtures/ready-vec.wy");let cleanup=checked[checked.find("fn close<T>").unwrap()..checked.find("fn populate<T>").unwrap()].replace("close(","vec_buffer_close(").replace("fn close<T>","fn vec_buffer_close<T>")+"fn vec_close<T>(input: Vec<T>):\n    let capacity = input.capacity\n    vec_buffer_close(move input.data, capacity)\n";
     let caller=format!("fn exercise<T>(console: &Console<Write>, allocator: &Allocator, item: T, requested: U64):\n    let allocation: Result<Buffer<T>, U64> = memory.try_alloc(allocator, requested)\n    match move allocation:\n        Ok(buffer):\n            var data = move buffer\n{prefix}            let vector: Vec<T> = Vec(move data, 0, {claimed})\n            match vec_push_spare(move vector, item):\n                Ok(out):\n                    vec_close(move out)\n                Err(back):\n                    vec_close(move back.vector)\n        Err(code):\n            return\n");
     source(CLAUSES).replace("fn main():",&format!("{cleanup}{caller}fn main():"))
 }

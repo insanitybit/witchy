@@ -990,7 +990,7 @@ fn mutable_allocator_reference_is_refused_during_type_checking() {
 fn successful_and_error_allocation_results_still_require_owned_flow() {
     linear_w0401_refuses("fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 1)\n", "still holds an owner when it goes out of scope");
     linear_w0401_refuses("fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 1)\n    match move r:\n        Ok(b):\n            return\n        Err(code):\n            return\n", "still holds an owner when it goes out of scope");
-    compile(&format!("{DRAIN_U8}fn finish(b: Buffer<U8>):\n    let capacity = memory.capacity(&b)\n    let consumed = drain(move b)\nfn main():\n    return\n")).unwrap();
+    compile(&format!("{DRAIN_U8}fn inspect(b: &Buffer<U8>):\n    return\nfn finish(b: Buffer<U8>):\n    inspect(&b)\n    let consumed = drain(move b)\nfn main():\n    return\n")).unwrap();
     linear_w0401_refuses("fn bad(b: Buffer<U8>):\n    memory.try_release(move b)\nfn main():\n    return\n", "a value that holds an owner is dropped here: bind it and hand it on, or close or discard it");
     linear_w0401_refuses("fn bad(b: Buffer<U8>):\n    let r = memory.try_release(move b)\n    match move r:\n        Ok:\n            return\n        Err(still):\n            return\nfn main():\n    return\n", "still holds an owner when it goes out of scope");
 }
@@ -1066,7 +1066,7 @@ fn typed_storage_conditional_payload_cannot_forget_other_linear_owner() {
 
 #[test]
 fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() {
-    linear_w0401_refuses("fn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    let _ = memory.init(&mut dst, memory.capacity(&dst), 1)\n    return move dst\nfn main():\n    return\n", "overlapping unique call-argument loans");
+    linear_w0401_refuses("fn count(b: &Buffer<U8>) -> U64:\n    return 0\nfn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    let _ = memory.init(&mut dst, count(&dst), 1)\n    return move dst\nfn main():\n    return\n", "overlapping unique call-argument loans");
     linear_w0401_refuses("fn bad(dst: &mut Allocation<U8>):\n    let _ = memory.replace_unchecked(dst, 0, memory.take_unchecked(dst, 0))\nfn main():\n    return\n", "overlapping unique call-argument loans");
     // Since 2026-11-15 a plain `&dst` argument is taken last; one made by a call stays lent.
     let source = "fn view(p: &Buffer<U8>) -> &Buffer<U8>:\n    return p\nfn consume(p: &Buffer<U8>, n: Result<(), U64>):\n    return\nfn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    consume(view(&dst), memory.init(&mut dst, 0, 1))\n    return move dst\nfn main():\n    return\n";
@@ -1084,6 +1084,10 @@ fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating()
         ("fn main():\n    memory.read(1)\n", "unsupported memory primitive: `memory.read`"),
         ("fn main():\n    memory.swap(1, 0, 2)\n", "unsupported memory primitive: `memory.swap`"),
         ("fn main():\n    memory.initialized(1, 0)\n", "unsupported memory primitive: `memory.initialized`"),
+        ("fn main():\n    memory.capacity(1)\n", "unsupported memory primitive: `memory.capacity`"),
+        ("fn main():\n    memory.ref(1, 0)\n", "unsupported memory primitive: `memory.ref`"),
+        ("fn main():\n    memory.mut(1, 0)\n", "unsupported memory primitive: `memory.mut`"),
+        ("fn main():\n    memory.try_init(1, 0, 2)\n", "unsupported memory primitive: `memory.try_init`"),
         ("fn bad(p: &mut Buffer<[U8; 31]>):\n    let _ = memory.init(p, 0, [1; 31])\nfn main():\n    return\n", "at most 30 element carriers"),
     ] { linear_w0401_refuses(source, reason); }
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Buffer<U8>):\n    let _ = memory.init(p, 0, true)\nfn main():\n    return\n").unwrap_err();
@@ -1096,7 +1100,7 @@ const OWNER_VEC: &str = "type Vec<T>:\n    data: Buffer<T>\n    length: U64\n   
 
 #[test]
 fn owner_record_traits_concrete_names_and_nested_frame_offsets_are_reported() {
-    let source = format!("{OWNER_VEC}type Wrapped<T>:\n    prefix: U8\n    vector: Vec<T>\n    flag: Bool\ntype Row<T>:\n    item: T\n    flag: Bool\ntype Rows<T>:\n    data: Buffer<Row<T>>\n    count: U64\ntype Triples<T>:\n    data: Buffer<[T; 3]>\nfn byte(v: Vec<U8>) -> Vec<U8>:\n    return move v\nfn word(v: Vec<U64>) -> Vec<U64>:\n    return move v\nfn rows(v: Rows<U16>) -> Rows<U16>:\n    return move v\nfn triples(v: Triples<U8>) -> Triples<U8>:\n    return move v\nfn cap(p: &Wrapped<U8>) -> U64:\n    return memory.capacity(&(*p).vector.data)\nfn unwrap(v: Wrapped<U8>) -> Buffer<U8>:\n    let inner = move v.vector\n    return move inner.data\nfn main():\n    return\n");
+    let source = format!("{OWNER_VEC}type Wrapped<T>:\n    prefix: U8\n    vector: Vec<T>\n    flag: Bool\ntype Row<T>:\n    item: T\n    flag: Bool\ntype Rows<T>:\n    data: Buffer<Row<T>>\n    count: U64\ntype Triples<T>:\n    data: Buffer<[T; 3]>\nfn byte(v: Vec<U8>) -> Vec<U8>:\n    return move v\nfn word(v: Vec<U64>) -> Vec<U64>:\n    return move v\nfn rows(v: Rows<U16>) -> Rows<U16>:\n    return move v\nfn triples(v: Triples<U8>) -> Triples<U8>:\n    return move v\nfn cap(p: &Wrapped<U8>) -> U64:\n    return (*p).vector.capacity\nfn unwrap(v: Wrapped<U8>) -> Buffer<U8>:\n    let inner = move v.vector\n    return move inner.data\nfn main():\n    return\n");
     let (_, report) = witchy_two::wasm::compile_report(&source).unwrap();
     for name in ["Vec<U8>", "Vec<U64>", "Rows<U16>", "Triples<U8>", "Wrapped<U8>"] {
         assert!(report.contains(&format!("record:{name}")), "missing concrete {name}");
@@ -1190,12 +1194,12 @@ fn owner_record_extraction_scope_and_rvalue_projection_are_closed() {
 
 #[test]
 fn owner_record_field_borrows_use_whole_root_and_preserve_parent_availability() {
-    let source = format!("{OWNER_VEC}fn mutate(p: &mut Vec<U8>):\n    let index = (*p).length\n    let _ = memory.init(&mut (*p).data, index, 3)\n    (*p).length += 1\nfn inspect(p: &Vec<U8>) -> U64:\n    return memory.capacity(&(*p).data)\nfn main():\n    return\n");
+    let source = format!("{OWNER_VEC}fn mutate(p: &mut Vec<U8>):\n    let index = (*p).length\n    let _ = memory.init(&mut (*p).data, index, 3)\n    (*p).length += 1\nfn inspect(p: &Vec<U8>) -> U64:\n    return (*p).capacity\nfn main():\n    return\n");
     compile(&source).unwrap();
     // Since 2026-11-16 loans are per field: `vector.data` beside `vector.length` is accepted,
     // while the same field, or the whole record beside a field, still overlaps.
     compile(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &U64):\n    return\nfn ok(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    let _ = memory.init(&mut vector.data, vector.length, 1)\n    hold(&mut vector.data, &vector.length)\n    return move vector\nfn main():\n    return\n")).unwrap();
-    linear_w0401_refuses(&format!("{OWNER_VEC}fn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    let _ = memory.init(&mut vector.data, memory.capacity(&vector.data), 1)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
+    linear_w0401_refuses(&format!("{OWNER_VEC}fn count(storage: &Buffer<U8>) -> U64:\n    return 0\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    let _ = memory.init(&mut vector.data, count(&vector.data), 1)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
     linear_w0401_refuses(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &Buffer<U8>):\n    return\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector.data)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
     linear_w0401_refuses(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &Vec<U8>):\n    return\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
     linear_w0401_refuses(&format!("{OWNER_VEC}fn bad(v: Vec<U8>) -> Buffer<U8>:\n    var vector = move v\n    let data = move vector.data\n    vector.length = 0\n    return move data\nfn main():\n    return\n"), "use of a moved value");

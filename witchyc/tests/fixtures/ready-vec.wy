@@ -31,11 +31,7 @@ fn vec_push_spare<T>(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
         auto
     var vector = move input
     let index = vector.length
-    let claimed_capacity = vector.capacity
-    let actual_capacity = memory.capacity(&vector.data)
-    if claimed_capacity != actual_capacity || index > actual_capacity:
-        return Err(VecPushError(move vector, item))
-    if index < actual_capacity:
+    if index < vector.capacity:
         match memory.init(&mut vector.data, index, item):
             Ok:
                 vector.length = index + 1
@@ -43,9 +39,8 @@ fn vec_push_spare<T>(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
             Err(initialization_error):
                 return Err(VecPushError(move vector, item))
     return Err(VecPushError(move vector, item))
-fn close<T>(input: Buffer<T>):
+fn close<T>(input: Buffer<T>, capacity: U64):
     var buffer = move input
-    let capacity = memory.capacity(&buffer)
     var index: U64 = 0
     while index < capacity:
         let _ = memory.take(&mut buffer, index)
@@ -54,7 +49,7 @@ fn close<T>(input: Buffer<T>):
         Ok:
             return
         Err(back):
-            close(move back)
+            close(move back, capacity)
 fn populate<T>(input: Buffer<T>, index: U64, item: T) -> Buffer<T>:
     var buffer = move input
     let _ = memory.init(&mut buffer, index, item)
@@ -91,8 +86,9 @@ fn exercise_twice<T>(console: &Console<Write>, allocator: &Allocator, first: T, 
                                     console.print_int(1)
                                 Err(read_error):
                                     console.print_int(0)
+                            let capacity = output.capacity
                             let data = move output.data
-                            close(move data)
+                            close(move data, capacity)
                         Err(failure):
                             let back = move failure.vector
                             console.print_int(0)
@@ -109,8 +105,9 @@ fn exercise_twice<T>(console: &Console<Write>, allocator: &Allocator, first: T, 
                                     console.print_int(1)
                                 Err(read_error):
                                     console.print_int(0)
+                            let capacity = back.capacity
                             let data = move back.data
-                            close(move data)
+                            close(move data, capacity)
                 Err(failure):
                     var retry = move failure.vector
                     match vec_push_spare(move retry, second):
@@ -129,8 +126,9 @@ fn exercise_twice<T>(console: &Console<Write>, allocator: &Allocator, first: T, 
                                     console.print_int(1)
                                 Err(read_error):
                                     console.print_int(0)
+                            let capacity = retried.capacity
                             let data = move retried.data
-                            close(move data)
+                            close(move data, capacity)
                         Err(rejected):
                             let back = move rejected.vector
                             console.print_int(1)
@@ -147,8 +145,9 @@ fn exercise_twice<T>(console: &Console<Write>, allocator: &Allocator, first: T, 
                                     console.print_int(1)
                                 Err(read_error):
                                     console.print_int(0)
+                            let capacity = back.capacity
                             let data = move back.data
-                            close(move data)
+                            close(move data, capacity)
         Err(allocation_error):
             console.print_int(999)
             console.print_int(allocation_error)
