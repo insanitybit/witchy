@@ -76,14 +76,23 @@ if [[ "$role" == mirror-native ]]; then
     install -m 0644 "$deploy/coven-mirror-native.service" "$tree/systemd/coven-mirror.service"
     install -m 0644 "$deploy"/coven-public.{service,socket} "$tree/systemd/"
     install -m 0755 "$deploy/coven-mirror-native-launch" "$prefix/libexec/"
+    install -m 0755 "$deploy/coven-tls-prepare" "$prefix/libexec/"
     "$compiler" build "$src/mirror_https.wy" -o "$prefix/libexec/coven-mirror" \
         "--target=$native_target" "--manifest=$src/mirror-https.native.grants.toml"
     "$compiler" build "$src/mirror_tls_check.wy" -o "$prefix/libexec/coven-mirror-tls-check" \
         "--target=$native_target" "--manifest=$src/mirror-tls-check.native.grants.toml"
+    "$compiler" build "$src/tls_prepare_native.wy" -o "$prefix/libexec/coven-tls-verify" \
+        "--target=$native_target" "--manifest=$src/tls-prepare.native.grants.toml"
+    "$compiler" build "$src/tls_publish_native.wy" -o "$prefix/libexec/coven-tls-publish" \
+        "--target=$native_target" "--manifest=$src/tls-publish.native.grants.toml"
     {
         pin "$prefix/libexec/coven-mirror" COVEN_MIRROR_EXECUTABLE_PIN
         pin "$prefix/libexec/coven-mirror-tls-check" COVEN_MIRROR_TLS_CHECK_PIN
     } > "$tree/pins/mirror.env"
+    {
+        pin "$prefix/libexec/coven-tls-verify" COVEN_TLS_VERIFY_PIN
+        pin "$prefix/libexec/coven-tls-publish" COVEN_TLS_PUBLISH_PIN
+    } > "$tree/pins/tls.env"
 elif [[ "$role" == mirror ]]; then
     install -m 0644 "$deploy"/coven-{mirror.service,public.service,public.socket} "$tree/systemd/"
     build mirror_https "$prefix/libexec/coven-mirror.wasm" 9 16384

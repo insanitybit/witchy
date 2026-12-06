@@ -1,0 +1,39 @@
+#!/bin/bash
+# The verifier holds the signer. The publisher holds the output grant.
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/bin LC_ALL=C
+
+if [[ $# != 4 ]]; then
+    printf '%s\n' 'Usage: coven-tls-prepare HTTPS_ORIGIN CA_PEM FULLCHAIN_PEM OUTPUT 3<KEY_DER' >&2
+    exit 2
+fi
+
+check_pin() {
+    local digest
+    if [[ ! "$2" =~ ^sha384:[a-f0-9]{96}$ ]]; then
+        printf 'coven TLS preparation: a SHA-384 pin is required for %s\n' "$1" >&2
+        return 1
+    fi
+    digest=$(/usr/bin/sha384sum 3<&- < "$1")
+    if [[ "sha384:${digest%% *}" != "$2" ]]; then
+        printf 'coven TLS preparation: executable pin differs for %s\n' "$1" >&2
+        return 1
+    fi
+}
+
+directory=$(cd -- "$(dirname -- "$0" 3<&-)" && pwd -P)
+verify="$directory/coven-tls-verify"
+publish="$directory/coven-tls-publish"
+check_pin "$verify" "${COVEN_TLS_VERIFY_PIN:-}"
+check_pin "$publish" "${COVEN_TLS_PUBLISH_PIN:-}"
+
+stage=$(mktemp -d 3<&-)
+trap 'rm -rf -- "$stage" 3<&-' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+
+/usr/bin/env -i "$verify" --ca-file "$2" --chain-file "$3" --key-fd 3 -- "$1" > "$stage/chain"
+exec 3<&-
+/usr/bin/env -i "$publish" --verified-file "$stage/chain" --destination-file "$4"

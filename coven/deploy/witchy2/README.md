@@ -26,12 +26,25 @@ key and CA files as service credentials. The launcher checks the executable
 pins, validates the published identity and CA pin, and reports readiness
 after the listener binds in the service's private network namespace.
 
-The provisioned public tree, authority, certificate chain and key use the
-paths below. The other bundle roles provide the existing administration
-and provisioning commands. To check an extracted native bundle in a
-disposable Linux environment, run the mirror witness with
-`--bundle EXTRACTED_BUNDLE --systemd-notify`. The witness uses Python as
-an independent TLS client and checks the launcher's readiness notification.
+The public tree, authority, certificate chain and key use the paths below.
+Prepare the native chain using the independently supplied trust bundle,
+the PEM full chain, and the service's private PKCS#8 DER key:
+
+```sh
+set -a
+. "$bundle/pins/tls.env"
+set +a
+/opt/coven/libexec/coven-tls-prepare "https://$public_host" trusted-issuers.pem \
+  fullchain.pem verified-chain.derlist 3< "$key_der"
+```
+
+The checker has the opaque signer and read-only certificate inputs. The
+publisher gets the verified chain and create-only access to the output
+file. The other bundle roles provide the remaining administration commands.
+To check an extracted native bundle in a disposable Linux environment,
+run the mirror witness with `--bundle EXTRACTED_BUNDLE --systemd-notify`.
+It exercises chain preparation, verifies HTTPS using an independent Python
+client, and checks the launcher's readiness notification.
 
 ## Build and install the runtime
 

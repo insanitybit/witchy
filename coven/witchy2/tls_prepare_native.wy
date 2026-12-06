@@ -1,0 +1,78 @@
+// Verify a TLS chain in a process that holds the signer and has read-only inputs.
+import args
+import discard
+import fs
+import span
+import string
+import text
+import time
+import tls_certificates
+import tls_trust_pem
+import vec
+import "tls13/identity_match.wy"
+import "tuf/origin.wy"
+
+fn main(args: Args, roots: File<Read>, chain: Console<Read>, signer: TlsSigner, clock: Clock, output: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let checked = prepare(&args, move roots, &chain, &signer, clock.now_ms() / 1000, &output, &allocator)
+    if let Err(reason) = checked:
+        report(&err, "refused TLS identity")
+        return Err(reason)
+    return Ok(())
+
+fn report(err: &Stderr, message: Text):
+    for index in 0..message.byte_len():
+        if let Ok(byte) = message.byte_at(index):
+            err.print_byte(byte)
+    err.print_byte(10)
+
+fn prepare(args: &Args, roots: File<Read>, chain: &Console<Read>, signer: &TlsSigner, now: U64, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let argument = args.get(allocator, 0)
+    let Ok(parsed): String = move argument else Err(reason):
+        roots.close()
+        return Err(1)
+    if args.count() != 1:
+        parsed.close()
+        roots.close()
+        return Err(1)
+    let checked = with_origin(&parsed, move roots, chain, signer, now, output, allocator)
+    parsed.close()
+    return checked
+
+fn with_origin(origin: &String, roots: File<Read>, chain: &Console<Read>, signer: &TlsSigner, now: U64, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !origin.span().starts_with_text("https://"):
+        roots.close()
+        return Err(1)
+    let Ok(hostname): Span = relying_party(origin.span()) else Err(reason):
+        roots.close()
+        return Err(1)
+    return verify_chain(move roots, chain, signer, hostname, now, output, allocator)
+
+fn verify_chain(roots: File<Read>, chain: &Console<Read>, signer: &TlsSigner, hostname: Span, now: U64, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using anchors: Vec<U8> = read_trust_bundle(move roots, allocator)?:
+        using framed: Vec<U8> = read_chain(chain, allocator)?:
+            let Ok(certificates): CertificateChain = from_der_list(allocator, framed.as_slice()) else Err(reason):
+                return Err(1)
+            certificates.close()
+            if !matches_key(signer, hostname, anchors.as_slice(), framed.as_slice(), now):
+                return Err(1)
+            for byte in framed.as_slice():
+                output.print_byte(*byte)
+            return Ok(())
+
+fn read_chain(chain: &Console<Read>, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    var bytes: Vec<U8> = Vec.new(allocator, 524288)?
+    var next = chain.next_byte()
+    while next <= 255:
+        if bytes.len() == 524288:
+            bytes.close()
+            return Err(1)
+        if let Err(byte) = bytes.push_mut(allocator, U8.truncate(next)):
+            bytes.close()
+            return Err(1)
+        next = chain.next_byte()
+    let converted = String.from_utf8(move bytes)
+    let Ok(decoded): String = move converted else Err(invalid):
+        invalid.close()
+        return Err(1)
+    using pem: String = move decoded:
+        return trust_bundle(pem.span(), allocator)

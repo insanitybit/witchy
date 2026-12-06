@@ -1,0 +1,11 @@
+# Drafted from what each file uses now: review it, narrow it, keep it beside the program.
+<standard>/wasm-vec.wy: Allocator ; digest sha384:46a23e399de634f680323d46c71608e9b18bd414630bb1b1c979e70a9c4b5ed8e852153f2b2167ca960547b32c3b9ef7
+<standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb
+<standard>/wasm-discard.wy: nothing ; no unchecked ; digest sha384:6d061add8d8385896a93123e6729737ce5e91b563a9e58e28928f5e3ef419bc08fa1ba23b16c38e844f1bbd34319568d
+<standard>/wasm-vec-text.wy: nothing ; no unchecked ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
+<standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
+<standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
+<standard>/wasm-string.wy: nothing ; no unchecked ; digest sha384:b9c142fd349aafb782ec9cd35216e3cae3471388131b82e748c8ad424262992654335d6ad1098026235c64942022f7b5
+<standard>/wasm-fs.wy: File<Read>, File<Write> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
+<standard>/wasm-tls-certificates.wy: Allocator ; no unchecked ; digest sha384:e708bfda48d3135d87cdf97c25b1d2bfb3cc2458fdfae4a5249a7871e66a5818dcf84f44526aff58e0f9abf445a589a1
+tls_publish_native.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:7def2ea050eff64369cf72f144acd03a15b7778cf0f57332365dacda7cb9d02aa9f15c1b8f2ec173479a27595bc34867

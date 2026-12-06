@@ -11,6 +11,46 @@ import tempfile
 import time
 from http.client import HTTPResponse
 
+
+def provision_chain(bundle, root, chain, expected, key_file, other_key):
+    entry = bundle / "opt/coven/libexec/coven-tls-prepare"
+    pins = dict(line.split("=", 1) for line in (bundle / "pins/tls.env").read_text().splitlines())
+    environment = dict(pins, PATH="/usr/bin:/bin", TMPDIR=str(root))
+
+    def prepare(origin, pem, key, env=environment):
+        return subprocess.run(
+            ["/bin/sh", "-ec", 'key=$1; shift; exec "$@" 3< "$key"', "fixture", key,
+             entry, origin, root / "ca.pem", pem, chain],
+            env=env, cwd=root, capture_output=True, timeout=10,
+        )
+
+    leaf = root / "leaf.pem"
+    malformed = root / "malformed.pem"
+    malformed.write_bytes(b"\xff")
+    local_origin = "https://localhost:8419"
+    for origin, pem, key in (
+        ("https://wrong.invalid:8419", leaf, key_file),
+        (local_origin, leaf, other_key),
+        (local_origin, malformed, key_file),
+    ):
+        rejected = prepare(origin, pem, key)
+        assert rejected.returncode and b"refused TLS identity" in rejected.stderr, rejected
+        assert not chain.exists()
+    for pin in ("COVEN_TLS_VERIFY_PIN", "COVEN_TLS_PUBLISH_PIN"):
+        wrong_pin = dict(environment, **{pin: "sha384:" + "0" * 96})
+        rejected = prepare(local_origin, leaf, key_file, wrong_pin)
+        assert rejected.returncode and b"executable pin differs" in rejected.stderr, rejected
+        assert not chain.exists()
+    accepted = prepare(local_origin, leaf, key_file)
+    assert accepted.returncode == 0 and not accepted.stdout, accepted
+    assert chain.read_bytes() == expected
+    original = chain.stat()
+    collision = prepare(local_origin, leaf, key_file)
+    assert collision.returncode and chain.read_bytes() == expected, collision
+    assert chain.stat().st_ino == original.st_ino
+    assert not list(root.glob("tmp.*")), "the TLS provisioning launcher left staging files"
+
+
 bundle = None
 notify = sys.argv[-1] == "--systemd-notify"
 arguments = sys.argv[1:-1] if notify else sys.argv[1:]
@@ -51,11 +91,16 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
     openssl("pkcs8", "-topk8", "-nocrypt", "-in", "leaf.key", "-outform", "DER", "-out", "key.der")
     openssl("pkcs8", "-topk8", "-nocrypt", "-in", "ca.key", "-outform", "DER", "-out", "other-key.der")
     certificate = (root / "leaf.der").read_bytes()
-    (published / "tls/chain").write_bytes(len(certificate).to_bytes(3, "big") + certificate)
+    framed = len(certificate).to_bytes(3, "big") + certificate
+    chain = published / "tls/chain"
     key_file = root / "key.der"
     key_file.chmod(0o600)
     other_key = root / "other-key.der"
     other_key.chmod(0o600)
+    if bundle is None:
+        chain.write_bytes(framed)
+    else:
+        provision_chain(bundle, root, chain, framed, key_file, other_key)
     log = root / "server.log"
     sta = published.stat()
     identity = f"{sta.st_dev}:{sta.st_ino}"

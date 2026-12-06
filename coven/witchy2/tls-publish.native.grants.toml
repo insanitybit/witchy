@@ -1,0 +1,18 @@
+[launch]
+version = 1
+
+[flags]
+verified-file = { type = "path", required = true }
+destination-file = { type = "path", required = true }
+
+[files]
+verified = { from = "arg", name = "verified-file" }
+destination = { path = { from = "arg", name = "destination-file" }, mode = "create" }
+
+[limits]
+deadline-ms = 1000
+heap-bytes = 524288
+file-bytes = 65537
+write-file-bytes = 65536
+fs-bytes = 131328
+fs-entries = 1
