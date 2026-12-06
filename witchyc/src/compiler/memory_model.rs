@@ -966,12 +966,15 @@ pub(super) type ScalarCallSites = BTreeMap<u32, BTreeSet<u32>>;
 /// such node of the body is one the model walked and checked, there is no `*`, and no statement
 /// does arithmetic as it stores): their checks are not emitted and they cannot overflow.
 pub(super) fn prepare_proved(program:&Program)->Result<(Vec<Goal>,BTreeSet<u32>,ScalarCallSites)>{
-    let mut scalar_sites = ScalarCallSites::new();
-    let mut proved=BTreeSet::new();
     let selected=program.functions.iter().map(|f|f.contract.as_ref().and_then(|c|c.memory.as_ref())).collect::<Vec<_>>();
     fn visit(i:usize,program:&Program,selected:&[Option<&MemoryContract>],marks:&mut[u8],depth:usize)->Result<()>{if depth>64||marks[i]==1{return Err(error("memory proof recursive or too-deep contract graph"));}if marks[i]==2{return Ok(());}marks[i]=1;for c in &program.functions[i].calls{let j=c.definition.0 as usize;if selected[j].is_some(){visit(j,program,selected,marks,depth+1)?;}}marks[i]=2;Ok(())}
     let mut marks=vec![0;program.functions.len()];for(i,c)in selected.iter().enumerate(){if c.is_some(){visit(i,program,&selected,&mut marks,0).map_err(|e|super::proof_advice::at_function(e,&program.functions[i]))?;}}
-    let mut goals=vec![];for(i,f)in program.functions.iter().enumerate(){
+    // The checked contract graph is shared. Each body reads it independently.
+    let work = program.functions.iter().enumerate().collect::<Vec<_>>();
+    let result = super::parallel::map(&work, |&(i, f)| {
+        let mut goals = Vec::new();
+        let mut proved = BTreeSet::new();
+        let mut scalar_sites = ScalarCallSites::new();
         // A refusal with no place of its own is placed at the function (`proof_advice::at_function`).
         (||->Result<()>{let mut inventory=Inventory::default();inventory.body(&f.body,program);
         let Some(contract)=selected[i] else{if !inventory.unsafe_nodes.is_empty(){
@@ -1006,5 +1009,17 @@ pub(super) fn prepare_proved(program:&Program)->Result<(Vec<Goal>,BTreeSet<u32>,
         let checks=m.checks.clone();let body=m.render(&checks,identity(f,"function_body",None,None))?;let mut total=body.statement.len();goals.push(body);
         for(site,callee)in inventory.calls{let mut checks=m.calls.remove(&site).expect("inventoried call");if checks.is_empty(){checks.push(Check{path:vec!["False".into()],text:"False".into(),index:false,tactic:None});}let goal=m.render(&checks,identity(f,"call_precondition",Some(program.functions[callee.0 as usize].name.clone()),Some(site)))?;total=total.saturating_add(goal.statement.len());if total>super::MAX_SOURCE_BYTES{return Err(error("memory proof total caller statement limit"));}goals.push(goal);}
         Ok(())})().map_err(|e|super::proof_advice::at_function(e,f))?;
-    }Ok((goals,proved,scalar_sites))
+        Ok::<_, Diagnostic>((goals, proved, scalar_sites))
+    });
+    // Keep goal and diagnostic order independent of worker completion order.
+    let mut goals = Vec::new();
+    let mut proved = BTreeSet::new();
+    let mut scalar_sites = ScalarCallSites::new();
+    for item in result {
+        let (body_goals, body_proved, body_sites) = item?;
+        goals.extend(body_goals);
+        proved.extend(body_proved);
+        scalar_sites.extend(body_sites);
+    }
+    Ok((goals, proved, scalar_sites))
 }
