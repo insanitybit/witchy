@@ -10,14 +10,14 @@ fn bounce(input: Entry) -> Entry:
     discard(move input)
     return Entry(saved, observed)
 
-fn main(console: Console<Write>):
-    var data: Buffer<Entry> = memory.alloc(1)
+fn main(console: Console<Write>, allocator: Allocator):
     let zero: U8 = 0
     let wide: U64 = 4294967297
-    memory.init(&mut data, 0, Entry(zero, wide))
-    let taken: Entry = memory.take(&mut data, 0)
+    let made: Result<Box<Entry>, Entry> = memory.try_box(&allocator, Entry(zero, wide))
+    let Ok(data) = move made else Err(_):
+        unreachable
+    let taken = memory.unbox(move data)
     let checked = bounce(move taken)
     console.print_int(U8.to_u64(checked.byte))
     console.print_int(checked.word)
     discard(move checked)
-    memory.release(data)

@@ -1,6 +1,6 @@
 //! Methods: `impl` blocks, receivers, and what each refusal says.
 use crate::diagnostic::Diagnostic;
-const TYPES:&str="type Counter:\n    count: U64\n\ntype Holder:\n    data: Buffer<U8>\n\ntype Pair<T>:\n    first: T\n    second: T\n\nimpl Counter:\n    fn new() -> Counter:\n        return Counter(0)\n\n    fn value(self: &Counter) -> U64:\n        return (*self).count\n\n    fn bump(self: &mut Counter):\n        (*self).count = (*self).count + 1\n\n    fn twice(self: &mut Counter):\n        self.bump()\n        self.bump()\n\nimpl Holder:\n    fn open(self: Holder) -> Buffer<U8>:\n        return move self.data\n\nimpl<T> Pair<T>:\n    fn swap(self: Pair<T>) -> Pair<T>:\n        return Pair(self.second, self.first)\n\n    fn head(self: &Pair<T>) -> T:\n        return (*self).first\n\n";
+const TYPES:&str="type Counter:\n    count: U64\n\ntype Holder:\n    data: Box<U8>\n\ntype Pair<T>:\n    first: T\n    second: T\n\nimpl Counter:\n    fn new() -> Counter:\n        return Counter(0)\n\n    fn value(self: &Counter) -> U64:\n        return (*self).count\n\n    fn bump(self: &mut Counter):\n        (*self).count = (*self).count + 1\n\n    fn twice(self: &mut Counter):\n        self.bump()\n        self.bump()\n\nimpl Holder:\n    fn open(self: Holder) -> Box<U8>:\n        return move self.data\n\nimpl<T> Pair<T>:\n    fn swap(self: Pair<T>) -> Pair<T>:\n        return Pair(self.second, self.first)\n\n    fn head(self: &Pair<T>) -> T:\n        return (*self).first\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let syntax=super::methods::lift(crate::parser::parse(&source)?)?;
@@ -12,11 +12,11 @@ fn a_receiver_is_lent_moved_or_copied_as_the_method_asks(){
     checked("fn run() -> U64:\n    var counter = Counter.new()\n    counter.bump()\n    counter.twice()\n    return counter.value()\n").unwrap();
     checked("fn run(pair: Pair<U64>) -> U64:\n    let swapped = pair.swap()\n    return swapped.head() + pair.head()\n").unwrap();
     checked("fn run(counter: &mut Counter) -> U64:\n    counter.bump()\n    return counter.value()\n").unwrap();
-    checked("fn run(holder: Holder) -> Buffer<U8>:\n    return holder.open()\n").unwrap();
+    checked("fn run(holder: Holder) -> Box<U8>:\n    return holder.open()\n").unwrap();
 }
 #[test]
 fn a_moved_receiver_is_gone(){
-    let message=refused("fn run(holder: Holder) -> Buffer<U8>:\n    let data = holder.open()\n    return holder.open()\n");
+    let message=refused("fn run(holder: Holder) -> Box<U8>:\n    let data = holder.open()\n    return holder.open()\n");
     assert!(!message.contains("method"),"{message}");
 }
 #[test]
