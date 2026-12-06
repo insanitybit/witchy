@@ -1,0 +1,335 @@
+// Frozen TUF build preflight. The lock supplies expected evidence for a
+// subsequent authenticated fetch. Nothing from the lock confers authority.
+import "@toml"
+import "@coordinate"
+import "@package-paths"
+import console
+import discard
+import hashmap
+import option
+import span
+import string
+import vec
+
+fn field<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str) -> Result<Item<G>, U64>:
+    let Some(item) = doc.get(table, key) else None:
+        return Err(1)
+    return Ok(item)
+
+fn pin_at<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str) -> Result<(), U64>:
+    let value_item = field(doc, table, key)?
+    let Some(value) = doc.str(value_item) else None:
+        return Err(1)
+    if !pin(Span.of(value.as_bytes())):
+        return Err(1)
+    return Ok(())
+
+fn table_at<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str) -> Result<Table<G>, U64>:
+    let Some(item) = doc.get(table, key) else None:
+        return Err(1)
+    let Some(value) = doc.table(item) else None:
+        return Err(1)
+    return Ok(value)
+
+fn array_at<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str) -> Result<Array<G>, U64>:
+    let Some(item) = doc.get(table, key) else None:
+        return Err(1)
+    let Some(value) = doc.array(item) else None:
+        return Err(1)
+    return Ok(value)
+
+fn number_at<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str) -> Result<I64, U64>:
+    let Some(item) = doc.get(table, key) else None:
+        return Err(1)
+    let Some(value) = doc.i64(item) else None:
+        return Err(1)
+    return Ok(value)
+
+fn pin(text: Span) -> Bool:
+    if text.len() != 103 || !text.starts_with_text("sha384:"):
+        return false
+    for byte in text.part(7, 103).as_bytes():
+        if !(*byte >= '0' && *byte <= '9') && !(*byte >= 'a' && *byte <= 'f'):
+            return false
+    return true
+
+fn registry_id(value: Span) -> Bool:
+    let bytes = value.as_bytes()
+    if bytes.len() == 0 || bytes.len() > 64:
+        return false
+    for index in 0..bytes.len():
+        let byte = bytes[index]
+        if !(byte >= '0' && byte <= '9') && !(byte >= 'a' && byte <= 'z'):
+            if index == 0 || (byte != '-' && byte != '.'):
+                return false
+    return true
+
+fn path(value: Span) -> Bool:
+    if value.as_bytes().len() == 0:
+        return false
+    for byte in value.as_bytes():
+        if *byte == 0:
+            return false
+    return true
+
+fn same_field<P: Brand, L: Brand>(project: &Doc<P>, registry: Table<P>, lock: &Doc<L>, tuf: Table<L>, key: &str) -> Result<(), U64>:
+    let configured_item = field(project, registry, key)?
+    let Some(configured) = project.str(configured_item) else None:
+        return Err(1)
+    let locked_item = field(lock, tuf, key)?
+    let Some(locked) = lock.str(locked_item) else None:
+        return Err(1)
+    if !Span.of(configured.as_bytes()).same(Span.of(locked.as_bytes())):
+        return Err(1)
+    return Ok(())
+
+fn registry_options<P: Brand>(project: &Doc<P>, registry: Table<P>) -> Result<(), U64>:
+    var next = project.first(registry)
+    while let Some(item) = next:
+        let name = Span.of(project.key(item).as_bytes())
+        if name.equals_text("resolution-deadline-ms"):
+            let deadline = number_at(project, registry, "resolution-deadline-ms")?
+            if deadline < 1 || deadline > 2147483647:
+                return Err(1)
+        else if name.equals_text("ca-file"):
+            let Some(ca_file) = project.str(item) else None:
+                return Err(1)
+            if !path(Span.of(ca_file.as_bytes())):
+                return Err(1)
+        else if !name.equals_text("protocol") && !name.equals_text("url") && !name.equals_text("id") && !name.equals_text("root") && !name.equals_text("root-pin") && !name.equals_text("trust") && !name.equals_text("trust-pin") && !name.equals_text("ca-pin"):
+            return Err(1)
+        next = project.next(item)
+    return Ok(())
+
+fn registry_matches<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, tuf: Table<L>) -> Result<(), U64>:
+    if let Some(_) = project.get(project.root(), "owners"):
+        return Err(1)
+    if let Some(_) = lock.get(lock.root(), "snapshot"):
+        return Err(1)
+    let registry = table_at(project, project.root(), "registry")?
+    let protocol_item = field(project, registry, "protocol")?
+    let Some(protocol) = project.str(protocol_item) else None:
+        return Err(1)
+    if !Span.of(protocol.as_bytes()).equals_text("tuf"):
+        return Err(1)
+    let origin_item = field(project, registry, "url")?
+    let Some(origin) = project.str(origin_item) else None:
+        return Err(1)
+    let url = Span.of(origin.as_bytes())
+    let https = url.starts_with_text("https://")
+    if !https && !url.starts_with_text("http://127.0.0.1:"):
+        return Err(1)
+    let id_item = field(project, registry, "id")?
+    let Some(id) = project.str(id_item) else None:
+        return Err(1)
+    let root_item = field(project, registry, "root")?
+    let Some(root) = project.str(root_item) else None:
+        return Err(1)
+    let trust_item = field(project, registry, "trust")?
+    let Some(trust) = project.str(trust_item) else None:
+        return Err(1)
+    if !registry_id(Span.of(id.as_bytes())) || !path(Span.of(root.as_bytes())) || !path(Span.of(trust.as_bytes())):
+        return Err(1)
+    pin_at(project, registry, "root-pin")?
+    pin_at(project, registry, "trust-pin")?
+    registry_options(project, registry)?
+    same_field(project, registry, lock, tuf, "url")?
+    same_field(project, registry, lock, tuf, "id")?
+    same_field(project, registry, lock, tuf, "root-pin")?
+    same_field(project, registry, lock, tuf, "trust-pin")?
+    if let Some(_) = project.get(registry, "ca-pin"):
+        if !https:
+            return Err(1)
+        pin_at(project, registry, "ca-pin")?
+    var fields: U64 = 6
+    if let Some(_) = lock.get(tuf, "ca-pin"):
+        fields += 1
+        same_field(project, registry, lock, tuf, "ca-pin")?
+    if lock.table_len(tuf) != fields:
+        return Err(1)
+    return Ok(())
+
+fn add_row<L: Brand>(lock: &Doc<L>, row: Table<L>, count: U64, index: &mut HashMap<String, U64>, allocator: &Allocator) -> Result<(), U64>:
+    if lock.table_len(row) != 6:
+        return Err(2)
+    let name_text_item = field(lock, row, "name")?
+    let Some(name_text) = lock.str(name_text_item) else None:
+        return Err(2)
+    let version_item = field(lock, row, "version")?
+    let Some(version) = lock.str(version_item) else None:
+        return Err(2)
+    let name = Span.of(name_text.as_bytes())
+    if !package_name(name) || !release_version(Span.of(version.as_bytes())):
+        return Err(2)
+    pin_at(lock, row, "digest")?
+    pin_at(lock, row, "target")?
+    pin_at(lock, row, "publisher")?
+    let deps = array_at(lock, row, "requires")?
+    if let Err(duplicate) = index.insert(name.to_string(allocator)?, count):
+        let Entry(key, _) = move duplicate
+        key.close()
+        return Err(2)
+    return Ok(())
+
+fn index_rows<L: Brand>(lock: &Doc<L>, package: Array<L>, index: &mut HashMap<String, U64>, rows: &mut Vec<Table<L>>, allocator: &Allocator) -> Result<(), U64>:
+    var next = lock.first_element(package)
+    while let Some(item) = next:
+        let Some(row) = lock.table(item) else None:
+            return Err(2)
+        add_row(lock, row, rows.len(), index, allocator)?
+        if let Err(_) = rows.push_mut(allocator, row):
+            return Err(2)
+        next = lock.next(item)
+    return Ok(())
+
+fn target_row<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, index: &HashMap<String, U64>, name: Span, version: Span) -> Result<U64, U64>:
+    let Ok(found) = get_by_span(index, name) else Err(_):
+        return Err(3)
+    let number = *found
+    let located = rows.at(number)?
+    let row = *located
+    let exact_item = field(lock, row, "version")?
+    let Some(exact) = lock.str(exact_item) else None:
+        return Err(3)
+    if !Span.of(exact.as_bytes()).same(version):
+        return Err(3)
+    return Ok(number)
+
+fn edge(value: Span) -> Result<Halves, U64>:
+    let Ok(pair) = value.split(' ') else Err(_):
+        return Err(3)
+    if !package_name(pair.head) || !release_version(pair.tail):
+        return Err(3)
+    return Ok(pair)
+
+fn degrees<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, index: &HashMap<String, U64>, incoming: &mut Vec<U64>) -> Result<(), U64>:
+    for row in rows:
+        let requires = array_at(lock, *row, "requires")?
+        var previous: Option<Item<L>> = None
+        var next = lock.first_element(requires)
+        while let Some(item) = next:
+            let Some(value) = lock.str(item) else None:
+                return Err(3)
+            let dependency = edge(Span.of(value.as_bytes()))?
+            if let Some(prior) = previous:
+                let Some(earlier) = lock.str(prior) else None:
+                    return Err(3)
+                let before = edge(Span.of(earlier.as_bytes()))?
+                if !precedes_bytes(before.head, dependency.head):
+                    return Err(3)
+            let target = target_row(lock, rows, index, dependency.head, dependency.tail)?
+            let degree = incoming.at_mut(target)?
+            *degree += 1
+            previous = Some(item)
+            next = lock.next(item)
+    return Ok(())
+
+fn roots<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &Vec<Table<L>>, index: &HashMap<String, U64>, incoming: &Vec<U64>, pending: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
+    let declared = table_at(project, project.root(), "dependencies")?
+    var next = project.first(declared)
+    while let Some(item) = next:
+        let name = Span.of(project.key(item).as_bytes())
+        let Some(exact) = project.str(item) else None:
+            return Err(3)
+        let target = target_row(lock, rows, index, name, Span.of(exact.as_bytes()))?
+        let degree = incoming.at(target)?
+        if *degree == 0:
+            if let Err(_) = pending.push_mut(allocator, target):
+                return Err(3)
+        next = project.next(item)
+    return Ok(())
+
+// Start only at manifest roots with no predecessors. Every locked row must
+// be reached and removed once, which excludes both cycles and unused rows.
+fn check_graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &Vec<Table<L>>, index: &HashMap<String, U64>, allocator: &Allocator) -> Result<(), U64>:
+    using var incoming: Vec<U64> = Vec.filled(allocator, rows.len(), 0)?:
+        using var pending: Vec<U64> = Vec.new(allocator, rows.len())?:
+            degrees(lock, rows, index, &mut incoming)?
+            roots(project, lock, rows, index, &incoming, &mut pending, allocator)?
+            var cursor: U64 = 0
+            while cursor < pending.len():
+                let position = pending.at(cursor)?
+                let located = rows.at(*position)?
+                let row = *located
+                let requires = array_at(lock, row, "requires")?
+                var next = lock.first_element(requires)
+                while let Some(item) = next:
+                    let Some(value) = lock.str(item) else None:
+                        return Err(3)
+                    let dependency = edge(Span.of(value.as_bytes()))?
+                    let target = target_row(lock, rows, index, dependency.head, dependency.tail)?
+                    let degree = incoming.at_mut(target)?
+                    *degree -= 1
+                    if *degree == 0:
+                        if let Err(_) = pending.push_mut(allocator, target):
+                            return Err(3)
+                    next = lock.next(item)
+                cursor += 1
+            if cursor != rows.len():
+                return Err(3)
+            return Ok(())
+
+fn emit_field<L: Brand>(lock: &Doc<L>, row: Table<L>, key: &str, out: &Console<Write>) -> Result<(), U64>:
+    let value_item = field(lock, row, key)?
+    let Some(value) = lock.str(value_item) else None:
+        return Err(2)
+    out.write(value)
+    return Ok(())
+
+fn emit_rows<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, out: &Console<Write>) -> Result<(), U64>:
+    for row in rows:
+        out.write("package ")
+        emit_field(lock, *row, "name", out)?
+        out.write(" ")
+        emit_field(lock, *row, "version", out)?
+        out.write(" ")
+        emit_field(lock, *row, "digest", out)?
+        out.write(" ")
+        emit_field(lock, *row, "publisher", out)?
+        out.write(" ")
+        emit_field(lock, *row, "target", out)?
+        out.line("")
+        let requires = array_at(lock, *row, "requires")?
+        var next = lock.first_element(requires)
+        while let Some(item) = next:
+            let Some(value) = lock.str(item) else None:
+                return Err(3)
+            out.write("requires ")
+            out.line(value)
+            next = lock.next(item)
+    return Ok(())
+
+fn graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &mut Vec<Table<L>>, package: Array<L>, snapshot: Span, sequence: U64, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var index: HashMap<String, U64> = HashMap.for_entries(allocator, lock.array_len(package))?:
+        index_rows(lock, package, &mut index, rows, allocator)?
+        check_graph(project, lock, rows, &index, allocator)?
+        out.write("manifest ")
+        out.line(project_pin.as_str())
+        out.write("lock ")
+        out.line(lock_pin.as_str())
+        out.write("snapshot ")
+        out.write_bytes(snapshot.as_bytes())
+        out.write(" ")
+        out.print_int(sequence)
+        emit_rows(lock, rows, out)?
+        out.line("end")
+        return Ok(())
+
+pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let tuf = table_at(lock, lock.root(), "tuf")?
+    registry_matches(project, lock, tuf)?
+    let snapshot_text_item = field(lock, tuf, "snapshot")?
+    let Some(snapshot_text) = lock.str(snapshot_text_item) else None:
+        return Err(1)
+    let snapshot = Span.of(snapshot_text.as_bytes())
+    let sequence = number_at(lock, tuf, "snapshot-version")?
+    if !pin(snapshot) || sequence < 1 || sequence >= 9007199254740992:
+        return Err(1)
+    let sequence_u64 = sequence.to_u64()?
+    let package = array_at(lock, lock.root(), "package")?
+    let Ok(empty): Vec<Table<L>> = Vec.new(allocator, lock.array_len(package)) else Err(_):
+        return Err(4)
+    var rows = move empty
+    let result = graph(project, lock, &mut rows, package, snapshot, sequence_u64, lock_pin, project_pin, out, allocator)
+    rows.close()
+    return result

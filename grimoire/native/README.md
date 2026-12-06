@@ -72,3 +72,24 @@ The caller still authenticates the lock and registry, checks the complete
 dependency graph and reviewed policy, and attaches the staged release to the
 prepared build. The witness in `grimoire/tests/native_stage_witness.py` also
 accepts the prepared builder to check that handoff and artifact preservation.
+
+## Reading a frozen TUF lock
+
+`read_tuf_lock.wy` reads snapshots of `witchy.toml` and `witchy.lock` through
+the project directory grant. It checks that the lock names the same registry,
+root, and release trust as the manifest, and checks an HTTPS CA pin when the
+lock carries one. It rejects repeated packages, version conflicts, missing
+pins, cycles, and rows unreachable from the manifest's dependencies.
+
+```sh
+witchyc build grimoire/native/read_tuf_lock.wy -o "$work/grimoire-read-tuf-lock" \
+  --target=native --manifest=grimoire/native/read_tuf_lock.grants.toml
+"$work/grimoire-read-tuf-lock" --project-root "$project"
+```
+
+A successful plan starts with the SHA-384 of each captured document, then
+includes the snapshot digest and version and the expected package, publisher,
+target and dependency pins. It ends with `end` after the complete graph
+has passed preflight. Fetch authorization still depends on authenticating
+the registry and confirming its release evidence and dependency records
+against the plan.

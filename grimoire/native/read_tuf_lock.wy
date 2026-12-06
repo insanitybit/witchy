@@ -1,0 +1,64 @@
+import console
+import crypto
+import encoding
+import fs
+import string
+import "@toml"
+import "diagnostics.wy"
+import "project.wy"
+import "tuf_lock.wy"
+
+fn control_digest(text: &String, allocator: &Allocator) -> Result<String, U64>:
+    var digest: [U8; 48] = [0; 48]
+    if let Err(_) = sha384(text.as_bytes(), digest.slice_mut()):
+        return Err(4)
+    using var output: String = String.from_str(allocator, "sha384:")?:
+        push_hex(&mut output, allocator, digest.slice())?
+        return Ok(move output)
+
+fn inspect(project: &Toml, lock: &Toml, pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    brand project.doc() as project_doc:
+        brand lock.doc() as lock_doc:
+            return tuf_lock.frozen_plan(&project_doc, &lock_doc, pin, project_pin, out, allocator)
+
+fn parse_project(directory: &Dir<Read>, lock: &Toml, pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(text): String = project.read_control(directory, allocator, "witchy.toml") else Err(_):
+        return Err(4)
+    let Ok(digest): String = control_digest(&text, allocator) else Err(_):
+        text.close()
+        return Err(4)
+    using project_pin: String = move digest:
+        let Ok(parsed): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
+            return Err(4)
+        let result = inspect(&parsed, lock, pin, &project_pin, out, allocator)
+        parsed.close()
+        return result
+
+fn parse_lock(directory: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(text): String = project.read_control(directory, allocator, "witchy.lock") else Err(_):
+        return Err(4)
+    let Ok(digest): String = control_digest(&text, allocator) else Err(_):
+        text.close()
+        return Err(4)
+    using pin: String = move digest:
+        let Ok(parsed): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
+            return Err(4)
+        let result = parse_project(directory, &parsed, &pin, out, allocator)
+        parsed.close()
+        return result
+
+fn main(directory: Dir<Read>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = parse_lock(&directory, &out, &allocator)
+    if let Err(code) = result:
+        if code == 1:
+            err.line("witchy.lock has a different registry, an invalid pin, or invalid snapshot evidence")
+        else if code == 2:
+            err.line("witchy.lock has an invalid or repeated package pin")
+        else if code == 3:
+            err.line("witchy.lock does not describe the project's exact acyclic dependency graph")
+        else:
+            err.line("could not read the project and lock as TOML")
+        if code >= 1 && code <= 4:
+            return Err(code)
+        return Err(4)
+    return Ok(())
