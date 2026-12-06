@@ -13,8 +13,8 @@ from witchy_release import DIGEST, digest_of
 CA_FILE_BYTES = 524288
 DOWNLOAD_BYTES = 2 << 20
 MODULE_BYTES = 262144
-BUILD = ("--heap-pages=48", "--slots=4096", "--stack-bytes=65536")
-LOOPBACK_BUILD = ("--heap-pages=40", "--slots=512", "--stack-bytes=65536")
+BUILD = ("--heap-pages=48", "--stack-bytes=65536")
+LOOPBACK_BUILD = ("--heap-pages=40", "--stack-bytes=65536")
 STATUS = re.compile(rb"refused ([45][0-9]{2})\n")
 
 

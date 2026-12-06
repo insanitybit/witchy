@@ -94,7 +94,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     let heap = program.layouts.uses_heap();
     let mut literals = Literals::new(heap);
-    let profile = if heap { super::BUFFER_PROFILE } else if program.frame_profile() { super::FRAME_PROFILE } else { super::PROFILE };
+    let profile = if heap { super::POINTER_HEAP_PROFILE } else if program.frame_profile() { super::FRAME_PROFILE } else { super::PROFILE };
     // Types 0 = output(i32 capability, i64 value), 1 = checked arithmetic,
     // 2 = scalar range check, then one exact signature for each source function. Duplicate signatures
     // are legal; avoiding interning keeps this first emitter easy to inspect.
@@ -108,13 +108,8 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
     }
     if heap {
         signature(&mut types, &[], &[Ty::Allocator]);
-        signature(&mut types, &[Ty::U64], &[Ty::U64, Ty::U64]);
-        signature(&mut types, &[Ty::U64, Ty::U64], &[Ty::U64]);
         signature(&mut types, &[Ty::Allocator, Ty::U64, Ty::U64], &[Ty::Tag, Ty::U64, Ty::U64]);
-        signature(&mut types, &[Ty::U64, Ty::U64], &[Ty::U64]);
-        signature(&mut types, &[Ty::U64, Ty::U64], &[Ty::Tag, Ty::U64]);
-        signature(&mut types, &[Ty::U64, Ty::U64, Ty::U64, Ty::U64, Ty::U64], &[Ty::U64, Ty::U64]);
-        signature(&mut types, &[Ty::U64, Ty::U64, Ty::U64, Ty::U64, Ty::U64], &[Ty::U64, Ty::U64]);
+        signature(&mut types, &[Ty::U64, Ty::U64], &[]);
     }
     for (extra, ty) in indices.extended_host_types.iter().enumerate() {
         if ty.is_some() {

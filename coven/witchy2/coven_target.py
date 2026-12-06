@@ -84,7 +84,7 @@ def signer_worker(build, host, mode, *, source=None, pin=None):
     input_limit = PAYLOAD_BYTES + 1024 if publisher else SIGNING_INPUT_BYTES
     output_limit = SIGNATURE_BYTES if publisher else TARGET_BYTES + 1
     clock = () if publisher else ("--clock",)
-    options = (f"--heap-pages={heap}", "--slots=4096", "--stack-bytes=65536")
+    options = (f"--heap-pages={heap}", "--stack-bytes=65536")
     label = f"release {mode} signer"
     with worker_arguments(build, program, options, SIGNER_MODULE_BYTES, label,
                           source=source, pin=pin) as module:
@@ -140,7 +140,7 @@ def sign_package(bundle, key, registry, out, signer):
 
 @contextmanager
 def seal_snapshot_worker(build, host, *, source=None, pin=None):
-    options = ("--heap-pages=64", "--slots=4096", "--stack-bytes=65536")
+    options = ("--heap-pages=64", "--stack-bytes=65536")
     label = "sealing snapshot"
     with worker_arguments(build, "tuf_seal_snapshot", options, SNAPSHOT_MODULE_BYTES, label,
                           source=source, pin=pin) as module:

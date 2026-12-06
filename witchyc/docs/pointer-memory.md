@@ -34,7 +34,7 @@ A raw pointer can also be formed from a sized data loan or from the base of an `
 
 ## Collection storage
 
-`Box<T>`, direct arrays and task stacks pass their element stride and alignment to the Wasm allocator as compiler-generated constants. The allocator checks the requested extent against the heap and uses the alignment for zero-byte allocations.
+`Box<T>`, direct arrays and task stacks pass their element stride and alignment to the Wasm allocator as compiler-generated constants. The allocator checks the requested extent against the heap and uses the alignment for zero-byte allocations. The [Wasm pointer-heap profile](wasm-store-confinement.md) confines the allocation and release helpers to private allocator memory. The compile receipt records `pointee_layouts` and the allocator geometry.
 
 `Allocation<T>` owns contiguous storage for a capacity supplied to `memory.try_allocate`. The owner occupies one target pointer. Empty allocations have an aligned non-null pointer and consume zero payload bytes. A nonempty unit allocation also consumes zero payload bytes. Its elements have the same address and each has independent initialization state in proofs. A unit slice carries its actual element count. On wasm32 that count must fit in one word. The allocation's capacity and each element's initialization state are available in proofs. A proof about an initialized tagged element can track the whole value and its allocation bounds while treating the tag and payload as opaque. Indexing a proved cell uses the base address plus the index times the element stride. Initializing a cell writes the value, taking it reads the value, and moving a range transfers its bytes.
 

@@ -110,7 +110,7 @@ fn memory_take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     proof:
         auto
     // One range step: the elements are Copy, so emptying them loses nothing
-    // (docs/proposal-cell-ranges.md).
+    // (docs/allocation-ranges.md).
     memory.take_prefix_unchecked(buffer, count)
     return
 
@@ -132,7 +132,7 @@ fn memory_init_word(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64)
     return
 
 // Copy the first `count` values of `source` into the empty cells of `target` from `at`, in one
-// step (docs/proposal-cell-ranges.md, the range copy): the cells before `at` keep their values,
+// step (docs/allocation-ranges.md, the range copy): the cells before `at` keep their values,
 // those after the run are unchanged.
 fn memory_copy_prefix<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
     requires count <= memory.capacity(source)
@@ -215,7 +215,7 @@ fn memory_fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
     ensures memory.unchanged_from(buffer, old(buffer), count)
     proof:
         auto
-    // One range step and a store per cell: the element is Copy (docs/proposal-cell-ranges.md).
+    // One range step and a store per cell: the element is Copy (docs/allocation-ranges.md).
     memory.fill_unchecked(buffer, count, item)
     return
 
@@ -312,8 +312,8 @@ fn memory_move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocatio
     ensures memory.unchanged_from(target, old(target), count)
     proof:
         auto
-    // One range operation: the allocator marks each range once, and the payloads move as
-    // bytes (docs/proposal-cell-ranges.md).
+    // One range operation moves the payload bytes and transfers initialization
+    // in the proof (docs/allocation-ranges.md).
     memory.move_prefix_unchecked(source, target, count)
     return
 

@@ -9,8 +9,8 @@ from coven_worker import run_with_lifeline
 from witchy_release import digest_of
 
 MODULE_BYTES = 131072
-MANIFEST_BUILD = ("--heap-pages=16", "--slots=512", "--stack-bytes=32768")
-DATABASE_BUILD = ("--heap-pages=4", "--slots=64", "--stack-bytes=32768")
+MANIFEST_BUILD = ("--heap-pages=16", "--stack-bytes=32768")
+DATABASE_BUILD = ("--heap-pages=4", "--stack-bytes=32768")
 READABLE = "candidates,policy,challenges,browser_approvals,counters,approvals"
 PENDING = "challenges,browser_approvals"
 

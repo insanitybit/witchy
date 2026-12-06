@@ -1,4 +1,4 @@
-// A generic record nothing uses is still refused for holding itself other than behind a Buffer.
+// An unused generic record still needs indirection for recursive fields.
 type Cycle<T>:
     value: T
     child: Cycle<T>

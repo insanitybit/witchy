@@ -48,7 +48,7 @@ workers' receipts.
 reader=coven/witchy2/read_package_manifest
 "$compiler" wasm-caps --policy "$reader.policy" "$reader.wy"
 "$compiler" build "$reader.wy" -o read_package_manifest.wasm \
-  --heap-pages=512 --slots=4096 --stack-bytes=65536
+  --heap-pages=512 --stack-bytes=65536
 ```
 
 The installed Coven passes the worker's bundled pin to the host for

@@ -251,7 +251,7 @@ impl Resolve<'_>{
         if !matches!(&base.kind,a::Expression::Name(n) if n=="elements"&&!self.scope.contains_key(n)){return Ok(None);}
         let Some((buffer,rest))=args.split_first() else{return Err(placed(error("an `elements.` clause names a buffer: a field of a parameter"),e))};
         let buffer=self.part(&a::Expr{kind:a::Expression::Field(Box::new(buffer.clone()),"#buffer".into()),span:buffer.span.clone()})
-            .map_err(|_|placed(error("an `elements.` clause names a buffer: a field of a parameter that is a `Buffer`"),buffer))?;
+            .map_err(|_|placed(error("an `elements.` clause names a buffer: a field of a parameter that is an `Allocation`"),buffer))?;
         if !matches!(&buffer,Math::Field{root,..} if *root!=RESULT){return Err(placed(error("an `elements.` clause names a buffer of a parameter, not of the result"),e));}
         let kind=match (op.as_str(),rest){
             ("kept",[])=>ElementKind::Kept,

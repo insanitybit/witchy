@@ -72,7 +72,7 @@ for worker in tuf_publisher_sign tuf_witness_seal tuf_seal_snapshot; do
     tuf_seal_snapshot) heap=64 ;;
   esac
   witchyc build "$src/$worker.wy" -o "$worker.wasm" \
-    --heap-pages="$heap" --slots=4096 --stack-bytes=65536
+    --heap-pages="$heap" --stack-bytes=65536
 done
 ```
 
@@ -225,13 +225,13 @@ src=coven/witchy2
 for worker in tuf_rotate_policy tuf_delegate_prepare tuf_delegate_sign tuf_delegate_finalize tuf_prepare_repository; do
   witchyc wasm-caps --policy "$src/$worker.policy" "$src/$worker.wy"
   case "$worker" in
-    tuf_rotate_policy) heap=256 slots=65536 ;;
-    tuf_delegate_sign) heap=448 slots=4096 ;;
-    tuf_delegate_prepare|tuf_delegate_finalize) heap=448 slots=65536 ;;
-    tuf_prepare_repository) heap=256 slots=4096 ;;
+    tuf_rotate_policy) heap=256 ;;
+    tuf_delegate_sign) heap=448 ;;
+    tuf_delegate_prepare|tuf_delegate_finalize) heap=448 ;;
+    tuf_prepare_repository) heap=256 ;;
   esac
   witchyc build "$src/$worker.wy" -o "$worker.wasm" \
-    --heap-pages="$heap" --slots="$slots" --stack-bytes=65536
+    --heap-pages="$heap" --stack-bytes=65536
 done
 ```
 
@@ -351,13 +351,13 @@ src="$prefix/libexec/coven"
 for worker in tuf_fetch_select tuf_get tuf_get_loopback tuf_extract; do
   witchyc wasm-caps --policy "$src/$worker.policy" "$src/$worker.wy"
   case "$worker" in
-    tuf_fetch_select) heap=448 slots=65536 ;;
-    tuf_get) heap=48 slots=4096 ;;
-    tuf_get_loopback) heap=40 slots=512 ;;
-    tuf_extract) heap=256 slots=4096 ;;
+    tuf_fetch_select) heap=448 ;;
+    tuf_get) heap=48 ;;
+    tuf_get_loopback) heap=40 ;;
+    tuf_extract) heap=256 ;;
   esac
   witchyc build "$src/$worker.wy" -o "$worker.wasm" \
-    --heap-pages="$heap" --slots="$slots" --stack-bytes=65536
+    --heap-pages="$heap" --stack-bytes=65536
 done
 ```
 

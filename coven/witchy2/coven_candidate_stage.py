@@ -8,7 +8,7 @@ from coven_worker import worker_module
 from witchy_release import PAYLOAD_BYTES
 
 MODULE_BYTES = 131072
-BUILD = ("--heap-pages=96", "--slots=4096", "--stack-bytes=65536")
+BUILD = ("--heap-pages=96", "--stack-bytes=65536")
 
 
 @contextmanager

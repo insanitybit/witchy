@@ -148,7 +148,7 @@ use crate::diagnostic::Diagnostic;
 use std::time::Instant;
 
 pub const PROFILE: &str = "witchy.scalar.v1";
-pub const BUFFER_PROFILE: &str = "witchy.buffer.v2";
+pub const POINTER_HEAP_PROFILE: &str = "witchy.pointer-heap.v1";
 pub const FRAME_PROFILE: &str = "witchy.frame.v1";
 /// The size limit of one generated proof statement and of similar bounded texts.
 pub const MAX_SOURCE_BYTES: usize = 65_536;
@@ -339,15 +339,15 @@ fn compile_gated(source: &str, modules: &[usize], mut session: Option<&mut proof
         .unwrap_or_default();
     let heap = checked.layouts.uses_heap();
     let frame_profile = if heap || checked.frame_profile() {
-        let profile = if heap { BUFFER_PROFILE } else { FRAME_PROFILE };
+        let profile = if heap { POINTER_HEAP_PROFILE } else { FRAME_PROFILE };
         format!(",\"runtime_profile\":\"{profile}\",\"frame_memory\":{}", frame::memory_receipt(heap))
     } else { String::new() };
     let sums = checked.layouts.sums_receipt().map(|value| format!(",\"sum_types\":{value}"))
         .unwrap_or_default();
     let capabilities = checked.layouts.capabilities_receipt()
         .map(|value| format!(",\"capability_types\":{value}")).unwrap_or_default();
-    let buffers = checked.layouts.buffers_receipt()
-        .map(|value| format!(",\"buffer_types\":{value}")).unwrap_or_default();
+    let pointee_layouts = checked.layouts.pointee_layouts_receipt()
+        .map(|value| format!(",\"pointee_layouts\":{value}")).unwrap_or_default();
     let semantic_body = &checked.semantic_receipt;
     let function_instances = &checked.instance_receipt;
     let allocator = if heap { format!(",\"allocator\":{}", allocator::receipt(&checked, &indices)) } else { String::new() };
@@ -358,7 +358,7 @@ fn compile_gated(source: &str, modules: &[usize], mut session: Option<&mut proof
         format!(",\"guest_edges_v1\":[{}]",features.join(","))
     };
     let suffix = format!(
-        "{edge_map}{templates}{frame_profile}{sums}{capabilities}{buffers}{allocator},\"semantic_body\":{semantic_body},\"function_instances\":{function_instances},\"output_required\":{}}}", checked.output);
+        "{edge_map}{templates}{frame_profile}{sums}{capabilities}{pointee_layouts}{allocator},\"semantic_body\":{semantic_body},\"function_instances\":{function_instances},\"output_required\":{}}}", checked.output);
     let report = compiler_session::receipt(&prefix, &suffix, &proofs.inventory, &proofs.fresh);
     if cache_image && compiler_session::active() {
         compiler_session::remember(source, modules, compiler_session::Image {

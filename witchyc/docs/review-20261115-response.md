@@ -20,4 +20,4 @@ Since this response (to `b099d88f`): stored sum variants share bytes (Q3, measur
 docs/wasm-sums.md); records with several allocations are proved, including calls that
 consume, return or mutably borrow them (Q1, first steps); and a compiler crash found on
 the way (a 2 MiB model thread stack, and two functions passing an unhandled clause back
-and forth) is fixed. docs/status-20261116.md summarizes the whole branch.
+and forth) is fixed.

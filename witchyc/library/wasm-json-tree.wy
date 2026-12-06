@@ -213,8 +213,7 @@ fn json_tree_value(input: &String, at: U64, allocator: &Allocator, depth: U64) -
 // Parse one JSON value that fills the whole input into a document. Err is a code, not a place:
 // 1 the input ended early, 2 an unexpected byte, 3 a bad escape, 4 nested too deeply, 5 no room,
 // 6 text after the value. A document holds one allocation for each string, key, array and
-// object: with the compiler's default of 64 allocation slots a few dozen members are 5; build
-// with `--slots=N` (a power of two) for more.
+// object. The program's heap size bounds the total live allocation extents.
 pub fn json_tree(input: &String, allocator: &Allocator) -> Result<Json, U64>:
     match json_tree_value(input, 0, allocator, 32):
         Ok(parsed):

@@ -267,7 +267,7 @@ def run(cmd, *, env, cwd=None, capture_output=False, check=False, text=True, enc
         entry, flag, output, *options = args
         if flag != '-o':
             raise ValueError('build requires -o')
-        sizes = {'--heap-pages': '3', '--slots': '64', '--stack-bytes': '16384'}
+        sizes = {'--heap-pages': '3', '--stack-bytes': '16384'}
         for option in options:
             key, _, value = option.partition('=')
             if key not in sizes:
@@ -296,7 +296,7 @@ def run(cmd, *, env, cwd=None, capture_output=False, check=False, text=True, enc
 
 @contextlib.contextmanager
 def reviewed_build(path, entry, document, env, document_text=None, rewrite=None, sizes=None, *, document_base=None, module_limit=None):
-    """`sizes`: (heap pages, slots, stack bytes) of the module's memory, or None for the
+    """`sizes`: (heap pages, stack bytes) of the module's memory, or None for the
     compiler's defaults. They go with the review, so the reviewed build has exactly those."""
     entry, document = os.path.abspath(entry), os.path.abspath(document)
     cmd = [path, 'wasm-grants', entry, document]
@@ -304,7 +304,7 @@ def reviewed_build(path, entry, document, env, document_text=None, rewrite=None,
         document_text = Path(document).read_bytes().decode('utf-8')
     compiler = selected(path, env)
     base_option = [] if document_base is None else [f'--document-base={document_base}']
-    sized = [] if sizes is None else [f'--heap-pages={sizes[0]}', f'--slots={sizes[1]}', f'--stack-bytes={sizes[2]}']
+    sized = [] if sizes is None else [f'--heap-pages={sizes[0]}', f'--stack-bytes={sizes[1]}']
     if compiler is None:
         document_pin = hashlib.sha384(document_text.encode('utf-8')).hexdigest()
         result = subprocess.run([*cmd, f'--document-pin=sha384:{document_pin}', *base_option, '--print-input-key'],

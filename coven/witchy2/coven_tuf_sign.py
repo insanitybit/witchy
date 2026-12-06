@@ -64,7 +64,7 @@ def staged_delegation(parent, trust, bundles):
 @contextmanager
 def delegation_preparer(build, host, *, source=None, pin=None):
     limit = 2 << 20
-    options = ("--heap-pages=448", "--slots=65536", "--stack-bytes=65536")
+    options = ("--heap-pages=448", "--stack-bytes=65536")
     label = "delegation preparer"
     with worker_arguments(build, "tuf_delegate_prepare", options, MODULE_BYTES, label,
                           source=source, pin=pin) as module:
@@ -93,7 +93,7 @@ def delegation_preparer(build, host, *, source=None, pin=None):
 
 @contextmanager
 def delegation_signer(build, host, *, source=None, pin=None):
-    options = ("--heap-pages=448", "--slots=4096", "--stack-bytes=65536")
+    options = ("--heap-pages=448", "--stack-bytes=65536")
     label = "delegation signer"
     with worker_arguments(build, "tuf_delegate_sign", options, MODULE_BYTES, label,
                           source=source, pin=pin) as module:
@@ -131,7 +131,7 @@ def delegation_signer(build, host, *, source=None, pin=None):
 @contextmanager
 def delegation_finalizer(build, host, *, source=None, pin=None):
     limit = 2 << 20
-    options = ("--heap-pages=448", "--slots=65536", "--stack-bytes=65536")
+    options = ("--heap-pages=448", "--stack-bytes=65536")
     label = "delegation finalizer"
     with worker_arguments(build, "tuf_delegate_finalize", options, MODULE_BYTES, label,
                           source=source, pin=pin) as module:

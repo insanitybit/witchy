@@ -10,7 +10,7 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
             _ => None,
         };
         if name.is_some_and(|name| crate::compiler::sum::reserved(name)) {
-            return Err(error("Result, Ok, Err, discard, Buffer, Allocation and Allocator are reserved selected declaration names"));
+            return Err(error("Result, Ok, Err, discard, Allocation and Allocator are reserved selected declaration names"));
         }
     }
     let mut layouts = Types::new(program)?;
@@ -239,7 +239,7 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
         }
         // Only the memory proof knows what a returned `&mut` reference lets its holder change.
         if contracted && !memory && layouts.lends_unique(result) {
-            return Err(error("a function with a contract returns a `&mut` reference only when its proof is about a Buffer"));
+            return Err(error("a function with a contract returns a `&mut` reference only when its proof is about an Allocation"));
         }
         // Any other contract, generic or not, is a claim about numbers (`scalar_vc`).
         // A method call is resolved by the receiver's type, after labels and defaults are put in

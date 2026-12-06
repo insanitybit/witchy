@@ -76,7 +76,7 @@ impl Checker<'_> {
                 Some(Ty::Borrow { pointee: Pointee::Allocation(id), .. }) => Some(Ty::Allocation(id)), _ => None },
             a::Expression::Unary("&" | "&mut", value) => self.hint(value), _ => None,
         };
-        if let Some(Ty::Allocation(id)) = ty { Ok(id) } else { Err(error("typed storage requires a Buffer reference")) }
+        if let Some(Ty::Allocation(id)) = ty { Ok(id) } else { Err(error("typed storage requires an Allocation reference")) }
     }
     pub(super) fn argument(&mut self, expr: &a::Expr, expected: Ty) -> Result<Expr> {
         if let Some(inner) = self.collapsed(expr, Some(expected)) { return self.argument(inner, expected); }

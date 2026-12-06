@@ -35,7 +35,7 @@ def main():
         scratch = Path(scratch)
         module = scratch / 'server.wasm'
         tasks = scratch / 'tasks.wasm'
-        for source, out, flags in [('server.wy', module, []), ('tasks.wy', tasks, ['--heap-pages=64', '--slots=1024'])]:
+        for source, out, flags in [('server.wy', module, []), ('tasks.wy', tasks, ['--heap-pages=64'])]:
             built = subprocess.run([a.compiler, 'wasm-checked', repo / 'examples/echo' / source, '-o', out, *flags], env=env, capture_output=True, text=True)
             if built.returncode != 0: sys.exit(f'{source} did not compile:\n{built.stderr}')
         goenv = dict(env, GOCACHE=str(scratch / 'gocache'), GOPATH=str(scratch / 'gopath'), GOFLAGS='-mod=mod')

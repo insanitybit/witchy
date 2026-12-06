@@ -27,7 +27,7 @@ fn refuse(at: &Range<usize>, message: &str) -> Diagnostic { Diagnostic::new("W01
 /// `U64`) would be taken for it (review of nested generators: `#generator U64` made every `U64`
 /// local a generator, and the compiler recursed without end).
 pub(super) fn built_in(name: &str) -> bool {
-    matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Buffer" | "Allocation" | "Allocator"
+    matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Allocation" | "Allocator"
         | "Clock" | "Console" | "Read" | "Write" | "Env" | "Args" | "Exec" | "File" | "Dir" | "Group" | "Listener" | "Socket" | "Net" | "Rand"
         | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Brand" | "Fresh")
 }

@@ -60,7 +60,7 @@ fn a_kept_unique_reference_reaches_inside_a_sealed_type_in_its_own_file_unless_i
     assert_eq!(refused("sealed type Box:\n    data: Allocation<U64>\n    length: U64\n    capacity: U64\n    invariant memory.prefix(data, length, capacity)\n\nfn slot(box: &mut Box) -> &mut U64:\n    return &mut (*box).length\n\nfn main(console: Console<Write>):\n    var pair = Pair(1, 2)\n"),
         // The protected field makes the function's proof required (f9c4e93d), and no proof
         // model covers a returned `&mut` into a record: still refused, in these words.
-        "a function with a contract returns a `&mut` reference only when its proof is about a Buffer");
+        "a function with a contract returns a `&mut` reference only when its proof is about an Allocation");
 }
 #[test]
 fn a_scalar_proved_function_holds_a_unique_reference(){

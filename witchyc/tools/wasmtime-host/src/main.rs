@@ -3234,12 +3234,11 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let mut instructions = 0usize;
     // Store confinement, checked here on the exact bytes that run and independently of the
     // compiler that produced them. A module with two memories is a heap module: memory 0 is the
-    // program's (frames and cell payloads), memory 1 the allocator's (entries, occupancy,
-    // initialization bitmap, counts). Its last HELPERS functions are the allocator's helpers.
+    // program's (frames and cell payloads), memory 1 the allocator's (extent map and
+    // allocation cursors). Its last two functions are the allocator's helpers.
     // Every load and store in a helper must name memory 1; every load and store anywhere else
     // must name memory 0. The scan is an allowlist: an instruction outside the closed set below
     // is refused, so nothing that touches a memory in another way can pass.
-    const HELPERS: u32 = 7;
     let mut memories = 0u32;
     let mut reservation = 131_072u64;
     let instruction_limit = (module_bytes as usize).max(65_536);
@@ -3267,7 +3266,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     if memories == 2 && index == 1 && memory.initial < 1 { return Err(reject("memory shape")); }
                 }
                 if total > pages { return Err(reject("memory grant exceeded")); }
-                if memories == 2 && defined < HELPERS { return Err(reject("heap module without allocator helpers")); }
+                if memories == 2 && defined < profile::ALLOCATOR_HELPERS { return Err(reject("heap module without allocator helpers")); }
             }
             Payload::DataSection(data) => {
                 use wasmtime::wasmparser::{DataKind, Operator};
@@ -3298,7 +3297,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     locals += u64::from(local?.0);
                     if locals > 4096 { return Err(reject("local limit")); }
                 }
-                let owned = if memories == 2 && body_index >= defined - HELPERS { 1 } else { 0 };
+                let owned = if memories == 2 && body_index >= defined - profile::ALLOCATOR_HELPERS { 1 } else { 0 };
                 let mut ops = body.get_operators_reader()?;
                 while !ops.eof() {
                     use wasmtime::wasmparser::Operator as Op;
@@ -3367,7 +3366,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let compiled = std::time::Instant::now();
     let mut linker = Linker::new(&engine);
     // Only closed scalar/frame/buffer capabilities. Wasmtime validates signatures.
-    for namespace in ["witchy.scalar.v1", "witchy.frame.v1", "witchy.buffer.v2"] {
+    for namespace in ["witchy.scalar.v1", "witchy.frame.v1", profile::POINTER_HEAP] {
         if output {
             linker.func_wrap(namespace, "print_u64", |mut caller: Caller<'_, State>, handle: i32, value: i64| -> wasmtime::Result<()> {
                 if caller.data().active && handle==0 && usize::try_from(value).is_ok_and(|id| id<caller.data().edge_limit) {
@@ -3393,7 +3392,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         }
     }
     if granted_input {
-        for namespace in ["witchy.scalar.v1", "witchy.frame.v1", "witchy.buffer.v2"] {
+        for namespace in ["witchy.scalar.v1", "witchy.frame.v1", profile::POINTER_HEAP] {
             // The next byte of the input, or 256 once it has ended. The host hands the guest a
             // value and reads or writes no guest memory.
             linker.func_wrap(namespace, "read_u8", |mut caller: Caller<'_, State>, handle: i64| -> wasmtime::Result<i64> {
@@ -3424,7 +3423,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         }
     }
     if allocator {
-        linker.func_wrap("witchy.buffer.v2", "allocator_authorize", |caller: Caller<'_, State>| -> wasmtime::Result<i32> {
+        linker.func_wrap(profile::POINTER_HEAP, "allocator_authorize", |caller: Caller<'_, State>| -> wasmtime::Result<i32> {
             if !caller.data().active { return Err(reject("invalid allocator capability")); }
             Ok(2)
         })?;
@@ -3488,7 +3487,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let files = Files { named_dirs: test.as_mut().map(|t| std::mem::take(&mut t.dirs)).unwrap_or_default(), read_aliases, root, write_root, file_read, file_write, read: read_right, write: write_right || write_dir.is_some(), budget: fs_bytes, entry_limit: fs_entries,
         secret_objects: secrets.objects.clone(), data_root, staging, ..Files::default() };
     if granted_dir {
-        for namespace in ["witchy.scalar.v1", "witchy.frame.v1", "witchy.buffer.v2"] {
+        for namespace in ["witchy.scalar.v1", "witchy.frame.v1", profile::POINTER_HEAP] {
             // `main`'s directory, with the right its parameter names: 0 read, 1 write.
             linker.func_wrap(namespace, "dir_authorize", |mut caller: Caller<'_, State>, right: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid directory capability")); }
@@ -3631,7 +3630,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             })?;
         }
     }
-    for namespace in ["witchy.scalar.v1", "witchy.frame.v1", "witchy.buffer.v2"] {
+    for namespace in ["witchy.scalar.v1", "witchy.frame.v1", profile::POINTER_HEAP] {
         // Public computation (src/compiler/host.rs `Family::Crypto`): no handle and no grant, every
         // run has it. Each range is checked against the program's memory before any is read.
         if sqlite.is_some() { sqlite::register(&mut linker, namespace)?; }

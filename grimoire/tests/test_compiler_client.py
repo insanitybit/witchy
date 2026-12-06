@@ -90,7 +90,7 @@ class CompilerCancellation(unittest.TestCase):
             session = client.Compiler(compiler, env, client.executable_identity(os.stat(compiler)))
             out = root / "module.wasm"
             with ThreadPoolExecutor(max_workers=1) as worker:
-                pending = worker.submit(session.request, ["build", fixture, out, "4", "64", "16384"])
+                pending = worker.submit(session.request, ["build", fixture, out, "4", "16384"])
                 try:
                     deadline = time.monotonic() + 2
                     while not pending.done() and time.monotonic() < deadline:
@@ -147,10 +147,10 @@ class ReviewedBuild(unittest.TestCase):
             # go with the review (which keeps them for its build), never with the build.
             self.assertEqual(len(requests[0]), 4)
             with contextlib.chdir(root / "review"), mock.patch.object(witchy_compiler, "selected", lambda path, env: Session()):
-                with witchy_compiler.reviewed_build("witchyc", "main.wy", "grants.toml", {}, sizes=(8, 128, 32768)) as (review, build):
+                with witchy_compiler.reviewed_build("witchyc", "main.wy", "grants.toml", {}, sizes=(8, 32768)) as (review, build):
                     build(str(root / "build/sized.wasm"))
             self.assertEqual(requests[-2][0], "prepare-grants")
-            self.assertEqual(requests[-2][4:], ["8", "128", "32768"])
+            self.assertEqual(requests[-2][4:], ["8", "32768"])
             self.assertEqual((requests[-1][:3], len(requests[-1])), (["build-checked", "ticket", str(root / "review/main.wy")], 4))
             self.assertEqual((root / "build/sized.wasm").read_bytes(), b"\0asm")
             checked = [wire for wire in requests if wire[0] == "build-checked"][0]

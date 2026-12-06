@@ -66,27 +66,17 @@ used. Generic record identity retains definition plus arguments, not printed
 names. Canonical names are deferred and appended under depth16/4096-visit and
 64KiB name bounds before allocation; symbolic parameters have no concrete name.
 
-The source-instance limit derives from the existing host maximum of 256 total
-functions: actual imports plus emitted instances plus six arithmetic helpers plus
-six heap helpers when needed. It is not a new arbitrary call window. Target
-parameter/result/local/frame/descriptor limits and propagated element constraints
-are checked per actual instance before proof/emission where previously required.
-Generated temporary/module-size checks retain their existing later stage.
+Concrete parameter, result, local, frame and descriptor limits apply after
+substitution. The emitter also accounts for the imports and helpers of
+the final module when checking target limits.
 
 ## Ordinary source Vec algorithms
 
-Generic source functions can now relay, extract/rebuild one-owner records, borrow
-Buffer<T>, push into spare capacity, take the last Copy element and attempt release.
-Failed push can return an ordinary one-owner record containing Vec<T> and its Copy
-item. Failed release reconstructs the wrapper with the exact returned Buffer.
-Cleanup can recurse with the same T. These are library bodies using existing
-storage primitives; the compiler recognizes no Vec name or algorithm.
-
-The storage operation limit is 30 element carriers. Complete Result wrappers have
-their own 32-carrier limit: `Result<Vec<T>, Refused<T>>` with Refused containing
-Vec+item requires `7 + carriers(T)`, so that particular API fits at most 25.
-Generic functions do not waive any concrete ABI bound. Full growth/reserve,
-functional contracts, owner elements, ZST/drop, String and unsafe VCs remain future.
+Generic source functions can relay records containing owners, borrow an
+`Allocation<T>`, push into spare capacity and take initialized elements.
+The checker applies the same ownership and loan rules as in concrete code.
+The compiler checks the vector's range operations through its contracts.
+See [vector ownership and growth](wasm-vec-growth.md).
 
 ## Diagnostic inventory and binding
 
@@ -97,10 +87,8 @@ definition once, including unused generics with zero instances.
 
 function_instances lists definition, canonical concrete type_arguments and actual
 ordinal for each emitted instance. Calls/helper indices and that receipt use the
-same inventory. Existing typed-buffer v2 profile/map/six helpers, operator grants,
-fresh source/compiler/module/host/proof/artifact/publication binding remain in
-force. Counters are diagnostics, not generic proof or reusable admission. No
-performance or overall Vec completion is claimed by this feature.
+same inventory. The reports also record concrete pointee layouts and the
+selected [runtime profile](wasm-store-confinement.md).
 
 ## Type arguments from a later use
 

@@ -145,10 +145,9 @@ filesystem or network imports; grant output/allocation explicitly. The strict
 launcher enforces profile and deadline checks; the helper also bounds fuel,
 linear memory, stack and output. The [production guide](wasm-production-build.md)
 records exact limits and the trusted checker/layout/allocator/emitter boundary.
-Current guest limits are 1,000,000 fuel, a 1 MiB Wasm stack, at most 196608 bytes
-of linear memory and 64 KiB output, with a one-second launcher deadline and
-a two-second native watchdog. These are operation bounds, not OS address-space
-isolation. Node is launcher/preflight tooling, not the guest execution engine.
+The Wasmtime host defaults to 1,000,000 fuel, a 1 MiB Wasm stack, four pages
+of linear memory across the program and allocator, and 64 KiB of output.
+See [Wasm memory sizes and runtime limits](wasm-memory-sizes.md).
 
 Use existing current harnesses only with an exclusive reservation, frozen
 source/compiler/tool bindings, new external evidence directories, actual disk
@@ -157,10 +156,5 @@ and rejection timing separate; profile/SDK hashing must not overlap another
 measurement. [Performance evidence](wasm-performance.md) and [scaling methodology](wasm-proof-scaling.md)
 state measured workloads and limitations. This guide adds no performance claim.
 
-The native-era isolated test runner (`scripts/test-isolated.py`, its inventories and
-its tests) is removed (2026-11-17): it was not the Wasm acceptance matrix, which is the
-fixture suite and the unit tests. What the measurement scripts used of it, digests and
-process-group commands, is `scripts/harness.py`. The obsolete direct-unit/native
-benchmark scripts are retired, with no compatibility shims. See
-[retirement scope](legacy-retirement.md). Earlier instructions remain accessible
-with `git show 0731e426:docs/development.md`.
+Use `scripts/harness.py` for process-group cleanup and source snapshots.
+The Rust suite and `scripts/run-fixtures.py` cover the compiler and emitted programs.

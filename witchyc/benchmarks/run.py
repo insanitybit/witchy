@@ -31,15 +31,15 @@ WORKLOADS = {
 
 BENCHMARKS = {
     "fannkuch-redux": ([], ["--unmetered"]),
-    "pidigits": (["--heap-pages=64", "--slots=256"], ["--memory-pages=80", "--allocator", "--unmetered"]),
-    "regex-redux": (["--heap-pages=64", "--slots=256"], ["--memory-pages=80", "--allocator", "--unmetered"]),
-    "reverse-complement": (["--heap-pages=64", "--slots=256"], ["--memory-pages=80", "--allocator", "--unmetered"]),
-    "k-nucleotide": (["--heap-pages=64", "--slots=256"], ["--memory-pages=80", "--allocator", "--unmetered"]),
+    "pidigits": (["--heap-pages=64"], ["--memory-pages=80", "--allocator", "--unmetered"]),
+    "regex-redux": (["--heap-pages=64"], ["--memory-pages=80", "--allocator", "--unmetered"]),
+    "reverse-complement": (["--heap-pages=64"], ["--memory-pages=80", "--allocator", "--unmetered"]),
+    "k-nucleotide": (["--heap-pages=64"], ["--memory-pages=80", "--allocator", "--unmetered"]),
     "mandel": ([], ["--unmetered"]),
     "fasta": ([], ["--unmetered", "--output-bytes=4000000"]),
     "nbody": ([], ["--unmetered"]),
-    "spectral": (["--heap-pages=16", "--slots=64"], ["--allocator", "--unmetered", "--memory-pages=20"]),
-    "trees": (["--heap-pages=2048", "--slots=262144"], ["--allocator", "--unmetered", "--memory-pages=4096"]),
+    "spectral": (["--heap-pages=16"], ["--allocator", "--unmetered", "--memory-pages=20"]),
+    "trees": (["--heap-pages=2048"], ["--allocator", "--unmetered", "--memory-pages=4096"]),
 }
 
 def run(command, stdin=None):

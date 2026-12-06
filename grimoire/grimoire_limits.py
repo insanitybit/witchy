@@ -43,12 +43,12 @@ INPUT_FILE_MOST = 16_777_216
 # layout, the stack's place), so a module built with other sizes is another module, with another
 # digest in a run's record. Passed to the compiler with the grant review, and shown as `limit:`
 # lines like the rest. The ranges are the compiler's (`Heap::checked`).
-BUILD_SIZES = {"heap-pages": (3, 16_384, 3), "slots": (64, 1_048_576, 64), "stack-bytes": (1024, 65_536, 16_384)}
+BUILD_SIZES = {"heap-pages": (3, 16_384, 3), "stack-bytes": (1024, 65_536, 16_384)}
 RUN_KEYS = ("entry", "deadline-ms", "fuel", *RUN_LIMITS, *BUILD_SIZES)
 
 
 def read_sizes(run):
-    """`[run]` heap-pages, slots and stack-bytes as (pages, slots, stack bytes), the defaults
+    """`[run]` heap-pages and stack-bytes as (pages, stack bytes), the defaults
     where a key is absent. Out of range, or a shape the allocator cannot have, is refused."""
     sizes = []
     for key, (least, most, default) in BUILD_SIZES.items():
@@ -56,9 +56,7 @@ def read_sizes(run):
         if type(value) is not int or not least <= value <= most:
             raise ProjectError(f"[run].{key} is a whole number from {least} to {most}")
         sizes.append(value)
-    if sizes[1] & (sizes[1] - 1):
-        raise ProjectError("[run].slots is a power of two from 64 to 1048576")
-    if sizes[2] % 8:
+    if sizes[1] % 8:
         raise ProjectError("[run].stack-bytes is a multiple of 8 from 1024 to 65536")
     return tuple(sizes)
 
@@ -66,12 +64,12 @@ def read_sizes(run):
 def memory_pages_for(sizes):
     """The pages a module built with these sizes has, its program memory and the allocator's
     own beside it: what the engine must be allowed (`memory-pages`) for the module to start.
-    The allocator's layout is the compiler's (`Heap` in src/compiler/allocator.rs): 64 bytes a
-    slot, a byte for each 32-byte quantum of heap, and a bit for each byte of heap."""
-    pages, slots, _ = sizes
+    The allocator uses 64 bytes for its state and one byte per 32-byte heap quantum
+    (`Heap::metadata_pages` in src/compiler/allocator.rs)."""
+    pages, _ = sizes
     heap = pages * 65536 - 98304
-    bitmap_low = (slots * 64 + 64 + heap // 32 + 7) & ~7
-    return pages + -(-(bitmap_low + heap // 8) // 65536)
+    metadata = 64 + heap // 32
+    return pages + (metadata + 65535) // 65536
 
 
 def read_limits(run):
@@ -114,7 +112,7 @@ def read_limits(run):
                 ' or "unlimited" (standard input only)' if key == "input-bytes" else ""
             raise ProjectError(f"[run].{key} is a whole number from {least} to {most}{unlimited}")
         if key == "memory-pages" and value < needed and any(size in run for size in BUILD_SIZES):
-            raise ProjectError(f"[run].memory-pages = {value} is less than the {needed} pages a module built with this heap-pages and slots has "
+            raise ProjectError(f"[run].memory-pages = {value} is less than the {needed} pages a module built with this heap-pages value has "
                                f"(its memory and the allocator's own): write memory-pages = {needed}, or leave the key out")
         limits.append(f"{flag}={value}")
     return limits

@@ -27,7 +27,7 @@ A case's parameters, or those of the fixture function it names with `using`, com
 
 | Parameter | What the case gets |
 | --- | --- |
-| `&Allocator` (in a fixture function also `Allocator`, to keep in the record it returns) | a heap of the case's own: every case runs in a fresh store with the default three-page heap and 64 allocation slots, so it starts empty, a case cannot exhaust another's, and running out is an ordinary `Err`, not a trap |
+| `&Allocator` (in a fixture function also `Allocator`, to keep in the record it returns) | a heap of the case's own: every case runs in a fresh store with the default three-page program memory and private allocator memory, so it starts empty, a case cannot exhaust another's, and running out is an ordinary `Err`, not a trap |
 | `U64` | a word the runner passes (`--word`, `offer_word`, a session's `args`) |
 | `&Console<Read>` | bytes the runner passes (`--bytes`, `offer_bytes`) |
 | `&Dir<Read>`, `&Dir<Write>` | a directory the runner binds (`--read-dir`, `--fixture`, `offer_directory`, ...) |

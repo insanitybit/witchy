@@ -16,7 +16,7 @@ pub(super) struct Indices {
     pub authorize: Option<u32>,
     pub source: u32,
     pub try_alloc: u32,
-    pub try_release: u32,
+    pub release: u32,
     pub authorize_type: u32,
     pub helper_types: u32,
     /// Type indices for host operations with arities 3, 4, and 5.
@@ -58,7 +58,7 @@ impl Indices {
             })
         });
         Self { print, print_byte, print_word, read_run, read, host, authorize, source,
-            try_alloc: first_allocator_helper + 2, try_release: first_allocator_helper + 4,
+            try_alloc: first_allocator_helper, release: first_allocator_helper + 1,
             authorize_type, helper_types: authorize_type + 1, extended_host_types }
     }
 }

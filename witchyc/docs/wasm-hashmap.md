@@ -1,8 +1,7 @@
-# HashMap, and the checked cell operations it is written with
+# HashMap
 
 `library/wasm-hashmap.wy` is a generic `HashMap<K: Any + Hash + Eq, V: Any>`
-written as ordinary Witchy code. It has no proofs and uses no unchecked
-operation, so nothing in it is trusted beyond the compiler itself.
+written as ordinary Witchy code. It uses the vector library for storage.
 
 ```
 let made: Result<HashMap<String, U64>, U64> = HashMap.new(&allocator, 4)
@@ -19,27 +18,16 @@ map.try_release() / map.release()
 ```
 
 The map is sealed. Construct it with `HashMap.new` or `HashMap.for_entries`.
-Earlier code that built the record directly or wrote its fields must use the map
-methods so entries and fingerprints stay in sync. Shared reads remain available.
+The table uses linear probing over a vector of buckets. Every bucket contains
+an initialized value, either `Vacant` or `Filled(entry)`. This lets the map
+borrow an entry through a normal vector reference. Replacing a bucket
+transfers ownership of its entry.
 
-The table stores entries in a `Buffer<Entry<K, V>>` with linear probing. The
-buffer's occupancy bitmap records which slots hold entries. At an indexed group boundary, lookup uses a 16-lane byte comparison to
-skip occupied slots with different fingerprints. Stopping at the first vacancy preserves the insertion slot
-returned by a miss. A matching signature still requires an equality check.
-
-For capacities above 16, construction tries to reserve one additional buffer.
-Failure to reserve it leaves the map usable with scalar probes. Its payload is
-one 16-byte vector for each group of up to 16 slots, or `16 * ceil(capacity / 16)` bytes.
-For example, the 666,667-slot integer benchmark reserves 666,672 payload bytes.
-The ARM64 allocator requests 671,921 bytes for that buffer, including its
-40-byte header and 5,209-byte occupancy bitmap. The system allocator can
-round this request up. Both backends also consume one allocation slot.
-
-In the nested-map fixture, an entry containing a U64 key and a map value
-occupies 40 bytes on Wasm and 48 on macOS ARM64, up from 24 on both at
-`c662a6a9`. This descriptor overhead applies even to small maps that reserve
-no group buffer.
-Reservation happens at construction, even if the workload never activates the filter.
+For capacities above 16, construction can reserve fingerprint storage.
+Allocation failure leaves scalar probing available. Each group of up to
+16 buckets uses a 16-byte vector. A group comparison can skip buckets with
+different fingerprints. A matching fingerprint still requires equality
+checking and the first vacancy ends the probe.
 
 A long insertion probe can activate the filter if its key and the resident at
 its home have different signatures. Groups acquire metadata on subsequent
@@ -72,33 +60,10 @@ in the last group. Its `get(&query)` compares those bytes with Witchy's
 slot. It accepts the same borrowed keys and returns the same miss index as
 `HashMap.get`. Call `index.into_map()` to release the index and resume writes.
 
-## Checked cell operations
+## Iteration and cleanup
 
-Three general additions made this possible. None knows about hash maps.
-
-- `memory.try_init(&mut buffer, index, item) -> Result<(), T>` fills an empty
-  cell. When the index is out of range or the cell is already full, the item
-  comes back in `Err`, so an owner is never dropped. (`memory.init` returns an
-  error code and is limited to Copy elements for that reason.)
-- `memory.ref(&buffer, index) -> Result<&T, U64>` is a reference to an occupied
-  cell, or code 1 (out of range) or 2 (empty). The buffer stays lent while the
-  reference is used.
-- `&place` is a value: `&(*entry).value`, `&shelf.count`. It lends the place's
-  root; when the place is reached through a reference, it borrows whatever that
-  reference borrows. The ordinary rules for references apply
-  (`docs/wasm-references.md`).
-
-Both cell operations go through the same runtime `slot_prepare` check as
-`memory.init` and `memory.take`: bounds and occupancy are tested on every call.
-That costs a branch per access; a container that wants the branch gone states
-an invariant and uses the `_unchecked` forms with a proof, as `Vec` does.
-
-## Not yet
-
-- Nothing checks that keys which are equal (`Eq`) hash the same; a wrong `Hash`
-  impl loses lookups but cannot break memory safety.
-- Entries are walked with `for entry in &map:` (through `next`), in the order of the
-  cells, not of insertion; `entry(slot)` reads one cell. `get_mut` changes a value in
-  place.
-- `release` traps on a map that still holds entries; `discard()` empties and releases it.
-- A proved function still cannot call these operations or a trait method.
+`for entry in &map:` visits entries in bucket order. `entry(index)` borrows
+one bucket and `get_mut` borrows its value for mutation. `try_release`
+returns a nonempty map to its caller. `discard` consumes the entries before
+releasing the storage. A key's `Hash` implementation must agree with its
+`Eq` implementation for lookups to find equal keys.

@@ -44,7 +44,7 @@ pub(super) struct Layouts {
     input_used: bool,
     allocator_used: bool,
     heap_operations: bool,
-    pub direct_operations: bool,
+    pub allocation_operations: bool,
     pub position_ids: bool,
     element_layouts: Vec<super::pointee_layout::PointeeLayout>,
     /// Each slice type's element and its stride in bytes (docs/design-slices.md).
@@ -112,7 +112,7 @@ impl Layouts {
             _ => false,
         }
     }
-    pub fn buffers_receipt(&self) -> Option<String> {
+    pub fn pointee_layouts_receipt(&self) -> Option<String> {
         if self.element_layouts.is_empty() { return None; }
         let entries = self.element_layouts.iter().enumerate().map(|(id, buffer)| {
             let name = if buffer.allocation { "Allocation" } else { "Pointee" };
@@ -520,7 +520,7 @@ mod tests {
     }
     #[test]
     fn pointee_descriptors_share_the_existing_total_type_budget() {
-        // Records, arrays, sums and Buffers count together, to `MAX_DESCRIPTORS`.
+        // Records, arrays, sums and allocations count together, to `MAX_DESCRIPTORS`.
         let mut requests=vec![allocation(named("U8"))];
         for s in Scalar::ALL {for n in 1..=256 {requests.push(Type::Array{element:Box::new(named(s.layout().name)),length:n});}}
         let records=|n:usize|(0..n).map(|i|format!("type R{i}:\n    v: U8\n")).collect::<String>();

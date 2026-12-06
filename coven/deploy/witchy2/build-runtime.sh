@@ -43,10 +43,10 @@ install -m 0644 "$src"/coven_*.py "$src"/witchy_{compiler,release}.py "$prefix/l
 ln -s ../libexec/coven/coven "$prefix/bin/coven"
 
 build() {
-    local entry=$1 destination=$2 pages=$3 slots=$4 stack=$5
+    local entry=$1 destination=$2 pages=$3 stack=$4
     "$compiler" wasm-caps --policy "$src/$entry.policy" "$src/$entry.wy"
     "$compiler" build "$src/$entry.wy" -o "$destination" \
-        --heap-pages="$pages" --slots="$slots" --stack-bytes="$stack"
+        --heap-pages="$pages" --stack-bytes="$stack"
     chmod 0644 "$destination"
 }
 
@@ -58,9 +58,9 @@ pin() {
 
 if [[ "$role" == mirror ]]; then
     install -m 0644 "$deploy"/coven-{mirror.service,public.service,public.socket} "$tree/systemd/"
-    build mirror_https "$prefix/libexec/coven-mirror.wasm" 9 64 16384
-    build mirror_tls_check "$prefix/libexec/coven-mirror-tls-check.wasm" 48 4096 65536
-    build mirror_check "$prefix/libexec/coven-mirror-check.wasm" 48 4096 65536
+    build mirror_https "$prefix/libexec/coven-mirror.wasm" 9 16384
+    build mirror_tls_check "$prefix/libexec/coven-mirror-tls-check.wasm" 48 65536
+    build mirror_check "$prefix/libexec/coven-mirror-check.wasm" 48 65536
     pin "$prefix/libexec/coven-mirror-check.wasm" COVEN_MIRROR_CHECK_PIN > "$tree/pins/probe.env"
     {
         pin "$prefix/libexec/coven-mirror.wasm" COVEN_MIRROR_MODULE_PIN
@@ -71,18 +71,18 @@ elif [[ "$role" == private ]]; then
     mkdir -p "$prefix/libexec/coven/release_web" "$prefix/libexec/coven-private"
     install -m 0644 "$src"/release_web/*.{mjs,css} "$prefix/libexec/coven/release_web/"
     modules="$prefix/libexec/coven-private"
-    build ci_https "$modules/ci-https.wasm" 32 256 65536
-    build ci_identity "$modules/ci-identity.wasm" 128 4096 65536
-    build ci_commit "$modules/ci-commit.wasm" 128 4096 65536
-    build review_https "$modules/review.wasm" 352 512 65536
-    build review_read_challenge "$modules/review-challenge.wasm" 128 65536 65536
-    build review_inspect "$modules/review-inspect.wasm" 64 4096 65536
-    build review_commit "$modules/review-commit.wasm" 64 4096 65536
-    build tuf_review_baseline "$modules/review-baseline.wasm" 448 65536 65536
-    build staging_schema "$modules/staging-schema.wasm" 4 64 32768
-    build review_set_policy "$modules/review-set-policy.wasm" 128 65536 65536
-    build staging_backup_manifest "$modules/staging-backup-manifest.wasm" 16 512 32768
-    build staging_recovery "$modules/staging-recovery.wasm" 4 64 32768
+    build ci_https "$modules/ci-https.wasm" 32 65536
+    build ci_identity "$modules/ci-identity.wasm" 128 65536
+    build ci_commit "$modules/ci-commit.wasm" 128 65536
+    build review_https "$modules/review.wasm" 352 65536
+    build review_read_challenge "$modules/review-challenge.wasm" 128 65536
+    build review_inspect "$modules/review-inspect.wasm" 64 65536
+    build review_commit "$modules/review-commit.wasm" 64 65536
+    build tuf_review_baseline "$modules/review-baseline.wasm" 448 65536
+    build staging_schema "$modules/staging-schema.wasm" 4 32768
+    build review_set_policy "$modules/review-set-policy.wasm" 128 65536
+    build staging_backup_manifest "$modules/staging-backup-manifest.wasm" 16 32768
+    build staging_recovery "$modules/staging-recovery.wasm" 4 32768
     {
         pin "$modules/ci-https.wasm" COVEN_CI_LISTENER_PIN
         pin "$modules/ci-identity.wasm" COVEN_CI_IDENTITY_PIN
@@ -106,8 +106,8 @@ elif [[ "$role" == private ]]; then
 elif [[ "$role" == runner ]]; then
     modules="$prefix/libexec/coven-runner"
     mkdir -p "$modules"
-    build ci_sign "$modules/ci-sign.wasm" 32 512 65536
-    build ci_post "$modules/ci-post.wasm" 48 4096 65536
+    build ci_sign "$modules/ci-sign.wasm" 32 65536
+    build ci_post "$modules/ci-post.wasm" 48 65536
     {
         pin "$modules/ci-sign.wasm" COVEN_CI_SIGNER_PIN
         pin "$modules/ci-post.wasm" COVEN_CI_TRANSPORT_PIN
@@ -115,18 +115,18 @@ elif [[ "$role" == runner ]]; then
 elif [[ "$role" == publisher ]]; then
     modules="$prefix/libexec/coven-publisher"
     mkdir -p "$modules"
-    build tuf_prepare_repository "$modules/tuf-prepare-repository.wasm" 256 4096 65536
+    build tuf_prepare_repository "$modules/tuf-prepare-repository.wasm" 256 65536
     pin "$modules/tuf-prepare-repository.wasm" COVEN_TUF_PUBLICATION_PIN > "$tree/pins/publisher.env"
 else
     modules="$prefix/libexec/coven-release"
     mkdir -p "$modules"
-    build tuf_publisher_sign "$modules/publisher-sign.wasm" 96 4096 65536
-    build tuf_witness_seal "$modules/witness-seal.wasm" 256 4096 65536
-    build tuf_seal_snapshot "$modules/seal-snapshot.wasm" 64 4096 65536
-    build tuf_delegate_prepare "$modules/delegate-prepare.wasm" 448 65536 65536
-    build tuf_delegate_sign "$modules/delegate-sign.wasm" 448 4096 65536
-    build tuf_delegate_finalize "$modules/delegate-finalize.wasm" 448 65536 65536
-    build tuf_rotate_policy "$modules/rotate-policy.wasm" 256 65536 65536
+    build tuf_publisher_sign "$modules/publisher-sign.wasm" 96 65536
+    build tuf_witness_seal "$modules/witness-seal.wasm" 256 65536
+    build tuf_seal_snapshot "$modules/seal-snapshot.wasm" 64 65536
+    build tuf_delegate_prepare "$modules/delegate-prepare.wasm" 448 65536
+    build tuf_delegate_sign "$modules/delegate-sign.wasm" 448 65536
+    build tuf_delegate_finalize "$modules/delegate-finalize.wasm" 448 65536
+    build tuf_rotate_policy "$modules/rotate-policy.wasm" 256 65536
     {
         pin "$modules/publisher-sign.wasm" COVEN_TUF_PUBLISHER_SIGN_PIN
         pin "$modules/witness-seal.wasm" COVEN_TUF_WITNESS_SEAL_PIN
@@ -139,7 +139,7 @@ else
 fi
 
 if [[ "$role" == mirror || "$role" == private ]]; then
-    build tls_prepare "$prefix/libexec/coven-tls-prepare.wasm" 48 4096 65536
+    build tls_prepare "$prefix/libexec/coven-tls-prepare.wasm" 48 65536
     pin "$prefix/libexec/coven-tls-prepare.wasm" COVEN_TLS_PREPARE_PIN > "$tree/pins/tls.env"
 fi
 

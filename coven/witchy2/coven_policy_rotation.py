@@ -10,7 +10,7 @@ from coven_target import TARGET_BYTES, TRUST_BYTES, write_new
 from coven_worker import check_worker_pin, run_with_lifeline, worker_arguments
 
 MODULE_BYTES = 262144
-BUILD = ("--heap-pages=256", "--slots=65536", "--stack-bytes=65536")
+BUILD = ("--heap-pages=256", "--stack-bytes=65536")
 
 REFUSALS = {
     b"refused pin\n": "release trust file does not match its pin",

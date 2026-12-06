@@ -6,7 +6,7 @@ are all of its own files' and packages', and every standard-library function it 
 library's others never run in it, are not sent, and are named in the report
 (`unproved_unreached`). Scalar ghost syntax is described
 below. Bounded [U64 source contracts](wasm-source-contracts.md),
-[generic Init contracts](wasm-storage-contracts.md) and
+[allocation contracts](wasm-proof-memory.md) and
 [record body/caller contracts](wasm-vec-caller-proof.md) use the same fresh batch
 and audit. Unsupported obligations refuse explicitly. All runtime functions,
 types and ownership pass the trusted checker before any proof

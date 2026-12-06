@@ -356,9 +356,9 @@ class ReleaseApproval(unittest.TestCase):
         }))
         build = fresh_coven(Path(__file__).with_name("coven")).build_module
 
-        def pinned(program, heap, slots=4096):
+        def pinned(program, heap):
             module = self.root / f"{program}.wasm"
-            build(program, module, (f"--heap-pages={heap}", f"--slots={slots}", "--stack-bytes=65536"))
+            build(program, module, (f"--heap-pages={heap}", "--stack-bytes=65536"))
             return {"source": module, "pin": digest_of(module.read_bytes())}
 
         def no_build(*args):
@@ -455,7 +455,7 @@ class ReleaseApproval(unittest.TestCase):
         linked_tmp.symlink_to(self.root, target_is_directory=True)
         with patch.object(tempfile, "tempdir", str(linked_tmp)):
             finalize = self.enterContext(delegation_finalizer(no_build, os.path.abspath(HOST),
-                                                             **pinned("tuf_delegate_finalize", 448, 65536)))
+                                                             **pinned("tuf_delegate_finalize", 448)))
             with staged_delegation(b"", b"", []) as staged:
                 self.assertEqual(staged.directory, staged.directory.resolve())
 
@@ -469,7 +469,7 @@ class ReleaseApproval(unittest.TestCase):
         sign_snapshot = self.enterContext(delegation_signer(no_build, os.path.abspath(HOST),
                                                           **pinned("tuf_delegate_sign", 448)))
         prepare = self.enterContext(delegation_preparer(no_build, os.path.abspath(HOST),
-                                                        **pinned("tuf_delegate_prepare", 448, 65536)))
+                                                        **pinned("tuf_delegate_prepare", 448)))
 
         def sign_delegation(seeds, request, parent, trust, unsigned, paths):
             with staged_delegation(parent, trust, paths) as snapshot:

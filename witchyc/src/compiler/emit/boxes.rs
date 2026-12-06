@@ -44,10 +44,8 @@ impl Emitter<'_> {
     }
     fn release_box(&self, out: &mut Vec<u8>, address: u32, id: u32) {
         get(out, address); out.push(0x42);
-        signed(out, (crate::compiler::allocator::DIRECT_STORAGE | self.layouts.element_layouts()[id as usize].stride) as i64);
-        call(out, self.indices.try_release);
-        // Only Buffer cells contribute to the allocator's initialized-cell count.
-        out.extend([0x1a, 0x1a]);
+        signed(out, self.layouts.element_layouts()[id as usize].stride as i64);
+        call(out, self.indices.release);
     }
     pub(super) fn box_operation(&mut self, out: &mut Vec<u8>, op: crate::compiler::operations::BoxOp, id: u32, args: &[Expr], result: Ty) {
         use crate::compiler::operations::BoxOp;
@@ -68,7 +66,7 @@ impl Emitter<'_> {
         let layout = &self.layouts.element_layouts()[id as usize];
         let element = layout.element;
         if op == BoxOp::AllocateOwned {
-            let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
+            let request = crate::compiler::allocator::allocation_layout(layout.stride, layout.alignment);
             self.expr(out, &args[0]);
             Self::memory(out, Ty::Allocator, false);
             let given = self.capture(out, &args[1]);

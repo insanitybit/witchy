@@ -15,7 +15,7 @@ binder receives its own logical ID. LogicalLocal retains type, mutability and a
 source position where the AST provides it. Parameters and match binders without
 individual AST spans use an absent position.
 
-Semantic types identify scalars, capabilities, Buffer elements, nominal record
+Semantic types identify scalars, capabilities, Allocation elements, nominal record
 instances, fixed arrays, Result alternatives and call-only references. Their
 registry IDs address semantic definitions, never physical layout descriptors.
 Record template AST fields are resolved once into semantic template nodes. The
@@ -26,7 +26,7 @@ not enabled in this stage.
 All selected/unused record templates still undergo symbolic role/complexity
 validation under existing Copy-storage parameter constraints. Semantic resolution
 itself enforces depth/visit limits before descending. Copy/discard/one-owner
-properties come from semantic fields. Buffer/record canonical names derive only
+properties come from semantic fields. Allocation/record canonical names derive only
 from these resolved semantic types, preserving nominal identity and substitution.
 
 Logical places retain canonical root identity, root/result types and permission.
@@ -80,10 +80,8 @@ The body counter increments at the actual single semantic body entry. All stage1
 functions, including main and unused nongeneric helpers, lower once; ghost lemmas
 are excluded. This inventory is neither a proof certificate nor reusable admission.
 
-Current schema fields, selected function order, source proof/refusal behavior,
-typed-buffer v2 profile, map, six-helper indices, operator grants and fresh
-source/compiler/module/host/proof/artifact/publication checks remain in force.
-Concrete output changes do not authorize additional host capabilities.
+Emitting a concrete instance preserves its checked call signatures and
+layout. Proof admission and host capability grants apply independently.
 
 ## Remaining generic-function work
 

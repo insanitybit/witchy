@@ -656,7 +656,7 @@ fn modelled(program: &a::Program, source: &str, name: &str) -> Option<Vec<Part>>
     calls.sort_by_key(|(at, _)| at.start);
     operations.sort_by_key(|at| at.start);
     let (asking, unknown): (Vec<_>, Vec<_>) = calls.into_iter().partition(|(_, full)| requiring(full));
-    let why = format!("`{name}` is proved by the {model} proof model, not over numbers, because it takes or returns a sealed value over a Buffer (or a record that holds one); that model follows `memory.*` operations and calls of functions a model proves");
+    let why = format!("`{name}` is proved by the {model} proof model, not over numbers, because it takes or returns a sealed value over an Allocation (or a record that holds one); that model follows `memory.*` operations and calls of functions a model proves");
     let one = format!("the {model} proof model checks the body as one statement and cannot say which part failed");
     let mut parts = Vec::new();
     if let Some((at, callee)) = unknown.first() {

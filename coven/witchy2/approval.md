@@ -40,15 +40,15 @@ for entry in review_https review_read_challenge review_inspect review_commit tuf
   witchyc wasm-caps --policy "$src/$entry.policy" "$src/$entry.wy"
 done
 witchyc build "$src/review_https.wy" -o review.wasm \
-  --heap-pages=352 --slots=512 --stack-bytes=65536
+  --heap-pages=352 --stack-bytes=65536
 witchyc build "$src/review_read_challenge.wy" -o review-challenge.wasm \
-  --heap-pages=128 --slots=65536 --stack-bytes=65536
+  --heap-pages=128 --stack-bytes=65536
 witchyc build "$src/review_inspect.wy" -o review-inspect.wasm \
-  --heap-pages=64 --slots=4096 --stack-bytes=65536
+  --heap-pages=64 --stack-bytes=65536
 witchyc build "$src/review_commit.wy" -o review-commit.wasm \
-  --heap-pages=64 --slots=4096 --stack-bytes=65536
+  --heap-pages=64 --stack-bytes=65536
 witchyc build "$src/tuf_review_baseline.wy" -o review-baseline.wasm \
-  --heap-pages=448 --slots=65536 --stack-bytes=65536
+  --heap-pages=448 --stack-bytes=65536
 review_pin="sha384:$(shasum -a 384 review.wasm | cut -d' ' -f1)"
 challenge_pin="sha384:$(shasum -a 384 review-challenge.wasm | cut -d' ' -f1)"
 inspect_pin="sha384:$(shasum -a 384 review-inspect.wasm | cut -d' ' -f1)"
@@ -236,15 +236,15 @@ src="$prefix/libexec/coven"
 for worker in review_set_policy review_enroll review_commit review_issue_challenge review_receipt; do
   witchyc wasm-caps --policy "$src/$worker.policy" "$src/$worker.wy"
   case "$worker" in
-    review_set_policy|review_issue_challenge) heap=128 slots=65536 ;;
-    *) heap=64 slots=4096 ;;
+    review_set_policy|review_issue_challenge) heap=128 ;;
+    *) heap=64 ;;
   esac
   witchyc build "$src/$worker.wy" -o "$worker.wasm" \
-    --heap-pages="$heap" --slots="$slots" --stack-bytes=65536
+    --heap-pages="$heap" --stack-bytes=65536
 done
 witchyc wasm-caps --policy "$src/stage_candidate.policy" "$src/stage_candidate.wy"
 witchyc build "$src/stage_candidate.wy" -o stage_candidate.wasm \
-  --heap-pages=96 --slots=4096 --stack-bytes=65536
+  --heap-pages=96 --stack-bytes=65536
 ```
 
 On the operator machine, provision the store separately using

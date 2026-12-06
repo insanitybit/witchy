@@ -58,7 +58,7 @@ on the same origin.
 ```sh
 witchyc wasm-caps --policy witchy2/mirror_https.policy witchy2/mirror_https.wy
 witchyc build witchy2/mirror_https.wy -o mirror-https.wasm \
-  --heap-pages=9 --slots=64 --stack-bytes=16384
+  --heap-pages=9 --stack-bytes=16384
 mirror_pin="sha384:$(shasum -a 384 mirror-https.wasm | cut -d' ' -f1)"
 coven tuf serve --mirror witchy2/mirror/published --listen 127.0.0.1:8419 \
   --module mirror-https.wasm --module-pin "$mirror_pin" --tls-key /path/to/server-key.pkcs8.der

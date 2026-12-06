@@ -12,7 +12,7 @@ from coven_tuf_select import HISTORY_BYTES, write_cache
 from coven_worker import check_worker_pin, run_with_lifeline, snapshot_worker_arguments
 from witchy_release import PAYLOAD_BYTES, digest_of, parse_payload
 
-BUILD = ("--heap-pages=448", "--slots=65536", "--stack-bytes=65536")
+BUILD = ("--heap-pages=448", "--stack-bytes=65536")
 HISTORY_LOCK_SECONDS = 30
 RESULT = re.compile(rb"([1-9][0-9]{0,6})\n(?:absent\n|([0-9.]{5,29})\n(sha384:[0-9a-f]{96})\nverified\n)")
 

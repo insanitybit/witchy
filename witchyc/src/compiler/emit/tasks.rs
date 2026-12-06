@@ -92,7 +92,7 @@ impl Emitter<'_> {
         get(out, size); out.push(0x42); signed(out, 1 << 20); out.push(0x56); trap_if(out);
         get(out, permission); Self::memory(out, Ty::Allocator, false);
         let layout = &self.layouts.element_layouts()[(buffer - 1) as usize];
-        out.push(0x42); signed(out, crate::compiler::allocator::direct_layout(layout.stride, layout.alignment) as i64);
+        out.push(0x42); signed(out, crate::compiler::allocator::allocation_layout(layout.stride, layout.alignment) as i64);
         out.push(0x42); signed(out, start as i64); get(out, size); out.extend([0x42, 1, 0x86, 0x7c, 0x42, 3, 0x88]);
         call(out, self.indices.try_alloc);
         let _error = self.temporary(Ty::U64); indexed(out, 0x21, _error);

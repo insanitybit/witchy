@@ -16,8 +16,8 @@ from witchy_release import DIGEST, NAME, PAYLOAD_BYTES, digest_of, parse_payload
 MAX_PROOF_INPUT = PAYLOAD_BYTES + TOKEN_BYTES + 1024
 SIGNER_GRANT = "sign/ml-dsa-87/coven-ci-request-1-ml-dsa-87"
 MODULE_BYTES = 262144
-SIGNER_BUILD = ("--heap-pages=32", "--slots=512", "--stack-bytes=65536")
-TRANSPORT_BUILD = ("--heap-pages=48", "--slots=4096", "--stack-bytes=65536")
+SIGNER_BUILD = ("--heap-pages=32", "--stack-bytes=65536")
+TRANSPORT_BUILD = ("--heap-pages=48", "--stack-bytes=65536")
 RESPONSE_BYTES = 16384
 TRANSPORT_INPUT = PAYLOAD_BYTES + 16385
 REFUSED = re.compile(rb"refused ([0-9]{1,3})\n")

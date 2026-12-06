@@ -21,4 +21,4 @@ pub(super) struct Sum {
     /// Variant represented by zero when the other arm is one nonzero owner.
     pub zero_arm: Option<u8>,
 }
-pub(super) fn reserved(name: &str) -> bool { matches!(name, "Result" | "Ok" | "Err" | "discard" | "Buffer" | "Allocation" | "Allocator") }
+pub(super) fn reserved(name: &str) -> bool { matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator") }

@@ -9,7 +9,7 @@ allocation-derived prefixes and executes four layouts; this page describes the
 conditional body theorem. Default ordinary Vec/String source remains unannotated.
 
 The mode accepts one CopyStorage parameter T; one owned record parameter containing
-one Buffer<T> through the existing owner spine; U64/T remaining fields and parameters;
+one Allocation<T> through the existing owner spine; U64/T remaining fields and parameters;
 at least one T payload parameter; and Result arms containing corresponding owner
 records. It uses semantic field ordinals, independent of source record, field and
 function names. Arrays, other numeric types, other owners/capabilities/references,
@@ -39,7 +39,7 @@ record paths describe the actual source library's unchanged push-spare body; the
 compiler recognizes no Vec names or algorithm pattern.
 
 One symbolic value representation retains logical scalars, record ordinals, active
-Result payloads and the single existing Buffer focus. The bounded interpreter reads
+Result payloads and the single existing Allocation focus. The bounded interpreter reads
 the primary typed body once: bindings, moves/extracts, constructors, Copy reads and
 field stores, finite If/Match, early returns, pure conditions, capacity, Init and
 checked Add. Source Flow remains the sole move/loan/MUST/availability authority.
@@ -76,7 +76,7 @@ trust=0, allowlist, admission_reuse=false and atomic publication remain mandator
 
 Kernel success establishes the generated abstract normal-return proposition under
 only declared requires and valid typed entry state. Typed translation/VC completeness,
-physical allocation identity/layout/allocator/bitmap/count/codec/emission remain TCB.
+The mapping from proof state to payload addresses, layout, allocator, codec and emission remain trusted.
 No physical stack/heap byte refinement or termination theorem is claimed. The
 bounded caller slice interprets actual TryAlloc success/failure and constructors,
 proves actual prefixes, and checks four-layout execution, proof erasure, returned

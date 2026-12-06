@@ -66,11 +66,11 @@ class StagingIdentity(unittest.TestCase):
         cls.addClassCleanup(cls.artifact.cleanup)
         cls.module = Path(cls.artifact.name) / "identity.wasm"
         cls.build = staticmethod(fresh_coven(Path(__file__).with_name("coven")).build_module)
-        cls.build("ci_identity", cls.module, ("--heap-pages=128", "--slots=4096", "--stack-bytes=65536"))
+        cls.build("ci_identity", cls.module, ("--heap-pages=128", "--stack-bytes=65536"))
         cls.identity = ChallengeWorker(cls.module, digest_of(cls.module.read_bytes()))
         cls.addClassCleanup(cls.identity.close)
         cls.storage_module = Path(cls.artifact.name) / "storage.wasm"
-        cls.build("ci_commit", cls.storage_module, ("--heap-pages=128", "--slots=4096", "--stack-bytes=65536"))
+        cls.build("ci_commit", cls.storage_module, ("--heap-pages=128", "--stack-bytes=65536"))
         cls.storage = TransactionWorker(cls.storage_module, digest_of(cls.storage_module.read_bytes()), os.path.abspath(HOST))
         cls.addClassCleanup(cls.storage.close)
 

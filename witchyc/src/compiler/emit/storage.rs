@@ -47,9 +47,7 @@ impl Emitter<'_> {
         if op == StorageOp::ReleaseAllocation {
             self.expr(out, index);
             out.push(0x42); signed(out, stride as i64); out.push(0x7e);
-            out.push(0x42); signed(out, crate::compiler::allocator::DIRECT_STORAGE as i64); out.push(0x84);
-            call(out, self.indices.try_release);
-            out.extend([0x1a, 0x1a]);
+            call(out, self.indices.release);
             return;
         }
         Self::memory(out, word, false); // permission load, never owner Copy

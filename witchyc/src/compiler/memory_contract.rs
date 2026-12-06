@@ -117,7 +117,7 @@ impl Resolve<'_>{
         a::Expression::Field(v,n)=>{let mut p=self.path(v,depth+1)?;let r=self.types.get(p.ty).ok_or_else(||error("memory contracts field requires typed record"))?;let(i,f)=r.fields.iter().enumerate().find(|(_,f)|f.name==*n).ok_or_else(||error("memory contracts unknown field"))?;p.fields.push(i);p.ty=f.ty;Ok(p)},
         _=>Err(error("memory contracts require borrowed parameter/field paths")),
     }}
-    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("memory contracts require the generic borrowed Buffer leaf"));}Ok(p)}
+    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("memory contracts require the generic borrowed Allocation leaf"));}Ok(p)}
     fn number(&mut self,e:&a::Expr,d:usize)->Result<Number>{self.count(d)?;Ok(match &e.kind{
         a::Expression::Integer(n)=>Number::Literal(*n),a::Expression::Name(n) if self.bound.as_deref()==Some(n.as_str())=>Number::Bound,
         // `result.len()` of a returned slice: how many cells it holds (memory_model `Symbol::Slice`).

@@ -26,7 +26,7 @@ CATALOG_MAX_RELEASES = 4096
 CATALOG_METADATA_BYTES = 32 << 20
 CATALOG_ROW = re.compile(rb"([a-z][a-z0-9-]{0,63})/([0-9.]{5,29})\.coven (sha384:[0-9a-f]{96}) ([1-9][0-9]{0,6})")
 MODULE_BYTES = 262144
-BUILD = ("--heap-pages=448", "--slots=65536", "--stack-bytes=65536")
+BUILD = ("--heap-pages=448", "--stack-bytes=65536")
 
 
 def latest_root(cache):

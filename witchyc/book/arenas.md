@@ -19,4 +19,4 @@ The driver keeps the long-lived tree open while it builds, counts, and closes te
 
 Packing the nodes and freeing one allocation give the performance benefit. The brand is useful if you expose handles across multiple simultaneously open arenas.
 
-[Typed storage](../docs/wasm-typed-storage.md) · [Storage contracts](../docs/wasm-storage-contracts.md)
+[Pointer memory](../docs/pointer-memory.md) · [Storage proofs](../docs/wasm-proof-memory.md)

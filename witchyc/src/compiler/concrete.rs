@@ -60,7 +60,7 @@ impl Lower<'_> {
     /// The private word layout for the task header and stack.
     fn task_buffer(&mut self)->Result<u32> {
         if let Some(id) = self.tasks { return Ok(id); }
-        self.layouts.direct_operations = true;
+        self.layouts.allocation_operations = true;
         let index = self.layouts.reserve_pointee("#Task".into(), true)?;
         self.layouts.finish_pointee(index, c::Ty::U64)?;
         let id = index + 1;
@@ -81,7 +81,7 @@ impl Lower<'_> {
         if !self.types.element_layouts()[id as usize].direct {
             return Err(error("storage operations require Allocation<T>"));
         }
-        self.layouts.direct_operations = true;
+        self.layouts.allocation_operations = true;
         self.element_layout(id)
     }
     fn place(&mut self,p:logical_place::Place,locals:&[u32])->Result<Place> {
@@ -144,7 +144,7 @@ impl Lower<'_> {
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::BoxOp(op, id, vs) => {
                 use super::operations::BoxOp;
-                self.layouts.direct_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);
+                self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);
                 let element = if op == BoxOp::FreshPosition {
                     self.layouts.position_ids = true;
                     0
@@ -170,7 +170,7 @@ impl Lower<'_> {
             s::Value::TaskStatus(task)=>c::Value::TaskStatus(Box::new(self.expr(*task,locals)?)),
             s::Value::TaskStep(task,word)=>c::Value::TaskStep(Box::new(self.expr(*task,locals)?),Box::new(self.expr(*word,locals)?)),
             s::Value::TaskFinish(task) => {
-                self.layouts.direct_operations = true;
+                self.layouts.allocation_operations = true;
                 c::Value::TaskFinish(Box::new(self.expr(*task, locals)?))
             },
             s::Value::Pause(token)=>c::Value::Pause(Box::new(self.expr(*token,locals)?)),
@@ -328,7 +328,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
     // parameters and of result, and 256 locals outside the frame. Arrays are left out of that
     // count here, since one indexed in place lives in the frame and only lowering says which:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
-    // bodies reaches the module (a Buffer one names must not make it import the allocator).
+    // bodies reaches the module (an Allocation one names must not make it import the allocator).
     let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
     probe.layouts.initialize(&plan.types); probe.layouts.input(true); probe.layouts.heap(true, true);
     for i in &plan.unreached {
@@ -357,7 +357,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
             Diagnostic::new(e.code,at.unwrap_or(0..0),message)
         } else { e })
     }).collect::<Result<_>>()?;
-    lower.layouts.heap(allocator, heap || lower.layouts.direct_operations || lower.layouts.position_ids);
+    lower.layouts.heap(allocator, heap || lower.layouts.allocation_operations || lower.layouts.position_ids);
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.

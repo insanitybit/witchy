@@ -38,7 +38,8 @@ pub(crate) fn literal_high(heap: bool) -> i64 {
     if heap { LITERAL_HIGH } else { 131_072 }
 }
 /// The last functions of a heap module are the allocator's helpers (src/compiler/allocator.rs).
-const ALLOCATOR_HELPERS: u32 = 7;
+pub const ALLOCATOR_HELPERS: u32 = 2;
+pub const POINTER_HEAP: &str = "witchy.pointer-heap.v1";
 
 /// The file operations, in the order a module imports them after `dir_authorize` (src/compiler/host.rs).
 const FILE_IMPORTS: &[&str] = &["fs_path_byte", "fs_open_file", "fs_open_dir", "fs_make_dir", "fs_status", "fs_read_u8", "fs_write_u8", "fs_close", "fs_abandon",
@@ -416,7 +417,7 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
     let Some(bodies) = bodies.filter(|_| export_count == 1) else { return Err("missing run/code".into()) };
     if (memory != 0) != stack_global { return Err("frame memory and stack global required together".into()); }
     if metadata && bodies < ALLOCATOR_HELPERS { return Err("heap module without allocator helpers".into()); }
-    let profile = if metadata { "witchy.buffer.v2" } else if memory == 2 { "witchy.frame.v1" } else { "witchy.scalar.v1" };
+    let profile = if metadata { POINTER_HEAP } else if memory == 2 { "witchy.frame.v1" } else { "witchy.scalar.v1" };
     let names: Vec<&str> = imports.iter().map(|(_, name, _)| name.as_str()).collect();
     // Output is two or three imports together, or none: a number with a newline, one byte, and
     // (from 2026-11-19) eight bytes of a word; then input, one import; then the allocator's,

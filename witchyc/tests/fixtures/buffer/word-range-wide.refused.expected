@@ -1,1 +1,1 @@
-its buffer is a Buffer<U8>
+its allocation must be an Allocation<U8>

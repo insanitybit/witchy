@@ -217,7 +217,7 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
         "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
         "fn read(value: &Result<Result<&U64, U64>, U64>):\n    return\n",
         "fn write(value: &mut Result<Result<&U64, U64>, U64>):\n    return\n",
-        // The Buffer sees an incomplete recursive sum before Seen is built.
+        // The Allocation sees an incomplete recursive sum before Seen is built.
         "type Tree:\n    Fork(Allocation<Tree>)\n    Seen(Result<Result<&U64, U64>, U64>)\n",
         "type Tree:\n    Fork(Allocation<Node>)\n    Seen(Result<Result<&U64, U64>, U64>)\n\ntype Node:\n    tree: Tree\n",
     ] {

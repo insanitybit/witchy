@@ -112,7 +112,7 @@ impl Model<'_>{
     fn entry_cells(&self)->BTreeMap<u32,String>{self.foci.iter().enumerate().map(|(i,f)|(i as u32,f.entry.clone())).collect()}
     fn path<'s>(&self,p:&Path,locals:&'s BTreeMap<u32,Symbol>,before:&'s BTreeMap<u32,Symbol>)->Result<&'s Symbol>{let locals=if p.before{before}else{locals};locals.get(&p.root).and_then(|v|v.field(&p.fields)).ok_or_else(||error("memory proof missing actual typed path"))}
     fn number(&mut self,n:&Number,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<String>{self.count()?;Ok(match n{Number::Literal(n)=>format!("({n} : Nat)"),Number::Path(p)=>match self.path(p,locals,before)?{Symbol::Slice(length,_)=>length.clone(),value=>nat(value)?.into()},Number::Capacity(p)=>self.foci[self.buffer(p,locals,before)? as usize].cap.clone(),Number::Add(a,b)=>format!("({} + {})",self.number(a,locals,before)?,self.number(b,locals,before)?),Number::Bound=>"j".into()})}
-    fn buffer(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<u32>{if let Symbol::Allocation(id)=self.path(p,locals,before)?{Ok(*id)}else{Err(error("memory proof expected borrowed Buffer focus"))}}
+    fn buffer(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<u32>{if let Symbol::Allocation(id)=self.path(p,locals,before)?{Ok(*id)}else{Err(error("memory proof expected borrowed Allocation focus"))}}
     fn cells(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,cells:&BTreeMap<u32,String>,before:&BTreeMap<u32,Symbol>,old_cells:&BTreeMap<u32,String>)->Result<String>{let id=self.buffer(p,locals,before)?;(if p.before{old_cells}else{cells}).get(&id).cloned().ok_or_else(||error("memory proof missing focused cells"))}
     fn flat(&mut self,p:&Predicate,locals:&BTreeMap<u32,Symbol>,cells:&BTreeMap<u32,String>,before:&BTreeMap<u32,Symbol>,old_cells:&BTreeMap<u32,String>,result:Option<&Symbol>)->Result<Vec<(String,bool)>>{
         if let Predicate::Binary("∧",a,b)=p{let mut out=self.flat(a,locals,cells,before,old_cells,result)?;out.extend(self.flat(b,locals,cells,before,old_cells,result)?);return Ok(out);}
@@ -224,7 +224,7 @@ impl Model<'_>{
         {
             self.value(s, source)?
         }
-        Value::SliceWithin(..) => return Err(error("`part_proved` is shown by a proof over numbers; this function's proof is about a Buffer")),
+        Value::SliceWithin(..) => return Err(error("`part_proved` is shown by a proof over numbers; this function's proof is about an Allocation")),
         Value::SlicePart(source, from, to) => {
             let utf8 = matches!(source.ty, Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) }
                 if self.program.types.is_str(id));
@@ -520,7 +520,7 @@ impl Model<'_>{
     fn loop_invariants(&mut self,s:&State,invariants:&[Predicate])->Result<Vec<(String,bool)>>{let before=self.entry.clone();let cells=self.entry_cells();let mut out=vec![];for p in invariants{out.extend(self.flat(p,&s.locals,&s.cells,&before,&cells,None)?);}Ok(out)}
     fn loop_state(&mut self,mut s:State)->Result<State>{
         // A record behind a shared borrow cannot change during the loop; one behind an exclusive borrow could.
-        if self.function.params.iter().any(|t|matches!(t,Ty::Borrow{pointee,mutable} if *mutable&&!matches!(pointee.ty(),Ty::Allocation(_)))){return Err(error("memory proof loop requires direct borrowed Buffer foci"));}
+        if self.function.params.iter().any(|t|matches!(t,Ty::Borrow{pointee,mutable} if *mutable&&!matches!(pointee.ty(),Ty::Allocation(_)))){return Err(error("memory proof loop requires direct borrowed Allocation foci"));}
         for (id,v) in &mut s.locals{let local=&self.function.locals[*id as usize];if local.mutable{if !matches!(local.ty,Ty::Unsigned(_))||!matches!(v,Symbol::Nat(_)){return Err(error("memory proof loop mutable head locals must be U64"));}let n=self.ghost("Nat")?;self.ranges.push(n.clone());*v=Symbol::Nat(n);}}
         // The cells may have changed, but not past the capacity: every write in the body is
         // shown to be below it.

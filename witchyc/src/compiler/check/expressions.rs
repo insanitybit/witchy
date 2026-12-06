@@ -457,7 +457,7 @@ impl Checker<'_> {
         if !self.contracted && matches!(&kind,Value::Storage{..}) {
             self.needs_contract.set(true);
         }
-        // In a function proved about a Buffer, a returned value may hold one: the proof sees
+        // In a function proved about an Allocation, a returned value may hold one: the proof sees
         // where it was made. Nothing else in a function with a contract holds one.
         // In a proof over numbers, a parameter that holds `&` references is read whole, by its
         // name, to give to a call: the proof knows nothing of it or of what it refers to.

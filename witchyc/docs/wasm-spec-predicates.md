@@ -4,7 +4,7 @@ Library authors can name a pure expression and use it in supported function
 `requires` and `ensures` clauses. The actual Vec library defines:
 
 ```text
-predicate readable<T>(buffer: &Buffer<T>, index: U64):
+predicate readable<T>(buffer: &Allocation<T>, index: U64):
     index < memory.capacity(buffer) && memory.initialized(buffer, index)
 
 predicate within(value: U64, limit: U64):

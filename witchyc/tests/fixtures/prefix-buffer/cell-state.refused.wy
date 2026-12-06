@@ -1,6 +1,0 @@
-// An Allocation has no cell-by-cell state to ask about.
-fn full<T>(buffer: &Allocation<T>, index: U64) -> Bool:
-    return memory.initialized(buffer, index)
-
-fn main(out: Console<Write>):
-    out.print_int(0)

@@ -19,10 +19,9 @@ The program is built for macos-arm64 three ways (default, WITCHY_NATIVE_CHECKED=
 WITCHY_NATIVE_OBSERVED=1) and each is run with the heap audit on and must also say that no
 allocation is left when it returns (`live bytes: 0`): an owner never released is counted. With
 --guard the default build also runs under the system's guard allocator (libgmalloc), which puts
-each block against an unmapped page and unmaps it when freed. Every build names a vector's
-buffer by slot and generation, so a released one traps before it is read; the guard is a second
-line that catches a read past a block or of an outgrown one, which otherwise usually finds old
-bytes and still matches. With --runtime the Wasm build runs the same inputs (output only; it has no live count).
+each block against an unmapped page and unmaps it when freed, exposing stale
+or out-of-bounds accesses even if the sampled payload bytes would match the
+model. With --runtime the Wasm build checks the same inputs and output.
 
 What this does not reach: the vectors stay short (tens of elements), the only allocation that
 fails is one too large to describe, and nested vectors, records holding owners and tasks are

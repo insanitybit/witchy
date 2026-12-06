@@ -334,7 +334,6 @@ impl Session {
                     .map_err(grant_error);
             }
             // `prepare-grants INPUT DOCUMENT TEXT [--document-base=DIR] [PAGES STACK]`.
-            // Accept the old middle field at the protocol boundary.
             // The base and memory sizes go with the approval used by `build-checked`.
             ["prepare-grants", input, doc, expected, options @ ..] => {
                 let (base, sizes) = match options {
@@ -342,7 +341,7 @@ impl Session {
                     _ => (None, options),
                 };
                 let heap = match sizes {
-                    [pages, stack] | [pages, _, stack] => Heap {
+                    [pages, stack] => Heap {
                         pages: pages.parse().map_err(|_| "invalid heap pages")?,
                         stack: stack.parse().map_err(|_| "invalid stack size")?,
                     }
@@ -468,7 +467,7 @@ impl Session {
                     return Err("W0401: a manifest-bound native build requires witchyc built for macos-arm64 or linux-arm64".into());
                 }
             }
-            ["build", input, output, pages, _legacy_slots, stack, expected @ ..] if expected.len() <= 1 => {
+            ["build", input, output, pages, stack, expected @ ..] if expected.len() <= 1 => {
                 let heap = Heap {
                     pages: pages.parse().map_err(|_| "invalid heap pages")?,
                     stack: stack.parse().map_err(|_| "invalid stack size")?,

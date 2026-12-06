@@ -326,7 +326,7 @@ impl Checker<'_> {
             "slice_unchecked" | "slice_mut_unchecked" => {
                 let mutable = method == "slice_mut_unchecked";
                 let [arg, from, to] = args else {
-                    return Err(error("memory.slice_unchecked takes a Allocation reference and two U64 positions"));
+                    return Err(error("memory.slice_unchecked takes an Allocation reference and two U64 positions"));
                 };
                 let buffer = self.buffer_argument(arg)?;
                 let element = self.layouts.element_layouts()[buffer as usize].element;
@@ -372,7 +372,7 @@ impl Checker<'_> {
                 };
                 let buffer = self.buffer_argument(from)?;
                 if self.buffer_argument(to)? != buffer {
-                    return Err(error("memory.move_prefix_unchecked moves between Buffers of one element type"));
+                    return Err(error("memory.move_prefix_unchecked moves between allocations of one element type"));
                 }
                 let element = self.layouts.element_layouts()[buffer as usize].element;
                 self.element_limits.push(element);
@@ -435,11 +435,11 @@ impl Checker<'_> {
             }
             "read_word_unchecked" => {
                 let [arg, at, count] = args else {
-                    return Err(error("memory.read_word_unchecked takes a Allocation<U8> reference, a U64 position and a U64 count"));
+                    return Err(error("memory.read_word_unchecked takes an Allocation<U8> reference, a U64 position and a U64 count"));
                 };
                 let buffer = self.buffer_argument(arg)?;
                 if self.layouts.element_layouts()[buffer as usize].element != Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
-                    return Err(error("memory.read_word_unchecked reads bytes: its buffer is a Allocation<U8>"));
+                    return Err(error("memory.read_word_unchecked reads bytes: its allocation must be an Allocation<U8>"));
                 }
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
@@ -459,7 +459,7 @@ impl Checker<'_> {
                 };
                 let buffer = self.buffer_argument(arg)?;
                 if self.layouts.element_layouts()[buffer as usize].element != Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
-                    return Err(error("memory.init_word_unchecked writes bytes: its buffer is a Allocation<U8>"));
+                    return Err(error("memory.init_word_unchecked writes bytes: its allocation must be an Allocation<U8>"));
                 }
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
@@ -522,11 +522,11 @@ impl Checker<'_> {
             }
             "copy_into_unchecked" => {
                 let [from, to, at, count] = args else {
-                    return Err(error("memory.copy_into_unchecked takes a Allocation reference, an exclusive Allocation reference of the same element type, a U64 offset and a U64 count"));
+                    return Err(error("memory.copy_into_unchecked takes an Allocation reference, an exclusive Allocation reference of the same element type, a U64 offset and a U64 count"));
                 };
                 let buffer = self.buffer_argument(from)?;
                 if self.buffer_argument(to)? != buffer {
-                    return Err(error("memory.copy_into_unchecked copies between Buffers of one element type"));
+                    return Err(error("memory.copy_into_unchecked copies between allocations of one element type"));
                 }
                 let element = self.layouts.element_layouts()[buffer as usize].element;
                 // A copy of an owner would be a second owner of one thing.

@@ -298,7 +298,7 @@ fn compiler_session_refuses_a_stale_review_then_builds_an_independent_input() {
     assert!(consumed[1].contains("grant ticket expired or already consumed"), "{consumed:?}");
     assert_eq!(fs::read(fixture.0.join("result.wasm")).unwrap(), b"sentinel");
     write("other.wy", "fn main():\n    return\n");
-    let (status, built) = request(&["build", "other.wy", "result.wasm", "3", "64", "16384"]);
+    let (status, built) = request(&["build", "other.wy", "result.wasm", "3", "16384"]);
     assert_eq!(status, 0, "{}", built[1]);
     assert!(fs::read(fixture.0.join("result.wasm")).unwrap().starts_with(b"\0asm"));
     assert_eq!(request(&["wasm-caps", "other.wy"]).0, 0);
@@ -310,11 +310,8 @@ fn compiler_session_refuses_a_stale_review_then_builds_an_independent_input() {
         assert_eq!(status, 0, "{}", built[1]);
         fs::read(fixture.0.join(name)).unwrap()
     };
-    let (default, larger) = (built_with(&["3", "64", "16384"], "default.wasm"), built_with(&["8", "128", "32768"], "larger.wasm"));
+    let (default, larger) = (built_with(&["3", "16384"], "default.wasm"), built_with(&["8", "32768"], "larger.wasm"));
     assert_ne!(default, larger, "the sizes are in the module");
-    let built = fixture.run(&["build", "heap.wy", "-o", "legacy.wasm", "--slots=0"]);
-    assert!(built.status.success(), "{:?}", built.stderr);
-    assert_eq!(fs::read(fixture.0.join("legacy.wasm")).unwrap(), default);
     let reviewed = |sizes: &[&str]| {
         let (status, review) = request(&[&["prepare-grants", "heap.wy", "grants.toml", ""], sizes].concat());
         if status != 0 { return Err(review[1].clone()); }
@@ -324,7 +321,6 @@ fn compiler_session_refuses_a_stale_review_then_builds_an_independent_input() {
     };
     assert!(reviewed(&[]).unwrap() == default, "a review that names no sizes builds the default module");
     assert_eq!(reviewed(&["8", "32768"]).unwrap(), larger);
-    assert_eq!(reviewed(&["8", "100", "32768"]).unwrap(), larger, "legacy slot counts have no effect");
     for (sizes, why) in [(["2", "16384"], "heap pages must be between 3 and 16384"), (["8", "1000"], "stack bytes must be a multiple of 8"), (["x", "16384"], "invalid heap pages")] {
         assert!(reviewed(&sizes).unwrap_err().contains(why), "{sizes:?}");
     }
@@ -404,7 +400,7 @@ fn session_refuses_a_changed_helper(case: usize) {
     let may_empty = helper(&format!("    var previous: Slot<T> = Vacant\n    match &*slot:\n        Vacant:\n            return move previous\n        Full(_):\n            ()\n{EXCHANGE}    return move previous\n"));
     write("main.wy", "import \"helper.wy\"\n\ntype Shelf<T>:\n    slot: Slot<T>\n\nnopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let held = drain(&mut (*shelf).slot)\n    (*shelf).slot = Full(move item)\n    return move held\n\nfn main(out: Console<Write>):\n    out.print_int(1)\n");
     write("grants.toml", "");
-    let build = ["build", "main.wy", "result.wasm", "3", "64", "16384"];
+    let build = ["build", "main.wy", "result.wasm", "3", "16384"];
     const REFUSAL: &str = "not proved: an owner assigned over a value that may still hold one";
     let refused = |fields: &[String]| fields.iter().any(|f| f.contains(REFUSAL));
 

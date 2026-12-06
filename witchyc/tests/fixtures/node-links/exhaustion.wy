@@ -33,7 +33,7 @@ fn exercise(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<Str
     if let Err(_) = saved.push_text(a, "kept"):
         saved.close()
         return
-    // The cursor list can allocate past the legacy Wasm slot limit.
+    // Keep nodes live while building a longer list.
     if fill(list, a) <= 64:
         unreachable
     out.print_int(1)

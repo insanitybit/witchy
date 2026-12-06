@@ -841,13 +841,13 @@ fn linear_allocation_selected_helpers_transfer_on_all_normal_paths_without_a_fac
     let (bytes, report) = witchy_two::wasm::compile_report(source).unwrap();
     assert!(wasm_section_payload(&bytes, 5).is_none());
     assert!(!report.contains("capability_types"));
-    assert!(report.contains("\"buffer_types\":[{\"id\":0,\"name\":\"Allocation<U8>\",\"ownership\":\"linear\",\"carrier\":\"i64\",\"frame_storage\":true,\"element\":\"U8\",\"element_stride\":1,\"element_alignment\":1}]"));
+    assert!(report.contains("\"pointee_layouts\":[{\"id\":0,\"name\":\"Allocation<U8>\",\"ownership\":\"linear\",\"carrier\":\"i64\",\"frame_storage\":true,\"element\":\"U8\",\"element_stride\":1,\"element_alignment\":1}]"));
     assert!(report.contains("\"ownership\":\"linear\",\"implicit_discard\":false"));
     // Every program also selects the call-once trait the tasks library takes work by
     // (`WitchyOnce0`, 2026-11-17); its methods have no body to check.
     assert!(report.contains("\"selected_functions\":[\"relay\",\"rebound\",\"early\",\"choose\",\"unwrap\",\"remap\",\"main\",\"WitchyOnce0.call_once\",\"WitchyOnce0.discard\",\"WitchyOnce0.start_task\"]"));
     let (_, plain) = witchy_two::wasm::compile_report("fn main():\n    return\n").unwrap();
-    assert!(!plain.contains("buffer_types"));
+    assert!(!plain.contains("pointee_layouts"));
 }
 
 #[test]
@@ -931,10 +931,10 @@ fn pointer_heap_uses_a_private_extent_map() {
     let source = "fn value(owner: Box<U8>) -> U8:\n    return memory.unbox(move owner)\nfn main(out: Console<Write>, arena: Allocator):\n    let r: Result<Box<U8>, U8> = memory.try_box(&arena, 37)\n    match move r:\n        Ok(owner):\n            out.print_int(U8.to_u64(value(move owner)))\n        Err(item):\n            out.print_int(U8.to_u64(item))\n";
     let (bytes, report) = witchy_two::wasm::compile_report(source).unwrap();
     assert_eq!(wasm_section_payload(&bytes, 5).unwrap(), &[2, 1, 3, 3, 1, 1, 1]);
-    assert!(report.contains("\"runtime_profile\":\"witchy.buffer.v2\""));
+    assert!(report.contains("\"runtime_profile\":\"witchy.pointer-heap.v1\""));
     assert!(report.contains("\"frame_memory\":{\"pages\":3,\"maximum_pages\":3,\"stack_low\":50176,\"stack_high\":66560,\"stack_alignment\":8,\"allocator\":true,\"memory_exported\":true}"));
     assert!(report.contains("\"imports\":{\"print\":0,\"authorize\":3}"));
-    assert!(report.contains("\"try_alloc\":14,\"try_release\":16"), "{report}");
+    assert!(report.contains("\"try_alloc\":12,\"release\":13"), "{report}");
     assert!(report.contains("\"extent_map_base\":64,\"extent_map_end\":3136"));
     assert!(report.contains("\"element\":\"U8\",\"stride\":1,\"alignment\":1,\"initialized_operations\":true,\"element_carriers\":1"));
 }
@@ -954,14 +954,8 @@ fn allocator_only_empty_type_table_and_nonheap_allocation_borrows_remain_distinc
     // Allocator state has its own memory (2026-11-14).
     assert_eq!(wasm_section_payload(&bytes, 5).unwrap(), &[2, 1, 3, 3, 1, 1, 1]);
     assert!(report.contains("\"imports\":{\"print\":null,\"authorize\":0}"));
-    assert!(report.contains("\"helpers\":{\"try_alloc\":10,\"try_release\":12}"));
+    assert!(report.contains("\"helpers\":{\"try_alloc\":8,\"release\":9}"));
     assert!(report.contains("\"layouts\":[]"));
-    linear_w0401_refuses(
-        "fn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_alloc(&arena, 0)\n",
-        "unsupported memory primitive: `memory.try_alloc`",
-    );
-    let retired_type = compile("fn old(storage: &Buffer<U8>):\n    return\nfn main():\n    return\n").unwrap_err();
-    assert!(retired_type.message.contains("`Buffer<T>` was removed"));
     // An unreached function is not emitted (2026-11-15), so it selects no frame either.
     let (bytes, report) = witchy_two::wasm::compile_report("fn unused(b: &mut Allocation<U8>):\n    return\nfn main():\n    return\n").unwrap();
     assert!(wasm_section_payload(&bytes, 5).is_none());
@@ -994,7 +988,7 @@ fn successful_and_error_allocation_results_still_require_owned_flow() {
 }
 
 #[test]
-fn allocator_namespace_context_authority_and_migration_fail_closed() {
+fn allocator_namespace_context_and_authority_are_checked() {
     for source in [
         "fn main():\n    memory.try_allocate(1)\n",
         "fn bad(arena: &Allocator) -> Allocation<U8>:\n    return memory.try_allocate(arena, 1)\nfn main():\n    return\n",
@@ -1005,10 +999,7 @@ fn allocator_namespace_context_authority_and_migration_fail_closed() {
         "fn Allocator() -> Allocator:\n    return Allocator()\nfn main():\n    return\n",
         "fn main(first: Allocator, second: Allocator):\n    return\n",
         "fn main(b: Allocation<U8>):\n    return\n",
-        "fn main():\n    memory.capacity(1)\n",
-        "fn main():\n    memory.try_release(1)\n",
     ] { rejects(source); }
-    linear_w0401_refuses("fn bad(b: Allocation<U8>):\n    memory.release(move b)\nfn main():\n    return\n", "unsupported memory primitive: `memory.release`");
     linear_w0401_refuses("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn consume(a: Allocator) -> U64:\n    return 1\nfn main(a: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&a, consume(move a))\n", "active call-argument loan");
 }
 
@@ -1075,16 +1066,7 @@ fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() 
 #[test]
 fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating() {
     for (source, reason) in [
-        ("fn main():\n    memory.init(1, 0, 2)\n", "unsupported memory primitive: `memory.init`"),
-        ("fn main():\n    memory.init_unchecked(1, 0, 2)\n", "typed storage requires a Buffer reference"),
-        ("fn main():\n    memory.read(1)\n", "unsupported memory primitive: `memory.read`"),
-        ("fn main():\n    memory.swap(1, 0, 2)\n", "unsupported memory primitive: `memory.swap`"),
-        ("fn main():\n    memory.initialized(1, 0)\n", "unsupported memory primitive: `memory.initialized`"),
-        ("fn main():\n    memory.capacity(1)\n", "unsupported memory primitive: `memory.capacity`"),
-        ("fn main():\n    memory.ref(1, 0)\n", "unsupported memory primitive: `memory.ref`"),
-        ("fn main():\n    memory.mut(1, 0)\n", "unsupported memory primitive: `memory.mut`"),
-        ("fn main():\n    memory.try_init(1, 0, 2)\n", "unsupported memory primitive: `memory.try_init`"),
-        ("fn main():\n    memory.take(1, 0)\n", "unsupported memory primitive: `memory.take`"),
+        ("fn main():\n    memory.init_unchecked(1, 0, 2)\n", "typed storage requires an Allocation reference"),
         ("fn bad(p: Box<[U8; 31]>):\n    let _ = memory.unbox(move p)\nfn main():\n    return\n", "at most 30 element carriers"),
     ] { linear_w0401_refuses(source, reason); }
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Allocation<U8>):\n    memory.init_unchecked(p, 0, true)\nfn main():\n    return\n").unwrap_err();
@@ -1351,7 +1333,7 @@ fn main(arena: Allocator):
         assert!(report.contains(&format!("\"element\":\"{name}\"")));
     }
     assert!(report.contains("\"name\":\"roundtrip\",\"checks\":1,\"instances\":4"));
-    assert!(report.contains("\"runtime_profile\":\"witchy.buffer.v2\""));
+    assert!(report.contains("\"runtime_profile\":\"witchy.pointer-heap.v1\""));
     assert!(!report.contains("$<"));
 }
 

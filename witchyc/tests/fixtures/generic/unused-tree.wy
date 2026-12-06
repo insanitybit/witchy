@@ -1,4 +1,4 @@
-// A generic record may hold itself behind a Buffer (in a Vec), used or not.
+// A generic record may hold itself behind an Allocation (in a Vec), used or not.
 import console
 import vec
 

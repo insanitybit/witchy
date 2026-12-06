@@ -65,10 +65,10 @@ admission and preserves the old executable.
 Native supports unsigned and signed integer arithmetic, binary64 floating
 point, Bool, control flow, ordinary and generic calls, fixed arrays, records,
 and sums. It supports shared and unique borrows, slices and sub-slices, and
-typed `Buffer<T>` storage. The internal calling convention carries scalar values in
+typed pointer storage and `Allocation<T>`. The internal calling convention carries scalar values in
 64-bit registers. Addressable values have a separate memory layout. Unsigned integers
 occupy their declared width, Bool occupies one byte, records align each field, and
-arrays and buffers use the element's padded size as their stride. Slices carry an
+arrays and allocations use the element's padded size as their stride. Slices carry an
 address and a count and use this same stride for indexing and copying. Multi-lane
 results use caller-owned storage. A sum reserves a word for its tag and whole-word
 space for its largest flattened payload. Within that space the selected variant
@@ -505,14 +505,6 @@ retired 115.4 instructions per byte and took about 47 ms for 10 million bytes.
 Counting the successful path in disassembly, including library and runtime calls,
 gives 115 instructions per byte, down from 142.
 
-With packed native storage, building the same 10-million-byte string on M4 took
-80 ms from an empty allocation and 31 ms with
-`String.with_capacity(&allocator, 10_000_000)`. The earlier layout took 88 ms
-and 33 ms respectively. Those are construction-phase medians from eight runs
-per configuration. At that exact capacity, the payload, occupancy bitmap and
-header together fell from 81,250,040 to 11,250,040 bytes. The checksum after
-construction retired about 116 instructions per byte on the packed layout.
-
 ### First measurement
 
 Apple M4, macOS 27.2.1, release Witchy built with Rust 1.100.0 and MBX 1.29.1,
@@ -733,11 +725,9 @@ and external cryptographic libraries still require separate testing.
 
 ## Native runtime core fuzzing
 
-The standalone fuzz target drives dense and sparse occupancy transitions, slot
-reuse, and budget accounting through the same Rust modules linked into native
-programs. It also drives the real allocator ABI through valid sequences of
-initializations, reads, removals, transfers and releases, comparing values and
-occupancy against an independent model. It does not open files or sockets.
+The standalone fuzz target runs the allocator's pointer ABI and its
+checked range operations, comparing values and initialization against an
+independent model. It also exercises budget arithmetic.
 Build with coverage instrumentation on the harness crate, then run the driver.
 
 ```sh
@@ -748,31 +738,18 @@ mbx rustc --locked --offline --manifest-path tools/native-core-fuzz/Cargo.toml -
 tools/native-core-fuzz/target/debug/witchy-native-core-fuzz -runs=10000 -max_len=1024
 ```
 
-The Kani harnesses check allocation size arithmetic, slot generation reuse,
-budget debits, grant requirements, and dense and sparse occupancy transitions.
-They also check buffer transfers, fills with aliased input, payload separation
-from occupancy metadata, and the pointer returned by an admitted sparse-buffer
-read.
+The heap harnesses check allocation layout arithmetic, rejection on invalid
+grant or layout, and byte-budget debits. The OS adapters and generated
+machine code are outside the core harnesses.
+
 With Kani 0.68.0 installed:
 
 ```sh
 mbx exec cargo-kani kani --manifest-path tools/native-core-kani/Cargo.toml --default-unwind 16
 ```
 
-The original 13 core harnesses passed on macOS ARM64. On the current Kani
-rerun, 11 passed initially and both heap-fill harnesses passed after raising
-their unwind bounds to cover the 16-byte scratch scan. The new slice-copy
-harness passed separately. Occupancy checks cover up to three
-operations on eight cells, and the multi-slot check uses two slots. These checks
-cover the individual core functions and the states in each harness. The read
-check uses an eight-byte buffer and replaces the hardware trap with a Kani
-failure. The OS adapters and generated machine code are outside their scope.
-
-The slice-copy harness checks the linked Rust copy routine on every valid source
-and destination range in a modeled eight-byte allocation. It covers overlapping
-and empty copies. A second harness verifies that a zero-length copy does
-not access null pointers. For nonempty copies the C ABI caller supplies live
-ranges and an initialized source. This harness provides no evidence about how callers derive those ranges.
+The slice-copy harness checks overlapping and empty transfers. For a
+nonempty copy the ABI caller supplies live ranges and an initialized source.
 
 Kani checks the stack layout routine used by task spawn for every admitted
 size and 4, 16, or 64 KiB page sizes. It verifies the rounded stack size,
@@ -1104,12 +1081,9 @@ Completed Kani runs verified 23 core harnesses, five global-state
 harnesses, 26 runtime-logic harnesses and three Linux sandbox harnesses.
 The combined logic run includes both timer ABI proofs. The argv bounds
 proof was added afterward and passed separately.
-The two initial heap-fill failures were unwind assertions. The
-corrected harnesses passed with those assertions enabled.
-
 | Boundary | Current evidence | Remaining obligation |
 |---|---|---|
-| Heap allocation, handles and raw copies | Kani core harnesses cover bounded layout, occupancy, aliasing and copy cases. | Establish raw-pointer preconditions at each ABI caller and cover cases outside the modeled bounds. |
+| Heap allocation and raw copies | Core harnesses cover allocation layout, checked ranges and overlapping copies. | Establish raw-pointer preconditions at each ABI caller and cover cases outside the modeled bounds. |
 | Global state | Kani exercises the table and in-place state operations sequentially. | Establish single-threaded use and exclude access from signal handlers or while an exclusive borrow spans a switch. |
 | Task stacks | Kani verifies stack layout arithmetic. The macOS and Linux musl fixtures check register preservation, guard protection and overflow fault location, stack reclamation, slot exhaustion, and injected setup and cleanup failures. | The switching and overflow checks exercise selected call sequences. They do not prove all task interleavings or OS failure combinations. |
 | OS and broker adapters | Selected Darwin and Linux layouts and signatures are compared against C headers. Runtime fixtures exercise child waits, Linux metadata and descriptor transfer. Kani logic and sandbox harnesses cover bounded parsing and state transitions. | Check remaining C signatures and layouts, Linux ABI behavior, initialized return lengths, and descriptor ownership through failure and cleanup paths. |
@@ -1594,42 +1568,10 @@ The endpoint and argument harnesses bound their input to ten and seven bytes, so
 reach the length limits those functions also apply (63-byte labels, 253-byte hosts, 4096-byte
 arguments).
 
-Three additional harnesses were checked individually: one-byte fills of up to
-eight cells, two-byte fills of up to four cells, and transfers of up to four
-cells. They exercise the actual pointer and occupancy operations, including a
-fill source inside the destination allocation. The models use valid allocated
-buffers and do not prove arbitrary pointers, larger buffers, or the compiler's
-calling convention. Miri also checks an overlapping fill using an allocation
-with real pointer provenance. Its allocator test also runs real ABI calls
-through a small independent word model: allocation, initialization, transfer,
-read, refused release, cell removal and release across 25 range combinations.
-These are targeted checks, not evidence that all runtime unsafe code is sound.
-
-A separate Kani harness calls the actual word initialization and read ABI
-with a valid preallocated eight-byte sparse buffer and a four-entry slot
-table. For every initial payload and every valid offset and count in that
-buffer, it checks byte order, preservation of bytes outside the range,
-round-trip readback, and the resulting bitmap and occupancy count. The
-harness supplies the allocation and exercises one live slot.
-
-The slice-initialization ABI is checked with four two-byte elements and
-every valid pair of source and destination ranges in that allocation.
-The expected bytes come from the original payload, so overlap in either
-direction must preserve copy semantics. The proof also checks the
-untouched payload, bitmap, occupancy count, and an empty copy with a
-null source. Nonempty sources are readable by construction in this
-harness. The caller's ability to supply such a source remains an ABI
-precondition. A separate Miri-only fixture uses an actual allocated
-buffer and passes an overlapping pointer derived from that allocation
-to the same ABI. It also passes a null source for a zero-length copy.
-Both the fill fixture and this slice fixture passed under
-`MIRIFLAGS=-Zmiri-strict-provenance`.
-
-Native allocation returns one word. Successful handles carry a nonzero
-generation in the upper 32 bits. Allocation errors have a zero generation.
-Both buffer and box lowering branch on the generation, so the allocator no
-longer writes through a pointer supplied by generated code. Box lowering keeps
-the original value on the failure branch.
+Native allocation returns the payload pointer. A null pointer signals
+failure. A zero-byte allocation returns a non-null aligned sentinel.
+Box lowering returns the original value on the failure branch.
+[Pointer memory](pointer-memory.md) specifies the layout and provenance rules.
 
 ## Integer SIMD and byte hashing
 

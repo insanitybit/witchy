@@ -19,7 +19,7 @@ impl Emitter<'_> {
             Value::TryAlloc { allocator, capacity, type_id } => {
                 self.expr(out, allocator); Self::memory(out, Ty::Allocator, false);
                 let layout = &self.layouts.element_layouts()[(*type_id - 1) as usize];
-                let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
+                let request = crate::compiler::allocator::allocation_layout(layout.stride, layout.alignment);
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
@@ -374,12 +374,8 @@ impl Emitter<'_> {
                 Self::heap_address(out, base, STACK_HIGH as u64);
                 out.extend([0x28, 2, 0, 0xad]);
                 get(out, base);
-                out.extend([0x7d, 0x42]);
-                signed(out, crate::compiler::allocator::DIRECT_STORAGE as i64);
-                out.push(0x84);
-                call(out, self.indices.try_release);
-                out.push(0x1a);
-                trap_if(out);
+                out.push(0x7d);
+                call(out, self.indices.release);
             }
             Value::Read(receiver, run) => {
                 self.read_place(out, receiver); // the grant, read through the checked shared permission

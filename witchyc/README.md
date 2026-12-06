@@ -28,8 +28,7 @@ The generic vector and UTF-8 string live in `library/wasm-vec.wy` and
 [The Witchy Book](book/README.md) is a guided introduction.
 [`docs/language.md`](docs/language.md) has a syntax tour and [feature index](docs/language.md#feature-index)
 with links to language guides and runnable fixtures. [`docs/progress.md`](docs/progress.md) is the current account of what works, what is
-proved and what is trusted; the older [language and trust boundary](docs/wasm-cutover.md)
-overview is kept for the route's history.
+proved and what is trusted. The [language and trust boundary](docs/wasm-cutover.md) describes compiler admission and execution.
 
 ## Build and run
 
@@ -75,8 +74,7 @@ The [native guest runtime](runtime/native/) is linked into native executables.
 The [Wasmtime host](tools/wasmtime-host/) runs Wasm as a separate executable.
 
 Cargo runs library unit tests, `wasm_scalar`, and `wasm_cli`. The CLI suite also
-includes native executable tests on supported hosts. See the [retirement
-record](docs/legacy-retirement.md) for historical routes and suites.
+includes native executable tests on supported hosts.
 
 Ordinary `vec_push_spare` now uses proof-required generic initialization in its
 actual consuming body, with checked success and unchanged failure contracts;

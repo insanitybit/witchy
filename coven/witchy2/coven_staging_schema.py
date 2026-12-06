@@ -10,7 +10,7 @@ from witchy_release import digest_of
 
 TABLES = "candidates,policy,challenges,browser_approvals,counters,approvals,ci_requests,ci_receipts"
 MODULE_BYTES = 32768
-BUILD = ("--heap-pages=4", "--slots=64", "--stack-bytes=32768")
+BUILD = ("--heap-pages=4", "--stack-bytes=32768")
 
 
 def provision_file(directory):

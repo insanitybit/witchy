@@ -227,7 +227,7 @@ def run(cmd, *, env, cwd=None, capture_output=False, check=False, text=True, enc
         entry, flag, output, *options = args
         if flag != '-o':
             raise ValueError('build requires -o')
-        sizes = {'--heap-pages': '3', '--slots': '64', '--stack-bytes': '16384'}
+        sizes = {'--heap-pages': '3', '--stack-bytes': '16384'}
         for option in options:
             key, _, value = option.partition('=')
             if key not in sizes:

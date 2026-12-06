@@ -47,23 +47,18 @@ fn run() -> ExitCode {
         witchy_two::parser::configure_debug_build(profiles[0] == "debug");
         args.retain(|arg| !arg.starts_with("--profile="));
     }
-    // Heap and frame sizes. Older callers may still supply a slot count,
-    // which has no effect on the module or the reviewed memory layout.
+    // Heap and frame sizes are built into each module.
     let mut heap = witchy_two::compiler::Heap::DEFAULT;
     let mut sized = false;
     let mut invalid = None;
     args.retain(|arg| {
-        let (target, text): (u8, &str) = if let Some(text) = arg.strip_prefix("--heap-pages=") { (0, text) }
-            else if let Some(text) = arg.strip_prefix("--stack-bytes=") { (1, text) }
-            else if let Some(text) = arg.strip_prefix("--slots=") { (2, text) }
+        let (heap_pages, text) = if let Some(text) = arg.strip_prefix("--heap-pages=") { (true, text) }
+            else if let Some(text) = arg.strip_prefix("--stack-bytes=") { (false, text) }
             else { return true };
         match text.parse::<u64>() {
             Ok(value) if value <= u32::MAX as u64 => {
-                match target {
-                    0 => heap.pages = value as u32,
-                    1 => heap.stack = value as u32,
-                    _ => return false,
-                }
+                if heap_pages { heap.pages = value as u32; }
+                else { heap.stack = value as u32; }
                 sized = true;
             }
             _ => invalid = Some(arg.clone()),

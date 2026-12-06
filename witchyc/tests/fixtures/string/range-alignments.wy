@@ -1,9 +1,4 @@
-// Runs of byte cells starting and ending at every alignment: Strings of length 0..199 built by
-// literal words, copied with push_string (a word read and write), grown (a range move) and
-// closed (a range take), with a second String allocated between them so neighbouring cells must
-// keep their state. The allocator marks such runs a bitmap word or byte at a time where it can
-// (allocator.rs, `range_walk`); any bit set or cleared wrongly shows as a trap, a wrong byte or
-// a release that fails.
+// Exercise byte copying and growth at every alignment while a second String stays alive.
 import console
 import string
 import text

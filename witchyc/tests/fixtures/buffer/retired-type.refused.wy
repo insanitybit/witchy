@@ -1,5 +1,0 @@
-fn inspect(input: &Buffer<U64>):
-    return
-
-fn main():
-    return

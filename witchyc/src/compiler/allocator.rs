@@ -51,18 +51,15 @@ pub(super) const HANDLE: u32 = 2;
 /// Only the allocator's helpers name this memory, which the host checks on every module it runs.
 pub(super) const METADATA_MEMORY: u8 = 1;
 /// The helpers are the last defined functions of a module that has a heap.
-pub(super) const HELPERS: u32 = 7;
+pub(super) const HELPERS: u32 = 2;
 pub(super) const ELEMENT_CARRIERS: usize = 30;
-/// A direct allocation receives an element layout and count. Release receives its byte size.
-/// The flag is outside the wasm32 address range and every compiled layout identifier.
-pub(super) const DIRECT_STORAGE: u64 = 1 << 62;
-const DIRECT_ALIGNMENT_SHIFT: u64 = 32;
-const DIRECT_STRIDE_MASK: u64 = u32::MAX as u64;
-pub(super) fn direct_layout(stride: u64, alignment: u64) -> u64 {
+const ALIGNMENT_SHIFT: u64 = 32;
+const STRIDE_MASK: u64 = u32::MAX as u64;
+const LAYOUT_MASK: u64 = (3 << ALIGNMENT_SHIFT) | STRIDE_MASK;
+pub(super) fn allocation_layout(stride: u64, alignment: u64) -> u64 {
     debug_assert!(alignment.is_power_of_two() && alignment <= 8);
     // A stride above wasm32's address space can only succeed for an empty allocation.
-    DIRECT_STORAGE | (u64::from(alignment.trailing_zeros()) << DIRECT_ALIGNMENT_SHIFT)
-        | stride.min(DIRECT_STRIDE_MASK)
+    (u64::from(alignment.trailing_zeros()) << ALIGNMENT_SHIFT) | stride.min(STRIDE_MASK)
 }
 /// A checked position request uses the allocator grant without allocating a cell.
 pub(super) const POSITION_REQUEST: u64 = 1 << 63;
@@ -70,9 +67,9 @@ const FREE_QUANTUM: u64 = 8;
 const LAST_POSITION: u64 = 40;
 /// Repeat an extent marker in every byte of a word.
 const REPEAT_BYTE: u64 = 0x0101_0101_0101_0101;
-// Allocation boundaries in the allocator's private quantum map for direct pointers.
-const DIRECT_START: u64 = 2;
-const DIRECT_CONTINUATION: u64 = 3;
+// Allocation boundaries in the allocator's private quantum map.
+const EXTENT_START: u64 = 1;
+const EXTENT_BODY: u64 = 2;
 // i64 opcodes used below.
 const EQZ: u8 = 0x50; const EQ: u8 = 0x51; const NE: u8 = 0x52; const LT: u8 = 0x54; const GT: u8 = 0x56;
 const LE: u8 = 0x58; const GE: u8 = 0x5a; const ADD: u8 = 0x7c; const SUB: u8 = 0x7d; const MUL: u8 = 0x7e;
@@ -82,6 +79,7 @@ const RETURN: u8 = 0x0f;
 
 pub(super) fn receipt(program: &Program, indices: &Indices) -> String {
     let h = heap();
+    let profile = super::POINTER_HEAP_PROFILE;
     let print = indices.print.map(|i| i.to_string()).unwrap_or_else(|| "null".into());
     let authorize = indices.authorize.expect("heap authorizer import");
     let layouts = program.layouts.element_layouts().iter().enumerate().map(|(id, buffer)| {
@@ -90,23 +88,13 @@ pub(super) fn receipt(program: &Program, indices: &Indices) -> String {
             program.layouts.flat(buffer.element).len() <= ELEMENT_CARRIERS, program.layouts.flat(buffer.element).len())
     }).collect::<Vec<_>>().join(",");
     let extent_map_end = h.extent_map_base() + h.quanta();
-    format!("{{\"contract\":\"witchy.pointer-heap.v1\",\"profile\":\"witchy.buffer.v2\",\"memory_pages\":{},\"memory_bytes\":{},\"stack_low\":{},\"stack_high\":{STACK_HIGH},\"heap_low\":{HEAP_LOW},\"heap_high\":{},\"quantum\":{QUANTUM},\"metadata_memory\":{METADATA_MEMORY},\"metadata_pages\":{},\"extent_map_base\":{},\"extent_map_end\":{extent_map_end},\"allocator_handle\":{HANDLE},\"element_carrier_limit\":{ELEMENT_CARRIERS},\"imports\":{{\"print\":{print},\"authorize\":{authorize}}},\"helpers\":{{\"try_alloc\":{},\"try_release\":{}}},\"layouts\":[{layouts}]}}",
+    format!("{{\"contract\":\"{profile}\",\"profile\":\"{profile}\",\"memory_pages\":{},\"memory_bytes\":{},\"stack_low\":{},\"stack_high\":{STACK_HIGH},\"heap_low\":{HEAP_LOW},\"heap_high\":{},\"quantum\":{QUANTUM},\"metadata_memory\":{METADATA_MEMORY},\"metadata_pages\":{},\"extent_map_base\":{},\"extent_map_end\":{extent_map_end},\"allocator_handle\":{HANDLE},\"element_carrier_limit\":{ELEMENT_CARRIERS},\"imports\":{{\"print\":{print},\"authorize\":{authorize}}},\"helpers\":{{\"try_alloc\":{},\"release\":{}}},\"layouts\":[{layouts}]}}",
         h.pages, h.heap_high(), h.stack_low(), h.heap_high(), h.metadata_pages(), h.extent_map_base(),
-        indices.try_alloc, indices.try_release)
+        indices.try_alloc, indices.release)
 }
-pub(super) fn bodies(program: &Program) -> Vec<Vec<u8>> {
-    let mut helpers = vec![vec![0, 0x00, 0x0b]; HELPERS as usize];
-    let direct = program.layouts.direct_operations;
-    let positions = program.layouts.position_ids;
-    // The current host reserves seven trailing indices for private heap
-    // helpers. Use only the two that direct allocations and positions need.
-    if direct || positions {
-        helpers[2] = try_alloc(heap(), direct, positions);
-    }
-    if direct {
-        helpers[4] = try_release(heap());
-    }
-    helpers
+pub(super) fn bodies(program: &Program) -> [Vec<u8>; HELPERS as usize] {
+    let h = heap();
+    [try_alloc(h, program.layouts.position_ids), release(h)]
 }
 fn span(c: &mut Code, address: u32, remaining: u32, word: impl Fn(&mut Code), byte: impl Fn(&mut Code)) {
     for (step, body) in [(8u64, &word as &dyn Fn(&mut Code)), (1, &byte)] {
@@ -122,7 +110,7 @@ fn span(c: &mut Code, address: u32, remaining: u32, word: impl Fn(&mut Code), by
 fn allocation_error(c: &mut Code, error: u64) {
     c.i32(1); c.i64(0); c.i64(error); c.op(RETURN);
 }
-fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
+fn try_alloc(h: Heap, positions: bool) -> Vec<u8> {
     // Parameters: grant, layout, count.
     let (stride, quanta, first, start, cursor, address, word, lowest, remaining) =
         (3, 4, 5, 6, 7, 8, 9, 10, 11);
@@ -140,19 +128,15 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
             c.i32(0); c.get(word); c.i64(0); c.op(RETURN);
         });
     }
-    if !direct {
-        c.op(0x00);
-        return c.finish();
-    }
-    c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.trap_if();
-    c.get(1); c.i64(DIRECT_STRIDE_MASK); c.op(AND); c.set(stride);
+    c.get(1); c.i64(!LAYOUT_MASK); c.op(AND); c.i64(0); c.op(NE); c.trap_if();
+    c.get(1); c.i64(STRIDE_MASK); c.op(AND); c.set(stride);
     c.get(stride); c.op(EQZ); c.get(2); c.op(EQZ); c.op(0x72); // i32.or
     c.if_(|c| {
         // A count remains representable in a wasm32 slice even when its byte extent is zero.
         c.get(2); c.i64(u64::from(u32::MAX)); c.op(GT);
         c.if_(|c| allocation_error(c, 1));
         // Zero bytes need only an aligned, non-null sentinel.
-        c.i32(0); c.i64(1); c.get(1); c.i64(DIRECT_ALIGNMENT_SHIFT); c.op(SHR);
+        c.i32(0); c.i64(1); c.get(1); c.i64(ALIGNMENT_SHIFT); c.op(SHR);
         c.i64(3); c.op(AND); c.op(SHL); c.i64(0); c.op(RETURN);
     });
     c.get(2); c.i64(h.heap_bytes()); c.get(stride); c.op(DIV); c.op(GT);
@@ -173,7 +157,7 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
         c.if_(|c| {
             c.i64(h.extent_map_base()); c.get(cursor); c.op(ADD); c.set(address);
             c.load_from(address, 0x29, 0); c.set(word);
-            c.get(word); c.i64(REPEAT_BYTE * DIRECT_CONTINUATION); c.op(EQ);
+            c.get(word); c.i64(REPEAT_BYTE * EXTENT_BODY); c.op(EQ);
             c.if_(|c| {
                 c.get(cursor); c.i64(8); c.op(ADD); c.set(cursor); c.get(cursor); c.set(start);
                 c.branch(2); // if/if/loop
@@ -205,12 +189,12 @@ fn try_alloc(h: Heap, direct: bool, positions: bool) -> Vec<u8> {
     c.if_else(|c| c.store_at(FREE_QUANTUM, |c| { c.get(first); c.get(quanta); c.op(ADD); }, 0x37, 3),
         |c| c.store_at(FREE_QUANTUM, |c| c.get(lowest), 0x37, 3));
     c.i64(h.extent_map_base()); c.get(first); c.op(ADD); c.set(address);
-    c.store_to(address, |c| c.i64(DIRECT_START), 0x3c, 0);
+    c.store_to(address, |c| c.i64(EXTENT_START), 0x3c, 0);
     c.get(address); c.i64(1); c.op(ADD); c.set(address);
     c.get(quanta); c.i64(1); c.op(SUB); c.set(remaining);
     span(&mut c, address, remaining,
-        |c| c.store_to(address, |c| c.i64(REPEAT_BYTE * DIRECT_CONTINUATION), 0x37, 0),
-        |c| c.store_to(address, |c| c.i64(DIRECT_CONTINUATION), 0x3c, 0));
+        |c| c.store_to(address, |c| c.i64(REPEAT_BYTE * EXTENT_BODY), 0x37, 0),
+        |c| c.store_to(address, |c| c.i64(EXTENT_BODY), 0x3c, 0));
     c.i32(0); // success, payload address, inactive error
     c.i64(HEAP_LOW); c.get(first); c.i64(5); c.op(SHL); c.op(ADD);
     c.i64(0);
@@ -225,15 +209,14 @@ fn free_quanta(c: &mut Code, h: Heap, first: u32, quanta: u32, address: u32, rem
     c.get(first); c.load_at(FREE_QUANTUM, 0x29, 3); c.op(LT);
     c.if_(|c| c.store_at(FREE_QUANTUM, |c| c.get(first), 0x37, 3));
 }
-fn try_release(h: Heap) -> Vec<u8> {
+fn release(h: Heap) -> Vec<u8> {
     // Parameters: payload address and layout size.
-    let (quanta, first, remaining, address, size) = (2, 3, 4, 5, 6);
-    let mut c = Code::new(5);
-    c.get(1); c.i64(DIRECT_STORAGE); c.op(AND); c.op(EQZ); c.trap_if();
-    c.get(1); c.i64(!DIRECT_STORAGE); c.op(AND); c.set(size);
+    let size = 1;
+    let (quanta, first, remaining, address) = (2, 3, 4, 5);
+    let mut c = Code::new(4);
     c.get(size); c.i64(h.heap_bytes()); c.op(GT); c.trap_if();
     c.get(size); c.op(EQZ);
-    c.if_(|c| { c.i32(0); c.i64(0); c.op(RETURN); });
+    c.if_(|c| c.op(RETURN));
     c.get(0); c.i64(HEAP_LOW); c.op(LT); c.trap_if();
     c.get(0); c.i64(h.heap_high()); c.op(GE); c.trap_if();
     c.get(0); c.i64(QUANTUM - 1); c.op(AND); c.i64(0); c.op(NE); c.trap_if();
@@ -241,16 +224,15 @@ fn try_release(h: Heap) -> Vec<u8> {
     c.get(size); c.i64(QUANTUM - 1); c.op(ADD); c.i64(5); c.op(SHR); c.set(quanta);
     c.get(first); c.get(quanta); c.op(ADD); c.i64(h.quanta()); c.op(GT); c.trap_if();
     c.i64(h.extent_map_base()); c.get(first); c.op(ADD); c.set(address);
-    c.load_from(address, 0x31, 0); c.i64(DIRECT_START); c.op(NE); c.trap_if();
+    c.load_from(address, 0x31, 0); c.i64(EXTENT_START); c.op(NE); c.trap_if();
     c.get(address); c.i64(1); c.op(ADD); c.set(address);
     c.get(quanta); c.i64(1); c.op(SUB); c.set(remaining);
     span(&mut c, address, remaining,
-        |c| { c.load_from(address, 0x29, 0); c.i64(REPEAT_BYTE * DIRECT_CONTINUATION); c.op(NE); c.trap_if(); },
-        |c| { c.load_from(address, 0x31, 0); c.i64(DIRECT_CONTINUATION); c.op(NE); c.trap_if(); });
+        |c| { c.load_from(address, 0x29, 0); c.i64(REPEAT_BYTE * EXTENT_BODY); c.op(NE); c.trap_if(); },
+        |c| { c.load_from(address, 0x31, 0); c.i64(EXTENT_BODY); c.op(NE); c.trap_if(); });
     c.get(first); c.get(quanta); c.op(ADD); c.i64(h.quanta()); c.op(LT);
-    c.if_(|c| { c.load_from(address, 0x31, 0); c.i64(DIRECT_CONTINUATION); c.op(EQ); c.trap_if(); });
+    c.if_(|c| { c.load_from(address, 0x31, 0); c.i64(EXTENT_BODY); c.op(EQ); c.trap_if(); });
     free_quanta(&mut c, h, first, quanta, address, remaining);
-    c.i32(0); c.i64(0);
     c.finish()
 }
 
@@ -469,7 +451,7 @@ mod tests {
     #[test]
     fn position_exhaustion_preserves_the_final_identity() {
         let h = Heap::DEFAULT;
-        let allocate = decode(try_alloc(h, false, true));
+        let allocate = decode(try_alloc(h, true));
         let mut memory = vec![0; h.metadata_pages() as usize * 65_536];
         let counter = (LAST_POSITION) as usize;
         memory[counter..counter + 8].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
@@ -484,9 +466,9 @@ mod tests {
     }
 
     #[test]
-    fn direct_allocation_decodes_layout_without_nominal_types() {
+    fn allocation_decodes_layout_without_nominal_types() {
         let h = Heap::DEFAULT;
-        let allocate = decode(try_alloc(h, true, false));
+        let allocate = decode(try_alloc(h, false));
         let mut memory = vec![0; h.metadata_pages() as usize * 65_536];
         let mut interpreter = Interpreter::default();
         for (stride, alignment, count, expected) in [
@@ -496,20 +478,20 @@ mod tests {
             (1 << 33, 8, 1, [1, 0, 1]),
             (24, 8, 2, [0, HEAP_LOW, 0]),
         ] {
-            let request = [u64::from(HANDLE), direct_layout(stride, alignment), count];
+            let request = [u64::from(HANDLE), allocation_layout(stride, alignment), count];
             assert_eq!(interpreter.run(&allocate, &request, &mut memory), Some(expected.as_slice()));
         }
-        assert!(interpreter.run(&allocate, &[u64::from(HANDLE), 1, 1], &mut memory).is_none());
+        assert!(interpreter.run(&allocate, &[u64::from(HANDLE), 1 << 34, 1], &mut memory).is_none());
     }
 
     #[test]
-    fn direct_allocations_reuse_extents_without_a_slot_limit() {
+    fn allocations_reuse_released_extents() {
         let h = Heap::DEFAULT;
-        let allocate = decode(try_alloc(h, true, false));
-        let release = decode(try_release(h));
+        let allocate = decode(try_alloc(h, false));
+        let release = decode(release(h));
         let mut memory = vec![0; h.metadata_pages() as usize * 65_536];
         let mut interpreter = Interpreter::default();
-        let layout = direct_layout(8, 8);
+        let layout = allocation_layout(8, 8);
         let mut run = |count, memory: &mut [u8]| {
             let result = interpreter.run(&allocate, &[u64::from(HANDLE), layout, count], memory).unwrap();
             assert_eq!(result[0], 0);
@@ -521,12 +503,12 @@ mod tests {
         assert!(owners.windows(2).all(|pair| pair[1] >= pair[0] + 72));
         // A wrong extent cannot partially release a live allocation.
         let saved = memory.clone();
-        assert!(interpreter.run(&release, &[owners[0], DIRECT_STORAGE | 32], &mut memory).is_none());
+        assert!(interpreter.run(&release, &[owners[0], 32], &mut memory).is_none());
         assert_eq!(memory, saved);
         for p in owners {
-            assert_eq!(interpreter.run(&release, &[p, DIRECT_STORAGE | 72], &mut memory), Some([0, 0].as_slice()));
+            assert_eq!(interpreter.run(&release, &[p, 72], &mut memory), Some([].as_slice()));
         }
-        assert_eq!(interpreter.run(&release, &[8, DIRECT_STORAGE], &mut memory), Some([0, 0].as_slice()));
+        assert_eq!(interpreter.run(&release, &[8, 0], &mut memory), Some([].as_slice()));
         assert!(memory.iter().all(|b| *b == 0));
         let again = interpreter.run(&allocate, &[u64::from(HANDLE), layout, 9], &mut memory).unwrap();
         assert_eq!(again, [0, HEAP_LOW, 0]);
@@ -535,8 +517,8 @@ mod tests {
     #[test]
     fn fragmented_extents_match_first_fit() {
         let heap = Heap::DEFAULT;
-        let allocate = decode(try_alloc(heap, true, false));
-        let release = decode(try_release(heap));
+        let allocate = decode(try_alloc(heap, false));
+        let release = decode(release(heap));
         let mut memory = vec![0; heap.metadata_pages() as usize * 65_536];
         let mut used = vec![false; heap.quanta() as usize];
         let mut live: Vec<(usize, usize)> = Vec::new();
@@ -549,8 +531,8 @@ mod tests {
             if !live.is_empty() && choice % 4 == 0 {
                 let (start, length) = live.swap_remove((choice >> 2) as usize % live.len());
                 let addr = HEAP_LOW + start as u64 * QUANTUM;
-                let request = [addr, DIRECT_STORAGE | (length as u64 * QUANTUM)];
-                assert_eq!(interpreter.run(&release, &request, &mut memory), Some([0, 0].as_slice()));
+                let request = [addr, length as u64 * QUANTUM];
+                assert_eq!(interpreter.run(&release, &request, &mut memory), Some([].as_slice()));
                 used[start..start + length].fill(false);
                 releases += 1;
             } else {
@@ -560,7 +542,7 @@ mod tests {
                     run = if occupied { 0 } else { run + 1 };
                     run == length
                 });
-                let request = [u64::from(HANDLE), direct_layout(QUANTUM, 8), length as u64];
+                let request = [u64::from(HANDLE), allocation_layout(QUANTUM, 8), length as u64];
                 let answer = interpreter.run(&allocate, &request, &mut memory).unwrap();
                 if let Some(end) = expected {
                     let start = end + 1 - length;

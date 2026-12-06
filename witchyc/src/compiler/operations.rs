@@ -162,7 +162,7 @@ pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
     SliceUnchecked,
     /// Proved: cells `0..count` of the source (receiver) all hold values, those of the target
     /// (`value`) are all empty, and `count` fits both. The values move in order; the source's
-    /// cells are left empty. `index` is the count (docs/proposal-cell-ranges.md).
+    /// cells are left empty. `index` is the count (docs/allocation-ranges.md).
     MovePrefixUnchecked,
     /// Proved: the source's (receiver's) cells `0..count` hold values and the target's cells
     /// `at..at + count` are empty and within it. The values are copied, which only a Copy element
@@ -171,18 +171,18 @@ pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
     CopyIntoUnchecked,
     /// Proved: the receiver's cells `0..count` all hold values and `count` fits it; they are left
     /// empty, the rest unchanged. Only a Copy element allows it (nothing is lost). `index` is the
-    /// count (docs/proposal-cell-ranges.md).
+    /// count (docs/allocation-ranges.md).
     TakePrefixUnchecked,
     /// Proved: a direct array's initialized Copy cells in `from..to` become vacant.
     DiscardRangeUnchecked,
     /// Proved: the receiver's cells `0..count` are all empty and `count` fits it; afterwards each
     /// holds `value`, the rest unchanged. Only a Copy element allows it (one value, many cells).
-    /// `index` is the count (docs/proposal-cell-ranges.md).
+    /// `index` is the count (docs/allocation-ranges.md).
     FillUnchecked,
     /// Proved: `count <= 8`, the receiver's cells `at..at + count` are empty and within it. They
     /// are written from the low `count` bytes of `word`, lowest first; the rest is unchanged. A
     /// `Allocation<U8>` only. `index` is `at`; `value` is `(word, count)` as an aggregate of the two,
-    /// which no code evaluates as one (docs/proposal-cell-ranges.md).
+    /// which no code evaluates as one (docs/allocation-ranges.md).
     InitWordUnchecked,
     /// Initialize a vacant range from a shared slice of the same numeric element type.
     InitSliceUnchecked,

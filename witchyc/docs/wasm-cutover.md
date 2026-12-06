@@ -82,7 +82,7 @@ preconditions are checked, including unused and unreachable selected occurrences
 The contracted library push-spare slice has one universal body theorem and one
 allocation-derived generic caller-site theorem reused by U8, U64, Bool and a padded
 record. See [source contracts](wasm-source-contracts.md),
-[storage contracts](wasm-storage-contracts.md), [body proofs](wasm-vec-body-proof.md)
+[allocation contracts](wasm-proof-memory.md), [body proofs](wasm-vec-body-proof.md)
 and [caller proofs](wasm-vec-caller-proof.md). Default Vec/String source is not
 silently annotated with contracts; the spare-slice proof does not prove growth.
 
@@ -108,17 +108,9 @@ build options such as `--library`, `--loan-limit`, `--executable-calls`,
 `--proof-debug` and `--fresh-verification`. Invalid arguments are rejected before
 opening an input or output, preserving an existing destination.
 
-Unclaimed historical lowering, native test, tooling and guide clusters have
-been retired. Some uncompiled source islands remain while ownership is
-unresolved; existing proof sources and active helper assets are preserved.
-[Retirement scope and historical recovery](legacy-retirement.md) describe this
-boundary. Cargo disables automatic integration
-test discovery and explicitly registers `wasm_scalar` and `wasm_cli`; library
-unit tests remain active. Further Wasm tests can be registered when their source
-exists. Use MBX and a separately owned target/cache for focused Rust validation.
-The JavaScript host/artifact tests are separate focused checks; artifact execution
-requires the built Wasmtime host. No full historical
-suite is implied by either result.
+Cargo registers library unit tests and the `wasm_scalar` and `wasm_cli`
+integration suites. Use MBX and a separately owned build target. Executing
+Wasm fixtures requires the built Wasmtime host.
 
 ### Cooperating compiler clients
 
@@ -133,7 +125,7 @@ before publishing its output. Wait for the compiler's
 exit status. Select a new compiler process for a different executable or environment.
 
 Clients may send `wasm-grants INPUT DOCUMENT`, `wasm-caps` queries or
-`build INPUT OUTPUT HEAP_PAGES SLOTS STACK_BYTES`. Use absolute paths. For
+`build INPUT OUTPUT HEAP_PAGES STACK_BYTES`. Use absolute paths. For
 `wasm-caps --by-file INPUT CWD`, the last field is the request's report directory.
 For a reviewed executable, send `prepare-grants INPUT DOCUMENT DOCUMENT_TEXT`, apply
 the product's launch rules to the returned flags, then send

@@ -53,7 +53,7 @@ impl Model<'_>{
         Ok(Some(vec![(after,answer)]))
     }
     fn memory_focus(&self,p:&mc::Path,bindings:&BTreeMap<u32,Symbol>,s:&State,old:&State)->Result<super::record_focus::Focus>{
-        let Symbol::Allocation(id)=path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))? else{return Err(error("owned memory clause requires actual Buffer"));};
+        let Symbol::Allocation(id)=path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))? else{return Err(error("owned memory clause requires actual Allocation"));};
         self.focus(if p.before{old}else{s},*id).cloned()
     }
     fn memory_number(&mut self,n:&mc::Number,bindings:&BTreeMap<u32,Symbol>,s:&State,old:&State)->Result<String>{
@@ -173,7 +173,7 @@ impl Model<'_>{
                 return Ok(out);
             }
             let snapshot=s.clone();let mut after=s;let mut actual_ids=std::collections::BTreeSet::new();let mut bindings=args.into_iter().enumerate().map(|(i,v)|(i as u32,v)).collect::<BTreeMap<_,_>>();
-            // The borrowed value is a Buffer or a record that owns one. The allocation stays
+            // The borrowed value is an Allocation or a record that owns one. The allocation stays
             // where it is: a function proved this way has no allocator and nothing to swap in.
             let before=bindings.clone();let mut written=vec![];
             for(i,ty)in callee.params.iter().enumerate(){if let Ty::Borrow{mutable,..}=ty{

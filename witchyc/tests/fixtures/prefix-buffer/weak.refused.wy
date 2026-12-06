@@ -1,6 +1,0 @@
-// An Allocation issues no weak reference.
-fn weak<T>(buffer: &Allocation<T>) -> Weak<T>:
-    return memory.buffer_pointer(buffer)
-
-fn main(out: Console<Write>):
-    out.print_int(0)

@@ -12,7 +12,7 @@ from witchy_release import DIGEST, digest_of
 
 MANIFEST_BYTES = 128 << 10
 MODULE_BYTES = 262144
-BUILD = ("--heap-pages=512", "--slots=4096", "--stack-bytes=65536")
+BUILD = ("--heap-pages=512", "--stack-bytes=65536")
 
 
 def installed_arguments(directory):

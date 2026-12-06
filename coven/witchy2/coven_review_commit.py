@@ -7,7 +7,7 @@ from coven_staging import DATABASE, canonical, database_path, read_file, read_js
 from coven_worker import check_worker_pin, run_with_lifeline, snapshot_worker_arguments
 from witchy_release import DIGEST, PAYLOAD_BYTES
 
-BUILD = ("--heap-pages=64", "--slots=4096", "--stack-bytes=65536")
+BUILD = ("--heap-pages=64", "--stack-bytes=65536")
 MODULE_BYTES = 131072
 INPUT_BYTES = 262144
 POLICY_BYTES = 65536
@@ -252,7 +252,7 @@ def built_inspection(build, host):
     return transaction_worker(build, host, "review_inspect", "inspection", InspectCommit)
 
 
-CHALLENGE_BUILD = ("--heap-pages=128", "--slots=65536", "--stack-bytes=65536")
+CHALLENGE_BUILD = ("--heap-pages=128", "--stack-bytes=65536")
 
 
 def policy_worker(build, host, *, source=None, pin=None):

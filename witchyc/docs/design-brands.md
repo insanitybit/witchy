@@ -78,7 +78,7 @@ Allocation remains fallible. A scope and its brand do not consume owners.
 An arena holding nontrivial values must consume them through supported
 cleanup before freeing their storage.
 [References and loans](wasm-references.md) ·
-[Typed storage and release](wasm-typed-storage.md) ·
+[Allocation and release](pointer-memory.md) ·
 [Scoped owner cleanup](wasm-using.md)
 
 ## Proposed extensions

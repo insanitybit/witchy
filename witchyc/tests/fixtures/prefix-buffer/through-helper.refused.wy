@@ -1,9 +1,0 @@
-// Direct allocations cannot expose an integer identity through a helper.
-fn key<T>(buffer: &Allocation<T>) -> U64:
-    return memory.allocation_key(buffer)
-
-fn sneak<T>(buffer: &Allocation<T>) -> U64:
-    return key(buffer)
-
-fn main(out: Console<Write>):
-    out.print_int(0)

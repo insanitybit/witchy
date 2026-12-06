@@ -3,7 +3,7 @@
 Status: implemented (2026-11-25). Written after reading `scalar_vc/`, `contract.rs`,
 `check/invariants.rs`, `memory_model.rs`, `memory_contract.rs`, `record_contract.rs`,
 `library/wasm-vec.wy` and the Lean prelude (`proof_prelude.lean.in`; generated proofs import
-Lean core and `Init.Omega` only, not `proof/Witchy/Memory*.lean`). The code is
+Lean core and `Init.Omega` only, through the compiler’s generated proof module). The code is
 `scalar_vc/elements.rs`; the fixtures are `tests/fixtures/element-invariants/`.
 
 ## The gap

@@ -33,7 +33,7 @@ fn a_variant_is_written_with_exactly_what_it_holds(){
 }
 #[test]
 fn an_owner_inside_a_variant_is_still_owned(){
-    // The Buffer in `Some` must go somewhere.
+    // The Allocation in `Some` must go somewhere.
     let message=refused("fn drop(found: Option<Box<U8>>) -> U64:\n    match move found:\n        Some(data):\n            return 1\n        None:\n            return 0\n");
     assert!(message.contains("discard"),"{message}");
 }

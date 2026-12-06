@@ -180,7 +180,7 @@ impl Resolve<'_> {
             if self.scope.values().any(|(i,t)|*i==id&&matches!(t,Ty::Aggregate(_)|Ty::Allocation(_))){return Err(error("record contracts consumed record parameters require old snapshots"));}
         }}Ok(p)
     }
-    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("record contracts view requires the generic Buffer leaf"));}Ok(p)}
+    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("record contracts view requires the generic Allocation leaf"));}Ok(p)}
     fn term(&mut self,e:&a::Expr,d:usize)->Result<(Term,Ty)> {
         self.count(d)?;Ok(match &e.kind {
             a::Expression::Integer(n)=>(Term::Literal(*n),Ty::U64),

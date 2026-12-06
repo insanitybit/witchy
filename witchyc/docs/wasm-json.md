@@ -97,10 +97,3 @@ Use the ordinary `json_tree` when the source member order matters.
 The sorted parser leaves number representation and output escaping to
 the serializer. Coven uses it before producing its protocol-specific
 signature bytes.
-
-## Cost at run time
-
-The host stops a module after 1,000,000 Wasm instructions. An access no
-longer costs time in proportion to the buffer's size (see
-`docs/wasm-runtime-cost.md`), but a buffer operation is still a few hundred
-instructions, so these programs stay modest.

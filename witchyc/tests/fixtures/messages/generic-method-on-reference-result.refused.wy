@@ -1,5 +1,5 @@
 // Refused, saying a reference cannot be the stored type argument and to match instead: it said
-// "record/Buffer type arguments require non-unit storage".
+// "record/allocation type arguments require non-unit storage".
 import console
 import vec
 import result

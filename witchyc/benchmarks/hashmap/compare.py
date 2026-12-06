@@ -15,13 +15,13 @@ HERE = Path(__file__).resolve().parent
 # Both sparse/mixed and dense lookups include misses. The words case exercises
 # repeated borrowed Span lookups and owned String insertion. All timings include teardown.
 CASES = {
-    "map": (HERE.parent / "witchy/map.wy", "432577\n432577\n1000000", 1000, 64),
-    "words": (HERE.parent / "witchy/words.wy", "1200000 words, 1000 distinct", 400, 4096),
-    "sparse": (HERE / "sparse.wy", "537378816\n0", 200, 64),
-    "dense": (HERE / "dense.wy", "90000", 200, 64),
-    "clustered": (HERE / "clustered.wy", "50176", 16, 64),
-    "same-hash": (HERE / "same-hash.wy", "50176", 16, 64),
-    "churn": (HERE / "churn.wy", "199990000\n256", 16, 64),
+    "map": (HERE.parent / "witchy/map.wy", "432577\n432577\n1000000", 1000),
+    "words": (HERE.parent / "witchy/words.wy", "1200000 words, 1000 distinct", 400),
+    "sparse": (HERE / "sparse.wy", "537378816\n0", 200),
+    "dense": (HERE / "dense.wy", "90000", 200),
+    "clustered": (HERE / "clustered.wy", "50176", 16),
+    "same-hash": (HERE / "same-hash.wy", "50176", 16),
+    "churn": (HERE / "churn.wy", "199990000\n256", 16),
 }
 
 
@@ -66,7 +66,7 @@ def main():
     for name in args.cases or CASES:
         if name not in CASES:
             parser.error(f"unknown case {name}")
-        source, expected, pages, slots = CASES[name]
+        source, expected, pages = CASES[name]
         with tempfile.TemporaryDirectory() as directory:
             commands = {}
             times = {}
@@ -76,7 +76,7 @@ def main():
                 output = Path(directory) / side
                 if args.target == "wasm":
                     output = output.with_suffix(".wasm")
-                    flags = [f"--heap-pages={pages}", f"--slots={slots}"]
+                    flags = [f"--heap-pages={pages}"]
                     command = [args.host, output, "--time", "--unmetered", "--deadline-ms=120000", f"--memory-pages={pages * 2}"]
                 else:
                     flags = [f"--target={args.target}"]

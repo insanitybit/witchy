@@ -311,7 +311,6 @@ impl Types {
                         let [element] = args.as_slice() else { return Err(error("Box takes one stored type")); };
                         T::OwnedBox(Box::new(self.resolve_inner(element, params, depth + 1, visits)?))
                     },
-                    "Buffer" => return Err(error("`Buffer<T>` was removed; use `Allocation<T>` or `Box<T>`")),
                     "Allocation" => { let [t] = args.as_slice() else { return Err(error("Allocation requires one concrete element type")); };
                         T::Allocation(Box::new(self.resolve_inner(t, params, depth+1, visits)?)) },
                     "Result" => { let [ok,err] = args.as_slice() else { return Err(error("Result requires two concrete arm types")); };

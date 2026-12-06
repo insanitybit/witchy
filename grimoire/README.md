@@ -157,7 +157,6 @@ Everything else Grimoire shows goes through one escaper too, whoever wrote it. F
 | `memory-pages` | 4 | 4 to 32768 | `limit: memory: N pages of 64 KiB, the program and its heap together` |
 | `module-bytes` | 65536 | 8 to 16777216 | `limit: module: N bytes of code` (shown when set) |
 | `heap-pages` (with the allocator) | 3 | 3 to 16384 | `limit: heap: B bytes, in N pages of 64 KiB of program memory (built into the module)` |
-| `slots` (with the allocator) | 64 | a power of two, 64 to 1048576 | `limit: allocations: N alive at once (built into the module)` |
 | `stack-bytes` | 16384 | a multiple of 8, 1024 to 65536 | `limit: stack: N bytes of call frames (built into the module)` |
 
 The Wasm engine starts the `[run].deadline-ms` timer after Grimoire has
@@ -185,7 +184,7 @@ Every Grimoire Wasm run gives the engine a lifeline, a pipe whose write end only
 
 **A budget that is used up** is told to the program as `TooLarge`, from a file operation (`FsError`) and from a socket or `accept` (`NetError`): not `Io`, and for the rest of the run. A server that goes on answering after it can only answer errors; one that ends its loop on `TooLarge` ends the run, the line above says what ran out, and a supervisor can start it again.
 
-**The module's own memory** (`heap-pages`, `slots`, `stack-bytes`; decision of 2026-11-22). The last three keys are not the engine's to enforce: the compiler builds them into the module (the allocator's layout and the stack's place), so they go to the compiler with the grant review, which keeps them for the build it reviewed (`prepare-grants ... PAGES SLOTS STACK`, Witchy `work/runtime-2` or later; an older compiler refuses a manifest that sets them, and builds the defaults as before). A module built with other sizes is another module: its bytes and its digest in a run's record differ. What they bound: the heap is everything in program memory above 98304 bytes (3 pages leave 98304 bytes: `read_text` of a 48 KiB file fails there); every `String`, `Vec`, map table and deque alive at once is one slot (64 means at most 63 `String`s beside the allocator's own use). A failed allocation is an `Err` in the program, never a trap. `memory-pages`, the engine's limit, defaults to what a module of these sizes has (its memory plus the allocator's own: 4 for the defaults, 10 for `heap-pages = 8`, `slots = 128`) and is refused if set lower. The cases of a native test (`test fn`) keep the default heap.
+**The module's own memory.** The compiler builds `heap-pages` and `stack-bytes` into the module, and Grimoire supplies both during the grant review. The heap is the part of program memory above byte 98304. Allocations use that space for their payloads and may return an error if they cannot fit. The engine's `memory-pages` limit defaults to program memory plus the allocator's extent map, rounded to pages. That is four pages with the default settings and nine with `heap-pages = 8`. Native package tests use their own bounded heap.
 
 Package suites start at `test.wy`. Run `grimoire test .` to check and execute the native cases and then the executables declared with `[[test]]`. A case may take `&Allocator` (a fresh, bounded heap), so `Vec`, `String` and `HashMap` code is tested natively. [Package test authoring, grants and session protocol](docs/package-tests.md)
 

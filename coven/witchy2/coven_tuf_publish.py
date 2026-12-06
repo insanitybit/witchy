@@ -24,7 +24,7 @@ OBJECT_BYTES = 2 << 20
 ROOT_BYTES = 512000
 TRUST_BYTES = 256 << 10
 MODULE_BYTES = 262144
-BUILD = ("--heap-pages=256", "--slots=4096", "--stack-bytes=65536")
+BUILD = ("--heap-pages=256", "--stack-bytes=65536")
 
 
 @contextmanager

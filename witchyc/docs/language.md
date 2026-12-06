@@ -463,7 +463,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Shared and unique references, loan lifetimes, result borrowing, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
-| Typed buffers, allocation and occupancy, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved buffer operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
+| Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
 | Function values, inferred closure types, captures, and closures used once | [Closures](wasm-closures.md) |

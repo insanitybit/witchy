@@ -728,29 +728,27 @@ class RunGrants(unittest.TestCase):
         # And an input over its limit is said by the key the operator set.
         self.assertIn("--limit-name=--input-bytes=[run] input-bytes", cli.limit_names(["--input-stdin", "--input-bytes=3"]))
 
-    def test_the_modules_own_memory_is_three_keys_each_a_line(self):
-        """`heap-pages`, `slots` and `stack-bytes` are built into the module: read from `[run]`,
+    def test_the_modules_own_memory_is_two_keys_each_a_line(self):
+        """`heap-pages` and `stack-bytes` are built into the module: read from `[run]`,
         given to the compiler with the review, shown as limits; and the engine's memory limit
         follows from them unless the manifest says more."""
         cli = self.cli
-        self.assertEqual(cli.read_sizes({}), (3, 64, 16384))
-        self.assertEqual(cli.memory_pages_for((3, 64, 16384)), 4)
-        self.assertEqual(cli.describe_sizes((3, 64, 16384), {}, ["--output"]), ["limit: stack: 16384 bytes of call frames (built into the module)"])
-        self.manifest.write_text('[run]\nentry = "main.wy"\nheap-pages = 8\nslots = 128\nstack-bytes = 32768\n')
-        sizes = cli.read_sizes({"heap-pages": 8, "slots": 128, "stack-bytes": 32768})
-        self.assertEqual(sizes, (8, 128, 32768))
-        # What the engine checked for these sizes (a module built with them starts at 10 pages, not 9).
-        self.assertEqual([cli.memory_pages_for(each) for each in ((8, 128, 16384), (64, 4096, 16384), (5, 1024, 16384))], [10, 78, 7])
-        self.assertIn("--memory-pages=10", cli.read_limits(self.manifest))
-        self.manifest.write_text('[run]\nentry = "main.wy"\nheap-pages = 8\nslots = 128\nmemory-pages = 12\n')
+        self.assertEqual(cli.read_sizes({}), (3, 16384))
+        self.assertEqual(cli.memory_pages_for((3, 16384)), 4)
+        self.assertEqual(cli.describe_sizes((3, 16384), {}, ["--output"]), ["limit: stack: 16384 bytes of call frames (built into the module)"])
+        self.manifest.write_text('[run]\nentry = "main.wy"\nheap-pages = 8\nstack-bytes = 32768\n')
+        sizes = cli.read_sizes({"heap-pages": 8, "stack-bytes": 32768})
+        self.assertEqual(sizes, (8, 32768))
+        # The program pages plus the allocator extent map, rounded up to pages.
+        self.assertEqual([cli.memory_pages_for(each) for each in ((8, 16384), (64, 16384), (5, 16384))], [9, 66, 6])
+        self.assertIn("--memory-pages=9", cli.read_limits(self.manifest))
+        self.manifest.write_text('[run]\nentry = "main.wy"\nheap-pages = 8\nmemory-pages = 12\n')
         self.assertIn("--memory-pages=12", cli.read_limits(self.manifest))
-        self.assertEqual(cli.describe_sizes(sizes, {"heap-pages": 8, "slots": 128}, ["--allocator", "--output"]), [
+        self.assertEqual(cli.describe_sizes(sizes, {"heap-pages": 8}, ["--allocator", "--output"]), [
             "limit: heap: 425984 bytes, in 8 pages of 64 KiB of program memory (built into the module)",
-            "limit: allocations: 128 alive at once (built into the module)",
             "limit: stack: 32768 bytes of call frames (built into the module)"])
-        for key in ("heap-pages", "slots"):
-            with self.subTest(key=key), self.assertRaisesRegex(cli.ProjectError, rf"\[run\]\.{key} bounds the allocator grant, and this run has none"):
-                cli.describe_sizes(sizes, {key: 8}, ["--output"])
+        with self.assertRaisesRegex(cli.ProjectError, r"\[run\]\.heap-pages bounds the allocator grant, and this run has none"):
+            cli.describe_sizes(sizes, {"heap-pages": 8}, ["--output"])
 
     def test_a_limit_out_of_range_is_refused_not_rounded(self):
         for line, message in (("net-bytes = -1", r"\[run\]\.net-bytes is a whole number from 0 to 1099511627776"),
@@ -765,12 +763,9 @@ class RunGrants(unittest.TestCase):
                               ("heap = 9", r"invalid \[run\]\.heap\. Expected one of: entry, deadline-ms, fuel, net-bytes"),
                               ("heap-pages = 2", r"\[run\]\.heap-pages is a whole number from 3 to 16384"),
                               ("heap-pages = 16385", r"\[run\]\.heap-pages is a whole number"),
-                              ("slots = 100", r"\[run\]\.slots is a power of two from 64 to 1048576"),
-                              ("slots = 32", r"\[run\]\.slots is a whole number from 64"),
-                              ('slots = "many"', r"\[run\]\.slots is a whole number"),
                               ("stack-bytes = 1028", r"\[run\]\.stack-bytes is a multiple of 8"),
                               ("stack-bytes = 131072", r"\[run\]\.stack-bytes is a whole number from 1024 to 65536"),
-                              ("heap-pages = 8\nmemory-pages = 9", r"memory-pages = 9 is less than the 10 pages a module built with this heap-pages and slots has")):
+                              ("heap-pages = 8\nmemory-pages = 8", r"memory-pages = 8 is less than the 9 pages a module built with this heap-pages value has")):
             with self.subTest(line=line):
                 self.manifest.write_text(f'[run]\nentry = "main.wy"\n{line}\n')
                 with self.assertRaisesRegex(self.cli.ProjectError, message):

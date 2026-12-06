@@ -10,7 +10,7 @@ general additions make the ring provable, and nothing in the compiler names
 
 ```
 sealed type Deque<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     head: U64
     length: U64
     capacity: U64

@@ -1,4 +1,4 @@
-// A sealed record over a Buffer says how long the slice it returns is (`result.len()`), proved by
+// A sealed record over an Allocation says how long the slice it returns is (`result.len()`), proved by
 // the memory model from `slice_unchecked`'s `to - from` (Astra's next step, 2026-11-22).
 
 import console

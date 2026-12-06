@@ -19,7 +19,7 @@ from coven_worker import run_with_lifeline, worker_module
 
 LIMIT = 16 << 20
 EXCHANGE_MS = 60000
-CLIENT_BUILD = ("--heap-pages=4", "--slots=64", "--stack-bytes=65536")
+CLIENT_BUILD = ("--heap-pages=4", "--stack-bytes=65536")
 CLIENT_MODULE_BYTES = 131072
 CLIENT_STATUS = re.compile(rb"status ([2-5][0-9]{2})\n")
 CLIENT_REFUSALS = {
@@ -29,9 +29,9 @@ CLIENT_REFUSALS = {
     b"refused 4\n": "Coven HTTP response could not be staged",
     b"refused 5\n": "registry response exceeds the transport limit",
 }
-ADMISSION_BUILD = ("--heap-pages=4", "--slots=64", "--stack-bytes=32768")
+ADMISSION_BUILD = ("--heap-pages=4", "--stack-bytes=32768")
 ADMISSION_MODULE_BYTES = 131072
-REPLY_BUILD = ("--heap-pages=4", "--slots=64", "--stack-bytes=32768")
+REPLY_BUILD = ("--heap-pages=4", "--stack-bytes=32768")
 REPLY_MODULE_BYTES = 131072
 REPLY_HEAD_BYTES = 2048
 HEAD_BYTES = 16384

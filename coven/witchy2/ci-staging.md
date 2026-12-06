@@ -77,11 +77,11 @@ for entry in ci_https ci_identity ci_commit; do
   witchyc wasm-caps --policy "$src/$entry.policy" "$src/$entry.wy"
 done
 witchyc build "$src/ci_https.wy" -o ci-https.wasm \
-  --heap-pages=32 --slots=256 --stack-bytes=65536
+  --heap-pages=32 --stack-bytes=65536
 witchyc build "$src/ci_identity.wy" -o ci-identity.wasm \
-  --heap-pages=128 --slots=4096 --stack-bytes=65536
+  --heap-pages=128 --stack-bytes=65536
 witchyc build "$src/ci_commit.wy" -o ci-commit.wasm \
-  --heap-pages=128 --slots=4096 --stack-bytes=65536
+  --heap-pages=128 --stack-bytes=65536
 storage_pin="sha384:$(shasum -a 384 ci-commit.wasm | cut -d' ' -f1)"
 listener_pin="sha384:$(shasum -a 384 ci-https.wasm | cut -d' ' -f1)"
 identity_pin="sha384:$(shasum -a 384 ci-identity.wasm | cut -d' ' -f1)"
@@ -96,7 +96,7 @@ schema module built below.
 ```sh
 witchyc wasm-caps --policy "$src/staging_schema.policy" "$src/staging_schema.wy"
 witchyc build "$src/staging_schema.wy" -o staging-schema.wasm \
-  --heap-pages=4 --slots=64 --stack-bytes=32768
+  --heap-pages=4 --stack-bytes=32768
 schema_pin="sha384:$(shasum -a 384 staging-schema.wasm | cut -d' ' -f1)"
 coven release init --staging-dir /var/lib/coven/staging \
   --module staging-schema.wasm --module-pin "$schema_pin"
@@ -227,9 +227,9 @@ src="$prefix/libexec/coven"
 witchyc wasm-caps --policy "$src/ci_sign.policy" "$src/ci_sign.wy"
 witchyc wasm-caps --policy "$src/ci_post.policy" "$src/ci_post.wy"
 witchyc build "$src/ci_sign.wy" -o ci_sign.wasm \
-  --heap-pages=32 --slots=512 --stack-bytes=65536
+  --heap-pages=32 --stack-bytes=65536
 witchyc build "$src/ci_post.wy" -o ci_post.wasm \
-  --heap-pages=48 --slots=4096 --stack-bytes=65536
+  --heap-pages=48 --stack-bytes=65536
 ```
 
 ```sh

@@ -1,6 +1,6 @@
 // `using` discards its owner on every way out: falling off the end, `return`,
 // a `?` that hands back an error, and `break`. An exit that moves the owner
-// hands it on instead. Two hundred Strings pass through 64 allocation slots,
+// hands it on instead. Two hundred Strings are created and released,
 // so each one must really have been released.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-text.wy"

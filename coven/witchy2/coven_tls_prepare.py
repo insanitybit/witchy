@@ -9,7 +9,7 @@ from coven_staging import read_file
 from coven_target import write_new
 from coven_worker import check_worker_pin, run_with_lifeline, worker_arguments
 
-BUILD = ("--heap-pages=48", "--slots=4096", "--stack-bytes=65536")
+BUILD = ("--heap-pages=48", "--stack-bytes=65536")
 MODULE_BYTES = 131072
 CHAIN_BYTES = 65536
 VERIFIED = b"verified\n"

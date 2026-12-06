@@ -1,6 +1,6 @@
 // The edges of cell storage that checked mode compares (scripts/native-checked.py): an empty
 // vector and a zero-length range, the first and the last cell, a full vector, owners moved
-// between cells, and a sparse buffer filled and emptied away from its first cells.
+// between cells, and a wrapped deque filled and drained from both ends.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 import "../../../library/wasm-deque.wy"
@@ -96,7 +96,7 @@ fn owners(console: &Console<Write>, allocator: &Allocator):
     words.discard()
 
 fn ends(console: &Console<Write>, allocator: &Allocator):
-    // A sparse buffer: cells filled from the far end first, emptied from both.
+    // Push and pop on both ends of a deque.
     let Ok(made): Deque<String> = Deque.new(allocator, 4) else Err(code):
         unreachable
     var line = move made

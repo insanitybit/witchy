@@ -311,7 +311,7 @@ stdout = "42\\n"
     module = work / "mirror-https.wasm"
     subprocess.run([COMPILER, "wasm-caps", "--policy", COVEN / "mirror_https.policy",
                     COVEN / "mirror_https.wy"], check=True, stdout=subprocess.DEVNULL)
-    build("mirror_https", module, ("--heap-pages=9", "--slots=64", "--stack-bytes=16384"))
+    build("mirror_https", module, ("--heap-pages=9", "--stack-bytes=16384"))
     log = lifetime.enter_context((work / "mirror.log").open("w+"))
     fullchain = work / "fullchain.pem"
     fullchain.write_bytes(b"".join(cert.public_bytes(serialization.Encoding.PEM) for cert in chain))
@@ -457,7 +457,7 @@ stdout = "42\\n"
     probe_module = work / "mirror-check.wasm"
     subprocess.run([COMPILER, "wasm-caps", "--policy", COVEN / "mirror_check.policy",
                     COVEN / "mirror_check.wy"], check=True, stdout=subprocess.DEVNULL)
-    build("mirror_check", probe_module, ("--heap-pages=48", "--slots=4096", "--stack-bytes=65536"))
+    build("mirror_check", probe_module, ("--heap-pages=48", "--stack-bytes=65536"))
     probe_pin = digest_of(probe_module.read_bytes())
     probe_env = env | {"PATH": os.pathsep.join(map(str, (python.parent, "/usr/bin", "/bin"))),
                        "WITCHY_WASMTIME_HOST": str(binary / "witchy-wasmtime-host"),

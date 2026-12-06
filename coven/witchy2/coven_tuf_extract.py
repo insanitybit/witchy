@@ -10,7 +10,7 @@ from coven_target import TARGET_BYTES, TRUST_BYTES
 from coven_worker import STAGED_FILE_ENTRY_BYTES, check_worker_pin, run_with_lifeline, worker_arguments
 from witchy_release import PAYLOAD_BYTES, digest_of, parse_payload
 
-BUILD = ("--heap-pages=256", "--slots=4096", "--stack-bytes=65536")
+BUILD = ("--heap-pages=256", "--stack-bytes=65536")
 MODULE_BYTES = 262144
 VERIFIED = re.compile(rb"(sha384:[0-9a-f]{96})\n(sha384:[0-9a-f]{96})\n"
                       rb"([a-z][a-z0-9-]{0,63})/([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})\nverified\n")

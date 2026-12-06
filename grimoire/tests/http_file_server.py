@@ -279,7 +279,6 @@ class HttpFileServer(unittest.TestCase):
             "limit: output: 65536 bytes written in the whole run",
             "limit: memory: 4 pages of 64 KiB, the program and its heap together",
             "limit: heap: 98304 bytes, in 3 pages of 64 KiB of program memory (built into the module)",
-            "limit: allocations: 64 alive at once (built into the module)",
             "limit: stack: 16384 bytes of call frames (built into the module)"]
         reviewed = self.inline("review", "app")
         self.assertEqual(reviewed.returncode, 0, reviewed.stderr)

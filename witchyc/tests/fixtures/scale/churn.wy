@@ -1,6 +1,4 @@
-// Many Strings stay alive while others are made and closed. Each short-lived
-// String takes three allocation slots at once on its first growth; the slots
-// come from the allocator's list of released slots, whatever else is alive.
+// Grow and release short-lived Strings while other allocations stay alive.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-vec.wy"
