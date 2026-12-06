@@ -1,12 +1,11 @@
-// Initial executable subset: U64 slots, scoped loans, host Console root.
-fn main(console: Console<Write>):
-    var storage = memory.alloc(4)
-    var i: USize = 0
-    while i < 4:
-        memory.init(&mut storage, i, i + 40)
-        i += 1
-    let reader = &storage
-    let value = memory.read(reader, 1)
-    console.print_int(value)
-    memory.end(reader)
-    memory.release(storage)
+fn main(console: Console<Write>, allocator: Allocator):
+    let result: Result<Box<[U64; 4]>, [U64; 4]> = memory.try_box(&allocator, [0; 4])
+    let Ok(owner) = move result else Err(_):
+        unreachable
+    var storage = move owner
+    let writer = memory.box_mut(&mut storage)
+    for index in 0..4:
+        (*writer)[index] = index + 40
+    let reader = memory.box_ref(&storage)
+    console.print_int((*reader)[1])
+    let _ = memory.unbox(move storage)
