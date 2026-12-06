@@ -24,6 +24,32 @@ roles, supplies the sealed nonce key using `--nonce-key-fd`. Use a pipe for
 worker request input. These worker binaries can be exercised directly during
 the native runtime qualification.
 
+## Qualifying the native HTTPS mirror
+
+Build the listener and its TLS identity check with the pinned Lean SDK and
+AWS-LC setup used for the SQLite workers. Set `target` to `macos-arm64`
+or `linux-arm64` for the machine doing the build.
+
+```sh
+witchyc build coven/witchy2/mirror_https.wy -o /tmp/coven-mirror \
+  "--target=$target" --manifest=coven/witchy2/mirror-https.native.grants.toml
+witchyc build coven/witchy2/mirror_tls_check.wy -o /tmp/coven-mirror-tls-check \
+  "--target=$target" --manifest=coven/witchy2/mirror-tls-check.native.grants.toml
+uv run --no-project --managed-python --python 3.15.2 python \
+  coven/witchy2/tests/native_mirror_witness.py /tmp/coven-mirror /tmp/coven-mirror-tls-check
+```
+
+Both executables resolve the read-only `published` directory under the
+launcher's startup directory and check it against `--published-id`. The
+listener binds `127.0.0.1:8419` and takes the signing key through `--key-fd`.
+The identity check also takes a CA bundle through `--ca-fd` and returns
+`verified`, a newline, and the 48-byte SHA-384 digest on success. The test
+uses a temporary published tree, generates a fixture CA, and verifies the
+listener with that CA over HTTPS.
+
+The deployment launcher must run the identity check and compare its digest
+with the independently provisioned pin before reporting readiness.
+
 ## Local registry
 
 The original filesystem interface remains available for private administration and local-registry fixtures. Its decisions are Witchy 2 programs that run in Wasmtime with only the paths they need. `coven` is the Python host bootstrap that grants them those paths.
