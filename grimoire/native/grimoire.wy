@@ -4,9 +4,10 @@ import span
 import string
 import "scaffold.wy"
 import "templates.wy"
+import "diagnostics.wy"
 
-fn usage(out: &Console<Write>):
-    out.line("usage: grimoire new NAME [--lib|--exe|--service|--tool]")
+fn usage() -> Text:
+    return "usage: grimoire new NAME [--lib|--exe|--service|--tool]"
 
 fn shape(word: &String) -> Result<Shape, U64>:
     if word.span().equals_text("--exe"):
@@ -19,39 +20,39 @@ fn shape(word: &String) -> Result<Shape, U64>:
         return Ok(Tool)
     return Err(2)
 
-fn args_error(out: &Console<Write>, code: U64) -> Result<(), U64>:
-    usage(out)
-    return Err(code)
+fn args_error(err: &Stderr) -> Result<(), U64>:
+    err.line(usage())
+    return Err(2)
 
-fn main(args: Args, out: Console<Write>, workspace: Dir<Write>, allocator: Allocator) -> Result<(), U64>:
+fn main(args: Args, out: Console<Write>, err: Stderr, workspace: Dir<Write>, allocator: Allocator) -> Result<(), U64>:
     if args.count() == 0:
-        return args_error(&out, 2)
+        return args_error(&err)
     let Ok(command): String = args.get(&allocator, 0) else Err(_):
-        return args_error(&out, 2)
+        return args_error(&err)
     let help = command.span().equals_text("--help") || command.span().equals_text("-h")
     let is_new = command.span().equals_text("new")
     command.close()
     if help:
-        usage(&out)
+        out.line(usage())
         return Ok(())
     if !is_new || args.count() < 2 || args.count() > 3:
-        return args_error(&out, 2)
+        return args_error(&err)
     let Ok(saved_first): String = args.get(&allocator, 1) else Err(_):
-        return args_error(&out, 2)
+        return args_error(&err)
     using first: String = move saved_first:
         if first.span().equals_text("--help") || first.span().equals_text("-h"):
-            usage(&out)
+            out.line(usage())
             return Ok(())
         if args.count() == 2:
-            return scaffold.create(&workspace, &allocator, &out, &first, App)
+            return scaffold.create(&workspace, &allocator, &out, &err, &first, App)
         let Ok(saved_second): String = args.get(&allocator, 2) else Err(_):
-            return args_error(&out, 2)
+            return args_error(&err)
         using second: String = move saved_second:
             if second.span().equals_text("--help") || second.span().equals_text("-h"):
-                usage(&out)
+                out.line(usage())
                 return Ok(())
             if let Ok(selected) = shape(&first):
-                return scaffold.create(&workspace, &allocator, &out, &second, selected)
+                return scaffold.create(&workspace, &allocator, &out, &err, &second, selected)
             if let Ok(selected) = shape(&second):
-                return scaffold.create(&workspace, &allocator, &out, &first, selected)
-            return args_error(&out, 2)
+                return scaffold.create(&workspace, &allocator, &out, &err, &first, selected)
+            return args_error(&err)

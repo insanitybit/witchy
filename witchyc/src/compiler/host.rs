@@ -24,7 +24,7 @@ pub(super) enum Host { Dir(Right), File(Right), Clock, Rand, Env,
     /// `main(targets: Signer)`: a fixed ML-DSA-65 signing key for one `witchy-2` role, bound by
     /// name like a fixed secret. It signs messages that begin with its role's domain and gives
     /// its public key; it has no operation that reads the key, and no `Secret` narrows to it.
-    Signer, TlsSigner, Mldsa87Signer, Sqlite, LocalService, P384Key }
+    Signer, TlsSigner, Mldsa87Signer, Sqlite, LocalService, Stderr, P384Key }
 
 /// The authority requested by a named, fixed launch parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,7 @@ impl Host {
             Self::File(Right::Read) => "File<Read>", Self::File(Right::Write) => "File<Write>", Self::File(Right::All) => "File",
             Self::Clock => "Clock", Self::Rand => "Rand", Self::Env => "Env", Self::Args => "Args", Self::Net => "Net", Self::Socket => "Socket", Self::Listener => "Listener", Self::Group => "Group", Self::Task => "Task", Self::Exec => "Exec", Self::Run => "Run",
             Self::Secret(Right::Read) => "Secret<Reveal>", Self::Secret(Right::Write) => "Secret<Seal>", Self::Secret(Right::All) => "Secret", Self::SecretStore => "SecretStore", Self::Grants => "#Grants",
-            Self::Signer => "Signer", Self::TlsSigner => "TlsSigner", Self::Mldsa87Signer => "Mldsa87Signer", Self::Sqlite => "Sqlite", Self::LocalService => "LocalService", Self::P384Key => "P384Key",
+            Self::Signer => "Signer", Self::TlsSigner => "TlsSigner", Self::Mldsa87Signer => "Mldsa87Signer", Self::Sqlite => "Sqlite", Self::LocalService => "LocalService", Self::Stderr => "Stderr", Self::P384Key => "P384Key",
         }
     }
     pub fn named(name: &str, right: &str) -> Option<Self> {
@@ -81,7 +81,7 @@ impl Host {
     /// too (`--file`, `--write-file`): the least authority for a program that needs one file.
     /// A fixed secret is a root too (`main(signing: Secret<Seal>)`), with exactly one right:
     /// each such parameter is its own slot, bound by its name (`secret_slot`).
-    pub fn root(self) -> bool { matches!(self, Self::Dir(_) | Self::File(Right::Read | Right::Write) | Self::Clock | Self::Rand | Self::Env | Self::Args | Self::Net | Self::Listener | Self::Socket | Self::Exec | Self::SecretStore | Self::Grants | Self::Secret(Right::Read | Right::Write) | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer | Self::Sqlite | Self::LocalService) }
+    pub fn root(self) -> bool { matches!(self, Self::Dir(_) | Self::File(Right::Read | Right::Write) | Self::Clock | Self::Rand | Self::Env | Self::Args | Self::Net | Self::Listener | Self::Socket | Self::Exec | Self::SecretStore | Self::Grants | Self::Secret(Right::Read | Right::Write) | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer | Self::Sqlite | Self::LocalService | Self::Stderr) }
     /// The authority of a fixed parameter, excluding secret stores and their results.
     pub fn slot_kind(self) -> Option<SlotKind> {
         Some(match self {

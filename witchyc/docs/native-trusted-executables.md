@@ -90,6 +90,16 @@ checks still apply. A command-line grant cannot be combined with `[flags]`.
 The manifest can use fixed paths, inherited descriptors, and other sources
 that need no launch flags.
 
+## Standard error
+
+Declare `problem: Stderr` in the entry and grant it with
+`[stderr]` and `problem = true`. Its `print_byte`, `print_word`, and
+`print_int` methods write to inherited standard error. Standard output
+continues through `Console<Write>`. Both streams share the output budget.
+The launcher checks that standard error is write-only or a terminal and
+refuses a descriptor that reaches a protected key, executable, or multiply
+linked regular file. A Wasm build refuses `Stderr`.
+
 ## Process status
 
 A native `main` may return `Result<(), U64>`. `Ok(())` exits with status 0.

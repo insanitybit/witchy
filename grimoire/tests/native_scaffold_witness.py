@@ -29,10 +29,11 @@ def exercise(binary, limited):
             ("fixture-tool", ("fixture-tool", "--tool"), app),
         ]:
             created = run(*args)
-            assert created.returncode == 0, created
+            assert created.returncode == 0 and not created.stderr, created
             state = tree(workspace / name)
             assert state.keys() == expected, state.keys()
-            assert run(*args).returncode == 1
+            refused = run(*args)
+            assert refused.returncode == 1 and not refused.stdout and b" exists:" in refused.stderr, refused
             assert tree(workspace / name) == state
 
         reply = (workspace / "fixture-service/reply.wy").read_bytes()
@@ -46,7 +47,8 @@ def exercise(binary, limited):
         link = workspace / "linked"
         link.symlink_to(workspace / "absent")
         for name in ("occupied", "linked", ".", "../outside", "/absolute", "UPPER", "a" * 65):
-            assert run(name).returncode == 1
+            refused = run(name)
+            assert refused.returncode == 1 and not refused.stdout and refused.stderr, refused
         assert sentinel.read_bytes() == b"prior state"
         assert link.is_symlink() and not link.resolve().exists()
 
@@ -56,7 +58,7 @@ def exercise(binary, limited):
         assert tree(workspace / "fixture-race").keys() == app
 
         failure = run("fixture-interrupted", "--service", executable=limited)
-        assert failure.returncode == 1 and b"could not write the project" in failure.stdout, failure
+        assert failure.returncode == 1 and not failure.stdout and b"could not write the project" in failure.stderr, failure
         assert not (workspace / "fixture-interrupted").exists()
         assert not list(workspace.glob(".grimoire-*"))
 

@@ -151,7 +151,8 @@ fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 extern "C" fn witchy_print(console: u64, value: u64, mode: u64) {
-    if console != 1 {
+    let stderr = console == super::stderr_grant::GRANT;
+    if console != 1 && !(stderr && super::sys::stderr_enabled()) {
         exit(2)
     }
     let mut line = [0; 21];
@@ -168,6 +169,18 @@ extern "C" fn witchy_print(console: u64, value: u64, mode: u64) {
         _ => exit(2),
     };
     witchy_console_charge(bytes.len());
+    if stderr {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let count = super::sys::write(2, rest);
+            if count > 0 {
+                rest = &rest[count as usize..];
+            } else if count == 0 || super::errno::get() != 4 {
+                exit(2)
+            }
+        }
+        return;
+    }
     let stream = unsafe { STREAM };
     if stream.is_null() {
         exit(2)

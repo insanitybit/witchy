@@ -76,7 +76,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut review = vec![format!("manifest sha256 {digest}, launch plan version {PLAN_VERSION}")];
     for section in document.keys() {
-        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite") {
+        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite" | "stderr") {
             errors.push(format!("[{section}] is not a grant section"));
         }
     }
@@ -228,6 +228,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "Socket" => "listen",
             "LocalService" => "local_service",
             "Sqlite" => "sqlite",
+            "Stderr" => "stderr",
             other => { errors.push(format!("{name}: {other} cannot be granted by a launch manifest")); continue }
         } };
         let Some(value) = document.get(section).and_then(|entries| entries.get(name)) else {
@@ -310,6 +311,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     }
                 }
             }
+            ("stderr", Value::Bool(true)) => {
+                records.push(vec!["stderr".into()]);
+                review.push(format!("{name}: Stderr, the executable's standard error"));
+            }
+            ("stderr", _) => wrong("Stderr is granted by `true`"),
             ("clock" | "rand", Value::Bool(true)) => { records.push(vec![section.into()]); review.push(format!("{name}: {ty}")); }
             ("env", Value::List(items)) if !items.is_empty() && items.iter().all(|i| matches!(i, Value::Text(t) if super::plain_variable(t))) => {
                 let names: Vec<String> = items.iter().map(|i| if let Value::Text(t) = i { t.clone() } else { unreachable!() }).collect();
@@ -500,7 +506,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         let (applies, most): (bool, u64) = match key.as_str() {
             "deadline-ms" => (true, u64::from(u32::MAX)),
             "heap-bytes" => (takes(&["Allocator"]), heap_limit::MAX_HEAP_BYTES as u64),
-            "output-bytes" => (takes(&["Console<Write>"]), 1 << 40),
+            "output-bytes" => (takes(&["Console<Write>"]) || takes(&["Stderr"]), 1 << 40),
             "input-bytes" => (takes(&["Console<Read>"]), 1 << 40),
             "fs-bytes" => (takes(&["File<Read>", "File<Write>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
@@ -512,7 +518,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "connections" | "net-bytes-per-connection" => (takes(&["Socket"]), 1 << 40),
             "waiting-connections" => (takes(&["Socket"]), 4096),
             "connection-deadline-ms" => (takes(&["Socket"]), 86_400_000),
-            "output-bytes-per-connection" => (takes(&["Socket"]) && takes(&["Console<Write>"]), 1 << 40),
+            "output-bytes-per-connection" => (takes(&["Socket"]) && (takes(&["Console<Write>"]) || takes(&["Stderr"])), 1 << 40),
             // Beside the run's own: each connection's worker and broker start with this much.
             "fs-bytes-per-connection" => (takes(&["Socket"]) && takes(&["File<Read>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "fs-entries-per-connection" => (takes(&["Socket"]) && takes(&["Dir", "Dir<Write>"]), 1 << 40),
@@ -538,7 +544,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if kinds.contains_key("LocalService") && !kinds.contains_key("Socket") {
         errors.push("a LocalService requires a Socket entry".into());
     }
-    if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner" | "LocalService")) {
+    if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Stderr" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner" | "LocalService")) {
         errors.push("a socket-entry server takes only directories, File<Read>, Console<Read>, Console<Write>, Net, Exec, Allocator, Clock, Rand, Args, Env, TlsSigner and user capabilities beside its Socket".into());
     }
     if kinds.contains_key("Socket") && kinds.contains_key("Console<Read>") {
@@ -553,7 +559,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             && kinds.get("Secret<Seal>").is_some_and(|params| params.len() == 1);
         if kinds.keys().any(|kind| match *kind {
             "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "File<Write>" |
-            "Net" | "Socket" | "Listener" | "LocalService" | "Exec" |
+            "Net" | "Socket" | "Listener" | "LocalService" | "Exec" | "Stderr" |
             "Secret<Reveal>" | "Signer" | "TlsSigner" | "SecretStore" => true,
             "Secret<Seal>" => !one_sealed_descriptor || provision,
             _ => false,

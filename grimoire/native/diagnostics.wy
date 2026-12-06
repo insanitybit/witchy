@@ -1,0 +1,15 @@
+import string
+
+impl Stderr:
+    pub fn write(err: &Stderr, text: Text):
+        for index in 0..text.byte_len():
+            if let Ok(byte) = text.byte_at(index):
+                err.print_byte(byte)
+
+    pub fn write_string(err: &Stderr, text: &String):
+        for byte in text.as_bytes():
+            err.print_byte(*byte)
+
+    pub fn line(err: &Stderr, text: Text):
+        err.write(text)
+        err.print_byte(U8.truncate(10))

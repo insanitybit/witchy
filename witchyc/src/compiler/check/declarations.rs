@@ -144,6 +144,9 @@ pub(super) fn declarations(
             let mut requested = Vec::new();
             for (name, source_ty) in &f.parameters {
                 let ty = layouts.ty(source_ty)?;
+                if target == crate::parser::Target::Wasm && ty == Ty::Host(crate::compiler::host::Host::Stderr) {
+                    return Err(error("Stderr requires a native target"));
+                }
                 let root = matches!(ty, Ty::Host(host) if host.root());
                 // A fixed secret is a slot of its own, named by its parameter: two `Secret<Seal>`
                 // parameters are two keys, each bound by name (docs/wasm-capabilities.md).

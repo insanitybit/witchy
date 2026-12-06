@@ -140,6 +140,9 @@ extern "C" fn witchy_install_sandbox_with_relay(
         Stream::stderr().put(c"native sandbox requires write-only stdout or a terminal\n");
         return false;
     }
+    if sys::stderr_enabled() && !restrict_stream(2, WRITE_ONLY) {
+        return false;
+    }
     if input && !restrict_stream(0, READ_ONLY) {
         Stream::stderr().put(c"native sandbox requires read-only stdin or a terminal\n");
         return false;
@@ -172,7 +175,7 @@ extern "C" fn witchy_install_sandbox_with_relay(
         Stream::stderr().put(c"native sandbox descriptor cleanup failed\n");
         return false;
     }
-    close(2) == 0 || super::errno::get() == EBADF
+    sys::stderr_enabled() || close(2) == 0 || super::errno::get() == EBADF
 }
 
 #[unsafe(no_mangle)]

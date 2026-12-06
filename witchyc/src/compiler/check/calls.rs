@@ -365,7 +365,9 @@ impl Checker<'_> {
                         self.borrowed_place(receiver)?
                     } else { self.place(receiver)? }
                 } else { self.place(receiver)? };
-                if place.ty != Ty::Console { return Err(error(format!("{method} requires available Console<Write> authority"))); }
+                if !matches!(place.ty, Ty::Console | Ty::Host(crate::compiler::host::Host::Stderr)) {
+                    return Err(error(format!("{method} requires available Console<Write> authority")));
+                }
                 self.available(&place)?;
                 let [arg] = args else { return Err(error(match method.as_str() { "print_byte" => "print_byte takes one U8", "print_word" => "print_word takes one U64: eight bytes, the lowest first", _ => "print_int takes one U64" })); };
                 let saved = self.loans.clone();

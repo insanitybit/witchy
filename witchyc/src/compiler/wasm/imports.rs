@@ -65,10 +65,10 @@ impl Host {
     pub(super) fn family(self) -> Family {
         match self { Self::Dir(_) | Self::File(_) => Family::Files, Self::Clock => Family::Clock, Self::Rand | Self::P384Key => Family::Rand, Self::Env => Family::Env, Self::Args => Family::Args, Self::Net | Self::Socket | Self::Listener | Self::Group => Family::Net,
             // Never asked: a task has no host functions (`imported`).
-            Self::Task => Family::Grants, Self::Exec | Self::Run => Family::Exec, Self::Secret(_) | Self::SecretStore | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer => Family::Secrets, Self::Grants => Family::Grants, Self::Sqlite => Family::Sqlite, Self::LocalService => Family::LocalService }
+            Self::Task | Self::Stderr => Family::Grants, Self::Exec | Self::Run => Family::Exec, Self::Secret(_) | Self::SecretStore | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer => Family::Secrets, Self::Grants => Family::Grants, Self::Sqlite => Family::Sqlite, Self::LocalService => Family::LocalService }
     }
     /// Whether the host issues values of this type, so holding one imports its family.
-    pub(super) fn imported(self) -> bool { self != Self::Task }
+    pub(super) fn imported(self) -> bool { !matches!(self, Self::Task | Self::Stderr) }
     /// The number the family's authorizer takes for this root: a directory's right, or 3 and 4
     /// for the granted file to read and the granted file to write; 1 for the granted listening
     /// address, which shares the network family with `Net`; 2 for the one connection an

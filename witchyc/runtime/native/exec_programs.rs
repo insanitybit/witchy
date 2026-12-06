@@ -131,7 +131,7 @@ extern "C" fn witchy_exec_guarded() -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_exec_program(device: u64, inode: u64) -> bool {
+pub(super) extern "C" fn witchy_exec_program(device: u64, inode: u64) -> bool {
     PROGRAMS.with(|programs| programs.protected(device, inode))
 }
 

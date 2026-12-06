@@ -35,6 +35,7 @@ impl Lower<'_> {
         let concrete=match ty {
             s::Ty::Param{..}=>return Err(error("unbound function type parameter has no concrete layout")),
             s::Ty::Unit=>c::Ty::Unit,s::Ty::Bool=>c::Ty::Bool,s::Ty::Unsigned(s)=>c::Ty::Unsigned(s),s::Ty::I64=>c::Ty::I64,s::Ty::F64=>c::Ty::F64,
+            s::Ty::Host(crate::compiler::host::Host::Stderr)=>return Err(error("Stderr requires a native target")),
             s::Ty::Console=>c::Ty::Console,s::Ty::Input=>c::Ty::Input,s::Ty::Host(h)=>c::Ty::Host(h),s::Ty::Allocator=>c::Ty::Allocator,
             s::Ty::Borrow{mutable,pointee}=>{ let t=self.ty(pointee.ty())?;
                 c::Ty::Borrow{mutable,pointee:Pointee::from_ty(t).ok_or_else(|| error("unsupported concrete borrow pointee"))?} },

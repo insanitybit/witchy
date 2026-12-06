@@ -118,7 +118,7 @@ fn witchy_apply_connection_flag(
     }
     if flag >= 20 {
         let network = flag == 20;
-        if !network && required & 1 == 0 {
+        if !network && required & OUTPUT_STREAMS == 0 {
             return false;
         }
         let prefix = if network {
@@ -172,7 +172,7 @@ fn witchy_apply_budget_flag(
             c"--deadline-ms=",
             c"invalid native --deadline-ms limit\n",
         ),
-        36 => (2, 1, c"--output-bytes=", c"invalid --output-bytes limit\n"),
+        36 => (2, OUTPUT_STREAMS, c"--output-bytes=", c"invalid --output-bytes limit\n"),
         37 => (4, 8, c"--input-bytes=", c"invalid --input-bytes limit\n"),
         39 => (
             8,
@@ -339,6 +339,7 @@ const NET: u64 = 4;
 const INPUT: u64 = 8;
 const CLOCK: u64 = 16;
 const RAND: u64 = 32;
+const OUTPUT_STREAMS: u64 = 1 | super::stderr_grant::GRANT;
 const ARGS: u64 = 64;
 const ENV: u64 = 128;
 const LISTENER: u64 = 512;
@@ -837,6 +838,13 @@ impl NativeLaunch {
         } else {
             -1
         };
+        if grants & super::stderr_grant::GRANT != 0 {
+            if !admit_stderr() {
+                // The rejected descriptor is itself the error stream.
+                return 2;
+            }
+            super::sys::enable_stderr();
+        }
         let (programs, program_count) = super::exec_guest::program_names();
         if self.output_fd >= 0 {
             witchy_broker_output(self.output_fd, self.output_exclusive);
@@ -883,10 +891,36 @@ impl NativeLaunch {
     }
 }
 
+fn stderr_direction_safe() -> bool {
+    const ACCESS_MODE: c_int = 3;
+    const WRITE_ONLY: c_int = 1;
+    const READ_WRITE: c_int = 2;
+    let flags = super::sys::status_flags(2);
+    flags >= 0 && match flags & ACCESS_MODE {
+        WRITE_ONLY => true,
+        READ_WRITE => super::sys::ttyname_r(2, &mut [0; 1024]) == 0,
+        _ => false,
+    }
+}
+
+fn admit_stderr() -> bool {
+    #[cfg(target_os = "linux")]
+    use super::linux_stat::stat;
+    #[cfg(target_os = "macos")]
+    use super::seatbelt::stat;
+    const TYPE: u32 = 0o170000;
+    const REGULAR: u32 = 0o100000;
+    let Some(info) = stat(2) else { return false };
+    stderr_direction_safe() && !super::secret_guard::secret(&info)
+        && (u32::from(info.mode) & TYPE != REGULAR
+            || (info.links == 1 && !super::exec_programs::witchy_exec_program(info.device as u64, info.inode)))
+}
+
 fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
     let tag = record.field(0)?.to_bytes();
     Some(match tag {
         b"output" => 1,
+        b"stderr" => super::stderr_grant::GRANT,
         b"allocator" => 2,
         b"net" => 4,
         b"input" => 8,
@@ -1009,7 +1043,7 @@ fn read_manifest(
             return fail();
         };
         const UNIQUE: u64 = 1024 | 4096 | 8192 | 256 | 2048 | 8 | 64 | 512 | 262144 | 131072
-            | super::broker_socket::local_service::GRANT;
+            | super::broker_socket::local_service::GRANT | super::stderr_grant::GRANT;
         if grant & planned & UNIQUE != 0 {
             return fail();
         }
@@ -1021,6 +1055,9 @@ fn read_manifest(
             };
         }
         planned |= grant;
+    }
+    if planned & super::stderr_grant::GRANT != 0 && !admit_stderr() {
+        return Err(2);
     }
     if planned != required || !witchy_launch_arguments(launch, args, words) {
         return fail();

@@ -505,6 +505,18 @@ const F_DUPFD_CLOEXEC: c_int = 1030;
 // Each `fcntl` command below takes no argument or an integer, so it is safe for
 // every descriptor number: one that is not open gives a negative result.
 
+// The verified launcher enables the inherited error stream before entering
+// its sandbox, and socket workers inherit that immutable permission.
+static STDERR_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn enable_stderr() {
+    STDERR_ENABLED.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn stderr_enabled() -> bool {
+    STDERR_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The descriptor's own flags (`F_GETFD`), or a negative value when it is not open.
 pub fn descriptor_flags(fd: c_int) -> c_int {
     // SAFETY: the command reads no argument.
@@ -685,7 +697,6 @@ mod c_shared {
         #[cfg_attr(target_os = "linux", link_name = "stdin")]
         pub static mut IN: *mut c_void;
         pub fn ferror(stream: *mut c_void) -> c_int;
-        #[cfg(target_os = "macos")]
         pub fn ttyname_r(fd: c_int, path: *mut super::c_char, len: usize) -> c_int;
     }
 }
@@ -718,7 +729,6 @@ pub fn stdin_failed() -> bool {
 
 /// Writes the name of the terminal `fd` is, and the NUL after it, to `path`.
 /// Zero on success.
-#[cfg(target_os = "macos")]
 pub fn ttyname_r(fd: c_int, path: &mut [u8]) -> c_int {
     // SAFETY: the call writes at most `path.len()` bytes to `path`.
     unsafe { c_shared::ttyname_r(fd, path.as_mut_ptr().cast(), path.len()) }

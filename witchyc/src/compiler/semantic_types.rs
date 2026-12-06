@@ -106,7 +106,7 @@ pub(super) struct Types {
     brands: Vec<(Ty, String)>,
     brand_sites: BTreeMap<(u32, usize), Ty>,
 }
-fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
+fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
 }
@@ -278,6 +278,7 @@ impl Types {
                             "Net" => super::host::Host::Net, "Listener" => super::host::Host::Listener, "Group" => super::host::Host::Group, "Task" => super::host::Host::Task, "Exec" => super::host::Host::Exec, "Run" => super::host::Host::Run, _ => super::host::Host::Socket })) },
                     "P384Key" if args.is_empty() => T::Base(Ty::Host(super::host::Host::P384Key)),
                     "LocalService" if args.is_empty() => T::Base(Ty::Host(super::host::Host::LocalService)),
+                    "Stderr" if args.is_empty() => T::Base(Ty::Host(super::host::Host::Stderr)),
                     "Sqlite" if args.is_empty() => T::Base(Ty::Host(super::host::Host::Sqlite)),
                     "#Grants" if args.is_empty() => T::Base(Ty::Host(super::host::Host::Grants)),
                     "Bool" | "Allocator" => { if !args.is_empty() { return Err(error("scalar/capability type cannot take arguments")); }

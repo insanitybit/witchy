@@ -4,6 +4,9 @@ version = 1
 [args]
 args = { count = 16, max-bytes = 4096, command-line = true }
 
+[stderr]
+err = true
+
 [dirs]
 workspace = { root = { from = "cwd" }, rights = ["Write"] }
 

@@ -15,6 +15,8 @@ pub(super) use link::configure_qualification;
 mod tls_grant;
 #[path = "../../../runtime/native/sqlite_grant.rs"]
 mod sqlite_grant;
+#[path = "../../../runtime/native/stderr_grant.rs"]
+mod stderr_grant;
 
 pub(super) use link::link;
 
@@ -131,7 +133,7 @@ pub(super) fn compile(
                     // would admit any record added later). Secrets need the AWS-LC FIPS module,
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "store" | "object");
-                    if !secrets && !matches!(tag, "flag" | "output" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net"
+                    if !secrets && !matches!(tag, "flag" | "output" | "stderr" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net"
                         | "listen" | "socket" | "dir" | "file" | "input" | "exec" | "exec-env" | "write-file" | "limit" | "identity" | "local-service" | "sqlite" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for linux-arm64 (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
@@ -159,6 +161,9 @@ pub(super) fn compile(
     let grants = entry_grants(&plan)?;
     if grants & sqlite_grant::GRANT != 0 && launch.is_none() {
         return Err(error("native SQLite requires an embedded launch manifest"));
+    }
+    if grants & stderr_grant::GRANT != 0 && launch.is_none() {
+        return Err(error("Stderr requires an embedded launch manifest"));
     }
     if grants & (1 << 20) != 0 && launch.is_none() {
         return Err(error("a native LocalService requires an embedded launch manifest"));
@@ -233,6 +238,7 @@ fn host_grant(host: super::host::Host) -> Option<u64> {
         Host::Listener => 512,
         Host::Socket => 131072,
         Host::LocalService => 1 << 20,
+        Host::Stderr => stderr_grant::GRANT,
         #[cfg(witchy_native_sqlite)]
         Host::Sqlite => sqlite_grant::GRANT,
         Host::Dir(Right::Read) => 1024,

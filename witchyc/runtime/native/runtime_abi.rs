@@ -17,6 +17,7 @@ mod budget;
 mod clock_random;
 mod connection_queue;
 mod console;
+mod stderr_grant;
 mod deadline;
 mod digest;
 #[cfg(witchy_native_aws_lc)]

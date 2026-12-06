@@ -2,6 +2,7 @@ import console
 import fs
 import string
 import "templates.wy"
+import "diagnostics.wy"
 
 fn lowercase(byte: U8) -> Bool:
     return byte >= 97 && byte <= 122
@@ -189,29 +190,29 @@ fn show_created(out: &Console<Write>, name: &String, module: &String, shape: Sha
             out.write_string(name)
             out.line(" (then: curl http://127.0.0.1:8080/)")
 
-pub fn create(workspace: &Dir<Write>, allocator: &Allocator, out: &Console<Write>, name: &String, shape: Shape) -> Result<(), U64>:
+pub fn create(workspace: &Dir<Write>, allocator: &Allocator, out: &Console<Write>, err: &Stderr, name: &String, shape: Shape) -> Result<(), U64>:
     if !valid_name(name):
-        out.line("a project name is a lowercase letter, then up to 63 lowercase letters, digits or `-`")
+        err.line("a project name is a lowercase letter, then up to 63 lowercase letters, digits or `-`")
         return Err(1)
     using var module: String = String.with_capacity(allocator, 64)?:
         using var stage: String = String.with_capacity(allocator, 80)?:
             using var path: String = String.with_capacity(allocator, 68)?:
                 build_module(&mut module, allocator, name)?
                 if let Err(_) = make_stage(workspace, allocator, name, &mut stage):
-                    out.line("could not prepare the project directory")
+                    err.line("could not prepare the project directory")
                     return Err(1)
                 let status = publish(workspace, allocator, name, &module, &stage, &mut path, shape)
                 if status == 6:
-                    out.write_string(name)
-                    out.line(" exists: `grimoire new` writes a new directory and replaces nothing")
+                    err.write_string(name)
+                    err.line(" exists: `grimoire new` writes a new directory and replaces nothing")
                     return Err(1)
                 if status == 7:
-                    out.write("could not finish the project; check ")
-                    out.write_string(&stage)
-                    out.line(" for incomplete files")
+                    err.write("could not finish the project; check ")
+                    err.write_string(&stage)
+                    err.line(" for incomplete files")
                     return Err(1)
                 if status != 0:
-                    out.line("could not write the project")
+                    err.line("could not write the project")
                     return Err(1)
                 show_created(out, name, &module, shape)
                 return Ok(())

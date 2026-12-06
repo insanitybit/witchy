@@ -262,6 +262,7 @@ fn restrict_syscalls(output: bool, allocator: bool) -> bool {
     const DENY: u32 = 0x0005_0001; // SECCOMP_RET_ERRNO | EPERM
     const KILL: u32 = 0x8000_0000;
     let write = if output { ALLOW } else { DENY };
+    let stderr = if sys::stderr_enabled() { ALLOW } else { DENY };
     let allocate = if allocator { ALLOW } else { DENY };
     let mut code = FilterBuilder::new();
     code.add(&[
@@ -273,11 +274,13 @@ fn restrict_syscalls(output: bool, allocator: bool) -> bool {
         result(ALLOW),
         equal(94, 0, 1), // exit_group
         result(ALLOW),
-        equal(64, 0, 4), // write
+        equal(64, 0, 6), // write
         load(16),        // args[0] low word
-        equal(1, 1, 0),  // stdout
-        result(DENY),
+        equal(1, 0, 1),  // stdout
         result(write),
+        equal(2, 0, 1),  // stderr
+        result(stderr),
+        result(DENY),
         equal(214, 0, 1), // brk
         result(allocate),
         equal(215, 0, 1), // munmap
@@ -336,13 +339,15 @@ fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_
         result(ALLOW), // getrandom
         equal(139, 0, 1),
         result(ALLOW),   // rt_sigreturn
-        equal(64, 0, 9), // write: only stdout or relay
+        equal(64, 0, 11), // write: only granted streams or relay
         load(20),
         equal(0, 1, 0),
         result(DENY),
         load(16),
         equal(1, 0, 1),
         result(if output { ALLOW } else { DENY }),
+        equal(2, 0, 1),
+        result(if sys::stderr_enabled() { ALLOW } else { DENY }),
         equal(relay as u32, 0, 1),
         result(ALLOW),
         result(DENY),

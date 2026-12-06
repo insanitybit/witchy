@@ -90,3 +90,44 @@ fn native_command_line_words_are_data() {
     assert!(!refused.status.success(), "{refused:?}");
     assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot be combined with declared launch flags"), "{refused:?}");
 }
+
+#[test]
+fn native_stderr_has_its_own_stream_grant() {
+    let fixture = Fixture::new();
+    let source = "fn main(out: Console<Write>, error: Stderr) -> Result<(), U64>:\n    out.print_int(7)\n    error.print_int(9)\n    return Err(17)\n";
+    fs::write(fixture.0.join("tool.wy"), source).unwrap();
+    let manifest = "[launch]\nversion = 1\n";
+    fs::write(fixture.0.join("tool.toml"), manifest).unwrap();
+    let missing = fixture.run(&["native-plan", "tool.wy", "tool.toml"]);
+    assert!(!missing.status.success(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("[stderr].error"), "{missing:?}");
+    fs::write(fixture.0.join("tool.toml"), format!("{manifest}[stderr]\nerror = true\n[limits]\noutput-bytes = 4\n")).unwrap();
+    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
+    let built = Command::new(super::compiler_path())
+        .current_dir(&fixture.0)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["build", "tool.wy", "-o", "tool", target, "--manifest=tool.toml"])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let binary = fixture.0.join("tool");
+    let result = Command::new(&binary).env_clear().output().unwrap();
+    assert_eq!(result.status.code(), Some(17), "{result:?}");
+    assert_eq!(result.stdout, b"7\n", "{result:?}");
+    assert_eq!(result.stderr, b"9\n", "{result:?}");
+
+    let duplex = fixture.0.join("duplex");
+    fs::write(&duplex, b"preserved").unwrap();
+    let descriptor = fs::OpenOptions::new().read(true).write(true).open(&duplex).unwrap();
+    let rejected = Command::new(&binary).env_clear().stderr(descriptor).output().unwrap();
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+    assert_eq!(fs::read(duplex).unwrap(), b"preserved");
+
+    let unit_source = source.replace(" -> Result<(), U64>", "").replace("    return Err(17)\n", "");
+    fs::write(fixture.0.join("tool.wy"), unit_source).unwrap();
+    let wasm = fixture.run(&["wasm", "tool.wy", "-o", "tool.wasm"]);
+    assert!(!wasm.status.success(), "{wasm:?}");
+    assert!(String::from_utf8_lossy(&wasm.stderr).contains("Stderr requires a native target"), "{wasm:?}");
+}
