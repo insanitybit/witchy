@@ -345,7 +345,6 @@ impl Body<'_, '_> {
                 let address = self.allocation_range(base, index, *count, 1, 0)?;
                 self.runtime(Runtime::CopySlice, &[address, temp, *count])?;
             }
-            _ => return Err(error("direct allocation access requires a storage proof")),
         }
         Ok(Vec::new())
     }

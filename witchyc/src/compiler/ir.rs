@@ -17,7 +17,6 @@ pub(super) enum Ty {
     Allocator,
     /// `Dir<Read>`, `File<Write>` and the rest: a handle the host issued (host.rs).
     Host(super::host::Host),
-    Buffer(u32),
     Allocation(u32),
     OwnedBox,
     Aggregate(u32),

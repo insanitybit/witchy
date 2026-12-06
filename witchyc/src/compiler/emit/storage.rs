@@ -54,8 +54,8 @@ impl Emitter<'_> {
         }
         Self::memory(out, word, false); // permission load, never owner Copy
         let base = self.temporary(Ty::U64); indexed(out, 0x21, base);
-        let index = self.capture(out, index); // exactly once, after receiver and before state guard
-        // A value that is handed back on failure, or stored on a proof's word, is evaluated up front.
+        let index = self.capture(out, index); // exactly once, after the receiver
+        // Evaluate a stored value after the receiver and index.
         let early = matches!(op, StorageOp::InitUnchecked | StorageOp::ReplaceUnchecked | StorageOp::FillUnchecked);
         let incoming = if early { value.map(|value| self.capture(out, value)) } else { None };
         let cells = self.layouts.cells(element).expect("checked element cells");
@@ -206,7 +206,8 @@ impl Emitter<'_> {
                 Self::heap_address(out, address, 0);
                 return;
             }
-            _ => unreachable!("legacy checked storage is rejected before Wasm emission"),
+            StorageOp::ReleaseAllocation | StorageOp::DiscardRangeUnchecked =>
+                unreachable!("the allocation release and range discard are emitted above"),
         }
     }
 }

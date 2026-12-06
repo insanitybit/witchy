@@ -8,7 +8,7 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
     Diagnostic::new("W0403", 0..0, message)
 }
-/// The most record, array, sum and Buffer types one program may lay out, counted together.
+/// The most record, array, sum and pointee layouts one program may lay out, counted together.
 /// Nothing is sized by it: type ids are `u32` in every table, receipt and proof name, and no
 /// encoding packs one into fewer bits. It bounds the compiler's work only (the tables are
 /// searched linearly), as the other program size limits do (docs/decisions.md, 2026-11-22).
@@ -45,9 +45,8 @@ pub(super) struct Layouts {
     allocator_used: bool,
     heap_operations: bool,
     pub direct_operations: bool,
-    pub slot_operations: bool,
     pub position_ids: bool,
-    buffers: Vec<super::buffer::Buffer>,
+    buffers: Vec<super::pointee_layout::PointeeLayout>,
     /// Each slice type's element and its stride in bytes (docs/design-slices.md).
     slices: Vec<(Ty, u64)>,
     pub static_text: bool,
@@ -68,8 +67,6 @@ impl Layouts {
         self.traits.entry(ty).or_insert(properties);
         self.allocator_used |= ty==Ty::Allocator;
     }
-    /// A Buffer type whose element is laid out afterwards by `buffer_element`: the
-    /// handle's own shape does not depend on what the cells hold.
     /// The slice type of these elements: `&[T]` is the address of the first and the count.
     pub fn slice(&mut self, element: Ty) -> Result<Ty> {
         if let Some(i) = self.slices.iter().position(|(e, _)| *e == element) { return Ok(Ty::Slice(i as u32)); }
@@ -84,25 +81,24 @@ impl Layouts {
     fn room(&self) -> Result<()> {
         let (records, sums, buffers) = (self.aggregates.len(), self.sums.len(), self.buffers.len());
         if records + sums + buffers < MAX_DESCRIPTORS { return Ok(()); }
-        Err(error(format!("the whole program lays out more than {MAX_DESCRIPTORS} types ({records} records and arrays, {sums} sum types, {buffers} Buffer types, counting each imported file's and each type argument list a generic type is given): this is a limit on the compiler's work, not on one file; use fewer distinct instances of generic types, or split the program")))
+        Err(error(format!("the whole program lays out more than {MAX_DESCRIPTORS} types ({records} records and arrays, {sums} sum types, {buffers} pointee layouts, counting each imported file's and each type argument list a generic type is given): this is a limit on the compiler's work, not on one file; use fewer distinct instances of generic types, or split the program")))
     }
     pub fn slice_element(&self, id: u32) -> (Ty, u64) { self.slices[id as usize] }
-    pub fn buffer(&mut self, element_name: String, direct: bool) -> Result<Ty> {
+    pub fn reserve_pointee(&mut self, element_name: String, allocation: bool) -> Result<u32> {
         self.room()?;
         let index = self.buffers.len() as u32;
-        self.buffers.push(super::buffer::Buffer { element: Ty::Unit, element_name, direct, stride: 0, alignment: 1 });
-        Ok(if direct { Ty::Allocation(index) } else { Ty::Buffer(index) })
+        self.buffers.push(super::pointee_layout::PointeeLayout { element: Ty::Unit, element_name, allocation, stride: 0, alignment: 1 });
+        Ok(index)
     }
-    pub fn buffer_element(&mut self, buffer: Ty, element: Ty) -> Result<()> {
-        let (Ty::Buffer(index) | Ty::Allocation(index)) = buffer else { unreachable!("a reserved Buffer type") };
+    pub fn finish_pointee(&mut self, index: u32, element: Ty) -> Result<()> {
         if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { .. }) {
-            return Err(error("Buffer elements require concrete non-unit storage: Copy values or one owner"));
+            return Err(error("pointees require concrete storage: Copy values or one owner"));
         }
         let (stride, alignment) = self.storage(element)?;
-        if stride == 0 && !matches!(buffer, Ty::Allocation(_)) {
-            return Err(error("Buffer elements require nonzero storage size"));
+        if stride == 0 && !self.buffers[index as usize].allocation {
+            return Err(error("non-allocation pointees require nonzero storage size"));
         }
-        if alignment > 8 { return Err(error("Buffer element alignment exceeds 8")); }
+        if alignment > 8 { return Err(error("pointee alignment exceeds 8")); }
         let entry = &mut self.buffers[index as usize];
         (entry.element, entry.stride, entry.alignment) = (element, stride, alignment);
         Ok(())
@@ -110,7 +106,7 @@ impl Layouts {
     pub fn supported_linear(&self, ty: Ty) -> bool {
         match ty {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
-            Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
             Ty::Aggregate(_) => self.owner_field(ty).is_some(),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)),
             _ => false,
@@ -119,7 +115,7 @@ impl Layouts {
     pub fn buffers_receipt(&self) -> Option<String> {
         if self.buffers.is_empty() { return None; }
         let entries = self.buffers.iter().enumerate().map(|(id, buffer)| {
-            let name = if buffer.direct { "Allocation" } else { "Buffer" };
+            let name = if buffer.allocation { "Allocation" } else { "Pointee" };
             format!("{{\"id\":{id},\"name\":\"{name}<{}>\",\"ownership\":\"linear\",\"carrier\":\"i64\",\"frame_storage\":true,\"element\":\"{}\",\"element_stride\":{},\"element_alignment\":{}}}",
                 buffer.element_name, buffer.element_name, buffer.stride, buffer.alignment)
         }).collect::<Vec<_>>().join(",");
@@ -127,7 +123,7 @@ impl Layouts {
     }
     fn nonzero_word(&self, ty: Ty) -> Option<Ty> {
         match ty {
-            Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) => Some(ty),
+            Ty::Allocation(_) | Ty::OwnedBox => Some(ty),
             Ty::Borrow { pointee, .. } if !matches!(pointee,
                 super::borrow::Pointee::Slice(_) | super::borrow::Pointee::Host(_) |
                 super::borrow::Pointee::Console | super::borrow::Pointee::Input |
@@ -382,7 +378,7 @@ impl Layouts {
                 if cells.len() + 2 > 256 { return Err(error("at most 256 initialized cells")); }
                 cells.push(super::cell::Cell { slot, ty: words[0], byte_offset });
                 cells.push(super::cell::Cell { slot: slot + 1, ty: words[1], byte_offset: byte_offset.checked_add(4).ok_or_else(|| error("cell offset overflow"))? });
-            } else if matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_) | Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Tag | Ty::Borrow { .. }) {
+            } else if matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_) | Ty::Allocation(_) | Ty::OwnedBox | Ty::Tag | Ty::Borrow { .. }) {
                 if cells.len() >= 256 { return Err(error("at most 256 initialized cells")); }
                 cells.push(super::cell::Cell { slot, ty, byte_offset });
             } else { return Err(error("initialized cells require copyable or singly owned storage")); }
@@ -401,7 +397,7 @@ impl Layouts {
         if !matches!(layout.kind, Kind::Record(_)) { return None; }
         layout.fields.iter().find(|field| !self.properties(field.ty).copy)
     }
-    pub fn buffers(&self) -> &[super::buffer::Buffer] { &self.buffers }
+    pub fn buffers(&self) -> &[super::pointee_layout::PointeeLayout] { &self.buffers }
     pub fn uses_heap(&self) -> bool { self.allocator_used || self.heap_operations }
     pub fn capabilities_receipt(&self) -> Option<String> {
         let mut entries = Vec::new();
@@ -427,7 +423,6 @@ impl Layouts {
             Ty::Console | Ty::Allocator => (4, 4),
             Ty::Input | Ty::Host(_) => (8, 8),
             Ty::Allocation(_) | Ty::OwnedBox => (4, 4),
-            Ty::Buffer(_) => (8, 8),
             Ty::Unit => (0, 1),
             Ty::Tag => (4, 4),
             Ty::Sum(i) => {
@@ -524,7 +519,7 @@ mod tests {
         assert_eq!(cells[2].ty, Ty::Unsigned(Scalar::U32));
     }
     #[test]
-    fn buffer_descriptors_share_the_existing_total_type_budget() {
+    fn pointee_descriptors_share_the_existing_total_type_budget() {
         // Records, arrays, sums and Buffers count together, to `MAX_DESCRIPTORS`.
         let mut requests=vec![allocation(named("U8"))];
         for s in Scalar::ALL {for n in 1..=256 {requests.push(Type::Array{element:Box::new(named(s.layout().name)),length:n});}}
@@ -533,7 +528,7 @@ mod tests {
         test_layouts(&records(fill),&requests).unwrap();
         let refused=test_layouts(&records(fill+1),&requests).unwrap_err();
         assert!(refused.message.contains("the whole program lays out more than 4096 types"),"{}",refused.message);
-        assert!(refused.message.contains("sum types, 1 Buffer types"),"{}",refused.message);
+        assert!(refused.message.contains("sum types, 1 pointee layouts"),"{}",refused.message);
         // What the old limit of 128 refused: a server's imports and a library's own types.
         let source=(0..300).map(|i|format!("type R{i}:\n    value: U8\n")).collect::<String>();
         test_layouts(&source,&[allocation(named("U8"))]).unwrap();

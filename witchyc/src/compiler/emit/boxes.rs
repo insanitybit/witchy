@@ -113,7 +113,7 @@ impl Emitter<'_> {
         }
         if op == BoxOp::FromAllocation {
             // Reading the allocation's address does not access any element.
-            debug_assert!(self.layouts.buffers()[id as usize].direct);
+            debug_assert!(self.layouts.buffers()[id as usize].allocation);
             let word = self.box_word(out, op, &args[0]);
             get(out, word);
             return;

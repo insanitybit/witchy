@@ -170,7 +170,7 @@ impl Emitter<'_> {
         // Physical ABI padding ONLY: no Expr/source value/owner for inactive arms.
         match ty {
             Ty::Bool | Ty::Console | Ty::Allocator | Ty::Tag | Ty::Borrow { .. } => out.extend([0x41, 0]),
-            Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => out.extend([0x42, 0]),
+            Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Input | Ty::Host(_) => out.extend([0x42, 0]),
             Ty::F64 => { out.push(0x44); out.extend(0f64.to_le_bytes()); }
             _ => unreachable!("Result payload carriers were flattened and checked"),
         }

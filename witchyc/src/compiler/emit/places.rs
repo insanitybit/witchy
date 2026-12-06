@@ -76,7 +76,7 @@ impl Emitter<'_> {
             Ty::Bool => (0x2d, 0x3a, 0),
             // A reference field of a view stored where a shared reference to the view points.
             Ty::Console | Ty::Allocator | Ty::Tag | Ty::Borrow { .. } => (0x28, 0x36, 2),
-            Ty::Buffer(_) | Ty::Input | Ty::Host(_) | Ty::I64 => (0x29, 0x37, 3),
+            Ty::Input | Ty::Host(_) | Ty::I64 => (0x29, 0x37, 3),
             Ty::F64 => (0x2b, 0x39, 3),
             _ => unreachable!("only scalar storage is addressable"),
         };

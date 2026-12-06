@@ -52,7 +52,7 @@ fn valtype(t: Ty) -> u8 {
     match t {
         Ty::Bool | Ty::Console | Ty::Allocator | Ty::Tag | Ty::Borrow { .. } => 0x7f,
         // The input grant is a 64-bit value: it is handed to an import of the type (i64) -> (i64).
-        Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Buffer(_) | Ty::Input | Ty::Host(_) => 0x7e,
+        Ty::Unsigned(_) | Ty::I64 | Ty::Allocation(_) | Ty::OwnedBox | Ty::Input | Ty::Host(_) => 0x7e,
         Ty::F64 => 0x7c,
         Ty::Unit => 0x40,
         Ty::Aggregate(_) | Ty::Sum(_) | Ty::Slice(_) => unreachable!("compound ABI was flattened"),

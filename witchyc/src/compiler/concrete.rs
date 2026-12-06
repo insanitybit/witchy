@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message:&'static str)->Diagnostic { Diagnostic::new("W0403",0..0,message) }
 struct Lower<'a> { types:&'a Types, layouts:Layouts, mapping:HashMap<s::Ty,c::Ty>,
-    /// Buffers whose element type is laid out once the type naming them is complete,
-    /// so that a type may hold itself behind a Buffer.
-    waiting:Vec<(c::Ty,s::Ty)>, depth:usize,
+    pointee_layouts: HashMap<u32, u32>,
+    /// Finish recursive pointees after the types containing their pointers are known.
+    waiting:Vec<(u32,s::Ty)>, depth:usize,
     /// The direct allocation layout used for task stacks.
     tasks:Option<u32>,
     /// The locals of the function being lowered that are indexed in place (`a[i]`): they live
@@ -17,9 +17,18 @@ struct Lower<'a> { types:&'a Types, layouts:Layouts, mapping:HashMap<s::Ty,c::Ty
 impl Lower<'_> {
     fn ty(&mut self, ty:s::Ty)->Result<c::Ty> {
         self.depth+=1; let concrete=self.shape(ty); self.depth-=1; let concrete=concrete?;
-        while self.depth==0 { let Some((buffer,element))=self.waiting.pop() else { break };
-            self.depth+=1; let element=self.shape(element); self.depth-=1; self.layouts.buffer_element(buffer,element?)?; }
+        self.finish_pointees()?;
         Ok(concrete)
+    }
+    fn finish_pointees(&mut self) -> Result<()> {
+        while self.depth == 0 {
+            let Some((id, element)) = self.waiting.pop() else { break; };
+            self.depth += 1;
+            let element = self.shape(element);
+            self.depth -= 1;
+            self.layouts.finish_pointee(id, element?)?;
+        }
+        Ok(())
     }
     fn shape(&mut self, ty:s::Ty)->Result<c::Ty> {
         if let Some(t)=self.mapping.get(&ty) { return Ok(*t); }
@@ -32,8 +41,7 @@ impl Lower<'_> {
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
             s::Ty::Pointer(_, _)=>c::Ty::Unsigned(super::scalar::Scalar::U32),
             s::Ty::OwnedBox(_)=>c::Ty::OwnedBox,
-            s::Ty::Buffer(i)=>{ let element=self.types.buffers()[i as usize].element; let name=self.types.type_name(element)?;
-                let buffer=self.layouts.buffer(name, self.types.buffers()[i as usize].direct)?; self.waiting.push((buffer,element)); buffer },
+            s::Ty::Buffer(id) => c::Ty::Allocation(self.element_layout(id)?),
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 let kind=a.kind.clone(); let fields=a.fields.clone();
                 let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
@@ -53,25 +61,28 @@ impl Lower<'_> {
     fn task_buffer(&mut self)->Result<u32> {
         if let Some(id) = self.tasks { return Ok(id); }
         self.layouts.direct_operations = true;
-        let buffer = self.layouts.buffer("#Task".into(), true)?;
-        self.layouts.buffer_element(buffer, c::Ty::U64)?;
-        let c::Ty::Allocation(index) = buffer else { unreachable!() };
+        let index = self.layouts.reserve_pointee("#Task".into(), true)?;
+        self.layouts.finish_pointee(index, c::Ty::U64)?;
         let id = index + 1;
         self.tasks = Some(id);
         Ok(id)
     }
     fn element_layout(&mut self, id: u32) -> Result<u32> {
-        let (c::Ty::Buffer(id) | c::Ty::Allocation(id)) = self.ty(s::Ty::Buffer(id))? else { unreachable!() };
-        Ok(id)
+        if let Some(layout) = self.pointee_layouts.get(&id) { return Ok(*layout); }
+        let pointee = &self.types.buffers()[id as usize];
+        let name = self.types.type_name(pointee.element)?;
+        let layout = self.layouts.reserve_pointee(name, pointee.direct)?;
+        self.pointee_layouts.insert(id, layout);
+        self.waiting.push((layout, pointee.element));
+        self.finish_pointees()?;
+        Ok(layout)
     }
     fn buffer(&mut self, id: u32) -> Result<u32> {
-        let id = self.element_layout(id)?;
-        if self.layouts.buffers()[id as usize].direct {
-            self.layouts.direct_operations = true;
-        } else {
-            self.layouts.slot_operations = true;
+        if !self.types.buffers()[id as usize].direct {
+            return Err(error("storage operations require Allocation<T>"));
         }
-        Ok(id)
+        self.layouts.direct_operations = true;
+        self.element_layout(id)
     }
     fn place(&mut self,p:logical_place::Place,locals:&[u32])->Result<Place> {
         let root_ty=self.ty(p.root_ty)?; let ty=self.ty(p.ty)?; let mut current=p.root_ty; let mut projections=vec![];
@@ -264,7 +275,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
         let args=i.arguments.iter().filter_map(|t|plan.types.type_name(*t).ok()).map(|n|n.split('@').next().unwrap_or("").to_string()).collect::<Vec<_>>();
         if args.is_empty() { name } else { format!("{name}<{}>",args.join(", ")) }
     }).collect::<Vec<_>>();
-    let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
+    let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
     // A library may name `Console<Read>` in functions the program never reaches: the module
     // imports the input function only when an emitted function holds the grant or a reference to it.
     let input=plan.instances.iter().any(|i|i.function.locals.iter().any(|l|matches!(l.ty,s::Ty::Input|s::Ty::Borrow{pointee:s::Pointee::Input,..})));
@@ -303,7 +314,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
     // count here, since one indexed in place lives in the frame and only lowering says which:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
     // bodies reaches the module (a Buffer one names must not make it import the allocator).
-    let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
+    let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
     probe.layouts.initialize(&plan.types); probe.layouts.input(true); probe.layouts.heap(true, true);
     for i in &plan.unreached {
         let name=i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string();
@@ -331,7 +342,7 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
             Diagnostic::new(e.code,at.unwrap_or(0..0),message)
         } else { e })
     }).collect::<Result<_>>()?;
-    lower.layouts.heap(allocator, heap || lower.layouts.direct_operations || lower.layouts.slot_operations || lower.layouts.position_ids);
+    lower.layouts.heap(allocator, heap || lower.layouts.direct_operations || lower.layouts.position_ids);
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
@@ -388,7 +399,7 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
 pub(super) fn test_layouts(source:&str, requests:&[crate::ast::Type])->Result<(Layouts,Vec<c::Ty>)> {
     let syntax=crate::compiler::parse(source)?; let mut types=Types::new(&syntax)?;
     let ids=requests.iter().map(|t|types.ty(t)).collect::<Result<Vec<_>>>()?;
-    let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&types);
+    let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&types);
     for t in &types.order {lower.ty(*t)?;}
     let ids=ids.into_iter().map(|t|lower.ty(t)).collect::<Result<_>>()?;
     Ok((lower.layouts,ids))
