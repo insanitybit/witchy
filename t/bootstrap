@@ -16,9 +16,11 @@ command -v mise >/dev/null || {
     exit 1
 }
 mise install
-mise exec -- uv python install --managed-python 3.15.2
+mise exec -- sh -s -- "$@" <<'BOOTSTRAP'
+set -eu
+uv python install --managed-python 3.15.2
 if [ "${1:-}" = "--proofs" ]; then
-    lean_bin=$(mise exec -- mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
+    lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
     # The existing checker builder uses the macOS SDK and linker.
     case "$(uname -sm)" in
         'Darwin arm64') ;;
@@ -30,9 +32,10 @@ if [ "${1:-}" = "--proofs" ]; then
     # The helper builder requires a fresh output outside the compiler source tree.
     proof_tools="$PWD/target/test-proofs"
     mkdir -p "$proof_tools"
-    rustc=$(mise exec -- rustup which rustc)
-    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+    rustc=$(rustup which rustc)
+    uv run --no-project --managed-python --python 3.15.2 python \
         witchyc/scripts/build-proof-session-helper.py --body-interface \
         --compiler "$CARGO_TARGET_DIR/release/witchyc" --sdk "$(dirname "$lean_bin")" \
         --rustc "$rustc" --reuse-binding "$proof_tools/ready-binding.txt"
 fi
+BOOTSTRAP
