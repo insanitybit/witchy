@@ -96,6 +96,23 @@ impl Dir<Read>:
             return Err(fs_error(code))
         return Ok(move file)
 
+    // Capture a bounded snapshot so its unread byte count can frame a response.
+    pub fn open_snapshot(dir: &Dir<Read>, path: &str) -> Result<File<Read>, FsError>:
+        dir.send(path)
+        return dir.take_snapshot()
+
+    pub fn open_snapshot_path(dir: &Dir<Read>, path: &String) -> Result<File<Read>, FsError>:
+        dir.send_string(path)
+        return dir.take_snapshot()
+
+    fn take_snapshot(dir: &Dir<Read>) -> Result<File<Read>, FsError>:
+        let file = dir.raw_open_snapshot()
+        let code = file.raw_status()
+        if code != 0:
+            let closed = file.raw_close()
+            return Err(fs_error(code))
+        return Ok(move file)
+
     pub fn read_text_path(dir: &Dir<Read>, allocator: &Allocator, path: &String) -> Result<String, FsError>:
         let file = dir.open_path(path)?
         return file.read_text(allocator)
@@ -157,7 +174,7 @@ impl File<Read>:
     pub fn read_some(file: &File<Read>, buffer: &mut [U8]) -> U64:
         return file.raw_read(buffer)
 
-    // Unread bytes in this Wasmtime file snapshot. Does not advance the reader.
+    // Unread bytes in a snapshot-backed file. Does not advance the reader.
     pub fn snapshot_remaining(file: &File<Read>) -> U64:
         return file.raw_snapshot_remaining()
 

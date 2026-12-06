@@ -36,7 +36,7 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:9b9bea9e73a873084
 tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:13f01d2a8c105af04e7e73523be614a369fd0bc67644c9b407ef7e5a15abf229835400c7a7a51f2532fe90cad06eee48
 tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:13cbb9190ea28a056103e1a04b3f83f419b24d62479a5308d5d3889625dde7a5d2f2026792a4d7b4162301a8db5dd607
 tuf/metadata.wy: Allocator ; no unchecked ; digest sha384:89470370e2c1cf2c5cda9aa9191989b471b48ad37ee5ad549c1334421a4c24ee1d3b6e5ad17b095cb344a4707d1cf2d5
-<standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 tuf/publication_files.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:db657de4e32fe415aad9ce256045dec273dcaa8ebadbb217bff76e6e4927bcefe5aa33982bd7ebd1353dcac980a1a071
 tuf/delegated_evidence.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:f637ec52ba411f255ac501f7327eca20e47c348dde1ca0d9e938d945b47f74d3e51e289f9ba11684dde4fd73f58e12f4
 tuf/delegated_input.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:7ac4f1f2fc415e340b40c608fdfe50c6ad09bbb8f1e52ae9f45e16e1d6c5988d7e3ccccdbef0e53aefa17e36e003fda9

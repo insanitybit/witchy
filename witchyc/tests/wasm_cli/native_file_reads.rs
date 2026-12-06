@@ -55,6 +55,11 @@ extern "C" fn witchy_snapshot_close() {
     std::process::abort()
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn witchy_snapshot_remaining() -> u64 {
+    std::process::abort()
+}
+
 #[test]
 fn brokered_reads_distinguish_eof_from_failure() {
     const CASE: &str = "WITCHY_TEST_NATIVE_FILE_READ";

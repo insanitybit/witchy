@@ -6,7 +6,7 @@
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b9c142fd349aafb782ec9cd35216e3cae3471388131b82e748c8ad424262992654335d6ad1098026235c64942022f7b5
-<standard>/wasm-fs.wy: Dir<Read>, File<Read> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: Dir<Read>, File<Read> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:7fcec919dec7185bab9eb26ee2214af0f0509093c5b60d7bd3ffa9045b5d53c82e4b4df5c46ac8c711d7600579bccf5f
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
 <standard>/wasm-console.wy: nothing ; no unchecked ; digest sha384:dc4bf38c27711c491145cdbba99b356d30239943c18cc1b4c958fc723ff5e7a60c072c206f451005b3adb4e08033edf3
@@ -22,5 +22,5 @@
 <standard>/wasm-http.wy: Allocator, Socket ; no unchecked ; digest sha384:ecfd97dba3d750be31d65147e8b8a5a657712d0ca53a4721fc0541ed9c42b40db74b305641ea3d82e8b6135644f467c9
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d37e65e755ae23eb18f50d5af1bf1e124b5b23c8f55f58960fcae1cc50be59a54aa713cabe1ca2188616b11fe5c1782e
 paths.wy: nothing ; no unchecked ; digest sha384:d82837f824ae27688039b9a51c752cbb0c19447a639d5e1df2c216e5a223254fe8576673b5e782075cf2a45068410317
-routes.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:db3fc1554ebf5f2636e060585628408c069f1aaaf54bdf7907043ad84650b9f9c76d9c142d2d1ee130d47467583fd666
+routes.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:722cc638ad3101fa666a3cd85734321839958392c60a7fc1ef9f6b1615e02089c9976c243667124529defcfee2fb0bb8
 main.wy: Allocator, Dir<Read>, File<Read>, Socket ; no unchecked ; digest sha384:9b361f9f46a7699eaef4ebacef7ab4d519d13f5313a1e6bd5be269b09b1749078ac642b81468524212cf857da5d761bc

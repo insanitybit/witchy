@@ -8,7 +8,7 @@
 <standard>/wasm-string.wy: nothing ; no unchecked ; digest sha384:b9c142fd349aafb782ec9cd35216e3cae3471388131b82e748c8ad424262992654335d6ad1098026235c64942022f7b5
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:8e5dd8845da141a5231ee83182cf9a8794817fd7e5856fe6d92d5d5f2f23ad6906dd6287fd48936712a52c5a390c919c
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:dc4bf38c27711c491145cdbba99b356d30239943c18cc1b4c958fc723ff5e7a60c072c206f451005b3adb4e08033edf3
-<standard>/wasm-fs.wy: File<Write> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: File<Write> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:7fcec919dec7185bab9eb26ee2214af0f0509093c5b60d7bd3ffa9045b5d53c82e4b4df5c46ac8c711d7600579bccf5f
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:d0626adff3485a27c1f6393dfae022195daa50a05beec28066d2ff83a56f30f67ec24e56cc2977d6abe3b3c1fcf928f6

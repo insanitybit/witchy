@@ -261,7 +261,7 @@ fn relay(
                     witchy_broker_reply(channel, 2, 0);
                     break;
                 };
-                if matches!(operation, 10..=15 | 24 | 26) {
+                if matches!(operation, 10..=15 | 24 | 26 | FILE_OPEN_SNAPSHOT) {
                     // SAFETY: only that function changes `listings` and
                     // `kinds`, and it keeps a listing in each slot of kind 3.
                     unsafe {

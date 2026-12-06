@@ -47,6 +47,7 @@ const IO_ERROR: c_int = -1;
 const REFUSED: c_int = -2;
 const TIMED_OUT: c_int = -3;
 const WOULD_BLOCK: c_int = -4;
+pub(super) const FILE_OPEN_SNAPSHOT: u8 = 33;
 
 pub(super) fn witchy_broker_reply(channel: c_int, status: u8, length: usize) -> bool {
     let [hi, lo] = (length as u16).to_be_bytes();
@@ -59,7 +60,7 @@ fn response(operation: u8, header: [u8; 3], length: usize, read_payload: bool) -
     match (status, operation, count) {
         (3, 5 | 6, 0) => return (TIMED_OUT, 0),
         (4, 7 | 8, 0) => return (WOULD_BLOCK, 0),
-        (1, 10 | 14 | 18 | 20 | 22 | 24 | 26, 1..=5) => return (count as c_int, 0),
+        (1, 10 | 14 | 18 | 20 | 22 | 24 | 26 | FILE_OPEN_SNAPSHOT, 1..=5) => return (count as c_int, 0),
         (1, _, 0) => return (REFUSED, 0),
         _ => {}
     }
@@ -178,6 +179,22 @@ pub(super) fn witchy_broker_file_open(channel: c_int, slot: u32, path: &[u8], ki
 
 pub(super) fn witchy_broker_file_read(channel: c_int, slot: u32, bytes: &mut [u8]) -> c_int {
     exchange(channel, 11, slot, Count(bytes.len()), Some(bytes))
+}
+
+pub(super) fn open_snapshot(channel: c_int, slot: u32, path: &[u8], budget: u64) -> Result<u64, c_int> {
+    let mut request = [0u8; 8 + 4096];
+    let Some(target) = request.get_mut(8..8 + path.len()) else { return Err(IO_ERROR) };
+    target.copy_from_slice(path);
+    request[..8].copy_from_slice(&budget.to_be_bytes());
+    let mut length = [0u8; 8];
+    let result = exchange(channel, FILE_OPEN_SNAPSHOT, slot, Bytes(&request[..8 + path.len()]), Some(&mut length));
+    if result == 8 {
+        Ok(u64::from_be_bytes(length))
+    } else if (1..=5).contains(&result) {
+        Err(result)
+    } else {
+        Err(IO_ERROR)
+    }
 }
 
 #[unsafe(no_mangle)]

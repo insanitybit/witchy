@@ -107,7 +107,7 @@ pub(super) fn file_slot(handle: u64, close: bool) -> u32 {
 #[unsafe(no_mangle)]
 extern "C" fn witchy_directory(op: u64, handle: u64, value: u64) -> u64 {
     let channel = channel();
-    if channel < 0 || op > 15 {
+    if channel < 0 || op > 16 {
         trap();
     }
     if (1..=IO).contains(&handle) && matches!(op, 2 | 3) {
@@ -149,7 +149,7 @@ extern "C" fn witchy_directory(op: u64, handle: u64, value: u64) -> u64 {
         let write_ok = !write || witchy_broker_root_close(channel, true) >= 0;
         return if read_ok && write_ok { 0 } else { IO };
     }
-    if (op >= 7 && !write) || (!read && matches!(op, 1 | 4 | 5 | 6 | 14)) {
+    if ((7..=15).contains(&op) && !write) || (!read && matches!(op, 1 | 4 | 5 | 6 | 14 | 16)) {
         trap();
     }
     let place = if source != SLOTS {
@@ -235,6 +235,16 @@ fn staged(
         // slot is another place. The path borrow ends before it is reset.
         let result = if op == 6 {
             witchy_broker_directory_list(channel, slot as u32, source as u8)
+        } else if op == 16 {
+            let room = super::io_budget::witchy_filesystem_remaining();
+            match super::broker_transport::open_snapshot(channel, slot as u32, bytes, room) {
+                Ok(length) => {
+                    super::io_budget::witchy_filesystem_charge(length);
+                    super::file_reader::bind_snapshot(slot, length);
+                    0
+                }
+                Err(code) => code,
+            }
         } else {
             witchy_broker_file_open(channel, slot as u32, bytes, kind)
         };

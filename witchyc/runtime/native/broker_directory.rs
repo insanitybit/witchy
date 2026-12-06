@@ -1494,6 +1494,7 @@ pub(super) unsafe fn witchy_broker_file_request(
     listings: &mut [Listing; 16],
 ) -> bool {
     use super::broker_transport::{
+        FILE_OPEN_SNAPSHOT,
         witchy_broker_receive as receive, witchy_broker_reply as reply, witchy_broker_send as send,
     };
     use core::ptr::null_mut;
@@ -1557,11 +1558,13 @@ pub(super) unsafe fn witchy_broker_file_request(
             kinds[slot] = 0;
             (true, 0)
         }
-        10 | 13 | 14 | 24 | 26 => {
-            if count == 0 || !receive(channel, &mut bytes[..count]) {
+        10 | 13 | 14 | 24 | 26 | FILE_OPEN_SNAPSHOT => {
+            let snapshot = op == FILE_OPEN_SNAPSHOT;
+            let prefix = if snapshot { 8 } else { 0 };
+            if count <= prefix || !receive(channel, &mut bytes[..count]) {
                 return false;
             }
-            let source = usize::from(bytes[0]);
+            let source = usize::from(bytes[prefix]);
             let full = op == 26;
             let write = full || op == 24;
             let requested = if write { 4 } else { 2 };
@@ -1586,13 +1589,14 @@ pub(super) unsafe fn witchy_broker_file_request(
             }
             let mut opened_kind = 0;
             let mut code = 5;
+            let path = prefix + 1;
             let opened = if count < 16384
-                && super::broker_path::relative_path(&bytes[1..count], mode)
+                && super::broker_path::relative_path(&bytes[path..count], mode)
             {
                 bytes[count] = 0;
                 witchy_broker_open_rooted(
                     base,
-                    &mut bytes[1..=count],
+                    &mut bytes[path..=count],
                     &mut opened_kind,
                     &mut code,
                     mode != 0,
@@ -1608,7 +1612,26 @@ pub(super) unsafe fn witchy_broker_file_request(
                 bytes[0] = opened_kind as u8;
                 payload = 1;
                 (true, 0)
-            } else if opened >= 0 && opened_kind == if op == 10 { 1 } else { 2 } {
+            } else if snapshot && opened >= 0 && opened_kind == 1 {
+                let requested = u64::from_be_bytes(bytes[..8].try_into().expect("fixed prefix"));
+                let budget = requested.min(super::io_budget::witchy_filesystem_remaining());
+                let frozen = super::file_snapshot::load_bytes(opened, budget);
+                let closed = close(opened) == 0;
+                match frozen {
+                    Ok((data, length)) if closed => {
+                        listings[slot] = Listing { bytes: data.as_ptr(), length, cursor: 0 };
+                        kinds[slot] = 3;
+                        bytes[..8].copy_from_slice(&(length as u64).to_be_bytes());
+                        payload = 8;
+                        (true, 0)
+                    }
+                    Ok((data, _)) => {
+                        unsafe { free(data.as_ptr().cast()) };
+                        (false, 5)
+                    }
+                    Err(code) => (false, code),
+                }
+            } else if !snapshot && opened >= 0 && opened_kind == if op == 10 { 1 } else { 2 } {
                 files[slot] = opened;
                 kinds[slot] = if full {
                     6

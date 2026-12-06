@@ -36,25 +36,26 @@ fn trap() -> ! {
     unsafe { core::arch::asm!("brk #0", options(noreturn, nostack)) }
 }
 
-fn load(fd: c_int, budget: u64) -> Option<Snapshot> {
-    let info = stat(fd)?;
-    let len = usize::try_from(info.size).ok()?;
-    if !super::secret_guard::safe_file(&info) || len > MAX_FILE || len as u64 > budget {
-        return None;
+/// Snapshot a regular descriptor from its start. The caller retains the
+/// descriptor and owns the allocation on success.
+pub(super) fn load_bytes(fd: c_int, budget: u64) -> Result<(ptr::NonNull<u8>, usize), u8> {
+    let info = stat(fd).ok_or(5u8)?;
+    if !super::secret_guard::safe_file(&info) {
+        return Err(2);
     }
-    let capacity = len + 1;
-    let bytes = ptr::NonNull::new(unsafe { malloc(capacity) }.cast::<u8>())?;
+    let len = usize::try_from(info.size).map_err(|_| 5u8)?;
+    if len as u64 > budget {
+        return Err(3);
+    }
+    let capacity = len.checked_add(1).ok_or(3u8)?;
+    let bytes = ptr::NonNull::new(unsafe { malloc(capacity) }.cast::<u8>()).ok_or(5u8)?;
     let mut cursor = 0;
     while cursor < capacity {
         // SAFETY: cursor starts at zero and advances only by a successful
         // read count. libc writes and reports at most capacity - cursor bytes.
         let count = unsafe { read(fd, bytes.as_ptr().add(cursor).cast(), capacity - cursor) };
         if count == 0 {
-            return Some(Snapshot {
-                bytes,
-                len: cursor,
-                cursor: 0,
-            });
+            return Ok((bytes, cursor));
         }
         if count < 0 {
             if super::errno::get() == EINTR {
@@ -65,7 +66,12 @@ fn load(fd: c_int, budget: u64) -> Option<Snapshot> {
         cursor += count as usize;
     }
     unsafe { free(bytes.as_ptr().cast()) };
-    None
+    Err(if cursor as u64 > budget { 3 } else { 5 })
+}
+
+fn load(fd: c_int, budget: u64) -> Option<Snapshot> {
+    let (bytes, len) = load_bytes(fd, budget.min(MAX_FILE as u64)).ok()?;
+    Some(Snapshot { bytes, len, cursor: 0 })
 }
 
 /// Snapshot the file a pathname names. A launch with no pathname has no file.
@@ -119,6 +125,12 @@ extern "C" fn witchy_snapshot_check() {
     if FILE.get().is_none() {
         trap()
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn witchy_snapshot_remaining() -> u64 {
+    let Some(file) = FILE.get() else { trap() };
+    (file.len - file.cursor) as u64
 }
 
 #[unsafe(no_mangle)]

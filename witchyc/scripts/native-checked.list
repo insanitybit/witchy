@@ -21,7 +21,6 @@ crypto/signer-seal-slot.traps.wy build-refused macos-arm64 native target: Signer
 crypto/signer-short-seed.traps.wy build-refused macos-arm64 native target: Signer has no native launch grant
 crypto/signer-witchy1.traps.wy build-refused macos-arm64 native target: Signer has no native launch grant
 crypto/tls-aead.wy build-refused macos-arm64 native target: native TLS record cryptography requires
-fs/bulk.wy build-refused macos-arm64 native target: host operation SnapshotRemaining has no native lowering
 fs/file-ungranted.traps.wy launch-refused usage: executable
 fs/full-needs-both.traps.wy launch-refused usage: executable
 fs/load-config.wy launch-refused usage: executable

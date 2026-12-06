@@ -9,7 +9,7 @@ import "paths.wy"
 fn open_file(allocator: &Allocator, root: &Dir<Read>, path: Span) -> Result<File<Read>, FsError>:
     let Ok(text): String = path.to_string(allocator) else Err(code):
         return Err(OutOfMemory)
-    let result = root.open_path(&text)
+    let result = root.open_snapshot_path(&text)
     text.close()
     return move result
 

@@ -60,6 +60,8 @@ mod exec_temp;
 mod file_identity;
 #[path = "../../../runtime/native/file_reader.rs"]
 mod file_reader;
+#[path = "../../../runtime/native/file_snapshot.rs"]
+mod file_snapshot;
 #[path = "../../../runtime/native/input_stream.rs"]
 mod input_stream;
 #[path = "../../../runtime/native/io_budget.rs"]
@@ -76,6 +78,11 @@ mod linux_stat;
 mod secret_guard;
 #[path = "../../../runtime/native/socket_primitives.rs"]
 mod socket_primitives;
+
+#[unsafe(no_mangle)]
+extern "C" fn witchy_open_directory_output(_: *const u8, _: usize, _: bool, _: bool) -> u64 {
+    std::process::abort()
+}
 
 #[test]
 fn broker_cleanup_failure_is_reported() {
@@ -113,6 +120,11 @@ fn broker_reads_only_the_granted_directory() {
         fn close(fd: c_int) -> c_int;
         fn waitpid(pid: c_int, status: *mut c_int, flags: c_int) -> c_int;
         fn witchy_broker_file_close(channel: c_int, slot: u32) -> c_int;
+        fn witchy_directory(operation: u64, handle: u64, value: u64) -> u64;
+        fn witchy_file_snapshot_remaining(handle: u64) -> u64;
+        fn witchy_file_byte(handle: u64) -> u64;
+        fn witchy_file_read(handle: u64, address: u64, count: u64) -> u64;
+        fn witchy_file_close(handle: u64) -> u64;
     }
     let root = std::env::temp_dir().join(format!("witchy-linux-broker-e2e-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
@@ -157,11 +169,35 @@ fn broker_reads_only_the_granted_directory() {
     );
     assert_eq!(&bytes[..4], b"safe");
     assert_eq!(unsafe { witchy_broker_file_close(channel, 0) }, 0);
+
+    file_reader::bind_channel(channel);
+    let snapshot = |limit| {
+        io_budget::set_connection_filesystem(limit);
+        for &byte in b"allowed" {
+            unsafe { witchy_directory(0, 1024, u64::from(byte)) };
+        }
+        unsafe { witchy_directory(16, 1024, 0) }
+    };
+    assert_eq!(snapshot(3), 3);
+    let file = snapshot(4);
+    assert!(file >= 16384);
+    assert_eq!(io_budget::witchy_filesystem_remaining(), 0);
+    std::fs::write(root.join("allowed"), b"replaced after open").unwrap();
+    assert_eq!(unsafe { witchy_file_snapshot_remaining(file) }, 4);
+    assert_eq!(unsafe { witchy_file_byte(file) }, u64::from(b's'));
+    assert_eq!(unsafe { witchy_file_snapshot_remaining(file) }, 3);
+    assert_eq!(unsafe { witchy_file_read(file, bytes.as_mut_ptr() as u64, 8) }, 3);
+    assert_eq!(&bytes[..3], b"afe");
+    assert_eq!(unsafe { witchy_file_snapshot_remaining(file) }, 0);
+    assert_eq!(unsafe { witchy_file_byte(file) }, 256);
+    assert_eq!(unsafe { witchy_file_close(file) }, 0);
+
     let denied = b"\x10../etc/passwd";
     assert_ne!(
         broker_transport::witchy_broker_file_open(channel, 0, denied, 1),
         0
     );
+    assert_eq!(broker_transport::open_snapshot(channel, 0, denied, 4096), Err(2));
     unsafe {
         close(channel);
     }

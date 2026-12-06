@@ -35,7 +35,7 @@
 <standard>/wasm-tls-client-auth.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:1c3d02940f61bee08690f8b3dfffaca1aebc7bb46b9641d0e000af014f65bdd969d07cdd60d2c3fe687db2417a3beeb6
 <standard>/wasm-tls.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:80c835cf9d5438b648be5b366f7adac37f992e5463bd17ebbff51725643cf619c2a1acb1f225a6ca891dab65d2835caa
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:f83f9c37db8c199cec7e87059270ae8797aea0414cde8db41d62ea3252b743f93a177c62aecaf4ccad0468c387583052
-<standard>/wasm-fs.wy: Allocator, File<Read> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: Allocator, File<Read> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 <standard>/wasm-tls-trust-pem.wy: Allocator, File<Read> ; no unchecked ; digest sha384:59579ea16f49ef887eab79a3141ce77b2aff0769b149b05666570ba941a599c982170ba49c59808077518f5f894438dc
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:0cb27d44b8061331171d13167ec1070f10406880a526dc8fca4291541e3665d9e4a04bfba5b93207ad1ff77f620f4db2
 <standard>/wasm-https-client.wy: Allocator, Clock, Net, Rand ; no unchecked ; digest sha384:ce1660e004715b7efa5b7ebb5e9a46007dcff2943fc5e13fbdb012d0836e9f962ff9abaac2895a8b0d7787026d19d01e

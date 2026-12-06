@@ -252,6 +252,7 @@ impl Body<'_, '_> {
                     HostOp::PathByte => 0,
                     HostOp::OpenFile if expr.ty == Ty::Host(Host::File(Right::Write)) => 8,
                     HostOp::OpenFile => 1,
+                    HostOp::OpenSnapshot => 16,
                     HostOp::Status => 2,
                     HostOp::Probe => 4,
                     HostOp::OpenDir if expr.ty == Ty::Host(Host::Dir(Right::All)) => 14,
@@ -493,7 +494,7 @@ impl Body<'_, '_> {
                 let (digest, capacity) = self.slice(&operands[1])?;
                 self.runtime_value(super::storage::Runtime::PublicDigest, &[mode, data, length, digest, capacity])?
             }
-            Logical::Host(op @ (crate::compiler::host::HostOp::ReadByte | crate::compiler::host::HostOp::ReadBulk | crate::compiler::host::HostOp::Status), Some(receiver), operands)
+            Logical::Host(op @ (crate::compiler::host::HostOp::ReadByte | crate::compiler::host::HostOp::ReadBulk | crate::compiler::host::HostOp::SnapshotRemaining | crate::compiler::host::HostOp::Status), Some(receiver), operands)
                 if super::super::BROKERED && receiver.ty == Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Read)) => {
                 use crate::compiler::host::HostOp;
                 use super::storage::Runtime;
@@ -502,6 +503,7 @@ impl Body<'_, '_> {
                 match op {
                     HostOp::Status => self.runtime_value(Runtime::FileStatus, &[handle])?,
                     HostOp::ReadByte => self.runtime_value(Runtime::FileByte, &[handle])?,
+                    HostOp::SnapshotRemaining => self.runtime_value(Runtime::FileSnapshotRemaining, &[handle])?,
                     _ => {
                         let (address, count) = self.slice(&operands[0])?;
                         self.runtime_value(Runtime::FileRead, &[handle, address, count])?

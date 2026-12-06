@@ -126,6 +126,7 @@ pub(super) enum HostOp {
     /// Open the file at the path built so far: for reading in a `Dir<Read>`, created or
     /// replaced in a `Dir<Write>`. Always a new handle; `Status` says whether it failed.
     OpenFile,
+    OpenSnapshot,
     /// The directory at the path built so far, with the same right.
     OpenDir,
     /// Make the directory at the path built so far. An error code, or 0.
@@ -365,6 +366,7 @@ impl HostOp {
             ("raw_path_byte", Host::Dir(_)) => (Self::PathByte, Operand::Given(Scalar::U8), Out::Nothing),
             // A file has one right: a full `Dir` opens through its `Dir<Read>` or `Dir<Write>` view.
             ("raw_open_file", Host::Dir(right @ (Right::Read | Right::Write))) => (Self::OpenFile, Operand::Implicit(ImplicitArgument::OpenRight(right)), Out::Handle(Host::File(right))),
+            ("raw_open_snapshot", Host::Dir(Right::Read)) => (Self::OpenSnapshot, Operand::Implicit(ImplicitArgument::OpenRight(Right::Read)), Out::Handle(Host::File(Right::Read))),
             ("raw_open_dir", Host::Dir(right)) => (Self::OpenDir, Operand::Implicit(ImplicitArgument::OpenRight(right)), Out::Handle(Host::Dir(right))),
             ("raw_make_dir", Host::Dir(_)) if writes => (Self::MakeDir, Operand::None, Out::Number),
             ("raw_status", _) if files => (Self::Status, Operand::None, Out::Number),

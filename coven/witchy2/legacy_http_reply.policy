@@ -22,5 +22,5 @@
 <standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:ecfd97dba3d750be31d65147e8b8a5a657712d0ca53a4721fc0541ed9c42b40db74b305641ea3d82e8b6135644f467c9
 response_fields.wy: Allocator ; no unchecked ; digest sha384:82f8165c6d6802a41cf9882292912200aabdf63c73038f152b8320ac25a4e627d937d27b58a4327f3aecce93067ca14c
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:8e5dd8845da141a5231ee83182cf9a8794817fd7e5856fe6d92d5d5f2f23ad6906dd6287fd48936712a52c5a390c919c
-<standard>/wasm-fs.wy: File<Read> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: File<Read> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 legacy_http_reply.wy: Allocator, Args, Console<Write>, File<Read> ; no unchecked ; digest sha384:2a1b7a83bda090547a4c264e031863fd2b002efa659832e6dbe8e07d00197be6254b81a3b5ab1ea76617dded3ea6c537

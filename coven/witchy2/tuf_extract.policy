@@ -35,7 +35,7 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:9b9bea9e73a873084
 @webauthn: nothing ; no unchecked ; digest sha384:54a4fef3280dd616d86a69943378fd661b7813aa1062ae69361b5b246837404831c4450b698a90c97bc47bae4abefd0e
 tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:13f01d2a8c105af04e7e73523be614a369fd0bc67644c9b407ef7e5a15abf229835400c7a7a51f2532fe90cad06eee48
 tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:13cbb9190ea28a056103e1a04b3f83f419b24d62479a5308d5d3889625dde7a5d2f2026792a4d7b4162301a8db5dd607
-<standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:d2b03f9e6c0475c5ee5d3d8a014d3a66916e857a2eb4a97341fb035aff82b82b6c6c226c123dda7381413cc67bb3d717
 <standard>/wasm-console-bytes.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:58b006da06f44e8b6430163b5d51450b6705d4e7b29b3ef690f52896177cb7dfcf529d1694fc94125c9ff57fd346da62

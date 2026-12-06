@@ -27,7 +27,7 @@ tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd90239917
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-encoding.wy: nothing ; no unchecked ; digest sha384:f83f9c37db8c199cec7e87059270ae8797aea0414cde8db41d62ea3252b743f93a177c62aecaf4ccad0468c387583052
 tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:9b9bea9e73a8730848a85a8d134c2ad6c55a40fe88753c454e346e16d30af6497d36d0224b415258af48fa304502a62a
-<standard>/wasm-fs.wy: File<Write> ; no unchecked ; digest sha384:1d9491ad88560902ba620cdd80905727777ce873c595fb45de9168beabf584026ff0bac33c20d8b734e5d9af1e87435c
+<standard>/wasm-fs.wy: File<Write> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 <standard>/wasm-console-bytes.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:58b006da06f44e8b6430163b5d51450b6705d4e7b29b3ef690f52896177cb7dfcf529d1694fc94125c9ff57fd346da62
 tuf/download_request.wy: Allocator, Console<Read>, Console<Write>, File<Write> ; no unchecked ; digest sha384:155c31c495d732919480e3fc9ce5ddda4e98e3c6709b096cb89053a826dd300caa21c94e9a0397a1499967a5daee91f1
 tuf/request_head.wy: Allocator ; no unchecked ; digest sha384:5111cefdd497d6cc5787f757e7ceb73faf08da276e91a4ee62d289d5b0070aea8a14ee00da32fd1a457ca888c738214f

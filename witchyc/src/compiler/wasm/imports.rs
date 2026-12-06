@@ -86,7 +86,7 @@ impl Host {
 impl HostOp {
     pub(super) fn import(self) -> &'static str {
         match self {
-            Self::PathByte => "fs_path_byte", Self::OpenFile => "fs_open_file", Self::OpenDir => "fs_open_dir",
+            Self::PathByte => "fs_path_byte", Self::OpenFile | Self::OpenSnapshot => "fs_open_file", Self::OpenDir => "fs_open_dir",
             Self::MakeDir => "fs_make_dir", Self::Status => "fs_status", Self::ReadByte => "fs_read_u8",
             Self::WriteByte => "fs_write_u8", Self::Close => "fs_close", Self::Abandon => "fs_abandon",
             Self::Probe => "fs_probe", Self::OpenList => "fs_open_list", Self::Remove => "fs_remove",
@@ -152,7 +152,11 @@ impl HostOp {
         }
     }
     /// The position of the operation's import after its family's authorizer.
-    pub(super) fn ordinal(self) -> u32 { self.family().ops().iter().position(|op| *op == self).expect("listed") as u32 }
+    pub(super) fn ordinal(self) -> u32 {
+        // The Wasm host already snapshots files on open.
+        let import = if self == Self::OpenSnapshot { Self::OpenFile } else { self };
+        import.family().ops().iter().position(|op| *op == import).expect("listed") as u32
+    }
     /// Its import's index from the family's first import: past the authorizer, if any.
     pub(super) fn offset(self) -> u32 { u32::from(self.family().authorize().is_some()) + self.ordinal() }
     /// Host operations take i64 parameters and return one i64.

@@ -13,7 +13,7 @@ fn main(console: Console<Write>, dir: Dir):
         Err(error):
             file.abandon()
             return
-    let Ok(back): File<Read> = dir.open("out.bin") else Err(error):
+    let Ok(back): File<Read> = dir.open_snapshot("out.bin") else Err(error):
         return
     console.print_int(back.snapshot_remaining())
     let Ok(first): U8 = back.next_byte() else Err(reason):

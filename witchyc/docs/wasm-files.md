@@ -83,12 +83,13 @@ is). `read_some` says how many bytes it filled, 0 at the end (`fs/bulk.wy`); a r
 `&mut [U8]` (`bulk-read-shared.refused.wy`), and the right decides which exist
 (`bulk-write-on-read.refused.wy`). `library/wasm-fs.wy` builds the rest from those in
 ordinary checked Witchy. Wasmtime's read handle holds the byte snapshot admitted at open
-under the file byte budget. `snapshot_remaining()` gives the count of unread bytes
-in that handle without advancing it or opening a path. Both byte and bulk reads
-advance the same cursor. Use the count to frame a response while copying the
-body through a bounded buffer. This operation requires a read handle and a
-Wasmtime host that supports the file snapshot import. Native file readers
-currently provide streaming reads.
+under the file byte budget. Use `open_snapshot` or `open_snapshot_path` to request a
+snapshot on either backend. Native directory reads through `open` or `open_path`
+stream from the broker's descriptor. Native snapshot opens charge the whole file
+against the filesystem budget before returning the handle. On a snapshot handle,
+`snapshot_remaining()` reports the unread bytes without advancing the cursor.
+Byte and bulk reads advance the same cursor. This lets a server frame a response
+and copy its body through a bounded buffer while the published path changes.
 
 Use `file.read_to_end_into(output)` when the whole input must fit in a caller
 buffer. It borrows the file. Use `file.read_text_bounded(allocator, limit)`

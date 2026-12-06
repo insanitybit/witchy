@@ -64,6 +64,7 @@ pub(super) enum Runtime {
     #[cfg(witchy_native_aws_lc)]
     SignerPublic,
     FileByte,
+    FileSnapshotRemaining,
     FileRead,
     WriteFile,
     Directory,
@@ -123,6 +124,7 @@ impl Runtime {
             Self::PublicDigest => platform_crypto("witchy_public_digest", 5, true),
             Self::FileStatus => base("witchy_file_status", 1, true),
             Self::FileByte => base("witchy_file_byte", 1, true),
+            Self::FileSnapshotRemaining => base("witchy_file_snapshot_remaining", 1, true),
             Self::Directory => base("witchy_directory", 3, true),
             Self::Exec => base("witchy_exec", 3, true),
             Self::WriteFile => base("witchy_write_file", 4, true),
