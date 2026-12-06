@@ -221,7 +221,8 @@ private structure PackedModule where
 private def pack (s : ImportState) : Except String (Array PackedModule) :=
   s.moduleNames.mapM fun name => do
     let some m := s.moduleNameMap[name]? | throw "missing transitive module"
-    return ⟨m.toEffectiveImport, m.parts.map Prod.fst, m.irParts.map Prod.fst, m.needsIRTrans⟩
+    let parts := if m.importAll then m.parts else m.parts.extract 0 1
+    return ⟨m.toEffectiveImport, parts.map Prod.fst, m.irParts.map Prod.fst, m.needsIRTrans⟩
 
 private def unpack (modules : Array PackedModule) (region : CompactedRegion) : ImportState := Id.run do
   let mut table := {}
@@ -241,14 +242,14 @@ unsafe def saveHeader (root dest : String) (reuseModules : Bool) : IO UInt32 := 
   let requested := Elab.HeaderSyntax.imports parsed
   let packedFile := System.FilePath.mk dest |>.withExtension "modules"
   unless reuseModules do
-    let (_, s) ← withImporting <| importModulesCore (globalLevel := .private) requested {} |>.run
+    let (_, s) ← withImporting <| importModulesCore (globalLevel := .exported) requested {} |>.run
     let data ← checked (pack s)
     let writer ← CompactedRegion.save packedFile `WitchyModuleData data #[] none
     Runtime.forget writer
   let (modules, region) ← CompactedRegion.read (α := Array PackedModule) packedFile #[]
   enableInitializersExecution
   let env ← withImporting <| finalizeImport (unpack modules region) requested options 0
-    (leakEnv := true) (loadExts := true)
+    (leakEnv := true) (loadExts := true) (level := .exported) (isModule := false)
   require (env.header.trustLevel == 0) "nonzero fixed import trust"
   require (!reservedImport env) "fixed imports use a reserved proof namespace"
   -- Own the one mapping for process lifetime. Each part in the reconstructed
