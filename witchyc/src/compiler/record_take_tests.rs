@@ -42,7 +42,6 @@ fn opaque_caller_init_payload_does_not_invent_an_entry_assumption() {
 }
 #[test]
 fn concrete_u64_returned_payload_cannot_be_reinterpreted_as_nat() {
-    // These controls use the legacy checked Buffer and its U64 counters from the fixture.
     let checked=include_str!("../../tests/fixtures/ready-vec.wy");
     let declarations = &checked[..checked.find("type Pair:").unwrap()];
     let body=&checked[checked.find("fn vec_push_spare").unwrap()..checked.find("fn close<").unwrap()];

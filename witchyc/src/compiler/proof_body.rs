@@ -48,9 +48,8 @@ pub(super) fn plan_current(goals: &[Goal], sites: &[SiteEvidence], context: &str
 mod tests {
     use super::*;
     fn actual(dead: bool) -> Prepared {
-        let library = &include_str!("../../library/wasm-vec.wy").replace("Allocation<","Buffer<").replace("try_allocate","try_alloc"); // checked cell operations are a Buffer's
-        let declarations = &library[..library.find("impl<T: Any> Vec<T>:").unwrap()];
         let checked = include_str!("../../tests/fixtures/ready-vec.wy");
+        let declarations = &checked[..checked.find("type Pair:").unwrap()];
         let body = &checked[checked.find("fn vec_push_spare").unwrap()..checked.find("fn close<").unwrap()];
         let (signature, body) = body.split_once('\n').unwrap();
         let (_, body) = body.split_once("        auto\n").unwrap();

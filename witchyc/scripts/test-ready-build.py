@@ -5,6 +5,7 @@ from pathlib import Path
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--compiler', type=Path, required=True)
 p.add_argument('--binding', type=Path, required=True)
+p.add_argument('--fresh-root', type=Path, help='Full Lean installation when the ready binding uses a runtime-only image')
 p.add_argument('--out', type=Path, required=True)
 p.add_argument('--runtime', type=Path, required=True)
 p.add_argument('--launch-free-gib', type=int, default=16)
@@ -109,7 +110,8 @@ try:
     plain=json.loads(compile(base,'proof-free'))
     assert plain['obligations']==[] and 'selected_generation_kernel_checks' not in plain
     source.write_text(vec)
-    fresh=json.loads(compile(dict(base,WITCHY_WASM_LEAN_ROOT=root),'fresh-fallback'))
+    fresh_root = str(a.fresh_root.resolve()) if a.fresh_root else root
+    fresh=json.loads(compile(dict(base,WITCHY_WASM_LEAN_ROOT=fresh_root),'fresh-fallback'))
     assert fresh['fresh_kernel_checks']['admission_reuse'] is False
     reference=output.read_bytes()
     ordinary=command([a.compiler,'build',source,'-o',output],ready,'ordinary-ready')
@@ -127,23 +129,27 @@ try:
     assert images and all(Path(image).is_relative_to(Path(root)) for image in images)
     report['loaded_sdk_images']=images;save()
     second=request(proc,lemma+vec,'valid-edit')
-    for record, count in [(first,4),(second,5)]:
+    for record, count in [(first, 11), (second, 12)]:
         proof=record['check']['selected_generation_kernel_checks']
-        assert len(record['check']['obligations'])==count and proof['admission_reuse'] is True
+        assert len(record['check']['obligations']) == count
+        assert proof['admission_reuse'] is False and proof['body_interface_reuse'] is False
+        assert any(goal.get('function') == 'close' and goal.get('callee') == 'clear'
+                   for goal in record['check']['obligations'])
         assert proof['verified_immutable'] is False and proof['sdk_path_currentness'] is False
         assert 'body_install_ns' not in proof and output.read_bytes()==reference
-    assert second['measurements']['phases']['fresh_proof_check']['counts']['installation_snapshots']==0
+    for record, snapshots in [(first, 2), (second, 0)]:
+        assert record['measurements']['phases']['fresh_proof_check']['counts']['installation_snapshots'] == snapshots
     source.write_text(lemma.replace('x + 1 > x','x + 1 < x')+vec)
     proc.child.stdin.write(f'build false-unused {sha(source.read_bytes())}\n'.encode());proc.child.stdin.flush()
     assert not proc.read();proc.close(1);assert output.read_bytes()==reference
     assert 'W0402' in (a.out/'warm-session.stderr').read_text()
     evidence = Path(re.findall(r'native diagnostic raw evidence: (.+)', (a.out/'warm-session.stderr').read_text())[-1])
-    failed_request = json.loads((evidence/'request-4.json').read_text())
     raw = (evidence/'stdout').read_text()
-    frames = [json.loads(line.split(':',1)[1]) for line in raw.splitlines() if line.startswith('WITCHY_RESIDENT_V2:')]
-    assert failed_request['source'] == sha(source.read_bytes()) and failed_request['body'] != '0'*64
-    assert any(frame['seq']==4 and frame['status']=='error' for frame in frames)
-    assert not any(frame['seq']==4 and frame['status']=='ok' for frame in frames)
+    frames = [json.loads(line.split(':', 1)[1]) for line in raw.splitlines() if line.startswith('WITCHY_RESIDENT_V2:')]
+    [failure] = [frame for frame in frames if frame['status'] == 'error']
+    failed_request = json.loads((evidence / f"request-{failure['seq']}.json").read_text())
+    assert failed_request['source'] == sha(source.read_bytes()) and failed_request['op'] == 'CHECK'
+    assert not any(frame['seq'] == failure['seq'] and frame['status'] == 'ok' for frame in frames)
     assert ': error:' in raw and ('omega' in raw or 'unsolved goals' in raw or 'simp_all made no progress' in raw)
     report['false_unused'] = dict(evidence=str(evidence), actual_lean_error=True, current_source=failed_request['source']);save()
 
@@ -166,7 +172,7 @@ try:
     source.write_text(lemma+vec)
     assert not proc.read();proc.close(1)
     assert output.read_bytes()==b'preserved old output'
-    assert 'source changed during checking' in (a.out/'source-race.stderr').read_text()
+    assert 'source or policy changed during checking; output preserved' in (a.out/'source-race.stderr').read_text()
     # Normal watch shutdown closes the active checker instead of orphaning it.
     source.write_text(vec)
     proc=Process([a.compiler,'build',source,'-o',output,'--watch'],ready,'watch-stop')

@@ -1,5 +1,5 @@
 type Vec<T>:
-    data: Buffer<T>
+    data: Allocation<T>
     length: U64
     capacity: U64
 
@@ -32,125 +32,77 @@ fn vec_push_spare<T>(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
     var vector = move input
     let index = vector.length
     if index < vector.capacity:
-        match memory.init(&mut vector.data, index, item):
-            Ok:
-                vector.length = index + 1
-                return Ok(move vector)
-            Err(initialization_error):
-                return Err(VecPushError(move vector, item))
+        memory.init_unchecked(&mut vector.data, index, item)
+        vector.length = index + 1
+        return Ok(move vector)
     return Err(VecPushError(move vector, item))
-fn close<T>(input: Buffer<T>, capacity: U64):
-    var buffer = move input
-    var index: U64 = 0
-    while index < capacity:
-        let _ = memory.take(&mut buffer, index)
-        index += 1
-    match memory.try_release(move buffer):
-        Ok:
-            return
-        Err(back):
-            close(move back, capacity)
-fn populate<T>(input: Buffer<T>, index: U64, item: T) -> Buffer<T>:
-    var buffer = move input
-    let _ = memory.init(&mut buffer, index, item)
-    return move buffer
-fn seed_byte(input: Buffer<U8>) -> Buffer<U8>:
-    return populate(move input, 0, 7)
-fn seed_word(input: Buffer<U64>) -> Buffer<U64>:
-    return populate(move input, 0, 18446744073709551615)
-fn seed_bool(input: Buffer<Bool>) -> Buffer<Bool>:
-    return populate(move input, 0, true)
-fn seed_pair(input: Buffer<Pair>) -> Buffer<Pair>:
-    return populate(move input, 0, Pair(3, 11))
+
+fn close<T>(input: Vec<T>):
+    requires memory.prefix(input.data, input.length, input.capacity)
+    ensures memory.released(old(input.data))
+    proof:
+        auto
+    let length = input.length
+    let capacity = input.capacity
+    var data = move input.data
+    clear(&mut data, length, capacity)
+    memory.release_allocation(move data, capacity)
+
+fn clear<T>(data: &mut Allocation<T>, length: U64, capacity: U64):
+    requires memory.prefix(data, length, capacity)
+    ensures memory.prefix(data, 0, capacity)
+    proof:
+        auto
+    memory.take_prefix_unchecked(data, length)
+
+fn report(console: &Console<Write>, first_refused: U64, second_refused: U64, length: U64, capacity: U64):
+    console.print_int(first_refused)
+    console.print_int(second_refused)
+    console.print_int(length)
+    console.print_int(capacity)
+    if length > 0:
+        console.print_int(1)
+    else:
+        console.print_int(0)
+    if length > 1:
+        console.print_int(1)
+    else:
+        console.print_int(0)
+
 fn exercise_twice<T>(console: &Console<Write>, allocator: &Allocator, first: T, second: T, requested: U64):
-    let allocation: Result<Buffer<T>, U64> = memory.try_alloc(allocator, requested)
+    let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
     match move allocation:
         Ok(buffer):
             let empty: Vec<T> = Vec(move buffer, 0, requested)
             match vec_push_spare(move empty, first):
                 Ok(once):
-                    var middle = move once
-                    match vec_push_spare(move middle, second):
+                    match vec_push_spare(move once, second):
                         Ok(output):
-                            console.print_int(0)
-                            console.print_int(0)
-                            console.print_int(output.length)
-                            console.print_int(output.capacity)
-                            match memory.read(&output.data, 0):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            match memory.read(&output.data, 1):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
+                            let length = output.length
                             let capacity = output.capacity
-                            let data = move output.data
-                            close(move data, capacity)
+                            close(move output)
+                            report(console, 0, 0, length, capacity)
                         Err(failure):
-                            let back = move failure.vector
-                            console.print_int(0)
-                            console.print_int(1)
-                            console.print_int(back.length)
-                            console.print_int(back.capacity)
-                            match memory.read(&back.data, 0):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            match memory.read(&back.data, 1):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            let capacity = back.capacity
-                            let data = move back.data
-                            close(move data, capacity)
-                Err(failure):
-                    var retry = move failure.vector
-                    match vec_push_spare(move retry, second):
-                        Ok(retried):
-                            console.print_int(1)
-                            console.print_int(0)
-                            console.print_int(retried.length)
-                            console.print_int(retried.capacity)
-                            match memory.read(&retried.data, 0):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            match memory.read(&retried.data, 1):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            let capacity = retried.capacity
-                            let data = move retried.data
-                            close(move data, capacity)
-                        Err(rejected):
-                            let back = move rejected.vector
-                            console.print_int(1)
-                            console.print_int(1)
-                            console.print_int(back.length)
-                            console.print_int(back.capacity)
-                            match memory.read(&back.data, 0):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            match memory.read(&back.data, 1):
-                                Ok(stored):
-                                    console.print_int(1)
-                                Err(read_error):
-                                    console.print_int(0)
-                            let capacity = back.capacity
-                            let data = move back.data
-                            close(move data, capacity)
+                            let length = failure.vector.length
+                            let capacity = failure.vector.capacity
+                            close(move failure.vector)
+                            report(console, 0, 1, length, capacity)
+                Err(rejected):
+                    match vec_push_spare(move rejected.vector, second):
+                        Ok(output):
+                            let length = output.length
+                            let capacity = output.capacity
+                            close(move output)
+                            report(console, 1, 0, length, capacity)
+                        Err(failure):
+                            let length = failure.vector.length
+                            let capacity = failure.vector.capacity
+                            close(move failure.vector)
+                            report(console, 1, 1, length, capacity)
         Err(allocation_error):
             console.print_int(999)
             console.print_int(allocation_error)
+
 fn main(console: Console<Write>, allocator: Allocator):
     let byte_first: U8 = 7
     let byte_second: U8 = 9
