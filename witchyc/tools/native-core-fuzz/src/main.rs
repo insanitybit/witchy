@@ -34,63 +34,62 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
 // Exercise the production allocator and its actual pointers; the independent
 // model tracks values and occupancy without inspecting allocator metadata.
 fn allocator_sequence(data: &[u8]) {
+    use heap::checked::{
+        witchy_checked_allocate_array as allocate, witchy_checked_array_range as range,
+        witchy_checked_release_array as release,
+    };
+
+    const INIT: u8 = 0;
+    const TAKE: u8 = 1;
+    const READ: u8 = 2;
     heap::witchy_allow_allocator();
-    let mut handles = [0u64; 2];
-    for handle in &mut handles {
-        *handle = heap::witchy_allocate(2, 1, 1, 8);
-        assert!(*handle > 2);
-    }
+    let bases = [allocate(2, 8, 1, 1), allocate(2, 8, 1, 1)];
+    assert!(bases.iter().all(|base| !base.is_null()));
     let mut model = [[None::<u8>; 8]; 2];
     for action in data.chunks_exact(3) {
         let side = usize::from(action[0] & 1);
         let index = usize::from(action[1] % 8);
-        match (action[0] >> 1) % 4 {
-            0 if model[side][index].is_none() => {
-                heap::witchy_init_word(handles[side], 1, index, 1, u64::from(action[2]));
-                model[side][index] = Some(action[2]);
-            }
-            1 if model[side][index].is_some() => {
-                assert_eq!(
-                    heap::witchy_read_word(handles[side], 1, index, 1),
-                    u64::from(model[side][index].unwrap())
-                );
-            }
-            2 if model[side][index].is_some() => {
-                assert!(heap::witchy_cell(handles[side], 1, index, 1) > 2);
-                model[side][index] = None;
-            }
-            3 => {
-                let source = side;
-                let target = 1 - side;
-                let count = usize::from(action[2] % 9);
-                if index + count <= 8
-                    && model[source][..count].iter().all(Option::is_some)
-                    && model[target][index..index + count]
-                        .iter()
-                        .all(Option::is_none)
-                {
-                    heap::witchy_transfer(handles[source], handles[target], 1, index, count, 1);
-                    for cell in 0..count {
-                        model[target][index + cell] = model[source][cell].take();
+        let base = bases[side];
+        unsafe {
+            match ((action[0] >> 1) % 4, model[side][index]) {
+                (0, None) => {
+                    range(base, index, 1, INIT).write(action[2]);
+                    model[side][index] = Some(action[2]);
+                }
+                (1, Some(expected)) => {
+                    assert_eq!(range(base, index, 1, READ).read(), expected);
+                }
+                (2, Some(expected)) => {
+                    assert_eq!(range(base, index, 1, TAKE).read(), expected);
+                    model[side][index] = None;
+                }
+                (3, _) => {
+                    let target = 1 - side;
+                    let count = usize::from(action[2] % 9);
+                    if index + count <= 8
+                        && model[side][..count].iter().all(Option::is_some)
+                        && model[target][index..index + count].iter().all(Option::is_none)
+                    {
+                        let from = range(base, 0, count, TAKE);
+                        let to = range(bases[target], index, count, INIT);
+                        heap::witchy_copy_slice(to, from, count);
+                        for cell in 0..count {
+                            model[target][index + cell] = model[side][cell].take();
+                        }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
-    for side in 0..2 {
-        assert_eq!(heap::witchy_cell(handles[side], 1, 8, 2), 1);
-        for index in 0..8 {
-            if let Some(value) = model[side][index] {
-                assert_eq!(
-                    heap::witchy_read_word(handles[side], 1, index, 1),
-                    u64::from(value)
-                );
-                assert!(heap::witchy_cell(handles[side], 1, index, 1) > 2);
-            } else {
-                assert_eq!(heap::witchy_cell(handles[side], 1, index, 2), 2);
+    for (base, cells) in bases.into_iter().zip(model) {
+        unsafe {
+            for (index, cell) in cells.into_iter().enumerate() {
+                if let Some(expected) = cell {
+                    assert_eq!(range(base, index, 1, TAKE).read(), expected);
+                }
             }
+            release(base, 8, 1);
         }
-        assert_eq!(heap::witchy_release(handles[side], 1), 0);
     }
 }

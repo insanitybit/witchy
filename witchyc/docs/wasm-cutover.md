@@ -63,14 +63,18 @@ return a shared reference derived from a shared-reference parameter
 [aggregate borrowing](wasm-aggregate-borrows.md), [frame safety](wasm-frames.md)
 and [the frame host](wasm-frame-host.md).
 
-Checked affine `Buffer<T>` values and one-owner records support explicit moves,
-MUST cleanup, call-scoped storage loans and typed Init/read/take/replace operations.
-The allocator has a fixed 96 KiB heap and 64 metadata slots; it does not grow Wasm
-memory. Physical identities, bounds, slot state, codec and counts are checked by
-trusted generated helpers. See [ownership](wasm-linear-buffer.md),
-[typed storage](wasm-typed-storage.md) and [generic functions](wasm-generic-functions.md).
-Ordinary library source implements [Vec growth](wasm-vec-growth.md) and
-[UTF-8 String](wasm-string.md) over copyable storage elements.
+`Box<T>` owns an initialized value. `Allocation<T>` owns a contiguous extent
+of element storage. Both store a four-byte Wasm address, and element access
+uses that address and the concrete element layout. Moves and loans establish
+who can use an allocation. Proofs establish that an access stays within the
+extent and reads an initialized value.
+
+The default payload heap is 96 KiB and has a fixed size for each module. A
+private allocation map records which extents are live so that freed storage
+can be reused. A collection such as `Vec<T>` tracks its initialized prefix in
+its own length field. The compiler emits proved element accesses directly in
+program memory. See [Vec growth](wasm-vec-growth.md) and
+[UTF-8 String](wasm-string.md).
 
 Selected scalar lemmas, bounded U64 source contracts, generic Init wrappers and
 one-owner record contracts use fresh Lean kernel/type/axiom audits. Actual caller
@@ -84,9 +88,9 @@ silently annotated with contracts; the spare-slice proof does not prove growth.
 
 All source/type/ownership checks finish before Lean. Zero obligations resolve no
 Lean installation. Authored functional claims cannot be replaced by runtime safety
-checks or a true unrelated lemma. Zero-sized storage and persistent references
-remain outside the language; loop and growth contracts, owner elements and an opt-in
-proof cache have since been added (`docs/progress.md` is the current account). Absence of a proof block grants no unsupported
+checks or a true unrelated lemma. Zero-sized values consume no payload bytes.
+Loop and growth contracts, owner elements and the opt-in proof cache are
+described in `docs/progress.md`. Absence of a proof block grants no unsupported
 authority. There is no C/native fallback, Lean extraction or Lean execution backend.
 
 The compiler/type/ownership checker, VC translation, allocator/codec/layout and

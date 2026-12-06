@@ -1,4 +1,4 @@
-use super::{Body, InstBuilder, Result, Value};
+use super::{Body, InstBuilder, Result, Value, error};
 use super::storage::Runtime;
 use crate::compiler::{logical_body::{Expr, Ty}, operations::BoxOp};
 
@@ -40,10 +40,10 @@ impl Body<'_, '_> {
             }
             FromLoan | PointerAddress => Ok(vec![self.one(&args[0])?]),
             FromBuffer => {
-                if self.is_direct(id)? { return Ok(vec![self.handle(&args[0])?]); }
-                let handle = self.handle(&args[0])?;
-                let kind = self.constant(u64::from(id) + 1);
-                Ok(vec![self.runtime_value(Runtime::BufferPointer, &[handle, kind])?])
+                if !self.is_direct(id)? {
+                    return Err(error(super::storage::ALLOCATION_REQUIRED));
+                }
+                Ok(vec![self.handle(&args[0])?])
             }
             Follow | FollowMut => {
                 // The kernel established allocation identity and address equality.

@@ -161,22 +161,21 @@ impl Drop for Initialized {
     }
 }
 
-pub(super) struct Allocation {
+struct Allocation {
     data: *mut u8,
-    pub(super) count: usize,
-    pub(super) stride: usize,
-    kind: u64,
+    count: usize,
+    stride: usize,
     charged: usize,
     init: Initialized,
     next: *mut Allocation,
 }
 
 impl Allocation {
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.init.len == 0
     }
 
-    pub(super) fn range(&mut self, index: usize, count: usize, mode: u8) -> Option<*mut u8> {
+    fn range(&mut self, index: usize, count: usize, mode: u8) -> Option<*mut u8> {
         let end = index.checked_add(count)?;
         if end > self.count || !self.init.update(index, end, mode) {
             return None;
@@ -203,7 +202,7 @@ fn link(data: *mut u8) -> *mut *mut Allocation {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_checked_allocate_array(
+pub(crate) extern "C" fn witchy_checked_allocate_array(
     grant: u64,
     count: usize,
     stride: usize,
@@ -212,10 +211,6 @@ extern "C" fn witchy_checked_allocate_array(
     if count == 0 {
         return allocate_bytes(grant, 0, align);
     }
-    allocate(grant, count, stride, align, 0)
-}
-
-pub(super) fn allocate(grant: u64, count: usize, stride: usize, align: usize, kind: u64) -> *mut u8 {
     // A nonempty zero-sized array needs an address unique among live checked
     // arrays so that its shadow state can still distinguish individual elements.
     let charged = count.saturating_mul(stride).max(1);
@@ -234,7 +229,6 @@ pub(super) fn allocate(grant: u64, count: usize, stride: usize, align: usize, ki
             data,
             count,
             stride,
-            kind,
             charged,
             init: Initialized::new(),
             next: *link,
@@ -244,35 +238,18 @@ pub(super) fn allocate(grant: u64, count: usize, stride: usize, align: usize, ki
     data
 }
 
-pub(super) fn lookup(data: *mut u8, kind: u64) -> *mut Allocation {
+fn lookup(data: *mut u8) -> *mut Allocation {
     unsafe {
         let allocation = *link(data);
-        if allocation.as_ref().is_none_or(|value| value.kind != kind) {
+        if allocation.is_null() {
             trap();
         }
         allocation
     }
 }
 
-pub(super) fn release(data: *mut u8, kind: u64, count: usize, stride: usize) {
-    unsafe {
-        let link = link(data);
-        let allocation = *link;
-        let Some(value) = allocation.as_ref() else {
-            trap()
-        };
-        if value.kind != kind || value.count != count || value.stride != stride || !value.is_empty() {
-            trap();
-        }
-        *link = value.next;
-        witchy_release_bytes(value.data, value.charged);
-        ptr::drop_in_place(allocation);
-        free(allocation.cast());
-    }
-}
-
 #[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_checked_array_range(
+pub(crate) unsafe extern "C" fn witchy_checked_array_range(
     data: *mut u8,
     index: usize,
     count: usize,
@@ -285,19 +262,32 @@ unsafe extern "C" fn witchy_checked_array_range(
         return data;
     }
     unsafe {
-        (*lookup(data, 0)).range(index, count, mode).unwrap_or_else(|| trap())
+        (*lookup(data)).range(index, count, mode).unwrap_or_else(|| trap())
     }
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, count: usize, stride: usize) {
+pub(crate) unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, count: usize, stride: usize) {
     if data.addr() <= 8 {
         if data.is_null() || count != 0 {
             trap();
         }
         return;
     }
-    release(data, 0, count, stride);
+    unsafe {
+        let link = link(data);
+        let allocation = *link;
+        let Some(value) = allocation.as_ref() else {
+            trap()
+        };
+        if value.count != count || value.stride != stride || !value.is_empty() {
+            trap();
+        }
+        *link = value.next;
+        witchy_release_bytes(value.data, value.charged);
+        ptr::drop_in_place(allocation);
+        free(allocation.cast());
+    }
 }
 
 #[cfg(test)]

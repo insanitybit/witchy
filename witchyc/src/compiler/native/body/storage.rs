@@ -8,7 +8,6 @@ use cranelift_module::{Linkage, Module};
 /// use the Darwin integer calling convention, including native addresses.
 #[derive(Clone, Copy)]
 pub(super) enum Runtime {
-    Allocate,
     AllocateBytes,
     FreshPosition,
     AllocateArray,
@@ -17,19 +16,8 @@ pub(super) enum Runtime {
     CheckedReleaseArray,
     FillArray,
     ReleaseBytes,
-    Capacity,
-    Release,
-    Cell,
-    ReadRange,
-    TakePrefix,
-    Transfer,
-    Fill,
-    ReadWord,
-    InitWord,
-    InitSlice,
     CopySlice,
     Net,
-    BufferPointer,
     ReadInput,
     ClockNow,
     ClockTimer,
@@ -112,17 +100,6 @@ impl Runtime {
             Self::FreshPosition => base("witchy_fresh_position", 1, true),
             Self::AllocateBytes => base("witchy_allocate_bytes", 3, true),
             Self::ReleaseBytes => base("witchy_release_bytes", 2, false),
-            Self::Allocate => base("witchy_allocate", 4, true),
-            Self::Capacity => base("witchy_capacity", 2, true),
-            Self::Release => base("witchy_release", 2, true),
-            Self::Cell => base("witchy_cell", 4, true),
-            Self::ReadRange => base("witchy_read_range", 4, true),
-            Self::TakePrefix => base("witchy_take_prefix", 3, false),
-            Self::Transfer => base("witchy_transfer", 6, false),
-            Self::Fill => base("witchy_fill", 4, false),
-            Self::ReadWord => base("witchy_read_word", 4, true),
-            Self::InitSlice => base("witchy_init_slice", 5, false),
-            Self::InitWord => base("witchy_init_word", 5, false),
             #[cfg(witchy_native_aws_lc)]
             Self::PublicVerify => aws_lc("witchy_public_mldsa_verify", 7, true),
             #[cfg(witchy_native_aws_lc)]
@@ -174,19 +151,14 @@ impl Runtime {
             Self::ClockTimer => base("witchy_clock_timer", 2, true),
             Self::ClockTimerEnd => base("witchy_clock_timer_end", 2, false),
             Self::ReadInput => base("witchy_read", 2, true),
-            Self::BufferPointer => base("witchy_buffer_pointer", 2, true),
             Self::Net => base("witchy_native_net", 4, true),
             Self::CopySlice => base("witchy_copy_slice", 3, false),
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum CellMode {
-    Initialize = 0,
-    Take = 1,
-    Read = 2,
-}
+pub(super) const ALLOCATION_REQUIRED: &str =
+    "native storage operations require Allocation<T>; track occupancy in the owning collection";
 
 impl Body<'_, '_> {
     pub(super) fn runtime(
@@ -233,55 +205,24 @@ impl Body<'_, '_> {
         type_id: u32,
         direct: bool,
     ) -> Result<Vec<Value>> {
+        if !direct || !self.is_direct(type_id - 1)? {
+            return Err(error(ALLOCATION_REQUIRED));
+        }
         let grant = self.handle(allocator)?;
         let count = self.one(capacity)?;
         let element = self.buffer_element(type_id - 1)?;
         let storage = self.layout.storage(element)?;
-        if direct != self.is_direct(type_id - 1)? {
-            return Err(error("a prefix allocation is a Allocation's"));
-        }
-        if direct {
-            let stride = self.constant(u64::from(storage.size));
-            let align = self.constant(u64::from(storage.align));
-            let allocate = if self.check_allocations { Runtime::CheckedAllocateArray } else { Runtime::AllocateArray };
-            let base = self.runtime_value(allocate, &[grant, count, stride, align])?;
-            let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, base, 0);
-            return self.result(ty, failed, |_| Ok(vec![base]), |b| Ok(vec![b.constant(1)]));
-        }
-        let type_id = self.constant(u64::from(type_id));
-        let stride = self.constant(u64::from(storage.size.max(1)));
-        let outcome = self.runtime_value(Runtime::Allocate, &[grant, type_id, stride, count])?;
-        let failed = self.allocation_failed(outcome);
-        self.result(ty, failed, |_| Ok(vec![outcome]), |_| Ok(vec![outcome]))
-    }
-
-    // The checked allocation ABI uses small words for errors and addresses for owners.
-    pub(super) fn allocation_failed(&mut self, outcome: Value) -> Value {
-        self.fb.ins().icmp_imm_s(super::IntCC::UnsignedLessThanOrEqual, outcome, 2)
-    }
-
-    pub(super) fn capacity(&mut self, receiver: &Expr, type_id: u32) -> Result<Value> {
-        let handle = self.handle(receiver)?;
-        let type_id = self.constant(u64::from(type_id));
-        self.runtime_value(Runtime::Capacity, &[handle, type_id])
-    }
-
-    pub(super) fn release(&mut self, ty: Ty, owner: &Expr, type_id: u32) -> Result<Vec<Value>> {
-        let handle = self.one(owner)?;
-        let type_id = self.constant(self.buffer_kind(type_id - 1)?);
-        let status = self.runtime_value(Runtime::Release, &[handle, type_id])?;
-        self.result(ty, status, |_| Ok(vec![]), |_| Ok(vec![handle]))
+        let stride = self.constant(u64::from(storage.size));
+        let align = self.constant(u64::from(storage.align));
+        let allocate = if self.check_allocations { Runtime::CheckedAllocateArray } else { Runtime::AllocateArray };
+        let base = self.runtime_value(allocate, &[grant, count, stride, align])?;
+        let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, base, 0);
+        self.result(ty, failed, |_| Ok(vec![base]), |b| Ok(vec![b.constant(1)]))
     }
 
     /// Whether `buffer` is a `Allocation`.
     pub(super) fn is_direct(&self, buffer: u32) -> Result<bool> {
         self.layout.types.buffers().get(buffer as usize).map(|b| b.direct).ok_or_else(|| error("missing native buffer type"))
-    }
-
-    /// The type a runtime call is told the buffer has.
-    pub(super) fn buffer_kind(&self, buffer: u32) -> Result<u64> {
-        self.is_direct(buffer)?;
-        Ok(u64::from(buffer) + 1)
     }
 
     pub(super) fn buffer_element(&self, buffer: u32) -> Result<Ty> {
@@ -291,21 +232,6 @@ impl Body<'_, '_> {
             .get(buffer as usize)
             .map(|b| b.element)
             .ok_or_else(|| error("missing native buffer element"))
-    }
-
-    pub(super) fn cell(
-        &mut self,
-        handle: Value,
-        ty: Value,
-        index: Value,
-        mode: CellMode,
-    ) -> Result<(Value, Value)> {
-        let mode = self.constant(mode as u64);
-        let outcome = self.runtime_value(Runtime::Cell, &[handle, ty, index, mode])?;
-        let is_error = self.fb.ins().icmp_imm_s(super::IntCC::UnsignedLessThanOrEqual, outcome, 2);
-        let zero = self.constant(0);
-        let status = self.fb.ins().select(is_error, outcome, zero);
-        Ok((status, outcome))
     }
 
     fn allocation_range(&mut self, base: Value, index: Value, count: Value, stride: u32, mode: u64) -> Result<Value> {
@@ -427,163 +353,15 @@ impl Body<'_, '_> {
 
     pub(super) fn storage(
         &mut self,
-        result: Ty,
         op: StorageOp,
         receiver: &Expr,
         index: &Expr,
         value: Option<&Expr>,
         buffer: u32,
     ) -> Result<Vec<Value>> {
-        use StorageOp::*;
-
-        if self.is_direct(buffer)? {
-            return self.allocation_access(op, receiver, index, value, buffer);
+        if !self.is_direct(buffer)? {
+            return Err(error(ALLOCATION_REQUIRED));
         }
-        let token = self.handle(receiver)?;
-        let index = self.one(index)?;
-        let type_id = self.constant(self.buffer_kind(buffer)?);
-        let element = self.buffer_element(buffer)?;
-        let operand = || value.ok_or_else(|| error("missing native buffer operand"));
-
-        match op {
-            GetUnchecked | RefUnchecked | MutUnchecked => {
-                // Keep the logical frame charge for the checked cell address.
-                self.charge_frame(1)?;
-                let one = self.constant(1);
-                let address = self.runtime_value(Runtime::ReadRange, &[token, type_id, index, one])?;
-                return Ok(if op == GetUnchecked {
-                    self.load_typed(address, element)?
-                } else {
-                    vec![address]
-                });
-            }
-            MovePrefixUnchecked | CopyIntoUnchecked => {
-                let (destination, at) = if op == CopyIntoUnchecked {
-                    let Logical::Aggregate(parts) = &operand()?.kind else {
-                        return Err(error("missing buffer copy destination"));
-                    };
-                    let [target, at] = parts.as_slice() else {
-                        return Err(error("missing buffer copy offset"));
-                    };
-                    (self.handle(target)?, self.one(at)?)
-                } else {
-                    (self.handle(operand()?)?, self.constant(0))
-                };
-                let take = self.constant(u64::from(op == MovePrefixUnchecked));
-                self.runtime(
-                    Runtime::Transfer,
-                    &[token, destination, type_id, at, index, take],
-                )?;
-                return Ok(vec![]);
-            }
-            TakePrefixUnchecked => {
-                self.runtime(Runtime::TakePrefix, &[token, type_id, index])?;
-                return Ok(vec![]);
-            }
-            ReadWordUnchecked => {
-                let count = self.one(operand()?)?;
-                return Ok(vec![self.runtime_value(
-                    Runtime::ReadWord,
-                    &[token, type_id, index, count],
-                )?]);
-            }
-            InitSliceUnchecked => {
-                let lanes = self.abi_lanes(operand()?)?;
-                let [address, count] = lanes.as_slice() else {
-                    return Err(error("expected address and length of a shared slice"));
-                };
-                self.runtime(Runtime::InitSlice, &[token, type_id, index, *address, *count])?;
-                return Ok(vec![]);
-            }
-            InitWordUnchecked => {
-                let values = self.abi_lanes(operand()?)?;
-                let [word, count] = values.as_slice() else {
-                    return Err(error("expected buffer word and byte count"));
-                };
-                self.runtime(Runtime::InitWord, &[token, type_id, index, *count, *word])?;
-                return Ok(vec![]);
-            }
-            FillUnchecked => {
-                let values = self.abi_lanes(operand()?)?;
-                let cell = self.scratch(element)?;
-                self.store_typed(cell, element, &values)?;
-                self.runtime(Runtime::Fill, &[token, type_id, index, cell])?;
-                return Ok(vec![]);
-            }
-            SliceUnchecked => {
-                let end = self.one(operand()?)?;
-                let reversed = self
-                    .fb
-                    .ins()
-                    .icmp(super::IntCC::UnsignedLessThan, end, index);
-                self.fb.ins().trapnz(reversed, TRAP);
-                let count = self.fb.ins().isub(end, index);
-                let address = self.runtime_value(Runtime::ReadRange, &[token, type_id, index, count])?;
-                return Ok(vec![address, count]);
-            }
-            _ => {}
-        }
-
-        let incoming = if matches!(op, TryInit | InitUnchecked | ReplaceUnchecked) {
-            Some(self.abi_lanes(operand()?)?)
-        } else {
-            None
-        };
-        let mode = match op {
-            Init | TryInit | InitUnchecked => CellMode::Initialize,
-            Take | TakeUnchecked => CellMode::Take,
-            _ => CellMode::Read,
-        };
-        let (status, address) = self.cell(token, type_id, index, mode)?;
-        if op == Initialized {
-            let value = self.fb.ins().icmp_imm_s(super::IntCC::Equal, status, 0);
-            return Ok(vec![self.fb.ins().uextend(I64, value)]);
-        }
-
-        if op.proof_admitted() {
-            // Keep a native bounds and occupancy check regardless of source proof admission.
-            self.fb.ins().trapnz(status, TRAP);
-            let addr = address;
-            return Ok(match op {
-                InitUnchecked => {
-                    self.store_typed(
-                        addr,
-                        element,
-                        incoming.as_deref().expect("initialized payload"),
-                    )?;
-                    vec![]
-                }
-                TakeUnchecked => self.load_typed(addr, element)?,
-                ReplaceUnchecked => {
-                    let previous = self.load_typed(addr, element)?;
-                    self.store_typed(addr, element, incoming.as_deref().expect("replacement payload"))?;
-                    previous
-                }
-                _ => return Err(error("unsupported proof-admitted buffer operation")),
-            });
-        }
-
-        self.result(
-            result,
-            status,
-            |b| {
-                // init/swap evaluate a copyable payload only after the guard succeeds.
-                let late = if matches!(op, Init | Swap) {
-                    Some(b.abi_lanes(operand()?)?)
-                } else {
-                    None
-                };
-                let result = match op {
-                    Read | Take | Swap => b.load_typed(address, element)?,
-                    Ref => vec![address],
-                    _ => vec![],
-                };
-                if let Some(values) = late.as_deref().or(incoming.as_deref()) {
-                    b.store_typed(address, element, values)?;
-                }
-                Ok(result)
-            },
-            |_| Ok(incoming.clone().unwrap_or_else(|| vec![status])),
-        )
+        self.allocation_access(op, receiver, index, value, buffer)
     }
 }

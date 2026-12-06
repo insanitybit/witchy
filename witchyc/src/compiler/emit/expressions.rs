@@ -24,7 +24,7 @@ impl Emitter<'_> {
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
-            Value::Capacity(..) | Value::TryRelease(..) =>
+            Value::LegacyStorage(..) =>
                 unreachable!("legacy checked storage is rejected before Wasm emission"),
             Value::Storage { op, receiver, index, value, buffer } =>
                 self.storage(out, *op, receiver, index, value.as_deref(), *buffer),

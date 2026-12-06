@@ -5,73 +5,37 @@
 use core::{ffi::c_void, ptr};
 
 #[path = "heap_checked.rs"]
-mod checked;
+pub(crate) mod checked;
 
 #[cfg(test)]
 #[test]
-fn allocated_buffers_transfer_and_release() {
+fn pointer_arrays_transfer_ranges_and_release() {
+    use checked::{witchy_checked_allocate_array as allocate, witchy_checked_array_range as range,
+        witchy_checked_release_array as release};
+
     witchy_allow_allocator();
     unsafe {
-        let first = witchy_allocate(2, 1, 1, 4);
-        assert!(first > 2);
-        let second = witchy_allocate(2, 1, 1, 4);
-        assert!(second > 2);
-        assert_eq!(witchy_cell(first, 1, 4, u64::from(READ)), 1);
-        assert_eq!(witchy_cell(first, 1, 0, u64::from(READ)), 2);
-        let value = 7u8;
-        witchy_fill(first, 1, 4, &value);
-        let address = witchy_cell(first, 1, 0, u64::from(READ));
-        assert!(address > 2);
-        let payload = witchy_buffer_pointer(first, 1);
-        assert_eq!(address as usize, payload.addr());
-        assert_eq!(payload.read(), value);
-        assert_eq!(witchy_read_word(first, 1, 0, 4), 0x07070707);
-        witchy_transfer(first, second, 1, 0, 4, 1);
-        assert_eq!(witchy_release(first, 1), 0);
-        assert_eq!(witchy_read_word(second, 1, 0, 4), 0x07070707);
-        witchy_take_prefix(second, 1, 4);
-        assert_eq!(witchy_release(second, 1), 0);
-
-        // Exercise actual ABI operations across empty and partial ranges. The
-        // independent word/mask model does not inspect the buffer metadata.
         for count in 0..=4usize {
             for offset in 0..=4usize {
-                let source = witchy_allocate(2, 1, 1, 4);
-                assert!(source > 2);
-                let target = witchy_allocate(2, 1, 1, 8);
-                assert!(target > 2);
-                let word = 0x8877_6655u64;
-                let expected = word & ((1u64 << (count * 8)) - 1);
-                witchy_init_word(source, 1, 0, count, word);
-                assert_eq!(witchy_read_word(source, 1, 0, count), expected);
-                witchy_transfer(source, target, 1, offset, count, 1);
-                assert_eq!(witchy_release(source, 1), 0);
-                assert_eq!(witchy_read_word(target, 1, offset, count), expected);
-                assert_eq!(witchy_release(target, 1), u64::from(count != 0));
-                if count != 0 {
-                    for index in offset..offset + count {
-                        assert!(witchy_cell(target, 1, index, u64::from(TAKE)) > 2);
-                    }
-                    assert_eq!(witchy_release(target, 1), 0);
-                }
+                let source = allocate(2, 4, 1, 1);
+                let target = allocate(2, 8, 1, 1);
+                assert!(!source.is_null() && !target.is_null());
+                let word = [0x55, 0x66, 0x77, 0x88];
+                witchy_copy_slice(range(source, 0, count, INIT), word.as_ptr(), count);
+                let from = range(source, 0, count, TAKE);
+                let to = range(target, offset, count, INIT);
+                witchy_copy_slice(to, from, count);
+                release(source, 4, 1);
+
+                let bytes = range(target, offset, count, TAKE);
+                assert_eq!(core::slice::from_raw_parts(bytes, count), &word[..count]);
+                release(target, 8, 1);
             }
         }
-        let owner = witchy_allocate(2, 1, 1, 8);
-        witchy_init_word(owner, 1, 0, 4, 0x8877_6655);
-        let payload = witchy_buffer_pointer(owner, 1);
-        let copy_from = payload.add(1);
-        witchy_init_slice(owner, 1, 4, copy_from, 3);
-        assert_eq!(witchy_read_word(owner, 1, 4, 3), 0x88_7766);
-        witchy_take_prefix(owner, 1, 7);
-        assert_eq!(witchy_release(owner, 1), 0);
-
-        // Empty owners remain distinct while live, and own no elements.
-        let first = witchy_allocate(2, 1, 8, 0);
-        let second = witchy_allocate(2, 1, 8, 0);
-        assert!(first > 2 && second > 2 && first != second);
-        assert_eq!(witchy_cell(first, 1, 0, u64::from(INIT)), 1);
-        assert_eq!(witchy_release(first, 1), 0);
-        assert_eq!(witchy_release(second, 1), 0);
+        let empty = allocate(2, 0, 8, 8);
+        assert_eq!(empty.addr(), 8);
+        assert_eq!(range(empty, 0, 0, READ), empty);
+        release(empty, 0, 8);
     }
 }
 
@@ -204,106 +168,6 @@ unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
     }
 }
 
-// Buffer's checked operations use the same payload layout and shadow
-// allocation state as diagnostic Allocation operations. The temporary ABI
-// carries addresses as words because it also returns small error codes.
-fn address(owner: u64) -> *mut u8 {
-    ptr::without_provenance_mut(owner as usize)
-}
-
-fn typed(owner: u64, kind: u64) -> *mut checked::Allocation {
-    if kind == 0 {
-        trap();
-    }
-    checked::lookup(address(owner), kind)
-}
-
-unsafe fn range(allocation: *mut checked::Allocation, from: usize, count: usize, mode: u8) -> *mut u8 {
-    unsafe { (*allocation).range(from, count, mode).unwrap_or_else(|| trap()) }
-}
-
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_allocate(grant: u64, kind: u64, stride: u64, count: u64) -> u64 {
-    if grant != 2 || unsafe { !HEAP.granted } || kind == 0 || stride == 0 || stride > 2048 {
-        trap();
-    }
-    if count > BYTE_LIMIT as u64 / stride {
-        unsafe { ALLOCATIONS += 1 };
-        return 1;
-    }
-    let data = checked::allocate(grant, count as usize, stride as usize, 8, kind);
-    if data.is_null() { 2 } else { data.expose_provenance() as u64 }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_capacity(owner: u64, kind: u64) -> u64 {
-    unsafe { (*typed(owner, kind)).count as u64 }
-}
-
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_release(owner: u64, kind: u64) -> u64 {
-    let allocation = unsafe { &*typed(owner, kind) };
-    if !allocation.is_empty() {
-        return 1;
-    }
-    checked::release(address(owner), kind, allocation.count, allocation.stride);
-    0
-}
-
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_cell(owner: u64, kind: u64, index: usize, mode: u64) -> u64 {
-    let allocation = unsafe { &mut *typed(owner, kind) };
-    if mode > u64::from(READ) {
-        trap();
-    }
-    if index >= allocation.count {
-        return 1;
-    }
-    allocation.range(index, 1, mode as u8)
-        .map_or(2, |cell| cell.expose_provenance() as u64)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_read_range(owner: u64, kind: u64, from: usize, count: usize) -> u64 {
-    unsafe { range(typed(owner, kind), from, count, READ).expose_provenance() as u64 }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_take_prefix(owner: u64, kind: u64, count: usize) {
-    unsafe { range(typed(owner, kind), 0, count, TAKE); }
-}
-
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_transfer(
-    source: u64,
-    target: u64,
-    kind: u64,
-    at: usize,
-    count: usize,
-    take: u64,
-) {
-    let src = typed(source, kind);
-    let dst = typed(target, kind);
-    let stride = unsafe { (*src).stride };
-    if stride != unsafe { (*dst).stride } || take > 1 || (take != 0 && source == target) {
-        trap();
-    }
-    unsafe {
-        let from = range(src, 0, count, if take == 0 { READ } else { TAKE });
-        let to = range(dst, at, count, INIT);
-        ptr::copy(from, to, count * stride);
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_fill(owner: u64, kind: u64, count: usize, element: *const u8) {
-    let allocation = typed(owner, kind);
-    unsafe {
-        let base = range(allocation, 0, count, INIT);
-        witchy_fill_array(base, count, (*allocation).stride, element);
-    }
-}
-
 /// Initialize a proved vacant range with copies of a live element.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_fill_array(base: *mut u8, count: usize, stride: usize, element: *const u8) {
@@ -355,61 +219,7 @@ fn filling_copies_an_aliased_element_within_the_target() {
 }
 
 #[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_read_word(
-    handle: u64,
-    kind: u64,
-    from: usize,
-    count: usize,
-) -> u64 {
-    let buffer = typed(handle, kind);
-    if unsafe { (*buffer).stride } != 1 || count > 8 {
-        trap();
-    }
-    let mut word = [0; 8];
-    unsafe {
-        ptr::copy_nonoverlapping(
-            range(buffer, from, count, READ),
-            word.as_mut_ptr(),
-            count,
-        );
-    }
-    u64::from_le_bytes(word)
-}
-
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_init_word(
-    handle: u64,
-    kind: u64,
-    from: usize,
-    count: usize,
-    word: u64,
-) {
-    let buffer = typed(handle, kind);
-    if unsafe { (*buffer).stride } != 1 || count > 8 {
-        trap();
-    }
-    unsafe {
-        let bytes = range(buffer, from, count, INIT);
-        ptr::copy_nonoverlapping(word.to_le_bytes().as_ptr(), bytes, count);
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_init_slice(
-    token: u64, kind: u64, at: usize, source: *const u8, count: usize,
-) {
-    let buffer = typed(token, kind);
-    unsafe {
-        let target = range(buffer, at, count, INIT);
-        if count != 0 {
-            // The compiler supplies a live shared slice with this element layout.
-            ptr::copy(source, target, count * (*buffer).stride);
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_copy_slice(target: *mut u8, source: *const u8, bytes: usize) {
+pub(crate) unsafe extern "C" fn witchy_copy_slice(target: *mut u8, source: *const u8, bytes: usize) {
     if bytes != 0 {
         unsafe { ptr::copy(source, target, bytes) };
     }
@@ -444,9 +254,4 @@ fn slice_copy_preserves_bytes_outside_destination() {
         };
         assert_eq!(byte, expected);
     }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_buffer_pointer(owner: u64, kind: u64) -> *mut u8 {
-    unsafe { range(typed(owner, kind), 0, 0, READ) }
 }

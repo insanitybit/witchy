@@ -23,8 +23,8 @@ impl Body<'_, '_> {
             } => {
                 return self.allocation(expr.ty, allocator, capacity, *type_id, *direct);
             }
-            Logical::Capacity(value, type_id) => self.capacity(value, *type_id)?,
-            Logical::TryRelease(value, type_id) => return self.release(expr.ty, value, *type_id),
+            Logical::Capacity(..) | Logical::TryRelease(..) =>
+                return Err(error(super::storage::ALLOCATION_REQUIRED)),
             Logical::Storage {
                 op,
                 receiver,
@@ -32,7 +32,7 @@ impl Body<'_, '_> {
                 value,
                 buffer,
             } => {
-                return self.storage(expr.ty, *op, receiver, index, value.as_deref(), *buffer);
+                return self.storage(*op, receiver, index, value.as_deref(), *buffer);
             }
             Logical::Exchange(left, right) => {
                 let lhs = self.locate(left)?;
