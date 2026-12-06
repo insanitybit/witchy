@@ -1,18 +1,41 @@
-// Clauses describe source places; they emit no runtime instructions.
-type StorageBox<T>:
-    backing: Buffer<T>
-    used: USize
-    limit: USize
-    invariant storage(backing, used, limit)
+// The capacity belongs to the owner. The proof describes its initialized range.
+sealed type EmptyStorage<T>:
+    backing: Allocation<T>
+    limit: U64
+    invariant memory.prefix(backing, 0, limit)
 
-fn keep<T>(input: StorageBox<T>) -> StorageBox<T>:
-    requires storage(input)
-    ensures storage(result)
-    var renamed = move input
-    return move renamed
+fn empty<T>(allocator: &Allocator, limit: U64) -> Result<EmptyStorage<T>, U64>:
+    ensures match result:
+        Ok(storage):
+            storage.limit == limit
+        Err(code):
+            true
+    proof:
+        auto
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, limit)
+    match move made:
+        Ok(backing):
+            return Ok(EmptyStorage(move backing, limit))
+        Err(code):
+            return Err(code)
 
-fn main(console: Console<Write>):
-    let empty: StorageBox<U64> = StorageBox(memory.alloc(1), 0, 1)
-    let returned = keep(move empty)
-    memory.release(returned.backing)
+fn keep<T>(input: EmptyStorage<T>) -> EmptyStorage<T>:
+    ensures result.limit == old(input.limit)
+    ensures memory.unchanged(result.backing, old(input.backing))
+    proof:
+        auto
+    return move input
+
+fn close<T>(input: EmptyStorage<T>):
+    ensures memory.released(old(input.backing))
+    proof:
+        auto
+    let limit = input.limit
+    memory.release_allocation(move input.backing, limit)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<EmptyStorage<U64>, U64> = empty(&allocator, 1)
+    let Ok(storage) = move made else Err(_):
+        return
+    close(keep(move storage))
     console.print_int(73)

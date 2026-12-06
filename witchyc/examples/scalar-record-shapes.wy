@@ -24,39 +24,39 @@ fn relay_nested(value: Nested) -> Nested:
     ensures result.child.octet == old(value.child.octet)
     return move value
 
-fn main(console: Console<Write>):
+fn main(console: Console<Write>, allocator: Allocator):
     let zero: U8 = 0
     let full: U8 = 255
     let seven: U8 = 7
-    var one: Buffer<One> = memory.alloc(1)
-    memory.init(&mut one, 0, One(full))
-    let one_value: One = memory.take(&mut one, 0)
+    let one_result: Result<Box<One>, One> = memory.try_box(&allocator, One(full))
+    let Ok(one) = move one_result else Err(_):
+        unreachable
+    let one_value = memory.unbox(move one)
     let relayed = relay_one(move one_value)
     console.print_int(U8.to_u64(relayed.octet))
     discard(move relayed)
-    memory.release(one)
-    var reversed: Buffer<Reordered> = memory.alloc(1)
-    memory.init(&mut reversed, 0, Reordered(4294967297, zero))
-    let reversed_value: Reordered = memory.take(&mut reversed, 0)
+    let reversed_result: Result<Box<Reordered>, Reordered> = memory.try_box(&allocator, Reordered(4294967297, zero))
+    let Ok(reversed) = move reversed_result else Err(_):
+        unreachable
+    let reversed_value = memory.unbox(move reversed)
     console.print_int(reversed_value.word)
     console.print_int(U8.to_u64(reversed_value.octet))
     discard(move reversed_value)
-    memory.release(reversed)
-    var nested: Buffer<Nested> = memory.alloc(1)
-    memory.init(&mut nested, 0, Nested(seven, Reordered(8589934595, full)))
-    let nested_value: Nested = memory.take(&mut nested, 0)
+    let nested_result: Result<Box<Nested>, Nested> = memory.try_box(&allocator, Nested(seven, Reordered(8589934595, full)))
+    let Ok(nested) = move nested_result else Err(_):
+        unreachable
+    let nested_value = memory.unbox(move nested)
     let relayed_nested = relay_nested(move nested_value)
     console.print_int(U8.to_u64(relayed_nested.octet))
     console.print_int(relayed_nested.child.word)
     console.print_int(U8.to_u64(relayed_nested.child.octet))
     discard(move relayed_nested)
-    memory.release(nested)
-    var three: Buffer<Triple> = memory.alloc(1)
-    memory.init(&mut three, 0, Triple(zero, 12884901889, seven))
-    let three_value: Triple = memory.take(&mut three, 0)
+    let three_result: Result<Box<Triple>, Triple> = memory.try_box(&allocator, Triple(zero, 12884901889, seven))
+    let Ok(three) = move three_result else Err(_):
+        unreachable
+    let three_value = memory.unbox(move three)
     console.print_int(U8.to_u64(three_value.first))
     console.print_int(three_value.word)
     console.print_int(U8.to_u64(three_value.last))
     discard(move three_value)
-    memory.release(three)
     console.print_int(42)
