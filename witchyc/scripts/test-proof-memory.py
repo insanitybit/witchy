@@ -22,7 +22,7 @@ client = (repo/('tests/fixtures/proof-memory-cleanup.wy' if a.suite == 'cleanup'
 if a.suite == 'cleanup':
     assert a.case == 'positive'
     library = ''
-if a.suite == 'get':
+if a.suite in ('get', 'init'):
     library = ''
 source, output = a.out/'program.wy', a.out/'program.wasm'
 env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), WITCHY_WASM_READY_BINDING=str(a.binding),
@@ -68,7 +68,7 @@ def execute(name):
     code, data, errors = invoke([a.runtime, output, '--output', '--allocator'], name)
     expected = '7\n10\n11\n12\n13\n14\n18446744073709551615\n1\n9\n4294967296\n15\n16\n'
     if a.suite == 'init':
-        values = [10] + [7]*10 + [99,10,20,9,0,5,1,9,9,1,0,9,18446744073709551615,2,18446744073709551615,4294967296,1,0,9,4294967296,11,18446744073709551615,9,0,123,1,123,0,30]
+        values = [10] + [7]*10 + [99,10,20,9,18446744073709551615,2,1,4294967296,18446744073709551615,30]
         expected = ''.join(f'{value}\n' for value in values)
     if a.suite in ('ordinary', 'migration', 'reserve'):
         values = [3,4,7,9,11,1,3,11,18446744073709551615,4294967296,17,1,0,1,7,4294967296,9,18446744073709551615,11,17,9,1,1,7,9,0,1,7,9,0,99,404,9,18446744073709551615,1,404,9,0,0,404]
@@ -86,7 +86,7 @@ try:
         code, data, errors = compile_text(library+client, 'positive')
         assert code == 0 and not errors, (code, errors)
         receipt = json.loads(data)
-        if a.suite != 'get':
+        if a.suite not in ('get', 'init'):
             assert receipt['source_sha256'] == sha(source.read_bytes())
         assert receipt['wasm_sha256'] == sha(output.read_bytes())
         memory = [g for g in receipt['obligations'] if g.get('source_model') == 'witchy.proof-required-memory.v5']
@@ -98,13 +98,14 @@ try:
         elif a.suite == 'get':
             assert any(g['function'] == 'Vec.get' and g['goal_kind'] == 'function_body' for g in memory)
             assert any(g['function'] == 'main' and g.get('callee') == 'Vec.get' for g in memory)
+        elif a.suite == 'init':
+            for function in ('Vec.push_spare_mut', 'Vec.replace_mut'):
+                assert any(g['function'] == function and g['goal_kind'] == 'function_body' for g in memory)
+            assert any(g['function'] == 'seed' and g.get('callee') == 'Vec.push_spare_mut' for g in memory)
+            assert any(g['function'] == 'init_if_empty' and g.get('callee') == 'Vec.replace_mut' for g in memory)
         else:
             assert any(g['function'] == 'memory_get_unchecked' for g in memory)
             assert any(g.get('callee') == 'memory_get_unchecked' and g['function'] == 'vec_get' for g in memory)
-        if a.suite == 'init':
-            assert any(g['function'] == 'memory_init_unchecked' and g['goal_kind'] == 'function_body' for g in memory)
-            assert any(g.get('callee') == 'memory_init_unchecked' and g['function'] == 'vec_push_spare_mut' for g in memory)
-            assert any(g.get('callee') == 'memory_get_unchecked' and g['function'] == 'init_and_read_if_empty' for g in memory)
         if a.suite in ('ordinary', 'migration', 'reserve'):
             records = [g for g in receipt['obligations'] if g.get('source_model') == 'witchy.checked-storage-record.v5']
             assert any(g['function'] == 'vec_push_spare' and g['goal_kind'] == 'function_body' and g['outcome'] == 'fresh_kernel_checked' for g in records)
@@ -124,13 +125,16 @@ try:
         report['source_sha256'] = sha(source.read_bytes())
         report['wasm_sha256'] = sha(output.read_bytes())
         execute('actual-wasmtime')
-    elif a.suite == 'get':
+    elif a.suite in ('get', 'init'):
         assert a.reference and a.reference.is_file()
         reference = a.reference.read_bytes()
         output.write_bytes(reference)
-        name = 'false-lookup-postcondition'
+        name, body_start = (
+            ('false-lookup-postcondition', '    if index >= 3:') if a.suite == 'get' else
+            ('false-init-postcondition', '    let Ok(entry) = entries.get(index) else Err(code):')
+        )
         if not a.only or name in a.only:
-            guarded = client.replace('    if index >= 3:', '    ensures false\n    proof:\n        auto\n    if index >= 3:', 1)
+            guarded = client.replace(body_start, '    ensures false\n    proof:\n        auto\n' + body_start, 1)
             assert guarded != client
             code, data, errors = compile_text(guarded, name)
             assert code != 0 and not data and 'W0402' in errors, (name, code, errors)
@@ -156,25 +160,6 @@ try:
             ('mutable-proof-context', library+'fn mutable_read<T>(buffer: &mut Buffer<T>, index: U64, item: T) -> T:\n    requires index < memory.capacity(buffer)\n    requires memory.initialized(buffer, index)\n    ensures true\n    proof:\n        auto\n    memory.swap(buffer, index, item)\n    return memory.get_unchecked(buffer, index)\n'+client, 'W0401'),
             ('owned-payload', library+'fn owner_payload(buffer: Buffer<Buffer<U8>>):\n    return\n'+client, 'W0403'),
         ]
-        if a.suite == 'init':
-            start, end = library.index('fn memory_init_unchecked'), library.index('fn vec_buffer_close')
-            raw = library[start:end]
-            def init_changed(changed): return library[:start]+changed+library[end:]+client
-            wrong_payload = raw.replace('fn memory_init_unchecked<T>', 'fn wrong_payload<T>').replace('item: T):', 'item: T, other: T):').replace('memory.init_unchecked(buffer, index, item)', 'memory.init_unchecked(buffer, index, other)')
-            shared = raw.replace('fn memory_init_unchecked<T>', 'fn shared_write<T>').replace('buffer: &mut Buffer<T>', 'buffer: &Buffer<T>')
-            tests = [
-                ('init-missing-proof', init_changed(raw.replace('    proof:\n        auto\n', '', 1)), 'W0401'),
-                ('init-missing-bounds', init_changed(raw.replace('    requires index < memory.capacity(buffer)\n', '', 1)), 'W0402'),
-                ('init-missing-empty', init_changed(raw.replace('    requires memory.empty(buffer, index)\n', '', 1)), 'W0402'),
-                ('init-wrong-index', init_changed(raw.replace('memory.init_unchecked(buffer, index, item)', 'let write_index = memory.capacity(buffer)\n    memory.init_unchecked(buffer, write_index, item)')), 'W0402'),
-                ('init-wrong-payload', library+wrong_payload+client, 'W0402'),
-                ('init-wrong-frame', init_changed(raw.replace('memory.unchanged_except(buffer, old(buffer), index)', 'memory.unchanged_except(buffer, old(buffer), index + 1)')), 'W0402'),
-                ('init-twice', init_changed(raw.replace('    return\n', '    memory.init_unchecked(buffer, index, item)\n    return\n', 1)), 'W0402'),
-                ('init-weak-post', init_changed(raw.replace('    ensures memory.cell(buffer, index, item)\n', '', 1)), 'W0402'),
-                ('init-unused-unproved', library+'fn unproved_init<T>(buffer: &mut Buffer<T>, index: U64, item: T):\n    memory.init_unchecked(buffer, index, item)\n'+client, 'W0401'),
-                ('init-shared-permission', library+shared+client, 'W0401'),
-                ('init-owned-payload', library+'fn owner_payload(buffer: Buffer<Buffer<U8>>):\n    return\n'+client, 'W0403'),
-            ]
         if a.suite == 'ordinary':
             start, end = library.index('fn vec_push_spare<T>'), library.index('fn vec_take_last<T>')
             raw = library[start:end]
