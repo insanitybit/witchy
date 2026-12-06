@@ -37,7 +37,7 @@ pub fn parse_type(text: &str) -> Result<Type, Diagnostic> {
     for token in &mut tokens {
         if let Kind::Name(name) = &mut token.kind && name.contains("__witchy_") { *name = name.replace("__witchy_at__", "@").replace("__witchy_hash__", "#"); }
     }
-    let mut parser = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 };
+    let mut parser = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 };
     parser.ty()
 }
 
@@ -74,6 +74,12 @@ pub fn parse_modules(source: &str, modules: &[usize]) -> Result<Program, Diagnos
 }
 
 pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target) -> Result<Program, Diagnostic> {
+    parse_target_inner(source, modules, members, test_entry, production_entry, target, true)
+}
+
+fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, allow_checkpoint: bool) -> Result<Program, Diagnostic> {
+    #[cfg(test)]
+    let original_source = source;
     let mut marked_declarations = Vec::new();
     // Derive recipes are templates, not declarations: taken out before anything reads tokens.
     let (source, recipes) = recipe::lift(source, modules)?;
@@ -90,7 +96,7 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
         (separated, Default::default())
     };
     let mut parser = Parser {
-        quiet: Vec::new(),
+        quiet: Vec::new(), token_reads: Default::default(),
         tokens,
         cursor: 0,
         depth: 0,
@@ -128,7 +134,42 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     parser.results = results(&parser.tokens, &parser.modules);
     parser.recipes = recipes;
     let mut declarations = Vec::new();
+    let prefix_end = (allow_checkpoint && modules.len() > 1 && members.is_empty() && test_entry.is_none() && production_entry.is_none()
+        && (cfg!(test) || crate::compiler::resident_analysis_active()))
+        .then(|| *modules.last().unwrap());
+    let mut pending = None;
+    let reused = prefix_end.is_some_and(|end| PARSER_CHECKPOINT.with_borrow(|saved| {
+        let Some(saved) = saved.as_ref().filter(|saved| {
+            saved.end == end && saved.target == target
+                && saved.state.modules == parser.modules && saved.state.constants == parser.constants
+                && saved.state.recipes == parser.recipes && saved.state.results == parser.results
+                && saved.state.renamer == parser.renamer && saved.state.shared_private == parser.shared_private
+                && parser.tokens.starts_with(&saved.prefix)
+                && parser.peek_token(saved.state.cursor).is_some_and(|token| token.span.start >= end)
+        }) else { return false };
+        let tokens = std::mem::take(&mut parser.tokens);
+        parser = saved.state.clone();
+        parser.tokens = tokens;
+        declarations = saved.declarations.clone();
+        true
+    }));
+    let mut before_prefix = (prefix_end.is_some() && !reused).then(|| {
+        parser.token_reads.set(Some(0));
+        parser.tokens.clone()
+    });
     while !parser.at(&Kind::End) {
+        if !declarations.is_empty()
+            && let Some(end) = prefix_end.filter(|end| parser.token().span.start >= *end)
+            && let Some(mut original) = before_prefix.take()
+            && original == parser.tokens {
+            let observed = parser.token_reads.take().unwrap_or_default().max(parser.cursor);
+            if observed > original.len() { continue; }
+            original.truncate(observed);
+            let tokens = std::mem::take(&mut parser.tokens);
+            let state = parser.clone();
+            parser.tokens = tokens;
+            pending = Some(ParserCheckpoint { target, end, prefix: original, state, declarations: declarations.clone() });
+        }
         // `import NAME FILE`, written by bundling (wasm/files.rs) where the source said `import`.
         if matches!(&parser.token().kind, Kind::Name(n) if n == "import") {
             let importer = parser.module();
@@ -263,7 +304,7 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -324,12 +365,35 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     }
     let standard = root(&mut package, count as u32);
     let packages: Vec<(u32, bool)> = (0..count as u32).map(|file| { let r = root(&mut package, file); (r, r == standard) }).collect();
-    Ok(Program { pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() })
+    if let Some(saved) = pending {
+        PARSER_CHECKPOINT.with_borrow_mut(|slot| *slot = Some(saved));
+    }
+    let program = Program { pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() };
+    #[cfg(test)]
+    if reused {
+        let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, false)?;
+        assert_eq!(program, fresh, "parser checkpoint changed the AST");
+    }
+    Ok(program)
 }
 
+struct ParserCheckpoint {
+    target: Target,
+    end: usize,
+    prefix: Vec<Token>,
+    state: Parser,
+    declarations: Vec<Declaration>,
+}
+
+thread_local! {
+    static PARSER_CHECKPOINT: std::cell::RefCell<Option<ParserCheckpoint>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Clone)]
 struct Parser {
     /// The `nosuspend:` blocks of the function being parsed, as source ranges.
     quiet: Vec<(usize, usize)>,
+    token_reads: std::cell::Cell<Option<usize>>,
     tokens: Vec<Token>,
     cursor: usize,
     depth: usize,
@@ -411,7 +475,7 @@ struct Parser {
 impl Parser {
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 }
     }
 }
 
@@ -433,7 +497,20 @@ impl Parser {
         result
     }
     fn token(&self) -> &Token {
-        &self.tokens[self.cursor]
+        &self.read_token(self.cursor)
+    }
+    fn note_token_read(&self, end: usize) {
+        if let Some(previous) = self.token_reads.get() {
+            self.token_reads.set(Some(previous.max(end)));
+        }
+    }
+    fn read_token(&self, index: usize) -> &Token {
+        self.note_token_read(index + 1);
+        &self.tokens[index]
+    }
+    fn peek_token(&self, index: usize) -> Option<&Token> {
+        self.note_token_read(index + 1);
+        self.tokens.get(index)
     }
     fn at(&self, kind: &Kind) -> bool {
         self.token().kind == *kind
@@ -443,7 +520,7 @@ impl Parser {
         let at = self.cursor;
         // What a block bound is out of a closure's reach once the block ends, whatever kind
         // of block it was (found by an adversarial review: a sibling block's name was captured).
-        match self.tokens[at].kind {
+        match self.read_token(at).kind {
             Kind::End => {}
             Kind::Indent => { self.cursor += 1; self.indent += 1 }
             Kind::Dedent => {
@@ -455,7 +532,7 @@ impl Parser {
             }
             _ => self.cursor += 1,
         }
-        &self.tokens[at]
+        &self.read_token(at)
     }
     fn error(&self, message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
         Diagnostic::new("W0100", self.token().span.clone(), message)
@@ -589,7 +666,7 @@ impl Parser {
         let name = self.name()?;
         self.expect(Kind::Symbol(":"))?;
         // `self: Self { &name, &mut count }`: a receiver that borrows only these fields.
-        if name == "self" && matches!(&self.token().kind, Kind::Name(n) if n == "Self") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("{"))) {
+        if name == "self" && matches!(&self.token().kind, Kind::Name(n) if n == "Self") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("{"))) {
             self.take();
             self.take();
             let fields = self.parameters("}", |parser| {
@@ -607,7 +684,7 @@ impl Parser {
         self.nested(Self::type_inner)
     }
     fn type_inner(&mut self) -> Result<Type, Diagnostic> {
-        if matches!(&self.token().kind, Kind::Name(n) if n == "fn") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "fn") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
             if !self.fn_types { return Err(self.error("a function type is a parameter's type in this first version: `f: fn(U64) -> U64`")); }
             self.take();
             return self.function_type();
@@ -750,17 +827,17 @@ impl Parser {
         }
         // `grantable capability UiRoot:`: policy data `main` may take, granted by the run.
         let grantable = matches!(&self.token().kind, Kind::Name(n) if n == "grantable")
-            && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "capability");
+            && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "capability");
         if grantable {
             self.take();
-            if matches!(self.tokens.get(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "from") {
+            if matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "from") {
                 return Err(self.error("a grantable capability carries policy data and no host authority: declare its fields, not `from`"));
             }
         }
         // `capability ConfigDir from Dir<Read>` (book: capabilities-narrowing.md): a sealed
         // record holding the capability, which only this file may build or open.
         if matches!(&self.token().kind, Kind::Name(n) if n == "capability")
-            && matches!(self.tokens.get(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "from") {
+            && matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "from") {
             let module = self.module();
             self.take();
             let span = self.token().span.clone();
@@ -801,7 +878,7 @@ impl Parser {
             return Ok(Declaration::Predicate { module, public, name, generics, parameters, body });
         }
         // `gen fn`: a generator (docs/design-generators.md).
-        if matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
             let at = self.token().span.clone();
             self.take();
             self.take();
@@ -839,7 +916,7 @@ impl Parser {
             if function.required { return Err(Diagnostic::new("W0100", at, "a function needs a body")); }
             return Ok(Declaration::Function(function));
         }
-        if matches!(&self.token().kind, Kind::Name(n) if n == "trait") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "trait") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
             let span = self.token().span.clone();
             self.take();
             let name = self.name()?;
@@ -866,7 +943,7 @@ impl Parser {
             return Ok(Declaration::Trait { name, generics, methods, span });
         }
         if self.keyword("impl") {
-            let span = self.tokens[self.cursor - 1].span.clone();
+            let span = self.read_token(self.cursor - 1).span.clone();
             let (generics, any, bounds, quiet) = self.bounded_generics()?;
             if quiet.contains(&true) { return Err(Diagnostic::new("W0100", span.clone(), "`nosuspend` bounds a function's type parameter, not an impl's")); }
             let mut head_at = self.cursor;
@@ -890,7 +967,7 @@ impl Parser {
                 let nopanic = self.keyword("nopanic").then_some(at);
                 // `gen fn` in an impl: a generator method. Its state type and `next_mut` go beside
                 // the program's other declarations; the method itself makes the state.
-                if implements.is_none() && matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
+                if implements.is_none() && matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
                     if pure || nopanic.is_some() { return Err(Diagnostic::new("W0100", method_span, "a generator method is not `pure` or `nopanic`")); }
                     let Type::Named(owner, _) = &target else { return Err(Diagnostic::new("W0100", method_span, "a generator method belongs to a named type")); };
                     let at = self.token().span.clone();
@@ -953,7 +1030,7 @@ impl Parser {
         // policy data beside it (book: "Capabilities that carry policy").
         let capability = matches!(&self.token().kind, Kind::Name(n) if n == "capability");
         let sealed = capability || (matches!(&self.token().kind, Kind::Name(n) if n == "sealed")
-            && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "type"));
+            && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "type"));
         if sealed { self.take(); }
         if capability || self.keyword("type") {
             let span = self.token().span.clone();
@@ -1026,7 +1103,7 @@ impl Parser {
             while !self.at(&Kind::Dedent) {
                 // A member with no `:` after its name is a variant, not a field.
                 let variant = matches!(&self.token().kind, Kind::Name(n) if n != "invariant")
-                    && !matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":")));
+                    && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":")));
                 if variant {
                     let name = self.name()?;
                     let payload = self.held()?;
@@ -1165,7 +1242,7 @@ impl Parser {
     /// Whether the name at the cursor is followed by what starts a statement's rest: a call, a
     /// field or method, or an assignment (`console.line(...)`, `total += 1`, `main()`).
     fn statement_follows(&self) -> bool {
-        matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind),
+        matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind),
             Some(Kind::Symbol("." | "(" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "[")))
     }
     /// The file the current token was written in.
@@ -1289,21 +1366,22 @@ impl Parser {
     /// The block's tokens from the cursor are rewritten; a view receiver's `self: Self { ... }`
     /// keeps its word.
     fn self_is(&mut self, head: std::ops::Range<usize>) {
+        self.note_token_read(head.end);
         let written: Vec<Token> = self.tokens[head].to_vec();
         let bare = written.iter().position(|t| matches!(t.kind, Kind::Symbol("<"))).map_or(written.len(), |i| i);
         let mut depth = 0usize;
         let mut at = self.cursor;
         while at < self.tokens.len() {
-            match &self.tokens[at].kind {
+            match &self.read_token(at).kind {
                 Kind::Indent => depth += 1,
                 Kind::Dedent => { if depth == 0 { break; } depth -= 1; }
                 Kind::End => break,
                 Kind::Name(word) if word == "Self" => {
-                    let view = at >= 2 && matches!(&self.tokens[at - 2].kind, Kind::Name(w) if w == "self") && matches!(self.tokens[at - 1].kind, Kind::Symbol(":"))
-                        && matches!(self.tokens.get(at + 1).map(|t| &t.kind), Some(Kind::Symbol("{")));
+                    let view = at >= 2 && matches!(&self.read_token(at - 2).kind, Kind::Name(w) if w == "self") && matches!(self.read_token(at - 1).kind, Kind::Symbol(":"))
+                        && matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol("{")));
                     if !view {
-                        let used = if matches!(self.tokens.get(at + 1).map(|t| &t.kind), Some(Kind::Symbol("(" | "."))) { &written[..bare] } else { &written[..] };
-                        let span = self.tokens[at].span.clone();
+                        let used = if matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol("(" | "."))) { &written[..bare] } else { &written[..] };
+                        let span = self.read_token(at).span.clone();
                         let replacement: Vec<Token> = used.iter().map(|t| Token { span: span.clone(), ..t.clone() }).collect();
                         let count = replacement.len();
                         self.tokens.splice(at..at + 1, replacement);
@@ -1460,7 +1538,7 @@ impl Parser {
             let step = if self.keyword("auto") { ProofStep::Auto }
                 else if self.keyword("have") {
                     if matches!(self.token().kind, Kind::Name(_))
-                        && self.tokens.get(self.cursor + 1).is_some_and(|token|token.kind == Kind::Symbol(":")) {
+                        && self.peek_token(self.cursor + 1).is_some_and(|token|token.kind == Kind::Symbol(":")) {
                         let name = self.name()?; self.expect(Kind::Symbol(":"))?;
                         ProofStep::NamedHave { name, claim: self.expression(0)? }
                     } else { ProofStep::Have(self.expression(0)?) }
@@ -1520,7 +1598,7 @@ impl Parser {
         if self.symbol("(") {
             let inner = matches!(&self.token().kind, Kind::Symbol("."))
                 || matches!(&self.token().kind, Kind::Name(name) if name.starts_with(|c: char| c.is_ascii_uppercase()))
-                || matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("(")));
+                || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("(")));
             if inner { nested = Some(Box::new(self.nested(|p| p.pattern())?)); } else {
                 let first = self.name()?;
                 // `Variant(a, b)`: one name for each value the variant holds.
@@ -1550,7 +1628,7 @@ impl Parser {
                 break;
             }
             // `k:` last: the `_` arm, with the value bound to `k`.
-            if let Kind::Name(name) = self.token().kind.clone() && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":"))) {
+            if let Kind::Name(name) = self.token().kind.clone() && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":"))) {
                 let span = self.token().span.clone();
                 self.take();
                 let mut body = vec![Statement::Bind { mutable: false, name, ty: None, value: Expr { kind: value.kind.clone(), span }, proof: None }];
@@ -1594,7 +1672,7 @@ impl Parser {
         // `yield value`: the next value of the `gen fn` being read.
         // `yield` outside a `gen fn` (a closure inside one is outside it too).
         if !self.generator && matches!(&self.token().kind, Kind::Name(n) if n == "yield")
-            && !matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("=" | "(" | "." | "+=" | "-="))) {
+            && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("=" | "(" | "." | "+=" | "-="))) {
             return Err(self.error("`yield` is written in a `gen fn`, and a closure inside one is not part of it"));
         }
         if self.generator && self.keyword("yield") {
@@ -1647,7 +1725,7 @@ impl Parser {
         }
         let here = self.token().span.clone();
         for (word, statement) in [("break", Statement::Break), ("continue", Statement::Continue), ("unreachable", Statement::Unreachable(Site { span: here, why: Why::Written }))] {
-            if matches!(&self.token().kind, Kind::Name(n) if n == word) && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Newline)) {
+            if matches!(&self.token().kind, Kind::Name(n) if n == word) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Newline)) {
                 self.take(); self.expect(Kind::Newline)?;
                 return Ok(statement);
             }
@@ -1697,29 +1775,29 @@ impl Parser {
         // starts `let (a, b) = ?for<at>`. `for (i, x) in values.enumerate():` is
         // `for i, x in values:`, the walk with an index. Both are rewritten here, in the tokens,
         // and parsed as those loops.
-        if matches!(&self.token().kind, Kind::Name(n) if n == "for") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "for") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
             let at = self.token().span.clone();
             let mut close = self.cursor + 2;
             let mut names = Vec::new();
             loop {
-                match self.tokens.get(close).map(|t| &t.kind) {
+                match self.peek_token(close).map(|t| &t.kind) {
                     Some(Kind::Name(name)) => names.push(name.clone()),
                     _ => return Err(Diagnostic::new("W0100", at, "`for (a, b) in` names each part of the value")),
                 }
-                match self.tokens.get(close + 1).map(|t| &t.kind) {
+                match self.peek_token(close + 1).map(|t| &t.kind) {
                     Some(Kind::Symbol(",")) => close += 2,
                     Some(Kind::Symbol(")")) => { close += 1; break; }
                     _ => return Err(Diagnostic::new("W0100", at, "`for (a, b) in` names each part of the value")),
                 }
             }
             if names.len() < 2 { return Err(Diagnostic::new("W0100", at, "`for (a, b) in` takes a value of two parts or more apart; one name is `for item in`")); }
-            if !matches!(self.tokens.get(close + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "in") { return Err(Diagnostic::new("W0100", at, "expected `in` after `for (a, b)`")); }
+            if !matches!(self.peek_token(close + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "in") { return Err(Diagnostic::new("W0100", at, "expected `in` after `for (a, b)`")); }
             // The first `:` at depth 0, where the block opens (review: the last one could be a
             // body's, were a one-line body allowed).
             let mut depth = 0i32;
             let mut colon = None;
             for index in close + 2..self.tokens.len() {
-                match &self.tokens[index].kind {
+                match &self.read_token(index).kind {
                     Kind::Symbol("(" | "[" | "{") => depth += 1,
                     Kind::Symbol(")" | "]" | "}") => depth -= 1,
                     Kind::Symbol(":") if depth == 0 => { colon = Some(index); break; }
@@ -1729,10 +1807,10 @@ impl Parser {
             }
             let Some(colon) = colon else { return Err(Diagnostic::new("W0100", at, "expected `:` here; a line that opens a block (`if`, `for`, `while`, `match`, `fn`, `type`) ends with `:`")) };
             let enumerate = names.len() == 2 && colon >= 4
-                && matches!(&self.tokens[colon - 4].kind, Kind::Symbol("."))
-                && matches!(&self.tokens[colon - 3].kind, Kind::Name(n) if n == "enumerate")
-                && matches!(&self.tokens[colon - 2].kind, Kind::Symbol("("))
-                && matches!(&self.tokens[colon - 1].kind, Kind::Symbol(")"));
+                && matches!(&self.read_token(colon - 4).kind, Kind::Symbol("."))
+                && matches!(&self.read_token(colon - 3).kind, Kind::Name(n) if n == "enumerate")
+                && matches!(&self.read_token(colon - 2).kind, Kind::Symbol("("))
+                && matches!(&self.read_token(colon - 1).kind, Kind::Symbol(")"));
             let token = |kind: Kind| Token { kind, span: at.clone() };
             if enumerate {
                 self.tokens.drain(colon - 4..colon);
@@ -1750,8 +1828,8 @@ impl Parser {
             return Ok(made);
         }
         // `for item in …` or `for index, item in container`.
-        let pair = matches!(self.tokens.get(self.cursor + 2).map(|t| &t.kind), Some(Kind::Symbol(","))) && matches!(self.tokens.get(self.cursor + 4).map(|t| &t.kind), Some(Kind::Name(n)) if n == "in");
-        if matches!(&self.token().kind, Kind::Name(n) if n == "for") && (pair || matches!(self.tokens.get(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "in")) {
+        let pair = matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Symbol(","))) && matches!(self.peek_token(self.cursor + 4).map(|t| &t.kind), Some(Kind::Name(n)) if n == "in");
+        if matches!(&self.token().kind, Kind::Name(n) if n == "for") && (pair || matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "in")) {
             self.take();
             let index = if pair { let name = self.name()?; self.take(); Some(name) } else { None };
             let binding = self.name()?;
@@ -1793,10 +1871,10 @@ impl Parser {
         }
         // `nosuspend:`: no call in the block may pause its task, cleanup included. The block is
         // an ordinary block; its range is what the effect check reads (docs/design-async.md).
-        if matches!(&self.token().kind, Kind::Name(n) if n == "nosuspend") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":"))) {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "nosuspend") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":"))) {
             let start = self.take().span.start;
             let body = self.block()?;
-            let end = self.tokens[self.cursor.saturating_sub(1)].span.end;
+            let end = self.read_token(self.cursor.saturating_sub(1)).span.end;
             self.quiet.push((start, end));
             return Ok(Statement::Block(body));
         }
@@ -1833,12 +1911,12 @@ impl Parser {
             let mut depth = 0usize;
             let mut one_line = false;
             for at in self.cursor + 1..self.tokens.len() {
-                match &self.tokens[at].kind {
+                match &self.read_token(at).kind {
                     Kind::Newline | Kind::End => break,
                     Kind::Symbol("(" | "[" | "{") => depth += 1,
                     Kind::Symbol(")" | "]" | "}") => depth = depth.saturating_sub(1),
                     Kind::Symbol(":") if depth == 0 => {
-                        one_line = !matches!(self.tokens.get(at + 1).map(|t| &t.kind), Some(Kind::Newline) | None);
+                        one_line = !matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Newline) | None);
                         break;
                     }
                     _ => {}
@@ -1894,7 +1972,7 @@ impl Parser {
             return Ok(Statement::If { condition, yes, no });
         }
         // `var (a, b) = pair`: the same, each name a variable.
-        if matches!(&self.token().kind, Kind::Name(n) if n == "var") && matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "var") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
             self.take();
             return self.tuple_binding(true);
         }
@@ -1913,7 +1991,7 @@ impl Parser {
             }
             // `let (a, b) = pair`: a tuple opened by position; `_` takes nothing from its place.
             if self.at(&Kind::Symbol("(")) { return self.tuple_binding(false); }
-            if self.tokens.get(self.cursor + 1).is_some_and(|token| token.kind == Kind::Symbol("(")) {
+            if self.peek_token(self.cursor + 1).is_some_and(|token| token.kind == Kind::Symbol("(")) {
                 let variant = self.name()?;
                 self.expect(Kind::Symbol("("))?;
                 let mut names = self.parameters(")", Self::name)?;
@@ -2003,7 +2081,7 @@ impl Parser {
         };
         // A `match` or `if` bound as a value ends with its own block.
         // A closure with a block body ends with that block too (closure.rs).
-        let block_ended = self.cursor > 0 && matches!(self.tokens[self.cursor - 1].kind, Kind::Dedent);
+        let block_ended = self.cursor > 0 && matches!(self.read_token(self.cursor - 1).kind, Kind::Dedent);
         if !matches!(statement, Statement::Choose { .. }) && !block_ended { self.expect(Kind::Newline)?; }
         Ok(statement)
     }
@@ -2014,8 +2092,8 @@ impl Parser {
         match &self.token().kind {
             Kind::Name(n) if n == "match" => true,
             Kind::Name(n) if n == "if" => {
-                let end = self.tokens[self.cursor..].iter().position(|t| matches!(t.kind, Kind::Newline | Kind::End)).map_or(self.tokens.len(), |n| self.cursor + n);
-                end > self.cursor && matches!(self.tokens[end - 1].kind, Kind::Symbol(":"))
+                let end = (self.cursor..self.tokens.len()).find(|&index| matches!(self.read_token(index).kind, Kind::Newline | Kind::End)).unwrap_or(self.tokens.len());
+                end > self.cursor && matches!(self.read_token(end - 1).kind, Kind::Symbol(":"))
             }
             _ => false,
         }
@@ -2200,4 +2278,38 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
         for name in keys { match found.get(&name) { Some(_) => { found.insert(name, None); } None => { found.insert(name, ty.clone()); } } }
     }
     found
+}
+
+#[cfg(test)]
+mod checkpoint_differential {
+    use super::*;
+
+    #[test]
+    fn import_prefix_reuse_preserves_current_suffix_and_global_inputs() {
+        let prefix = "pub fn bump(n: U64) -> U64:\n    return n + 1\n";
+        let suffixes = [
+            "import library 0\nfn main():\n    let x = library.bump(1)\n    return\n",
+            "import library 0\nfn main():\n    let renamed = library.bump(1)\n    return\n",
+            "import library 0\nfn later() -> U64:\n    return 2\nfn main():\n    return\n",
+            "import library 0\nfn later() -> Bool:\n    return true\nfn main():\n    return\n",
+            "import library 0\nfn main():\n    let =\n",
+        ];
+        for prefix in [prefix, "pub fn bump(n: U64) -> U64:\n    return n + 2\n"] {
+            for (index, suffix) in suffixes.iter().enumerate() {
+                let source = format!("{prefix}{suffix}");
+                let modules = [0, prefix.len()];
+                let parse = |checkpoint| parse_target_inner(
+                    &source, &modules, &Default::default(), None, None, Target::Wasm, checkpoint,
+                );
+                match (parse(true), parse(false)) {
+                    (Ok(cached), Ok(fresh)) if index < 4 => assert_eq!(cached, fresh),
+                    (Err(cached), Err(fresh)) if index == 4 => assert_eq!(
+                        (cached.code, cached.span, cached.message),
+                        (fresh.code, fresh.span, fresh.message),
+                    ),
+                    _ => panic!("checkpoint changed parse outcome"),
+                }
+            }
+        }
+    }
 }

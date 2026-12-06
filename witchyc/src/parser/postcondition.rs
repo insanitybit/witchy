@@ -53,7 +53,7 @@ impl Parser {
                 }
             }
             p.expect(Kind::Dedent)?;
-            let span = start..p.tokens[p.cursor - 1].span.end;
+            let span = start..p.read_token(p.cursor - 1).span.end;
             Ok(Expr { kind: Expression::SpecCase { value, arms, guarded }, span })
         })
     }
@@ -84,7 +84,7 @@ impl Parser {
             }
             parser.expect(Kind::Dedent)?;
             Ok(Postcondition { kind: PostconditionKind::Match { value, arms },
-                span: start..parser.tokens[parser.cursor - 1].span.end })
+                span: start..parser.read_token(parser.cursor - 1).span.end })
         })
     }
 }

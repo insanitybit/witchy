@@ -194,7 +194,7 @@ impl Parser {
         };
         let mut left = Expr {
             kind,
-            span: start..self.tokens[self.cursor - 1].span.end,
+            span: start..self.read_token(self.cursor - 1).span.end,
         };
         self.deeper(&left.span)?;
         let mut operations = 0;
@@ -227,7 +227,7 @@ impl Parser {
                                 let end = value.span.end;
                                 return Ok(Expr { kind: Expression::Labelled("..".into(), Box::new(value)), span: start..end });
                             }
-                            if matches!(p.token().kind, Kind::Name(_)) && matches!(p.tokens.get(p.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":"))) {
+                            if matches!(p.token().kind, Kind::Name(_)) && matches!(p.peek_token(p.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(":"))) {
                                 let start = p.token().span.start;
                                 let label = p.name()?;
                                 p.take();
@@ -276,14 +276,14 @@ impl Parser {
                 };
                 left = Expr {
                     kind,
-                    span: start..self.tokens[self.cursor - 1].span.end,
+                    span: start..self.read_token(self.cursor - 1).span.end,
                 };
                 continue;
             }
             // `<<` and `>>` are two `<` or `>` with nothing between, so `Vec<Vec<U64>>` still
             // closes two type lists. Looser to tighter, as the book has them: `|`, `^`, `&`, shifts.
             let doubled = |parser: &Self, symbol: &str| matches!(parser.token().kind, Kind::Symbol(s) if s == symbol)
-                && parser.tokens.get(parser.cursor + 1).is_some_and(|next| matches!(next.kind, Kind::Symbol(s) if s == symbol) && next.span.start == parser.token().span.end);
+                && parser.peek_token(parser.cursor + 1).is_some_and(|next| matches!(next.kind, Kind::Symbol(s) if s == symbol) && next.span.start == parser.token().span.end);
             let shift = if doubled(self, "<") { Some("<<") } else if doubled(self, ">") { Some(">>") } else { None };
             let (op, precedence) = match (shift, &self.token().kind) {
                 (Some(op), _) => (op, 11),

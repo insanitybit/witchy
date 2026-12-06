@@ -20,7 +20,7 @@ pub(super) type Shared = BTreeMap<String, BTreeSet<usize>>;
 /// What renaming a file's tokens needs: the shared names, and what each file imports by name,
 /// names bare by `from`, and reaches. Kept so the code a derive recipe writes is renamed as its
 /// own file's code is (definition-site resolution of recipes, 2026-11-19).
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Renamer {
     shared: Shared,
     imports: BTreeMap<(usize, String), usize>,
