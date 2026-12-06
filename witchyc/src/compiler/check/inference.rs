@@ -510,8 +510,6 @@ impl Checker<'_> {
                         "init"=>Some(self.layouts.result([Ty::Unit,Ty::U64])?),
                         "init_unchecked"|"exchange"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
                         "read_word_unchecked"=>Some(Ty::U64),
-                        "take"=>if let Some(arg)=args.first(){let id=self.buffer_argument(arg).ok();
-                            if let Some(id)=id{let t=self.layouts.buffers()[id as usize].element;Some(self.layouts.result([t,Ty::U64])?)}else{None}}else{None},
                         _=>None,
                     }
                 },

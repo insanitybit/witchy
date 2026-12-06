@@ -36,8 +36,8 @@ fn an_any_body_cannot_copy_or_drop_its_values(){
 fn only_take_and_unchecked_init_touch_cells_that_may_own(){
     assert!(refused("fn peek<T: Any>(storage: &Allocation<T>) -> T:\n    return memory.get_unchecked(storage, 0)\n\nfn main():\n    return\n").contains("Copy storage"));
     assert!(refused("fn clear<T: Any>(storage: &mut Allocation<T>):\n    memory.take_prefix_unchecked(storage, 1)\n\nfn main():\n    return\n").contains("empties Copy elements only"));
-    checked("fn out<T: Any>(buffer: &mut Buffer<T>) -> Result<T, U64>:\n    return memory.take(buffer, 0)\n\nfn main():\n    return\n").unwrap();
-    assert!(refused("fn spill<T: Any>(buffer: &mut Buffer<T>):\n    let _ = memory.take(buffer, 0)\n    return\n\nfn main():\n    return\n").contains("discard"));
+    checked("fn out<T: Any>(storage: Box<T>) -> T:\n    return memory.unbox(move storage)\n\nfn main():\n    return\n").unwrap();
+    assert!(refused("fn spill<T: Any>(storage: &mut Allocation<T>):\n    let _ = memory.take_unchecked(storage, 0)\n    return\n\nfn main():\n    return\n").contains("discard"));
 }
 const PAIR:&str="type Pair<T>:\n    left: Box<U8>\n    right: T\n\n";
 const CLOSE:&str="fn close(boxed: Box<U8>):\n    let _ = memory.unbox(move boxed)\n\n";

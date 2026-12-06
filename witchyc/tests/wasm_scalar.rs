@@ -1090,6 +1090,7 @@ fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating()
         ("fn main():\n    memory.ref(1, 0)\n", "unsupported memory primitive: `memory.ref`"),
         ("fn main():\n    memory.mut(1, 0)\n", "unsupported memory primitive: `memory.mut`"),
         ("fn main():\n    memory.try_init(1, 0, 2)\n", "unsupported memory primitive: `memory.try_init`"),
+        ("fn main():\n    memory.take(1, 0)\n", "unsupported memory primitive: `memory.take`"),
         ("fn bad(p: &mut Buffer<[U8; 31]>):\n    let _ = memory.init(p, 0, [1; 31])\nfn main():\n    return\n", "at most 30 element carriers"),
     ] { linear_w0401_refuses(source, reason); }
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Buffer<U8>):\n    let _ = memory.init(p, 0, true)\nfn main():\n    return\n").unwrap_err();
@@ -1257,7 +1258,7 @@ fn physical_target_obligations_refuse_after_semantics_before_proof_or_emission()
     let body=(0..257).map(|i|format!("    let local{i} = 1\n")).collect::<String>();
     linear_w0401_refuses(&format!("fn bad():\n{body}fn main():\n    return\n"), "at most 256 scalar locals");
     for n in [31, 32] {
-        linear_w0401_refuses(&format!("fn bad(p: &mut Buffer<[U8; {n}]>):\n    let _ = memory.take(p, 0)\nfn main():\n    return\n"), "at most 30 element carriers");
+        linear_w0401_refuses(&format!("fn bad(owner: Box<[U8; {n}]>):\n    let _ = memory.unbox(move owner)\nfn main():\n    return\n"), "at most 30 element carriers");
     }
     let wide="fn bad() -> Result<[U8; 32], U64>:\n    return Err(0)\nfn main():\n    return\n";
     let e=compile(wide).unwrap_err(); assert_eq!(e.code,"W0403");assert!(e.message.contains("32 private carriers"));

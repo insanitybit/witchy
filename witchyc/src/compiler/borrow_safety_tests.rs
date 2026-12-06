@@ -23,7 +23,7 @@ sealed type Vault:
     slots: [U64; 2]
 
 sealed type Store:
-    data: Buffer<U64>
+    data: Allocation<U64>
 
 type Holder:
     vault: Vault
@@ -61,8 +61,8 @@ fn sealed_ancestors_protect_explicit_reborrow_method_and_intrinsic_routes() {
         "fn tamper(v: &mut Vault):\n    overwrite(&mut (*v).slots[0])\n",
         "fn tamper(v: &mut Vault):\n    (*v).gauge.reset()\n",
         "fn tamper(v: &mut Vault):\n    Gauge.reset(&mut (*v).gauge)\n",
-        "fn tamper(v: &mut Store):\n    let _ = memory.init(&mut (*v).data, 0, 1)\n",
-        "fn tamper(v: &mut Store):\n    let _ = memory.take(&mut (*v).data, 0)\n",
+        "fn tamper(v: &mut Store):\n    let _ = memory.slice_mut_unchecked(&mut (*v).data, 0, 1)\n",
+        "fn tamper(v: &mut Store):\n    memory.discard_range_unchecked(&mut (*v).data, 0, 1)\n",
         "fn tamper(v: &mut Store):\n    let _ = memory.replace_unchecked(&mut (*v).data, 0, 1)\n",
         "fn tamper(v: &mut Store):\n    memory.init_unchecked(&mut (*v).data, 0, 1)\n",
         "fn tamper(v: &mut Store):\n    memory.take_unchecked(&mut (*v).data, 0)\n",

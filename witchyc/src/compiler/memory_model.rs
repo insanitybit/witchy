@@ -504,17 +504,6 @@ impl Model<'_>{
         Value::Sum{arm,payload}=>Symbol::Sum(*arm,Box::new(self.value(s,payload)?)),
         _=>return Err(error("memory proof unsupported expression/effect")),
     })}
-    /// A discarded checked Take needs no invented T/result witness. The exact
-    /// normal cell effect is None when in bounds, otherwise unchanged; taking an
-    /// already-empty cell has the same logical state on its Err arm.
-    fn discarded(&mut self,s:&mut State,e:&Expr)->Result<()>{
-        if let Value::Storage{op:StorageOp::Take,receiver,index,value:None,..}=&e.kind{
-            self.count()?;let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof Take receiver requires buffer"));};
-            if !self.foci[id as usize].mutable{return Err(error("memory proof Take requires exclusive borrowed focus"));}
-            let i=nat(&self.value(s,index)?)?.to_string();let cap=self.foci[id as usize].cap.clone();let old=s.cells[&id].clone();self.indices.insert(i.clone());
-            let updated=self.bind("Nat → Option α",format!("(fun j : Nat => if j = {i} ∧ {i} < {cap} then none else {old} j)"))?;s.cells.insert(id,updated);Ok(())
-        }else{self.value(s,e)?;Ok(())}
-    }
     fn store(&mut self,s:&mut State,p:&Place,op:Option<Binary>,e:&Expr)->Result<()>{
         let local=self.function.locals.get(p.root as usize).ok_or_else(||error("memory proof missing local"))?;
         if let(false,true,true,Ty::Unsigned(width))=(p.pointer,p.projections.is_empty(),local.mutable,p.ty){
@@ -649,23 +638,8 @@ impl Model<'_>{
         }Ok(out)
     }
     fn run(&mut self,body:&[Stmt],mut states:Vec<State>)->Result<Vec<State>>{for stmt in body{let mut next=vec![];for mut s in states{self.count()?;match stmt{
-        Stmt::Set(id,e)=>{let v=self.value(&mut s,e)?;s.locals.insert(*id,v);next.push(s)},Stmt::Eval(e)=>{self.discarded(&mut s,e)?;next.push(s)},
+        Stmt::Set(id,e)=>{let v=self.value(&mut s,e)?;s.locals.insert(*id,v);next.push(s)},Stmt::Eval(e)=>{self.value(&mut s,e)?;next.push(s)},
         Stmt::Return(e, _, _)=>if let Value::Call(c)=&e.kind{for(facts,v)in self.call(&mut s,c)?{let mut after=s.clone();after.path.extend(facts);self.returned(&after,&v)?;}}else{let v=self.value(&mut s,e)?;self.returned(&s,&v)?;},
-        // A checked take either moves the value out and leaves the cell empty, or changes nothing.
-        Stmt::Match{value,arms} if matches!(&value.kind,Value::Storage{op:StorageOp::Take,value:None,..})&&arms.len()==2=>{
-            let Value::Storage{receiver,index,..}=&value.kind else{unreachable!("guarded")};
-            let Symbol::Buffer(id)=self.value(&mut s,receiver)? else{return Err(error("memory proof Take receiver requires buffer"));};
-            if !self.foci[id as usize].mutable{return Err(error("memory proof Take requires exclusive borrowed focus"));}
-            let i=nat(&self.value(&mut s,index)?)?.to_string();let cap=self.foci[id as usize].cap.clone();let old=s.cells[&id].clone();self.indices.insert(i.clone());
-            let present=format!("({i} < {cap} ∧ {old} {i} ≠ none)");
-            let mut taken=s.clone();taken.path.push(present.clone());
-            let updated=self.bind("Nat → Option α",format!("(fun j : Nat => if j = {i} then none else {old} j)"))?;taken.cells.insert(id,updated);
-            if let Some(binding)=arms[0].binding{taken.locals.insert(binding,Symbol::Slot(format!("{old} {i}")));}
-            next.extend(self.run(&arms[0].body,vec![taken])?);
-            s.path.push(format!("¬ {present}"));let code=self.ghost("Nat")?;self.ranges.push(code.clone());
-            if let Some(binding)=arms[1].binding{s.locals.insert(binding,Symbol::Nat(code));}
-            next.extend(self.run(&arms[1].body,vec![s])?);
-        },
         Stmt::Match{value,arms}=>{let outcomes=if let Value::Call(c)=&value.kind{self.call(&mut s,c)?}else{vec![(vec![],self.value(&mut s,value)?)]};
             for(facts,v)in outcomes{let Symbol::Sum(arm,payload)=v else{return Err(error("memory proof match requires an actual Result"));};let mut after=s.clone();after.path.extend(facts);
                 let chosen=&arms[arm as usize];if let Some(id)=chosen.binding{after.locals.insert(id,*payload);}next.extend(self.run(&chosen.body,vec![after])?);}},

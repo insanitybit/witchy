@@ -38,7 +38,7 @@ impl Checker<'_> {
         }
         self.layouts.enable_heap();
         // Direct storage carries no runtime key, length, or initialization bitmap.
-        if matches!(method, "init" | "take") {
+        if method == "init" {
             if let Some(Ok(id)) = args.first().map(|arg| self.buffer_argument(arg)) {
                 if self.layouts.buffers()[id as usize].direct {
                     return Err(error(format!("memory.{method} requires runtime cell state; access an Allocation with a storage proof")));
@@ -577,31 +577,26 @@ impl Checker<'_> {
                 (element, Value::Storage { op, receiver: Box::new(receiver),
                     index: Box::new(index), value, buffer })
             }
-            "init" | "take" => {
-                let payload = method == "init";
-                let op = if payload { StorageOp::Init } else { StorageOp::Take };
-                if args.len() != if payload { 3 } else { 2 } {
-                    return Err(error("typed storage operation takes Buffer borrow, index and optional value"));
-                }
-                let buffer = self.buffer_argument(&args[0])?;
+            "init" => {
+                let [arg, index, item] = args else { return Err(error("memory.init takes a Buffer borrow, index and value")); };
+                let buffer = self.buffer_argument(arg)?;
                 let element = self.layouts.buffers()[buffer as usize].element;
-                // Guarded initialization drops its payload on failure.
-                if payload { self.layouts.copy_storage(element)?; }
+                self.layouts.copy_storage(element)?;
                 self.element_limits.push(element);
-                let ty = self.layouts.result([if op == StorageOp::Init { Ty::Unit } else { element }, Ty::U64])?;
+                let ty = self.layouts.result([Ty::Unit, Ty::U64])?;
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(&args[0], Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
-                    let index = self.expect(&args[1], Ty::U64)?;
-                    // Receiver and index ALWAYS execute. Only payload is skipped on normal guard Err.
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let index = self.expect(index, Ty::U64)?;
+                    // The operand is evaluated when bounds and occupancy allow the write.
                     let skipped = self.flow.clone();
-                    let value = if payload { Some(Box::new(self.expect(&args[2], element)?)) } else { None };
-                    if payload { self.flow = Flow::join(&skipped, &[(&skipped, false), (&self.flow, false)]); }
+                    let value = self.expect(item, element)?;
+                    self.flow = Flow::join(&skipped, &[(&skipped, false), (&self.flow, false)]);
                     Ok((receiver, index, value))
                 })();
-                self.loans = saved; // retain enclosing call loans even after an intrinsic error
+                self.loans = saved;
                 let (receiver, index, value) = checked?;
-                (ty, Value::Storage { op, receiver: Box::new(receiver), index: Box::new(index), value, buffer })
+                (ty, Value::Storage { op: StorageOp::Init, receiver: Box::new(receiver), index: Box::new(index), value: Some(Box::new(value)), buffer })
             }
             _ => return Err(error(format!("unsupported memory primitive: `memory.{method}`"))),
         })

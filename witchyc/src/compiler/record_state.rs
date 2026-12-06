@@ -89,33 +89,6 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                 out.push((s,if numeric{Symbol::Nat(v)}else{Symbol::Prop(v)}));
             }}Ok(out)
         },
-        Value::Storage{op:StorageOp::Take,receiver,index,value:None,..}=>{
-            let mut out=vec![];
-            // Evaluate actual arguments in source order. In particular, take the
-            // cell snapshot AFTER index evaluation; unsupported call effects
-            // must refuse, rather than leave a stale pre-argument heap focus.
-            for(s,receiver)in value(m,s,receiver,true)?{
-                let Symbol::Buffer(focus)=receiver else{return Err(error("record Take receiver requires an allocation focus"));};
-                for(s,index)in value(m,s,index,true)?{
-                    let index=scalar(&index)?.to_string();let descriptor=m.live_focus(&s,focus)?;
-                    let old=descriptor.cells;let cap=descriptor.capacity;
-                    let bound=m.bind("Prop",format!("{index} < {cap}"))?;
-                    m.interest(&index)?;m.write_index(&index)?;
-                    // Physical checked storage returns code 1 out of bounds,
-                    // code 2 for an empty in-bounds cell, without mutation.
-                    out.push((fork(m,&s,bound.clone(),false)?,Symbol::Sum(1,Box::new(Symbol::Nat("(1 : Nat)".into())))));
-                    let bounded=fork(m,&s,bound,true)?;
-                    let slot=m.bind("Option α",format!("{old} {index}"))?;
-                    out.push((fork(m,&bounded,format!("{slot} = none"),true)?,Symbol::Sum(1,Box::new(Symbol::Nat("(2 : Nat)".into())))));
-                    let mut full=fork(m,&bounded,format!("{slot} ≠ none"),true)?;
-                    let updated=m.bind("Nat → Option α",format!("(fun j : Nat => if j = {index} then none else {old} j)"))?;
-                    full.foci.get_mut(&focus).expect("focus").cells=updated;
-                    // The payload IS the old selected Option, with nonnull
-                    // provenance local to this Ok arm. No fresh alpha witness.
-                    out.push((full,Symbol::Sum(0,Box::new(Symbol::Stored(slot)))));
-                }
-            }Ok(out)
-        },
         // The proved take: shown in bounds and holding a value, which moves out and leaves the cell empty.
         Value::Storage{op:StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked,receiver,index,value:incoming,..} if !m.is_caller()=>{
             let mut out=vec![];
