@@ -65,7 +65,7 @@ def memory_pages_for(sizes):
     """The pages a module built with these sizes has, its program memory and the allocator's
     own beside it: what the engine must be allowed (`memory-pages`) for the module to start.
     The allocator uses 64 bytes for its state and one byte per 32-byte heap quantum
-    (`Heap::metadata_pages` in src/compiler/allocator.rs)."""
+    (`Heap::metadata_pages` in src/compiler/wasm/allocator.rs)."""
     pages, _ = sizes
     heap = pages * 65536 - 98304
     metadata = 64 + heap // 32

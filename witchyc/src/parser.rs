@@ -322,7 +322,7 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     }
     let standard = root(&mut package, count as u32);
     let packages: Vec<(u32, bool)> = (0..count as u32).map(|file| { let r = root(&mut package, file); (r, r == standard) }).collect();
-    Ok(Program { wasm32: target == Target::Wasm, text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() })
+    Ok(Program { pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() })
 }
 
 struct Parser {

@@ -1,5 +1,6 @@
 //! Storable referents; shared Console access grants no permission to copy its owner.
-use super::{ir::Ty, scalar::Scalar};
+use crate::compiler::scalar::Scalar;
+use super::ir::Ty;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pointee {
@@ -11,7 +12,7 @@ pub(super) enum Pointee {
     Console,
     Input,
     Allocator,
-    Host(super::host::Host),
+    Host(crate::compiler::host::Host),
     Allocation(u32),
     OwnedBox,
     Aggregate(u32),

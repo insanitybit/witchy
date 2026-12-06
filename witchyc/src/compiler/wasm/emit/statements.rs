@@ -6,7 +6,7 @@ impl Emitter<'_> {
             if !self.resumable { self.statement(out, stmt); continue; }
             // Going back into a paused task runs only the statements that hold the site it
             // paused in (`resume`); while running, every statement runs.
-            let count = crate::compiler::pause::count(stmt, &self.tasks.pausing);
+            let count = crate::compiler::wasm::pause::count(stmt, &self.tasks.pausing);
             indexed(out, 0x23, STATE); out.push(0x45);
             if count > 0 {
                 get(out, self.resume); Self::i32_const(out, self.site); out.push(0x6b);
@@ -103,7 +103,7 @@ impl Emitter<'_> {
                 }
                 Stmt::MatchRef { value, offsets, arms, tag: kept } => {
                     let address = self.capture(out, value);
-                    let Ty::Borrow { pointee: crate::compiler::borrow::Pointee::Sum(id), .. } = value.ty else { unreachable!("typed match") };
+                    let Ty::Borrow { pointee: crate::compiler::wasm::borrow::Pointee::Sum(id), .. } = value.ty else { unreachable!("typed match") };
                     let sum = self.layouts.sum(Ty::Sum(id)).expect("borrowed sum").clone();
                     // Read once while running; going back in, the local holds what was read.
                     if let Some(kept) = kept {
@@ -145,19 +145,19 @@ impl Emitter<'_> {
         }
     }
     /// Convert the representation on the stack to its logical variant index.
-    pub(super) fn variant_tag(out: &mut Vec<u8>, sum: &crate::compiler::sum::Sum) {
+    pub(super) fn variant_tag(out: &mut Vec<u8>, sum: &crate::compiler::wasm::sum::Sum) {
         if let Some(zero) = sum.zero_arm {
             out.push(if valtype(sum.carriers[0]) == 0x7f { 0x45 } else { 0x50 });
             if zero == 0 { out.push(0x45); }
         }
     }
-    fn stored_tag(out: &mut Vec<u8>, address: u32, sum: &crate::compiler::sum::Sum) {
+    fn stored_tag(out: &mut Vec<u8>, address: u32, sum: &crate::compiler::wasm::sum::Sum) {
         get(out, address);
         Self::memory(out, sum.carriers[0], false);
         Self::variant_tag(out, sum);
     }
 
-    fn active_arm(&mut self, out: &mut Vec<u8>, arm: &crate::compiler::match_arm::Arm, payload: u32) {
+    fn active_arm(&mut self, out: &mut Vec<u8>, arm: &crate::compiler::wasm::match_arm::Arm, payload: u32) {
         if let Some(binding) = arm.binding {
             let flat = self.layouts.flat(arm.payload);
             for slot in 0..flat.len() as u32 { get(out, payload + slot); }

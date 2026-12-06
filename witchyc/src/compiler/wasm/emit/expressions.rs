@@ -19,7 +19,7 @@ impl Emitter<'_> {
             Value::TryAlloc { allocator, capacity, type_id } => {
                 self.expr(out, allocator); Self::memory(out, Ty::Allocator, false);
                 let layout = &self.layouts.element_layouts()[(*type_id - 1) as usize];
-                let request = crate::compiler::allocator::allocation_layout(layout.stride, layout.alignment);
+                let request = crate::compiler::wasm::allocator::allocation_layout(layout.stride, layout.alignment);
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
@@ -134,7 +134,7 @@ impl Emitter<'_> {
                 if *tested && !self.proved_slices { get(out, index); get(out, start + 1); out.push(0x5a); trap_for(out, 6); }
                 get(out, start); get(out, index); out.push(0xa7);
                 Self::i32_const(out, *stride); out.extend([0x6c, 0x6a]);
-                let address = self.temporary(Ty::Borrow { mutable: false, pointee: crate::compiler::borrow::Pointee::Unsigned(crate::compiler::scalar::Scalar::U8) });
+                let address = self.temporary(Ty::Borrow { mutable: false, pointee: crate::compiler::wasm::borrow::Pointee::Unsigned(crate::compiler::scalar::Scalar::U8) });
                 indexed(out, 0x21, address);
                 self.read_location(out, &Location::Memory(address), expr.ty);
             }
@@ -256,7 +256,7 @@ impl Emitter<'_> {
             // `F64.bits` of a NaN is the one canonical NaN's bits: a NaN's payload is the only
             // thing about it that may differ between machines, and this is the only place it
             // could be seen, so the engine need not canonicalize every operation (5x on n-body).
-            Value::Float(crate::compiler::ir::Float::Bits, operands) => {
+            Value::Float(crate::compiler::wasm::ir::Float::Bits, operands) => {
                 for operand in operands { self.expr(out, operand); }
                 let value = self.temporary(Ty::F64);
                 indexed(out, 0x21, value);
@@ -266,10 +266,10 @@ impl Emitter<'_> {
                 out.push(0x1b);
             }
             Value::BoxOp(op, id, args) => self.box_operation(out, *op, *id, args, expr.ty),
-            Value::Bits(crate::compiler::ir::Bits::Packed(packed), operands) => self.packed(out, *packed, operands),
-            Value::Bits(crate::compiler::ir::Bits::MulHigh, operands) => self.mul_high(out, operands),
+            Value::Bits(crate::compiler::wasm::ir::Bits::Packed(packed), operands) => self.packed(out, *packed, operands),
+            Value::Bits(crate::compiler::wasm::ir::Bits::MulHigh, operands) => self.mul_high(out, operands),
             Value::Bits(op, operands) => {
-                use crate::compiler::ir::Bits as B;
+                use crate::compiler::wasm::ir::Bits as B;
                 let Ty::Unsigned(scalar) = expr.ty else { unreachable!("bit operations are typed unsigned") };
                 let maximum = scalar.layout().maximum();
                 let width = 64 - maximum.leading_zeros() as i64;
@@ -300,12 +300,12 @@ impl Emitter<'_> {
                 }
             }
             // A literal's bits are known: `f64.const` rather than an i64 reinterpreted.
-            Value::Float(crate::compiler::ir::Float::FromBits, operands) if matches!(operands[0].kind, Value::U64(_)) => {
+            Value::Float(crate::compiler::wasm::ir::Float::FromBits, operands) if matches!(operands[0].kind, Value::U64(_)) => {
                 let Value::U64(bits) = operands[0].kind else { unreachable!() };
                 out.push(0x44); out.extend(bits.to_le_bytes());
             }
             Value::Float(op, operands) => {
-                use crate::compiler::ir::Float as F;
+                use crate::compiler::wasm::ir::Float as F;
                 for operand in operands { self.expr(out, operand); }
                 out.push(match op {
                     F::Add => 0xa0, F::Sub => 0xa1, F::Mul => 0xa2, F::Div => 0xa3, F::Neg => 0x9a,
@@ -390,7 +390,7 @@ impl Emitter<'_> {
                 for operand in operands {
                     self.expr(out, operand);
                     // A byte slice crosses as one number: `address | length << 32`.
-                    if matches!(operand.ty, Ty::Borrow { pointee: crate::compiler::borrow::Pointee::Slice(_), .. }) {
+                    if matches!(operand.ty, Ty::Borrow { pointee: crate::compiler::wasm::borrow::Pointee::Slice(_), .. }) {
                         let flat = self.layouts.flat(operand.ty);
                         let held = self.save_stack(out, operand.ty);
                         self.read_local(out, held, flat[0]);

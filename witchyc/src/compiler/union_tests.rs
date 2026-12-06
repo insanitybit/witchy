@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 const TYPES:&str="type Small = .[Empty | TooBig(U64)]\ntype Wide = .[Empty | Missing | TooBig(U64)]\ntype Other = .[Empty | TooBig(U8)]\ntype Held = .[None | Some(Box<U8>)]\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
-    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::concrete::program(logical)?;Ok(())
+    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 const CODE:&str="fn code(e: Wide) -> U64:\n    match e:\n        .Empty:\n            return 1\n        .Missing:\n            return 2\n        .TooBig(n):\n            return n\n";

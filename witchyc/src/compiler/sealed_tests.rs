@@ -4,7 +4,7 @@ const LIBRARY:&str="sealed type Meter:\n    data: Box<U8>\n    reading: U64\n\nf
 /// The library is one file and `client` is another.
 fn checked(client:&str)->Result<(),Diagnostic>{
     let library=crate::compiler::exported(LIBRARY);let source=format!("{library}import 0\n{client}");let syntax=crate::compiler::parse_modules(&source,&[0,library.len()])?;
-    let logical=super::check::program(&syntax)?;super::concrete::program(logical)?;Ok(())
+    let logical=super::check::program(&syntax)?;super::wasm::lower_for_test(logical)?;Ok(())
 }
 fn refused(client:&str)->String{checked(client).expect_err(client).message.to_string()}
 #[test]

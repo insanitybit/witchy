@@ -1,6 +1,6 @@
 //! Sole logical-body -> concrete layout/register/frame boundary. No AST or ownership recheck.
-use super::{ir as c, logical_body as s, layout::{Layouts, Kind}, semantic_types::{Types, LayoutEntry, Kind as SemanticKind},
-    place::{Place,Projection}, logical_place, frame::Frame, match_arm::Arm, borrow::Pointee};
+use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, Kind as SemanticKind}};
+use super::{ir as c, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -39,7 +39,7 @@ impl Lower<'_> {
             s::Ty::Borrow{mutable,pointee}=>{ let t=self.ty(pointee.ty())?;
                 c::Ty::Borrow{mutable,pointee:Pointee::from_ty(t).ok_or_else(|| error("unsupported concrete borrow pointee"))?} },
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
-            s::Ty::Pointer(_, _)=>c::Ty::Unsigned(super::scalar::Scalar::U32),
+            s::Ty::Pointer(_, _)=>c::Ty::Unsigned(crate::compiler::scalar::Scalar::U32),
             s::Ty::OwnedBox(_)=>c::Ty::OwnedBox,
             s::Ty::Allocation(id) => c::Ty::Allocation(self.element_layout(id)?),
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
@@ -143,7 +143,7 @@ impl Lower<'_> {
             s::Value::Widen(v) | s::Value::ProofUtf8(v) => c::Value::Widen(Box::new(self.expr(*v, locals)?)),
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::BoxOp(op, id, vs) => {
-                use super::operations::BoxOp;
+                use crate::compiler::operations::BoxOp;
                 self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);
                 let element = if op == BoxOp::FreshPosition {
                     self.layouts.position_ids = true;
@@ -240,11 +240,11 @@ impl Lower<'_> {
 pub(super) fn program(mut program:s::Program)->Result<c::Program> {
     let main_parameters=program.main_parameters;
     let secret_slots=std::mem::take(&mut program.secret_slots);
-    lower_plan(super::instances::prepare(program)?,main_parameters,secret_slots,true)
+    lower_plan(crate::compiler::instances::prepare(program)?,main_parameters,secret_slots,true)
 }
 
 pub(super) fn apply_proofs(program: &mut c::Program, proved: &std::collections::BTreeSet<u32>) {
-    use super::scalar_vc::{INDEX_PROVED, SLICE_PROVED, UNREACHABLE_PROVED};
+    use crate::compiler::scalar_vc::{INDEX_PROVED, SLICE_PROVED, UNREACHABLE_PROVED};
     let flags = |bit| program.definitions.iter().map(|d| proved.contains(&(d | bit))).collect();
     program.proved_arithmetic = flags(0);
     program.proved_index = flags(INDEX_PROVED);
@@ -252,7 +252,7 @@ pub(super) fn apply_proofs(program: &mut c::Program, proved: &std::collections::
     program.proved_unreachable = flags(UNREACHABLE_PROVED);
 }
 
-pub(super) fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,u8)>, executable:bool)->Result<c::Program> {
+pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,u8)>, executable:bool)->Result<c::Program> {
     let main_params=plan.instances.get(plan.main as usize).map(|i|i.function.locals.iter().take(main_parameters).map(|l|l.ty).collect::<Vec<_>>()).unwrap_or_default();
     // What each emitted function holds, by name: a refusal below says which one imports it.
     let holders=plan.instances.iter().map(|i|(i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string(),
@@ -282,7 +282,7 @@ pub(super) fn lower_plan(plan:super::instances::Plan, main_parameters:usize, sec
     let output=plan.instances.iter().any(|i|i.function.locals.iter().any(|l|matches!(l.ty,s::Ty::Console|s::Ty::Borrow{pointee:s::Pointee::Console,..})));
     lower.layouts.output(output);
     // Likewise the file imports: present when an emitted function holds a directory or file.
-    let mut host=[false;super::host::Family::ALL.len()];
+    let mut host=[false;crate::compiler::host::Family::ALL.len()];
     for local in plan.instances.iter().flat_map(|i|i.function.locals.iter()) {
         if let s::Ty::Host(h)|s::Ty::Borrow{pointee:s::Pointee::Host(h),..}=local.ty && h.imported() { host[h.family().ordinal()]=true; }
     }
@@ -338,7 +338,7 @@ pub(super) fn lower_plan(plan:super::instances::Plan, main_parameters:usize, sec
         if probe.layouts.flat(result).len()>32 { return Err(refuse("a result holds at most 32 numbers: return a large array through `&mut`")); }
         let mut locals=0;
         for local in &i.function.locals {
-            if matches!(local.ty, s::Ty::Aggregate(_)) && plan.types.get(local.ty).is_some_and(|a| matches!(a.kind, super::semantic_types::Kind::Array(..))) { continue; }
+            if matches!(local.ty, s::Ty::Aggregate(_)) && plan.types.get(local.ty).is_some_and(|a| matches!(a.kind, crate::compiler::semantic_types::Kind::Array(..))) { continue; }
             let t=probe.ty(local.ty)?; locals+=probe.layouts.flat(t).len();
         }
         if locals>256 { return Err(refuse("at most 256 scalar locals outside the frame: index a large array in place, or keep it in a Vec")); }
@@ -357,7 +357,7 @@ pub(super) fn lower_plan(plan:super::instances::Plan, main_parameters:usize, sec
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
-    use super::host::Family;
+    use crate::compiler::host::Family;
     for family in [Family::FileSnapshot, Family::Crypto] {
         if program.functions.iter().any(|f| super::pause::any_expr(&f.body, &|e| matches!(e.kind, c::Value::Host(op, ..) if op.family() == family))) {
             program.host[family.ordinal()] = true;
@@ -399,7 +399,7 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
     if program.output && !held.contains(&s::Ty::Console) { return refuse("the output functions (`Console<Write>`)",&|t| t==s::Ty::Console); }
     if program.input && !held.contains(&s::Ty::Input) { return refuse("the input functions (`Console<Read>`)",&|t| t==s::Ty::Input); }
     if program.layouts.uses_heap() && !held.contains(&s::Ty::Allocator) { return refuse("the allocator (`Allocator`)",&|t| t==s::Ty::Allocator); }
-    for family in super::host::Family::ALL {
+    for family in crate::compiler::host::Family::ALL {
         // Public crypto needs no grant. The snapshot query shares the checked Files grant.
         if family.authorize().is_none() || !program.host[family.ordinal()] { continue; }
         if !held.iter().any(|t| matches!(t,s::Ty::Host(h) if h.imported() && h.family()==family)) { return refuse(&format!("the {family:?} host functions"),&|t| matches!(t,s::Ty::Host(h) if h.imported() && h.family()==family)); }
@@ -425,7 +425,7 @@ pub(super) fn test_layouts(source:&str, requests:&[crate::ast::Type])->Result<(L
 #[cfg(test)]
 mod granted_tests {
     fn lowered(source:&str)->Result<super::c::Program,crate::diagnostic::Diagnostic> {
-        let syntax=crate::compiler::parse(source)?; super::program(super::super::check::program(&syntax)?)
+        let syntax=crate::compiler::parse(source)?; super::program(crate::compiler::check::program(&syntax)?)
     }
     /// A function that prints, which `main` never reaches, does not make the module import the
     /// output functions (2026-11-22: `import net` with no Console was rejected at launch).

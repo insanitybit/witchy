@@ -99,7 +99,7 @@ overflow. `tests/fixtures/signed/beside.wy` proved then and needs a bound on
 
 ## What is trusted
 
-- The emitter's sequences in `src/compiler/emit.rs` (`signed`): the sign test for
+- The emitter's sequences in `src/compiler/wasm/emit.rs` (`signed`): the sign test for
   `+` and `-`, the divide-back test for `*`, the two tests before `/` and `%`.
   They are tested by the differential script, not proved.
 - Six more instructions in the admitted profile: `i64.lt_s`, `gt_s`, `le_s`,

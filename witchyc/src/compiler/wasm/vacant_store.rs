@@ -67,7 +67,7 @@ mod tests {
     const REFILL: &str = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    var held: Slot<T> = Vacant\n    memory.exchange(&mut (*shelf).slot, &mut held)\n    (*shelf).slot = Full(move item)\n    return move held\n\n";
     fn checked(body: &str) -> Result<Program, crate::diagnostic::Diagnostic> {
         let source = format!("{TYPES}{body}");
-        super::super::concrete::program(super::super::check::program(&crate::compiler::parse(&source)?)?)
+        super::super::concrete::program(crate::compiler::check::program(&crate::compiler::parse(&source)?)?)
     }
     fn exchanges(body: &[Stmt]) -> usize {
         body.iter().map(|stmt| match stmt {

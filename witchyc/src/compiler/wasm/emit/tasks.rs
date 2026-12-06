@@ -30,7 +30,7 @@ impl Emitter<'_> {
         body.push(0x0b);
         // What is saved: the locals live after some site (pause.rs `saved`), the site number,
         // and the frame's pointers. The emitter's other temporaries are made again going back in.
-        let live = crate::compiler::pause::saved(&f.body, f.locals.len(), &self.tasks.pausing, self.layouts);
+        let live = crate::compiler::wasm::pause::saved(&f.body, f.locals.len(), &self.tasks.pausing, self.layouts);
         // A local that lives in the frame is read and written there, and the frame stays on the
         // task's stack across the pause (its pointers are saved): it is not saved again (review:
         // an indexed [U8; 130] took 1040 bytes of save area and trapped in a 1 KiB task).
@@ -71,7 +71,7 @@ impl Emitter<'_> {
         out.extend(save);
     }
     /// Bytes of the block before the save area: the header and the input.
-    fn entry_layout(&self, entry: crate::compiler::pause::Entry) -> u32 {
+    fn entry_layout(&self, entry: crate::compiler::wasm::pause::Entry) -> u32 {
         INPUT + (self.layouts.storage(entry.input).expect("a stored input").0.div_ceil(16) * 16) as u32
     }
     /// `Task.spawn`: a block of `INPUT + input + 2 * bytes`, its header set and the input moved
@@ -79,7 +79,7 @@ impl Emitter<'_> {
     pub(super) fn spawn(&mut self, out: &mut Vec<u8>, result: Ty, allocator: &Expr, bytes: &Expr, entry: &Expr, buffer: u32) {
         let Value::Call(function, args) = &entry.kind else { unreachable!("a task's entry is a call") };
         let [input] = args.as_slice() else { unreachable!("an entry takes its input") };
-        let entry = crate::compiler::pause::Entry { function: *function, input: input.ty };
+        let entry = crate::compiler::wasm::pause::Entry { function: *function, input: input.ty };
         let kind = self.tasks.entries.iter().position(|e| *e == entry).expect("every entry is listed") as u32;
         let start = self.entry_layout(entry);
         self.expr(out, allocator);
@@ -92,7 +92,7 @@ impl Emitter<'_> {
         get(out, size); out.push(0x42); signed(out, 1 << 20); out.push(0x56); trap_if(out);
         get(out, permission); Self::memory(out, Ty::Allocator, false);
         let layout = &self.layouts.element_layouts()[(buffer - 1) as usize];
-        out.push(0x42); signed(out, crate::compiler::allocator::allocation_layout(layout.stride, layout.alignment) as i64);
+        out.push(0x42); signed(out, crate::compiler::wasm::allocator::allocation_layout(layout.stride, layout.alignment) as i64);
         out.push(0x42); signed(out, start as i64); get(out, size); out.extend([0x42, 1, 0x86, 0x7c, 0x42, 3, 0x88]);
         call(out, self.indices.try_alloc);
         let _error = self.temporary(Ty::U64); indexed(out, 0x21, _error);

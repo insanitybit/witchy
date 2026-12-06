@@ -6,7 +6,7 @@ const TYPES: &str = "type Light:\n    Red\n    Green(U64)\n\ntype Shape:\n    Ci
 const MAIN: &str = "\nfn main(console: Console<Write>):\n    var light = Green(3)\n    step(&mut light)\n";
 fn checked(rest: &str) -> Result<(), Diagnostic> {
     let source = format!("{TYPES}{rest}");
-    let logical = super::check::program(&super::parse(&source)?)?; super::concrete::program(logical)?; Ok(())
+    let logical = super::check::program(&super::parse(&source)?)?; super::wasm::lower_for_test(logical)?; Ok(())
 }
 fn step(arm: &str) -> Result<(), Diagnostic> { checked(&format!("fn step(light: &mut Light):\n    match light:\n        Red:\n            *light = Green(3)\n        Green(left):\n{arm}{MAIN}")) }
 fn refused(result: Result<(), Diagnostic>, why: &str) { let message = result.expect_err(why).message.to_string(); assert!(message.contains(why), "{message}"); }

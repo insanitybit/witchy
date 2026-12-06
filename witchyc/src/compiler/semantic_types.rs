@@ -84,7 +84,7 @@ enum SliceType {
 }
 #[derive(Clone, Default, Debug)]
 pub(super) struct Types {
-    wasm32: bool,
+    pointer_width: a::PointerWidth,
     definitions: Vec<Definition>, names: BTreeMap<String, usize>,
     pub aggregates: Vec<Aggregate>, sums: Vec<Sum>, element_layouts: Vec<ElementLayout>,
     /// The element type of each slice type `[T]`, by its number.
@@ -107,11 +107,17 @@ pub(super) struct Types {
     brands: Vec<(Ty, String)>,
     brand_sites: BTreeMap<(u32, usize), Ty>,
 }
-fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || super::sum::reserved(name) }
+fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
+pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
+    matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
+}
 impl Types {
     pub fn unsigned(&self, name: &str) -> Option<Scalar> {
         if name == "Usize" {
-            Some(if self.wasm32 { Scalar::Size32 } else { Scalar::Size64 })
+            Some(match self.pointer_width {
+                a::PointerWidth::Bits32 => Scalar::Size32,
+                a::PointerWidth::Bits64 => Scalar::Size64,
+            })
         } else {
             Scalar::named(name)
         }
@@ -132,7 +138,7 @@ impl Types {
         let record_spans = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } => Some(span.clone()), _ => None }).collect::<Vec<_>>();
         let sum_spans = program.declarations.iter().filter_map(|d| match d { a::Declaration::Sum { span, .. } => Some(span.clone()), _ => None }).collect::<Vec<_>>();
         let mut types = Self {
-            wasm32: program.wasm32,
+            pointer_width: program.pointer_width,
             text_literals: program.text_literals.iter().map(|text| text.as_str().into()).collect(),
             ..Self::default()
         };

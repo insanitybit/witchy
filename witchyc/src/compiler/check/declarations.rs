@@ -9,7 +9,7 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
             a::Declaration::Lemma(lemma) => Some(&lemma.name),
             _ => None,
         };
-        if name.is_some_and(|name| crate::compiler::sum::reserved(name)) {
+        if name.is_some_and(|name| crate::compiler::semantic_types::reserved_intrinsic_name(name)) {
             return Err(error("Result, Ok, Err, discard, Allocation and Allocator are reserved selected declaration names"));
         }
     }

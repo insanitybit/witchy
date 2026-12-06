@@ -9,7 +9,7 @@ const KEEP:&str="fn keep<T>(input: Vec<T>) -> Vec<T>:\n    ensures result.length
 /// `client` is checked as a second file after `library`.
 fn prepared(library:&str,client:&str)->Result<Vec<Goal>,Diagnostic>{
     let library=&crate::compiler::exported(library);let source=format!("{library}import 0\n{client}");let syntax=crate::compiler::parse_modules(&source,&[0,library.len()])?;
-    let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::concrete::program(logical)?;Ok(goals)
+    let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::wasm::lower_for_test(logical)?;Ok(goals)
 }
 fn body<'a>(goals:&'a [Goal],name:&str)->&'a str{&goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body")).unwrap_or_else(||panic!("no body goal for {name}")).statement}
 #[test]

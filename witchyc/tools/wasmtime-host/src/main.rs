@@ -2545,7 +2545,7 @@ fn reject(message: &str) -> wasmtime::Error { wasmtime::Error::msg(message.to_ow
 static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
 /// The check that stopped the run, when the compiler wrote which just before the `unreachable`
-/// at `offset` (`i32.const why; drop; unreachable`, src/compiler/emit.rs `trap_for`).
+/// at `offset` (`i32.const why; drop; unreachable`, src/compiler/wasm/emit.rs `trap_for`).
 fn trap_reason(offset: usize) -> Option<std::borrow::Cow<'static, str>> {
     use std::borrow::Cow;
 
@@ -2561,7 +2561,7 @@ fn trap_reason(offset: usize) -> Option<std::borrow::Cow<'static, str>> {
         7 => "a shift by the width or more",
         8 => "a slice range out of order or past the end",
         10 => "a substring endpoint lies inside a UTF-8 scalar",
-        // A trap from a function the compiler wrote into its caller (src/compiler/inline.rs): before the
+        // A trap from a function the compiler wrote into its caller (src/compiler/wasm/inline.rs): before the
         // mark, `i32.const` of that function's index in five bytes, then `drop`.
         9 => {
             if offset < 10 || bytes[offset - 10] != 0x41 || bytes[offset - 4] != 0x1a { return None; }

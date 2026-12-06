@@ -3,7 +3,7 @@
 use crate::diagnostic::Diagnostic;
 fn checked(body: &str) -> Result<(), Diagnostic> {
     let source = format!("{body}\nfn main(console: Console<Write>):\n    return\n");
-    let logical = super::check::program(&super::parse(&source)?)?; super::concrete::program(logical)?; Ok(())
+    let logical = super::check::program(&super::parse(&source)?)?; super::wasm::lower_for_test(logical)?; Ok(())
 }
 fn refused(body: &str, why: &str) { let message = checked(body).expect_err(body).message.to_string(); assert!(message.contains(why), "{body}: {message}"); }
 #[test]

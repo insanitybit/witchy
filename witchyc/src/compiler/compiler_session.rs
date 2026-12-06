@@ -1,6 +1,6 @@
 //! Operation-scoped compiler. A private Unix socket serves length-prefixed UTF-8 arguments.
 //! The creating process owns stdin. EOF closes the listener and drops all snapshots.
-use super::{Heap, allocator, caps, check, files, logical_body, proof_session, ready};
+use super::{Heap, wasm, caps, check, files, logical_body, proof_session, ready};
 use crate::{ast, diagnostic::Diagnostic};
 use std::{
     cell::RefCell,
@@ -178,7 +178,7 @@ pub(super) fn image(source: &str, starts: &[usize]) -> Option<Arc<Image>> {
             .image
             .as_ref()?
             .clone();
-        if image.heap != allocator::heap() {
+        if image.heap != wasm::heap() {
             return None;
         }
         c.reused_images += 1;
@@ -420,7 +420,7 @@ impl Session {
                     }
                 });
                 Self::publish(|checker| {
-                    allocator::with_heap(approved.heap, || {
+                    wasm::with_heap(approved.heap, || {
                         files::build_loaded(
                             &approved.input,
                             output.as_ref(),
@@ -475,7 +475,7 @@ impl Session {
                 .checked()?;
                 let input = Path::new(input);
                 Self::publish(|checker| {
-                    allocator::with_heap(heap, || {
+                    wasm::with_heap(heap, || {
                         let start = Instant::now();
                         let (source, parts) = files::read_bundle(input)?;
                         let policy = optional_text(&input.with_extension("policy"))?;

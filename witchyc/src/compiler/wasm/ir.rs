@@ -1,7 +1,8 @@
 //! A closed typed IR with checked places and explicit ownership transfers.
 //! Console is opaque affine authority supplied by the private main entry.
-use super::{scalar::Scalar, place::Place};
-pub(super) use super::operations::{Binary, Bits, Float, Signed, StorageOp};
+use crate::compiler::scalar::Scalar;
+use super::place::Place;
+pub(super) use crate::compiler::operations::{Binary, Bits, Float, Signed, StorageOp};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Ty {
     Unit,
@@ -16,7 +17,7 @@ pub(super) enum Ty {
     Input,
     Allocator,
     /// `Dir<Read>`, `File<Write>` and the rest: a handle the host issued (host.rs).
-    Host(super::host::Host),
+    Host(crate::compiler::host::Host),
     Allocation(u32),
     OwnedBox,
     Aggregate(u32),
@@ -50,7 +51,7 @@ pub(super) enum Value {
     EntryAllocator,
     /// One of `main`'s host capabilities: a directory with one right, the clock, randomness;
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
-    EntryHost(super::host::Host, u64),
+    EntryHost(crate::compiler::host::Host, u64),
     TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32 },
     Storage { op: StorageOp, receiver: Box<Expr>, index: Box<Expr>, value: Option<Box<Expr>>, buffer: u32 },
     Move { slot: u32, place: Place },
@@ -67,7 +68,7 @@ pub(super) enum Value {
     Project(Box<Expr>, u32),
     Index(Box<Expr>, Box<Expr>, u32),
     /// A slice's element `i`, by address; then the stride, and how it is reached.
-    SliceAt(Box<Expr>, Box<Expr>, u32, super::logical_body::Reach),
+    SliceAt(Box<Expr>, Box<Expr>, u32, crate::compiler::logical_body::Reach),
     /// A copy of a slice's element `i` (past the end traps); then the stride.
     /// Whether the index is tested: `false` below the length by construction (logical_body).
     SliceIndex(Box<Expr>, Box<Expr>, u32, bool),
@@ -85,7 +86,7 @@ pub(super) enum Value {
     /// An operation on F64 values.
     Float(Float, Vec<Expr>),
     Bits(Bits, Vec<Expr>),
-    BoxOp(super::operations::BoxOp, u32, Vec<Expr>),
+    BoxOp(crate::compiler::operations::BoxOp, u32, Vec<Expr>),
     Not(Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     Call(u32, Vec<Expr>),
@@ -95,7 +96,7 @@ pub(super) enum Value {
     Read(Place, bool),
     /// A host operation: the handle read from the place or given as the first operand, then
     /// one number. The handle's type says which operations are possible (host.rs).
-    Host(super::host::HostOp, Option<Place>, Vec<Expr>),
+    Host(crate::compiler::host::HostOp, Option<Place>, Vec<Expr>),
     /// `memory.exchange(&mut a, &mut b)`: the two places exchange their values; both stay initialized.
     Exchange(Place, Place),
     /// Tasks (library/wasm-tasks.wy, docs/design-async.md). `TaskSpawn` makes a block of memory
@@ -166,7 +167,7 @@ pub(super) struct Program {
     pub input: bool,
     /// Per host family (`Family::ALL` order): whether an emitted function holds one of its
     /// values, and so whether its imports are present.
-    pub host: [bool; super::host::Family::ALL.len()],
+    pub host: [bool; crate::compiler::host::Family::ALL.len()],
     pub layouts: super::layout::Layouts,
     pub semantic_receipt: String,
     pub selected_definitions: Vec<(String,usize)>,

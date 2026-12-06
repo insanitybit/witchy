@@ -3,7 +3,7 @@ use super::proof::Goal;
 use crate::diagnostic::Diagnostic;
 const GET:&str="fn memory_get_unchecked<T>(buffer: &Allocation<T>, index: U64) -> T:\n    requires index < memory.capacity(buffer)\n    requires memory.initialized(buffer, index)\n    ensures memory.cell(buffer, index, result)\n    proof:\n        auto\n    return memory.get_unchecked(buffer, index)\n";
 const VEC:&str="type Shelf<T>:\n    storage: Allocation<T>\n    length: U64\n    limit: U64\n\nfn safe_get<T>(value: &Shelf<T>, index: U64) -> Result<T, U64>:\n    requires memory.prefix(value.storage, value.length, value.limit)\n    ensures memory.unchanged(value.storage, old(value.storage))\n    proof:\n        auto\n    if index < (*value).length:\n        return Ok(memory_get_unchecked(&(*value).storage, index))\n    return Err(1)\n";
-fn prepared(source:&str)->Result<Vec<Goal>,Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;let goals=super::memory_model::prepare(&logical)?;super::concrete::program(logical)?;Ok(goals)}
+fn prepared(source:&str)->Result<Vec<Goal>,Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;let goals=super::memory_model::prepare(&logical)?;super::wasm::lower_for_test(logical)?;Ok(goals)}
 #[test]
 fn generic_unsafe_body_and_actual_safe_caller_have_distinct_nontrivial_vcs(){
     let goals=prepared(&format!("{GET}{VEC}fn main():\n    return\n")).unwrap();assert_eq!(goals.len(),3);

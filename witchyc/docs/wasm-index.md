@@ -53,7 +53,7 @@ written in becomes a candidate itself: `items[i]` calls `Vec.index`, which calls
 `Vec.get`, and both end as code in the loop. 2e7 reads, unmetered, best of
 three: `get` with a `match` 0.052 s, `items[i]` 0.051 to 0.056 s (0.068 s with
 one round). The rounds also helped String byte scans (0.092 s to 0.076 s) and
-`Vec.set` (0.068 s to 0.056 s). `src/compiler/inline.rs` has a unit test for a
+`Vec.set` (0.068 s to 0.056 s). `src/compiler/wasm/inline.rs` has a unit test for a
 call chain written in over two rounds.
 
 ## Trusted

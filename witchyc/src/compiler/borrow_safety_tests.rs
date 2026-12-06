@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 
 fn checked(source: &str) -> Result<(), Diagnostic> {
     let logical = super::check::program(&super::parse(source)?)?;
-    super::concrete::program(logical)?;
+    super::wasm::lower_for_test(logical)?;
     Ok(())
 }
 fn refused(source: &str, message: &str) {
@@ -47,7 +47,7 @@ fn modules(library: &str, client: &str) -> Result<(), Diagnostic> {
     let source = format!("{library}import 0\n{client}{MAIN}");
     let syntax = super::parse_modules(&source, &[0, library.len()])?;
     let logical = super::check::program(&syntax)?;
-    super::concrete::program(logical)?;
+    super::wasm::lower_for_test(logical)?;
     Ok(())
 }
 
@@ -358,5 +358,5 @@ fn actual_imported_public_reference_apis_keep_their_proof_obligations() {
     let logical = super::check::program(&syntax).unwrap();
     let goals = super::source_vc::prepare(&logical).unwrap();
     assert!(!goals.is_empty());
-    super::concrete::program(logical).unwrap();
+    super::wasm::lower_for_test(logical).unwrap();
 }

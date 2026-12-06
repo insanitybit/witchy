@@ -139,7 +139,7 @@ finishes (`Ok`) or pauses (`Err(token)`); `pause(token)` ends a step, and the to
 what the stepping code makes it mean. `task.close()` gives a finished task's memory back;
 a task must be closed, and closing one that is paused traps.
 
-A pause unwinds and a step rewinds, in the emitted code only (src/compiler/pause.rs, emit.rs),
+A pause unwinds and a step rewinds, in the emitted code only (src/compiler/wasm/pause.rs, emit.rs),
 in the functions that may pause and nowhere else:
 
 - Each call that may pause (a *site*) is its own statement, its arguments in locals, and

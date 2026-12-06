@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 const HELPERS:&str="fn half(value: U64) -> Result<U64, U64>:\n    if value % 2 == 0:\n        return Ok(value / 2)\n    return Err(value)\n\nfn flag(value: U64) -> Result<U64, Bool>:\n    return Err(true)\n\nfn unit(value: U64) -> Result<(), U64>:\n    return Ok(())\n\nfn keep(data: Box<U8>) -> Result<Box<U8>, U64>:\n    return Ok(move data)\n\n";
 fn checked(function:&str)->Result<(),Diagnostic>{
     let source=format!("{HELPERS}{function}\nfn main():\n    return\n");
-    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::concrete::program(logical)?;Ok(())
+    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
 }
 fn refused(function:&str)->String{checked(function).expect_err(function).message.to_string()}
 #[test]

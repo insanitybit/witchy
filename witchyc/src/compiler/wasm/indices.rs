@@ -12,7 +12,7 @@ pub(super) struct Indices {
     /// The input import: after the three output imports, before the allocator's.
     pub read: Option<u32>,
     /// Per host family: its authorizer's index, followed by one import per operation.
-    pub host: [Option<u32>; super::host::Family::ALL.len()],
+    pub host: [Option<u32>; crate::compiler::host::Family::ALL.len()],
     pub authorize: Option<u32>,
     pub source: u32,
     pub try_alloc: u32,
@@ -49,8 +49,8 @@ impl Indices {
         let read = program.input.then_some(OUTPUT * u32::from(program.output));
         let read_run = program.input.then_some(OUTPUT * u32::from(program.output) + 1);
         let mut next = OUTPUT * u32::from(program.output) + INPUT * u32::from(program.input);
-        let mut host = [None; super::host::Family::ALL.len()];
-        for family in super::host::Family::ALL {
+        let mut host = [None; crate::compiler::host::Family::ALL.len()];
+        for family in crate::compiler::host::Family::ALL {
             if !program.host[family.ordinal()] { continue; }
             host[family.ordinal()] = Some(next);
             next += family.imports();
@@ -63,7 +63,7 @@ impl Indices {
         let authorize_type = 3 + program.functions.len() as u32;
         let mut next_type = authorize_type + if heap { 1 + super::allocator::HELPERS } else { 0 };
         let extended_host_types = [3, 4, 5].map(|arity| {
-            super::host::Family::ALL.iter().any(|family| {
+            crate::compiler::host::Family::ALL.iter().any(|family| {
                 program.host[family.ordinal()] && family.ops().iter().any(|op| op.arity() == arity)
             }).then(|| {
                 let index = next_type;

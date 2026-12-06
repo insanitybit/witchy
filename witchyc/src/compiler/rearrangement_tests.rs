@@ -14,7 +14,7 @@ fn of(rest:&str,name:&str)->Option<Summary>{
     summary(&program.functions,program.functions.iter().position(|f|f.name==name).unwrap_or_else(||panic!("no function {name}")))
 }
 fn goals(rest:&str)->Result<Vec<Goal>,Diagnostic>{
-    let logical=logical(rest)?;let goals=super::source_vc::prepare(&logical)?;super::concrete::program(logical)?;Ok(goals)
+    let logical=logical(rest)?;let goals=super::source_vc::prepare(&logical)?;super::wasm::lower_for_test(logical)?;Ok(goals)
 }
 fn body(goals:&[Goal],name:&str)->String{goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body")).unwrap_or_else(||panic!("no body goal for {name}")).statement.clone()}
 fn given(index:u32)->Piece{Piece::Given(index)}
@@ -94,7 +94,7 @@ fn holder(rest:&str)->Result<(),Diagnostic>{
     let option=include_str!("../../library/wasm-option.wy").replace("import \"wasm-discard-core.wy\"\n","pub trait Discard:\n    fn discard(self: Self)\n");
     assert!(option.contains("pub trait Discard:"));
     let source=format!("{cell}{option}sealed type Holder<T>:\n    mark: *const T\n    held: Option<OccupiedCell<T>>\n    invariant when Some(cell) = held:\n        same_target(mark, cell.pointer())\n    invariant when None = held:\n        !has_address(mark)\n\n{rest}\nfn main():\n    return\n");
-    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::source_vc::prepare(&logical)?;super::concrete::program(logical)?;Ok(())
+    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::source_vc::prepare(&logical)?;super::wasm::lower_for_test(logical)?;Ok(())
 }
 const VIEW:&str="to change storage named by a shared view invariant";
 #[test]

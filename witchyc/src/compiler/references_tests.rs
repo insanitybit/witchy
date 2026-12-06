@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 const TYPES:&str="type Shelf:\n    items: Box<U64>\n    count: U64\n\nfn first(shelf: &Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n\nfn at(shelf: &Shelf, index: U64) -> Result<&U64, U64>:\n    if index < (*shelf).count:\n        return item_at(&(*shelf).items, index)\n    return Err(1)\n\nfn item_at(item: &Box<U64>, index: U64) -> Result<&U64, U64>:\n    if index == 0:\n        return Ok(memory.box_ref(item))\n    return Err(1)\n\nfn pass(item: &U64) -> &U64:\n    return item\n\nfn bump(shelf: &mut Shelf):\n    (*shelf).count += 1\n    return\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
-    let logical=super::check::program(&super::parse(&source)?)?;super::concrete::program(logical)?;Ok(())
+    let logical=super::check::program(&super::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 const LENT:&str="this value is lent";

@@ -352,9 +352,16 @@ pub struct Derived {
     pub for_type: Option<Type>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PointerWidth {
+    Bits32,
+    #[default]
+    Bits64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
-    pub(crate) wasm32: bool,
+    pub(crate) pointer_width: PointerWidth,
     pub(crate) text_literals: Vec<String>,
     /// Resolved function keys of marked declarations and their explicitly selected providers.
     pub test_cases: std::collections::BTreeMap<String, Option<(u32, String)>>,

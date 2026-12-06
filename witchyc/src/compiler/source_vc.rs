@@ -30,7 +30,7 @@ mod tests{
     const BUMP:&str="fn bump(x: U64) -> U64:\n    requires x < 18446744073709551615\n    ensures result == x + 1\n    proof:\n        auto\n    return x + 1\n";
     fn prepared(source:&str)->Result<Vec<Goal>>{
         let syntax=crate::compiler::parse(source)?;let logical=super::super::check::program(&syntax)?;
-        let goals=prepare(&logical)?;super::super::concrete::program(logical)?;Ok(goals)
+        let goals=prepare(&logical)?;super::super::wasm::lower_for_test(logical)?;Ok(goals)
     }
     #[test]
     fn uncontracted_unused_bodies_still_require_memory_proofs() {

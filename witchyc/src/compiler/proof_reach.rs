@@ -128,8 +128,9 @@ mod tests {
         let prepared = super::super::source_vc::prepare_with_sites(&logical).unwrap();
         let all = names(&prepared.goals);
         let catalog = super::Catalog::of(&source, &syntax, &logical.functions);
-        let checked = super::super::concrete::program(logical).unwrap();
-        let (kept, left_out) = catalog.unreached(&checked.definitions.iter().copied().collect()).select(prepared);
+        let plan = super::super::instances::prepare(logical).unwrap();
+        let emitted = plan.instances.iter().map(|instance| instance.definition.0).collect();
+        let (kept, left_out) = catalog.unreached(&emitted).select(prepared);
         let kept = names(&kept.goals);
         let left: BTreeSet<String> = all.difference(&kept).cloned().collect();
         // The report names exactly what was left out.

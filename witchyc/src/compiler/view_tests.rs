@@ -6,7 +6,7 @@ const PRELUDE: &str = "type Point:\n    x: U64\n    y: U64\n\ntype Seen:\n    po
 const LENT: &str = "this value is lent";
 fn checked(body: &str) -> Result<(), Diagnostic> {
     let source = format!("{PRELUDE}{body}\nfn main(console: Console<Write>):\n    return\n");
-    let logical = super::check::program(&super::parse(&source)?)?; super::concrete::program(logical)?; Ok(())
+    let logical = super::check::program(&super::parse(&source)?)?; super::wasm::lower_for_test(logical)?; Ok(())
 }
 fn refused(body: &str, why: &str) { let message = checked(body).expect_err(body).message.to_string(); assert!(message.contains(why), "{body}: {message}"); }
 #[test]

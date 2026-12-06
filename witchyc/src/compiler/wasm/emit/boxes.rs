@@ -2,7 +2,7 @@ use super::*;
 
 impl Emitter<'_> {
     /// Store a value held in locals from `source` into a heap cell: only live variants' cells.
-    pub(super) fn store_cells(out: &mut Vec<u8>, cells: &[crate::compiler::cell::Cell], guards: &[Vec<(u32, u8)>], address: u32, source: u32) {
+    pub(super) fn store_cells(out: &mut Vec<u8>, cells: &[crate::compiler::wasm::cell::Cell], guards: &[Vec<(u32, u8)>], address: u32, source: u32) {
         for cell in cells {
             let guard = &guards[cell.slot as usize];
             if !guard.is_empty() { Self::live(out, guard, &mut |out, tag| get(out, source + tag)); out.extend([0x04, 0x40]); }
@@ -13,7 +13,7 @@ impl Emitter<'_> {
     }
     /// Load a heap cell's value, onto the stack or into locals from `into`. A variant's cell that is
     /// not live holds another variant's bytes, and reads as zero.
-    pub(super) fn load_cells(out: &mut Vec<u8>, cells: &[crate::compiler::cell::Cell], guards: &[Vec<(u32, u8)>], address: u32, into: Option<u32>) {
+    pub(super) fn load_cells(out: &mut Vec<u8>, cells: &[crate::compiler::wasm::cell::Cell], guards: &[Vec<(u32, u8)>], address: u32, into: Option<u32>) {
         let at: BTreeMap<u32, u64> = cells.iter().map(|cell| (cell.slot, cell.byte_offset)).collect();
         for cell in cells {
             Self::heap_address(out, address, cell.byte_offset);
@@ -53,7 +53,7 @@ impl Emitter<'_> {
             self.expr(out, &args[0]);
             Self::memory(out, Ty::Allocator, false);
             out.push(0x42);
-            signed(out, crate::compiler::allocator::POSITION_REQUEST as i64);
+            signed(out, crate::compiler::wasm::allocator::POSITION_REQUEST as i64);
             out.extend([0x42, 0]);
             call(out, self.indices.try_alloc);
             out.push(0x1a); // inactive error
@@ -66,7 +66,7 @@ impl Emitter<'_> {
         let layout = &self.layouts.element_layouts()[id as usize];
         let element = layout.element;
         if op == BoxOp::AllocateOwned {
-            let request = crate::compiler::allocator::allocation_layout(layout.stride, layout.alignment);
+            let request = crate::compiler::wasm::allocator::allocation_layout(layout.stride, layout.alignment);
             self.expr(out, &args[0]);
             Self::memory(out, Ty::Allocator, false);
             let given = self.capture(out, &args[1]);

@@ -51,10 +51,10 @@ pub(super) struct Layouts {
     slices: Vec<(Ty, u64)>,
     pub static_text: bool,
     templates: Option<String>,
-    traits: HashMap<Ty, super::properties::Properties>,
+    traits: HashMap<Ty, crate::compiler::properties::Properties>,
 }
 impl Layouts {
-    pub fn initialize(&mut self, types: &super::semantic_types::Types) {
+    pub fn initialize(&mut self, types: &crate::compiler::semantic_types::Types) {
         self.console_used=types.uses_console(); self.input_used=types.uses_input(); self.allocator_used=types.uses_allocator(); self.heap_operations=types.uses_heap();
         self.templates=types.templates_receipt();
     }
@@ -63,7 +63,7 @@ impl Layouts {
     pub fn output(&mut self, used: bool) { self.console_used = used; }
     /// Whether the emitted program holds an allocator, and whether it uses the heap at all.
     pub fn heap(&mut self, allocator: bool, heap: bool) { self.allocator_used = allocator; self.heap_operations = heap; }
-    pub fn remember(&mut self, ty: Ty, properties: super::properties::Properties) {
+    pub fn remember(&mut self, ty: Ty, properties: crate::compiler::properties::Properties) {
         self.traits.entry(ty).or_insert(properties);
         self.allocator_used |= ty==Ty::Allocator;
     }
@@ -106,7 +106,7 @@ impl Layouts {
     pub fn supported_linear(&self, ty: Ty) -> bool {
         match ty {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
-            Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(super::host::Host::File(super::host::Right::Write) | super::host::Host::Task | super::host::Host::P384Key) => true,
+            Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Write) | crate::compiler::host::Host::Task | crate::compiler::host::Host::P384Key) => true,
             Ty::Aggregate(_) => self.owner_field(ty).is_some(),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)),
             _ => false,
@@ -291,7 +291,7 @@ impl Layouts {
             let slot = flat.len() as u32;
             flat.extend(self.flat(ty));
             if flat.len() > most {
-                return Err(error(super::semantic_types::SLOTS));
+                return Err(error(crate::compiler::semantic_types::SLOTS));
             }
             output.push(Field {
                 name,
@@ -335,7 +335,7 @@ impl Layouts {
             Ty::Borrow { mutable, pointee: super::borrow::Pointee::Slice(i) } => {
                 let element = self.slices[i as usize].0;
                 let first = super::borrow::Pointee::from_ty(element).expect("a slice's element is storable");
-                vec![Ty::Borrow { mutable, pointee: first }, Ty::Unsigned(super::scalar::Scalar::U32)]
+                vec![Ty::Borrow { mutable, pointee: first }, Ty::Unsigned(crate::compiler::scalar::Scalar::U32)]
             }
             _ => vec![ty],
         }
@@ -385,10 +385,10 @@ impl Layouts {
         }
         Ok(cells)
     }
-    pub fn properties(&self, ty: Ty) -> super::properties::Properties {
+    pub fn properties(&self, ty: Ty) -> crate::compiler::properties::Properties {
         self.traits.get(&ty).copied().unwrap_or_else(|| {
             // Tag is private physical padding, never a semantic/source type.
-            if ty==Ty::Tag { super::properties::Properties{copy:true,implicit_discard:true} }
+            if ty==Ty::Tag { crate::compiler::properties::Properties{copy:true,implicit_discard:true} }
             else { panic!("concrete descriptor missing semantic properties") }
         })
     }
@@ -444,7 +444,7 @@ impl Layouts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::scalar::Scalar;
+    use crate::compiler::scalar::Scalar;
     use crate::ast::Type;
     use super::super::concrete::test_layouts;
     fn named(n:&str)->Type {Type::Named(n.into(),vec![])}

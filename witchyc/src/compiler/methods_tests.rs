@@ -4,7 +4,7 @@ const TYPES:&str="type Counter:\n    count: U64\n\ntype Holder:\n    data: Box<U
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let syntax=super::methods::lift(crate::parser::parse(&source)?)?;
-    let logical=super::check::program(&syntax)?;super::concrete::program(logical)?;Ok(())
+    let logical=super::check::program(&syntax)?;super::wasm::lower_for_test(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 #[test]

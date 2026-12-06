@@ -37,7 +37,7 @@ pub(crate) const LITERAL_HIGH: i64 = 98_304;
 pub(crate) fn literal_high(heap: bool) -> i64 {
     if heap { LITERAL_HIGH } else { 131_072 }
 }
-/// The last functions of a heap module are the allocator's helpers (src/compiler/allocator.rs).
+/// The last functions of a heap module are the allocator's helpers (src/compiler/wasm/allocator.rs).
 pub const ALLOCATOR_HELPERS: u32 = 2;
 pub const POINTER_HEAP: &str = "witchy.pointer-heap.v1";
 

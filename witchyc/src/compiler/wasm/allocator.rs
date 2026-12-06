@@ -35,9 +35,9 @@ thread_local! { static OVERRIDE: Cell<Option<Heap>> = const { Cell::new(None) };
 pub fn configure(heap: Heap) -> Result<(), String> {
     CHOSEN.set(heap.checked()?).map_err(|_| "the heap was already configured".to_owned())
 }
-pub(super) fn heap() -> Heap { OVERRIDE.with(Cell::get).or_else(|| CHOSEN.get().copied()).unwrap_or(Heap::DEFAULT) }
+pub(in crate::compiler) fn heap() -> Heap { OVERRIDE.with(Cell::get).or_else(|| CHOSEN.get().copied()).unwrap_or(Heap::DEFAULT) }
 /// Run one request with its own validated memory layout.
-pub(super) fn with_heap<T>(heap: Heap, body: impl FnOnce() -> T) -> T {
+pub(in crate::compiler) fn with_heap<T>(heap: Heap, body: impl FnOnce() -> T) -> T {
     let previous = OVERRIDE.with(|cell| cell.replace(Some(heap.checked().expect("validated heap"))));
     let result = body();
     OVERRIDE.with(|cell| cell.set(previous));

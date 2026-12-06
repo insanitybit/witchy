@@ -25,7 +25,7 @@ fn program(source: &str) -> Program {
 fn prepared(source: &str) -> Vec<Goal> {
     let program = program(source);
     let goals = super::source_vc::prepare(&program).unwrap();
-    super::concrete::program(program).unwrap();
+    super::wasm::lower_for_test(program).unwrap();
     goals
 }
 #[test]

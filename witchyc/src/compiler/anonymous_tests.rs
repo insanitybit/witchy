@@ -1,6 +1,6 @@
 //! Anonymous records: `.{label: Type}` types, `.{label: value}` values, opened by label.
 use crate::diagnostic::Diagnostic;
-fn checked(source:&str)->Result<(),Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;super::concrete::program(logical)?;Ok(())}
+fn checked(source:&str)->Result<(),Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;super::wasm::lower_for_test(logical)?;Ok(())}
 fn refused(source:&str)->String{checked(source).expect_err(source).message.to_string()}
 const CLOSE:&str="fn close(boxed: Box<U8>):\n    let _ = memory.unbox(move boxed)\n\n";
 const MAIN:&str="fn main():\n    return\n";

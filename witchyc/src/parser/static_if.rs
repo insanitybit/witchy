@@ -20,6 +20,16 @@ pub(crate) enum Target {
     LinuxArm64,
 }
 
+impl Target {
+    pub(super) fn pointer_width(self) -> crate::ast::PointerWidth {
+        use crate::ast::PointerWidth::{Bits32, Bits64};
+        match self {
+            Self::Wasm => Bits32,
+            Self::MacosArm64 | Self::LinuxArm64 => Bits64,
+        }
+    }
+}
+
 pub(super) fn select(tokens: Vec<Token>, target: Target) -> Result<Vec<Token>, Diagnostic> {
     if !tokens.windows(2).any(|pair| name(pair.first(), "static") && name(pair.get(1), "if")) {
         return Ok(tokens);

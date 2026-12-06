@@ -576,7 +576,7 @@ pub(super) fn check_package(input: &Path) -> Result<(), String> {
     let gate = policy_gate(input, &snapshot);
     let mut session = super::proof_session::Session::publishing().map_err(|e| display(&e))?;
     let result = (|| {
-        super::check_package_bundle(&snapshot.source, &starts(&snapshot.parts), session.as_mut(), &gate)
+        super::wasm::check_package_bundle(&snapshot.source, &starts(&snapshot.parts), session.as_mut(), &gate)
             .map_err(|e| render_build_refusal(&snapshot.source, &snapshot.parts, &e))?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|e| display(&e))?;
@@ -668,7 +668,7 @@ pub(super) fn build_image(input: &Path, output: &Path, expected: Option<&str>, m
     } else { None };
     if expected.is_some() && expected != source_id.as_deref() { return Err("source differs from requested identity".into()); }
     let read_ns = start.elapsed().as_nanos();
-    let (mut bytes, report, mut measurements) = super::compile_gated(&source, &starts(&parts), session.as_deref_mut(), Some(&gate), reviewed).map_err(|e| render_build_refusal(source, parts, &e))?;
+    let (mut bytes, report, mut measurements) = super::wasm::compile_gated(&source, &starts(&parts), session.as_deref_mut(), Some(&gate), reviewed).map_err(|e| render_build_refusal(source, parts, &e))?;
     measurements.read_ns = read_ns;
     if let Some(checker) = session.as_deref_mut() {
         checker.validate_publication().map_err(|e| display(&e))?;

@@ -2,8 +2,11 @@
 fn instances(source: &str, name: &str) -> usize {
     let syntax = crate::compiler::parse(source).expect("parses");
     let logical = super::check::program(&syntax).expect("checks");
-    let program = super::concrete::program(logical).expect("lowers");
-    program.names.iter().filter(|n| n.as_str() == name || n.starts_with(&format!("{name}<"))).count()
+    let plan = super::instances::prepare(logical).expect("specializes");
+    plan.instances.iter().filter(|instance| {
+        let instance_name = plan.instance_name(instance);
+        instance_name == name || instance_name.starts_with(&format!("{name}<"))
+    }).count()
 }
 /// Erased at any depth: a brand inside a tuple, given to a generic function from two openings,
 /// makes one instance (review: the anonymous record kept its brand, and there were two).
