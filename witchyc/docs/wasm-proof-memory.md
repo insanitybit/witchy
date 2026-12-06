@@ -1,18 +1,14 @@
 # Proof-required generic memory
 
-Note: the sections on Vec below predate sealed types and type invariants. `Vec`
-now states its layout as an invariant, headers cannot be forged, and the
-run-time header checks and `vec_well_formed` described here are gone. See
-"Type invariants" in `wasm-vec-growth.md`.
+The current memory model uses `Allocation<T>` and `Box<T>`. Witchy checks
+ownership and loans, then generates obligations from typed memory operations.
+Lean checks the bounds and initialization facts, the values moved or read, and
+the authored postconditions. The compiler and runtime implement the
+correspondence between a proved allocation and its physical extent.
 
-The memory foundation supports two CopyStorage operations:
-`memory.get_unchecked(&buffer, index) -> T` and
-`memory.init_unchecked(&mut buffer, index, item) -> ()`.
-Their authors provide Witchy contracts and `proof: auto`. The compiler generates
-obligations from the actual typed body; Lean checks bounds and initialized or
-empty cells, actual values and declared postconditions. Missing proofs and
-unsupported contexts refuse, including selected unused definitions/dead code.
-Users do not write companion Lean or register container/type names.
+The sections below record the earlier checked-buffer implementation and its
+qualification. The current representation and storage operations are described
+in [pointer memory](pointer-memory.md).
 
 ## Initialization and ownership footprint
 

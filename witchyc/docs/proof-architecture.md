@@ -11,26 +11,19 @@ a native compiler fallback. See [current support](wasm-cutover.md).
 
 ## Proof-required memory
 
-The foundation includes generic `memory.get_unchecked(&Buffer<T>, index) -> T`
-and `memory.init_unchecked(&mut Buffer<T>, index, item) -> ()`.
-Authors supply Witchy requires/ensures and `proof: auto`. The compiler generates
-bounds and nonempty-cell obligations from the actual typed operation and checks
-its actual returned slot against authored postconditions. It models an opaque
-generic element and actual initialized cell, without a default value or
-concrete-type shortcut. Missing proof contexts and unsupported histories refuse.
+Generic storage operations work on `Allocation<T>`. The compiler derives
+bounds and initialization obligations from the operation and checks that its
+actual destination and returned value satisfy the authored contract.
+`memory.get_unchecked` requires an initialized element and shared access.
+`memory.init_unchecked` requires an empty element and exclusive access.
+Moving out makes the previous place uninitialized. The model represents
+generic elements without assuming a default value or a concrete layout.
 
-[Typed named specification fragments](wasm-spec-predicates.md) let the library
-reuse these expressions through one bounded expansion pass. They add no assumed
-facts, runtime authority or separate predicate interpreter to the proof models.
-
-The safe borrowed `vec_get` establishes physical bounds and initialization with
-executable guards, also respecting logical length. Public length/capacity fields
-are not an implicit invariant. The unchecked load omits the selected-index
-bounds/bitmap guard; token/type/descriptor validation remains. Shared loans and
-CopyStorage restrictions prevent ownership duplication. This readonly getter is
-not an unchecked write/move, an arbitrary pointer API, full Vec safety or proof
-of the growth/String algorithms. [Memory proof scope](wasm-proof-memory.md)
-documents the exact supported finite subset.
+`Vec.get` tests the logical length. Its sealed prefix invariant supplies the
+physical bounds and initialization facts required by the load. The same
+allocator and borrow rules apply to library collections and user-defined
+owning types. [Pointer memory](pointer-memory.md) ·
+[Specification predicates](wasm-spec-predicates.md)
 
 ## Kernel and compiler responsibilities
 
@@ -42,7 +35,7 @@ Proof-free code resolves no checker installation.
 
 The kernel establishes generated logical propositions. The source checker, VC
 translation/completeness, modular summary dependency rule, logical-to-physical
-allocation/bitmap mapping, element codec, address arithmetic and Wasm emission
+allocation mapping, element codec, address arithmetic and Wasm emission
 remain trusted and tested. Wasm sandbox bounds do not prove per-object bounds or
 initialization. The ordinary consuming Vec spare push now uses the raw initialization operation
 inside its own one-owner body proof; success and failure statements describe the

@@ -249,23 +249,18 @@ only the listed fields.
 
 ## Typed storage and links
 
-`memory.try_alloc(&allocator, count)` returns a `Result<Buffer<T>, U64>`.
-A buffer owns capacity and tracks which typed cells are initialized.
-`memory.init`, `read`, `ref`, `mut`, and `take` check the cell before using it.
-`take` moves the value out and leaves an empty cell. `memory.try_init` returns
-the original item on failure, and `memory.try_release` returns a buffer that
-still contains values. Consume owned elements before releasing their storage.
-Allocation remains fallible even when one buffer holds many elements. Operations such as `memory.get_unchecked` and
-`memory.move_prefix_unchecked` require proof admission for their exact range
-and cell-state obligations.
+`memory.try_allocate(&allocator, count)` returns a `Result<Allocation<T>, U64>`.
+An allocation owns contiguous storage. Its capacity and the initialization of
+its elements are available in proofs. Initializing, taking and borrowing a cell
+require the corresponding bounds, initialization and loan facts. Releasing an
+allocation consumes its owner and requires its original capacity and an empty
+range. `memory.try_box` moves one value into independently owned storage and
+returns the value if allocation fails.
 
-`Vec<T>` owns contiguous elements. A length separates initialized elements
-from spare capacity. `String` uses a `Vec<U8>` with a UTF-8 invariant. The Wasm
-allocator reserves bitmap space for general buffers that permit holes. Dense
-vectors use length-based updates on both targets and leave those bits untouched.
-[Typed storage](wasm-typed-storage.md) ·
-[Storage contracts](wasm-storage-contracts.md) ·
-[Fallible initialization with owners](../tests/fixtures/buffer/try-init-buffers.wy)
+`Vec<T>` stores a pointer, length and capacity. Its invariant describes the
+initialized prefix. `String` uses a `Vec<U8>` with a UTF-8 invariant. Collections
+with gaps can store explicit `Option<T>` entries. [Pointer memory](pointer-memory.md) ·
+[Box allocation and borrowing](../examples/source-cell-contract.wy)
 
 `Box<T>` owns one initialized heap value. `Option<Box<T>>` represents an
 optional owner. A typed raw pointer can name the allocation after its owner is
@@ -495,7 +490,7 @@ settings. [Wasm memory limits](wasm-memory-sizes.md) · [Native target](native-b
 | Source file | 64 KiB | split the file |
 | Whole program (all files) | 1 MiB, 64 files, imports 16 deep | |
 | Declarations in a program | 4096 | |
-| Record, array, sum and Buffer types laid out (every instance of a generic type counts) | 4096 | fewer distinct instances |
+| Record, array, sum and pointee layouts (every instance of a generic type counts) | 4096 | fewer distinct instances |
 | Fields of a record | 32 | nest a record |
 | Numbers a record holds in all (a slot each: an array field counts per element) | 32 | keep a long array beside the record, or in a `Vec` |
 | Elements of a fixed array | 256 | a `Vec` |

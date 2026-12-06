@@ -164,23 +164,16 @@ Keep monotonic time distinct from the wall-clock observation exposed by Clock.no
 should identify requirements, launcher-supplied grants, effective authority,
 and startup refusals.
 
-The allocator owns a typed handle table. A handle identifies a slot and its
-incarnation. A checked operation validates the handle and element type
-before using its bounds or state. Guarded operations return the specified
-error or the original owner on failure.
+An `Allocation<T>` or `Box<T>` owns a pointer to its payload. The native
+allocator charges payload bytes to the allocator grant and can also refuse a
+request when the system allocator runs out of memory. Ordinary builds emit
+proved storage operations as pointer accesses. Diagnostic checked builds track
+live extents and initialized ranges by payload address.
 
-A standard `Vec<T>` holds a storage handle, length, and capacity. Its
-allocation holds contiguous elements with an initialized prefix and tracks
-that prefix with a length in runtime metadata. Spare capacity has no
-per-cell metadata. `String` uses the same layout through `Vec<U8>`.
-Replacement exchanges an initialized element in place, including when the
-element owns storage. General `Buffer<T>` allocations support independent
-cell initialization and use a bitmap.
-
-The runtime checks state and extents for proof-admitted storage operations.
-It bounds simultaneous allocations at 262,144 slots and live buffer storage
-at 512 MiB, including payload, headers, and sparse occupancy bits.
-Allocation may also fail when the system allocator refuses a request.
+A `Vec<T>` stores a pointer, length and capacity. The length describes the
+initialized prefix, and replacement exchanges an element in place. `String`
+uses the same allocation through its byte vector. See [pointer memory](pointer-memory.md)
+for the supported layouts and proof obligations.
 
 The native emitter, linker, and runtime are trusted for code and layout
 correctness. Native artifact integrity depends on the compiler, linker, OS
