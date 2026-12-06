@@ -886,17 +886,7 @@ fn trim_suffix<T>(buffer: &mut Allocation<T>, count: U64, kept: U64):
     ensures memory.empty_from(buffer, kept)
     proof:
         auto
-    var end = count
-    while end > kept:
-        invariant kept <= end
-        invariant end <= count
-        invariant memory.same_prefix(buffer, old(buffer), end)
-        invariant memory.initialized_range(buffer, 0, end)
-        invariant end <= memory.capacity(buffer)
-        invariant memory.empty_from(buffer, end)
-        let index = end - 1
-        let _ = memory.take_unchecked(buffer, index)
-        end = index
+    memory.discard_range_unchecked(buffer, kept, count)
 
 impl Vec<U8>:
     // Build a UTF-8 prefix with one range fill, rejecting non-ASCII input.
