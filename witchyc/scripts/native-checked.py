@@ -259,11 +259,11 @@ def one(index, fixture, scratch):
     rule = listed.get(key)
     if rule and rule[0] == 'skipped':
         return 'skipped', f'skipped        {key} ({rule[1]})', None
-    def run_mode(pair):
+    def run_mode(pair, prepared=None):
         way, extra = pair
         retried = []
         exe = Path(scratch) / f'{index}.{way}'
-        built = build(fixture, exe, extra)
+        built = build(fixture, exe, extra) if prepared is None else prepared
         if built[0] == 'timeout':
             return None, 'build', retried
         if built[0] == 'refused':
@@ -297,6 +297,26 @@ def one(index, fixture, scratch):
     if key == a.parallel_fixture:
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as modes:
             measured_modes = list(modes.map(run_mode, WAYS))
+    elif a.fast and kind == 'runs' and not rule and not fixture.with_suffix('.flags').exists():
+        # Build one variant ahead. Launches stay serial and use distinct paths.
+        measured_modes = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as launches:
+            previous = None
+            for pair in WAYS:
+                way, extra = pair
+                exe = Path(scratch) / f'{index}.{way}'
+                built = build(fixture, exe, extra)
+                if previous is not None:
+                    completed = previous.result()
+                    measured_modes.append(completed)
+                    if completed[1]:
+                        break
+                if built[0] == 'timeout':
+                    measured_modes.append((None, 'build', []))
+                    break
+                previous = launches.submit(run_mode, pair, built)
+            else:
+                measured_modes.append(previous.result())
     else:
         measured_modes = map(run_mode, WAYS)
     for (way, _), (result, timed_out, retries) in zip(WAYS, measured_modes):
