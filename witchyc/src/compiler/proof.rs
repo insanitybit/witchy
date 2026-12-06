@@ -1039,6 +1039,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         all.push(if invocations > 1 { inner.replace("{\"theorem\":", &format!("{{\"request\":{request},\"theorem\":")) } else { inner.to_owned() });
     };
     let mut all = Vec::new();
+    let mut compiler_after_ns = None;
     let (installation_id, dependencies, native_id) = if let Some(session) = session {
         if staged_ring_selected { session.select_body(staged_ring.as_deref())?; }
         let context = checker_context(&compiler_id, &imports_id, &audit_id);
@@ -1054,7 +1055,19 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             }
             let output;
             let began = Instant::now();
-            (sdk, output, helper) = match session.run(module, marker, &context, &mut measurements) {
+            let reply = if staged_ring_selected && invocations == 1 {
+                session.run_post_check(module, marker, &context, &mut measurements, Some(|| {
+                    let phase = Instant::now();
+                    if io(digest::file(&compiler_path))? != compiler_id {
+                        return Err(error("compiler changed during fresh proof checking"));
+                    }
+                    compiler_after_ns = Some(phase.elapsed().as_nanos());
+                    Ok(())
+                }))
+            } else {
+                session.run(module, marker, &context, &mut measurements)
+            };
+            (sdk, output, helper) = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
                     let before = refusal.failures.len();
@@ -1112,11 +1125,16 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         installation.confirm(&mut measurements)?;
         (installation.into_identity(), format!("[{}]", all.join(",")), None)
     };
-    let phase = Instant::now();
-    let compiler_after = io(digest::file(&compiler_path))?;
-    measurements.compiler_hash_b_ns = phase.elapsed().as_nanos();
+    measurements.compiler_hash_b_ns = if let Some(ns) = compiler_after_ns {
+        ns
+    } else {
+        let phase = Instant::now();
+        if io(digest::file(&compiler_path))? != compiler_id {
+            return Err(error("compiler changed during fresh proof checking"));
+        }
+        phase.elapsed().as_nanos()
+    };
     measurements.compiler_hashes += 1;
-    if compiler_after != compiler_id { return Err(error("compiler changed during fresh proof checking")); }
     if let Some((helper_id, (diagnostic_key, diagnostic_schema), trust, mode)) = native_id {
         let reused = application.is_some();
         return Ok(Checked { inventory: merged(inventory), invocations, measurements,

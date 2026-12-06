@@ -677,12 +677,16 @@ impl Session {
         0
     }
     pub(super) fn run(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements) -> Result<(String, String, String)> {
+        self.run_post_check::<fn() -> Result<()>>(module, marker, context, m, None)
+    }
+    pub(super) fn run_post_check<F: FnOnce() -> Result<()> + Send>(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements,
+        post_check: Option<F>) -> Result<(String, String, String)> {
         // Setup can refuse before creating any evidence for this request.
         LAST_FAILURE.set(None);
         if self.poisoned || !OUTSTANDING_WRITERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return Err(error("native diagnostic session poisoned or outstanding writer retained"));
         }
-        let result = self.run_inner(module, marker, context, m);
+        let result = self.run_inner(module, marker, context, m, post_check);
         if result.is_err() {
             SPARES.with_borrow_mut(|pool| if let Some(pool) = pool { pool.refused = true });
             self.refuse();
@@ -701,7 +705,8 @@ impl Session {
         keep_spares(vec![native]);
         Ok(())
     }
-    fn run_inner(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements) -> Result<(String, String, String)> {
+    fn run_inner<F: FnOnce() -> Result<()> + Send>(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements,
+        post_check: Option<F>) -> Result<(String, String, String)> {
         let context = bound_context(context, self.expected_generation.as_deref());
         let phase = Instant::now();
         if let Some(binding) = &self.ready { binding.validate()?; }
@@ -810,7 +815,15 @@ impl Session {
         // A fresh helper's post-LOAD snapshot: before anything it replied (output, an error,
         // refusal evidence or spares) leaves this call, so it also covers what it read since.
         let fresh = !native.verified;
-        if fresh {
+        if fresh && result.is_ok() && let Some(post_check) = post_check {
+            check_owner()?;
+            std::thread::scope(|scope| -> Result<()> {
+                let worker = scope.spawn(post_check);
+                Native::verify(&mut [&mut *native], m)?;
+                worker.join().map_err(|_| error("post-check validation worker failed"))??;
+                Ok(())
+            })?;
+        } else if fresh {
             check_owner()?;
             Native::verify(&mut [&mut *native], m)?;
         }
