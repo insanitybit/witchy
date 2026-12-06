@@ -1,0 +1,73 @@
+// Consume an authenticated selector receipt while the coordinator holds the cache lock.
+import "tuf/fetch_checkpoint.wy"
+import "tuf/fetch_receipt.wy"
+import "tuf/metadata.wy"
+import "tuf/signing_input.wy"
+import console_bytes
+import discard
+import fs
+import span
+import string
+import text
+import vec
+
+let RECEIPT_BYTES = 885760
+
+fn main(cache: Dir<Read>, input: Console<Read>, output: Console<Write>, destination: File<Write>, allocator: Allocator):
+    let staged = checkpoint_selection(&cache, &input, &destination, &allocator)
+    cache.close()
+    finish_checkpoint(move destination, &output, staged)
+
+fn checkpoint_selection(cache: &Dir<Read>, input: &Console<Read>, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
+    let version = header_number(input, allocator, 9007199254740991)?
+    let length = header_number(input, allocator, RECEIPT_BYTES)?
+    using receipt: Vec<U8> = read_signing_bytes(length, input, allocator)?:
+        let pins = selected_history(Span.of(receipt.as_slice()))?
+        using checkpoint: String = from_staged_files(cache, version, pins, allocator)?:
+            return compare_and_stage(true, cache, &checkpoint, destination, allocator)
+
+fn header_number(input: &Console<Read>, allocator: &Allocator, limit: U64) -> Result<U64, U64>:
+    let Ok(line): String = input.read_text_frame(allocator, 16) else Err(error):
+        return Err(1)
+    let number = receipt_number(line.span(), limit)
+    line.close()
+    return number
+
+fn from_staged_files(cache: &Dir<Read>, version: U64, pins: HistoryPins, allocator: &Allocator) -> Result<String, U64>:
+    using root: String = read_staged_root(cache, version, allocator)?:
+        check_root_version(&root, version, allocator)?
+        let Ok(stamp): File<Read> = cache.open("fetch-stage/timestamp.json") else Err(error):
+            return Err(1)
+        let Ok(stamp_text): String = stamp.read_text_bounded(allocator, 16384) else Err(error):
+            return Err(1)
+        using timestamp: String = move stamp_text:
+            let Ok(file): File<Read> = cache.open("fetch-stage/snapshot.json") else Err(error):
+                return Err(1)
+            let Ok(snapshot_text): String = file.read_text_bounded(allocator, 2097152) else Err(error):
+                return Err(1)
+            using snapshot: String = move snapshot_text:
+                if root.byte_len() == 0 || timestamp.byte_len() == 0 || snapshot.byte_len() == 0:
+                    return Err(1)
+                let expected = CheckpointPins(pins.timestamp, pins.root, pins.snapshot)
+                return encode_checkpoint(true, expected, version, root.span(), timestamp.span(), snapshot.span(), allocator)
+
+fn check_root_version(root: &String, version: U64, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(parsed): Metadata = parse_metadata(root, allocator, Root) else Err(error):
+        return Err(1)
+    let actual = parsed.version()
+    parsed.close()
+    if let Ok(number) = actual:
+        if number == version:
+            return Ok(())
+    return Err(1)
+
+fn read_staged_root(cache: &Dir<Read>, version: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var path: String = String.with_capacity(allocator, 64)?:
+        path.push_text(allocator, "fetch-stage/root_history/")?
+        path.push_u64(allocator, version)?
+        path.push_text(allocator, ".root.json")?
+        let Ok(file): File<Read> = cache.open_path(&path) else Err(error):
+            return Err(1)
+        let Ok(root): String = file.read_text_bounded(allocator, 512000) else Err(error):
+            return Err(1)
+        return Ok(move root)

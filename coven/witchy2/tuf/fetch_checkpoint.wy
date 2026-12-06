@@ -16,6 +16,9 @@ let HISTORY_BYTES = 2113728
 pub fn persist_checkpoint(history: Bool, cache: Dir<Read>, input: &Console<Read>, output: &Console<Write>, destination: File<Write>, allocator: &Allocator):
     let staged = stage_checkpoint(history, &cache, input, &destination, allocator)
     cache.close()
+    finish_checkpoint(move destination, output, staged)
+
+pub fn finish_checkpoint(destination: File<Write>, output: &Console<Write>, staged: Result<Bool, U64>):
     match staged:
         Ok(changed):
             if changed:
@@ -54,22 +57,34 @@ fn decode_checkpoint(history: Bool, request: &Json, input: &Console<Read>, alloc
     let snap_size: U64 = if history: declared_integer(request, "snapshot_size")? else: 0
     if history && (root_size == 0 || root_size > 512000 || snap_size == 0 || snap_size > 2097152):
         return Err(1)
+    let timestamp_text = string_field(request, "timestamp")?
+    let timestamp_pin = timestamp_text.span()
+    let empty = timestamp_pin.part(0, 0)
+    var pins = CheckpointPins(timestamp_pin, empty, empty)
+    if history:
+        let root_text = string_field(request, "root")?
+        let snapshot_text = string_field(request, "snapshot")?
+        pins = CheckpointPins(timestamp_pin, root_text.span(), snapshot_text.span())
     let bytes = read_signing_bytes(root_size + stamp_size + snap_size, input, allocator)?
     let wire = Span.of(bytes.as_slice())
-    let material = encode_checkpoint(history, request, version, wire.part(0, root_size), wire.part(root_size, root_size + stamp_size), wire.part(root_size + stamp_size, wire.len()), allocator)
+    let material = encode_checkpoint(history, pins, version, wire.part(0, root_size), wire.part(root_size, root_size + stamp_size), wire.part(root_size + stamp_size, wire.len()), allocator)
     bytes.close()
     return move material
 
-fn encode_checkpoint(history: Bool, request: &Json, version: U64, root: Span, timestamp: Span, snapshot: Span, allocator: &Allocator) -> Result<String, U64>:
+pub type CheckpointPins:
+    timestamp: Span
+    root: Span
+    snapshot: Span
+
+pub fn encode_checkpoint(history: Bool, pins: CheckpointPins, version: U64, root: Span, timestamp: Span, snapshot: Span, allocator: &Allocator) -> Result<String, U64>:
     using var checkpoint: String = String.with_capacity(allocator, 128 + timestamp.len() + snapshot.len())?:
         checkpoint.push_u64(allocator, version)?
         checkpoint.push_text(allocator, "\n")?
-        require_pin(request, "timestamp", timestamp, allocator)?
+        require_pin(pins.timestamp, timestamp, allocator)?
         if history:
-            require_pin(request, "root", root, allocator)?
-            require_pin(request, "snapshot", snapshot, allocator)?
-            let root_pin = string_field(request, "root")?
-            checkpoint.push_part(allocator, root_pin, 0, root_pin.byte_len())?
+            require_pin(pins.root, root, allocator)?
+            require_pin(pins.snapshot, snapshot, allocator)?
+            checkpoint.push_utf8_slice(allocator, pins.root.as_bytes())?
             checkpoint.push_text(allocator, "\n")?
             checkpoint.push_u64(allocator, timestamp.len())?
             checkpoint.push_text(allocator, "\n")?
@@ -77,16 +92,15 @@ fn encode_checkpoint(history: Bool, request: &Json, version: U64, root: Span, ti
         checkpoint.push_utf8_slice(allocator, snapshot.as_bytes())?
         return Ok(move checkpoint)
 
-fn require_pin(request: &Json, name: Text, material: Span, allocator: &Allocator) -> Result<(), U64>:
-    let expected = string_field(request, name)?
+fn require_pin(expected: Span, material: Span, allocator: &Allocator) -> Result<(), U64>:
     let digest = digest_text(material.as_bytes(), allocator)?
-    let matches = digest.eq(expected)
+    let matches = digest.span().same(expected)
     digest.close()
     if !matches:
         return Err(1)
     return Ok(())
 
-fn compare_and_stage(history: Bool, cache: &Dir<Read>, checkpoint: &String, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
+pub fn compare_and_stage(history: Bool, cache: &Dir<Read>, checkpoint: &String, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
     let name: Text = if history: "coven-fetch-history" else: "coven-fetch-timestamp"
     let limit = if history: HISTORY_BYTES else: TIMESTAMP_BYTES
     if checkpoint.byte_len() > limit:

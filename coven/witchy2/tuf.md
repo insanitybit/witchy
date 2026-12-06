@@ -438,6 +438,23 @@ checkpoint saved at the configured limit.
 python3 coven/witchy2/tests/native_checkpoint_exec_witness.py "$(command -v witchyc)" "$selector_fixture"
 ```
 
+The staged fetch path can pass the native selector's stdout directly to
+`tuf_checkpoint_selection`. Hold the cache lock and run the worker in the
+cache directory. Put the verified input files under `fetch-stage/`, including
+the bootstrap root at `root_history/1.root.json` when using root revision 1.
+Send the decimal root revision and receipt byte count on separate lines,
+followed by the exact receipt bytes. The worker accepts the selector's
+`targets`, `verified`, `absent`, and `catalog` replies. It checks the three
+receipt pins against the staged files before replacing `coven-fetch-history`.
+
+```sh
+src=coven/witchy2/tuf_checkpoint_selection
+witchyc build "$src.wy" -o "$work/selection-checkpoint" --target=native \
+  --manifest="$src.native.grants.toml"
+python3 coven/witchy2/tests/native_selection_checkpoint_witness.py \
+  "$work/selector" "$work/selection-checkpoint" "$selector_fixture"
+```
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass
