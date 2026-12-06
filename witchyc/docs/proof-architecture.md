@@ -104,3 +104,9 @@ receipts are untrusted descriptions, not standalone admission certificates.
 Historical native proof architecture is retrievable with
 `git show 0731e426:docs/proof-architecture.md`. It does not define the active
 compiler, cache policy or performance requirements.
+
+## Project Lean tools
+
+The compiler embeds `proof/Witchy/Utf8.lean` in its generated proof module.
+The project Lean library also provides the import graph and the kernel-replay
+fixture tools.
