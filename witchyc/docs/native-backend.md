@@ -597,6 +597,11 @@ At `465e9b0c34a0a891e498c9c02f07e22fb45c5e7e`, four workers on a
 took 201.25 s at a starting load of 14.54 / 16.89 / 18.33 and matched
 every fixture result, per-mode status, and control outcome.
 
+The heap exhaustion fixture now reserves most of the available heap before it
+pushes the first queue item. It still verifies that the refused item comes back
+and that every admitted item comes out in order. Each native execution mode
+took under 0.06 s in the focused qualification run.
+
 The warm run passed 1,068 source refusals, 877 output fixtures, and 57
 trap fixtures. For each mode, 964 fixtures built, 60 listed builds were refused,
 886 executions returned zero, 57 trapped, 18 had the expected launcher
@@ -643,8 +648,7 @@ On macOS ARM64, use the same warmed proof cache and a previous
 /usr/bin/time -p python3 scripts/native-checked.py \
   --compiler "$WITCHYC" --binding "$WITCHY_WASM_READY_BINDING" \
   --fast --proof-cache "$qualification_cache" --measure \
-  --timings-from qualification-warm.timing \
-  --parallel-fixture programs/heap-full.wy "${fixtures[@]}" \
+  --timings-from qualification-warm.timing "${fixtures[@]}" \
   >qualification-fast.out 2>qualification-fast.timing
 ```
 

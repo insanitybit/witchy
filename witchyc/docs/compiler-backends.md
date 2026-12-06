@@ -66,7 +66,27 @@ cancellation on both targets. A differential check against local main produced
 byte-identical Wasm for directory traversal, bulk file I/O, secret-store file
 descriptors, and TCP cancellation.
 
-On macOS ARM64, 605 Rust tests passed and one was ignored. The fresh-cache Wasm
-qualification passed all 2,106 runnable fixtures and eleven guarded-form
-comparisons. The focused native secret-store lookup-rights test also passed
+On macOS ARM64, 605 Rust tests passed and one was ignored. Wasm passed all
+2,106 runnable fixtures and eleven guarded-form comparisons with both fresh
+and warm proof caches. Native passed 2,019 fixtures in each cache state,
+including exact output comparisons, with zero failures or timeouts. The
+qualification list accounts for the other 87 expectations specific to this
+target. All three independent false-contract controls refused before native
+publication. The focused native secret-store lookup-rights test also passed
 with the pinned FIPS provider.
+
+During qualification the split build paths exposed three embedded copies of
+all 81 bundled standard modules. The shared static table restores one embedded
+copy of each module. The release compiler went from 15,264,096 bytes with the
+duplicate data to 13,856,928 bytes. The local-main baseline was 13,839,584 bytes.
+
+Sixteen alternating native scalar runs per workload compared the release
+compiler with local main at `98e2a74`. All executions matched their expected
+output. Times are medians in milliseconds, with the sample range in brackets.
+
+| Native scalar workload | Local main | Separated backends |
+| --- | ---: | ---: |
+| Clean build through publication | 127.4 [98.3–150.8] | 125.5 [102.7–151.7] |
+| Warm edit through publication | 131.2 [101.9–145.8] | 123.9 [98.3–225.2] |
+| Clean build through verified output | 176.6 [140.0–213.3] | 175.2 [141.8–205.0] |
+| Warm edit through verified output | 191.1 [144.0–213.1] | 183.9 [150.2–280.5] |
