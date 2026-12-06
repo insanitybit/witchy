@@ -239,7 +239,7 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
 #[test]
 fn invariant_write_permission_is_required_even_in_the_defining_file() {
     let library = r#"sealed type Shelf:
-    data: Buffer<U8>
+    data: Allocation<U8>
     length: U64
     capacity: U64
     invariant memory.prefix(data, length, capacity)
@@ -247,13 +247,16 @@ fn invariant_write_permission_is_required_even_in_the_defining_file() {
 fn overwrite(slot: &mut U64):
     *slot = 1
 
+fn clear_storage(storage: &mut Allocation<U8>):
+    return
+
 "#;
     // Without written clauses the function's proof is required implicitly (f9c4e93d): the
     // body is checked exactly as under an explicit `ensures true`, and the proof models
     // refuse the unmodeled write before anything is published.
     for body in [
         "fn tamper(value: &mut Shelf):\n    overwrite(&mut (*value).length)\n",
-        "fn tamper(value: &mut Shelf):\n    let _ = memory.init(&mut (*value).data, 0, 1)\n",
+        "fn tamper(value: &mut Shelf):\n    clear_storage(&mut (*value).data)\n",
     ] {
         let prepared = |body: &str| {
             let source = format!("{library}{body}{MAIN}");

@@ -1,8 +1,16 @@
 //! Shared and exclusive generic memory clauses over resolved borrowed field ordinals.
-use super::{logical_body::{FunctionId,Ty},semantic_types::{Types,Kind},storage_contract::{error,method}};
+use super::{logical_body::{FunctionId,Ty},semantic_types::{Types,Kind}};
 use crate::{ast as a,diagnostic::Diagnostic};
 use std::collections::BTreeMap;
 type Result<T>=std::result::Result<T,Diagnostic>;
+pub(super) fn error(message: &'static str) -> Diagnostic { Diagnostic::new("W0401", 0..0, message) }
+pub(super) fn method(expr: &a::Expr) -> Option<(&str, &[a::Expr])> {
+    let a::Expression::Call(callee, arguments) = &expr.kind else { return None; };
+    let a::Expression::Field(receiver, name) = &callee.kind else { return None; };
+    matches!(&receiver.kind, a::Expression::Name(module) if module == "memory")
+        .then_some((name.as_str(), arguments.as_slice()))
+}
+
 #[derive(Clone,Debug)]
 pub(super) struct Path{pub root:u32,pub fields:Vec<usize>,pub ty:Ty,pub before:bool}
 #[derive(Clone,Debug)]
@@ -214,7 +222,7 @@ pub(super) fn resolve(f:&a::Function,scope:&BTreeMap<String,(u32,Ty)>,types:&Typ
             for e in invariants{r.post=false;assumes.push((module,r.predicate(e,0)?));if *mutable{r.post=true;maintains.push((module,r.predicate(e,0)?));}}
             r.base=None;}
     }
-    let nodes=r.nodes;let(borrow,mutable,borrowed)=scope.values().filter_map(|(id,t)|if let Ty::Borrow{mutable,pointee}=t{Some((*id,*mutable,pointee.ty()))}else{None}).max_by_key(|(_,mutable,_)|*mutable).ok_or_else(||error("memory contracts require one borrowed focus"))?;Ok(super::contract::Contract{requires:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,storage:None,record:None,memory:Some(MemoryContract{requires,ensures,nodes,element,result,mutable,borrow,borrowed,assumes,maintains,module:f.module})})
+    let nodes=r.nodes;let(borrow,mutable,borrowed)=scope.values().filter_map(|(id,t)|if let Ty::Borrow{mutable,pointee}=t{Some((*id,*mutable,pointee.ty()))}else{None}).max_by_key(|(_,mutable,_)|*mutable).ok_or_else(||error("memory contracts require one borrowed focus"))?;Ok(super::contract::Contract{requires:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,record:None,memory:Some(MemoryContract{requires,ensures,nodes,element,result,mutable,borrow,borrowed,assumes,maintains,module:f.module})})
 }
 
 /// Invariants resolve at the actual typed head scope, against function-entry old snapshots.

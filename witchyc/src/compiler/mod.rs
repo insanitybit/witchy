@@ -32,7 +32,6 @@ mod native;
 mod instances;
 mod call_graph;
 mod contract;
-mod storage_contract;
 mod memory_contract;
 mod memory_model;
 #[cfg(test)]
@@ -79,8 +78,6 @@ mod unchecked_read_tests;
 mod traits_tests;
 #[cfg(test)]
 mod invariant_tests;
-mod storage_model;
-mod storage_vc;
 mod record_contract;
 mod record_value;
 mod record_focus;

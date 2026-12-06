@@ -228,13 +228,12 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
         if layouts.lends(result) && !layouts.lends_unique(result) && params.iter().enumerate().any(|(index, t)| matches!(t, Ty::Borrow { mutable: true, .. }) && layouts.may_lend_to(*t, result, &open) && named_by_borrows(&borrows, index) && !named_outright(index)) {
             return Err(error("a function that returns a `&` reference borrows only with `&`, not `&mut`, what the reference could point into"));
         }
-        let storage=crate::compiler::storage_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
         // No proof model reads a record that holds a reference. A proof over numbers may be given
         // one whole, to hand on to calls (`opaque_view`, `lending::only_handed_on`); it is never the result.
         if contracted && (layouts.views(result) || params.iter().enumerate().any(|(index, t)| layouts.views(*t)
-            && !(!storage && !record && !memory && params.len() == f.parameters.len() && opaque_view(&layouts, *t)
+            && !(!record && !memory && params.len() == f.parameters.len() && opaque_view(&layouts, *t)
                 && !crate::compiler::lending::clauses_name(f, &f.parameters[index].0) && crate::compiler::lending::only_handed_on(f, &f.parameters[index].0)))) {
             return Err(error("a function with a contract cannot use a record that holds a reference yet"));
         }
@@ -243,7 +242,6 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
             return Err(error("a function with a contract returns a `&mut` reference only when its proof is about a Buffer"));
         }
         // Any other contract, generic or not, is a claim about numbers (`scalar_vc`).
-        let _=(storage,record,memory);
         // A method call is resolved by the receiver's type, after labels and defaults are put in
         // place, so a method's default could never be used.
         if f.name.contains('.') && f.defaults.iter().any(Option::is_some) {

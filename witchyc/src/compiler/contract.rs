@@ -33,7 +33,7 @@ pub(super) struct Contract {pub requires:Vec<Clause>,pub ensures:Vec<Clause>,
     pub effects:Vec<ElementClause>,
     /// Invariants over the elements of a container field, of the types the function receives
     /// (docs/proposal-element-invariants.md).
-    pub elements:Vec<ElementInvariant>,pub nodes:usize,pub storage:Option<super::storage_contract::StorageContract>,pub record:Option<super::record_contract::RecordContract>,pub memory:Option<super::memory_contract::MemoryContract>}
+    pub elements:Vec<ElementInvariant>,pub nodes:usize,pub record:Option<super::record_contract::RecordContract>,pub memory:Option<super::memory_contract::MemoryContract>}
 /// What a function does to the cells of one buffer, as an `ensures` states it.
 #[derive(Clone,Debug,PartialEq)]
 pub(super) enum ElementKind {
@@ -303,7 +303,7 @@ pub(super) fn resolve(f:&a::Function,parameters:&BTreeMap<String,u32>,bools:&BTr
     }}
     // Clauses inside arms count like any other.
     if f.requires.len()+ensures.len()>32{return Err(error("function contracts require ensures and at most 32 combined clauses/parameters"));}
-    Ok(Contract{requires,ensures,assumed:vec![],effects,elements:vec![],nodes:r.nodes,storage:None,record:None,memory:None})
+    Ok(Contract{requires,ensures,assumed:vec![],effects,elements:vec![],nodes:r.nodes,record:None,memory:None})
 }
 impl Math{
     /// Every name, `result` and method call replaced by what `leaf` gives for it.

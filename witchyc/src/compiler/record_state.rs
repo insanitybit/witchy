@@ -1,5 +1,5 @@
 //! Bounded interpretation of the PRIMARY typed body. Source Flow is not replayed.
-use super::{logical_body::*,logical_place::{Place,Projection},record_value::Symbol,record_model::Model,record_focus::Focus,storage_contract::error};
+use super::{logical_body::*,logical_place::{Place,Projection},record_value::Symbol,record_model::Model,record_focus::Focus,memory_contract::error};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap,BTreeSet};
 type Result<T> = std::result::Result<T,Diagnostic>;
@@ -127,23 +127,6 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                     m.seen_unchecked(e);m.interest(&index)?;m.write_index(&index)?;
                     let cells=m.bind("Nat → Option α",format!("(fun j : Nat => if j = {index} then {payload} else {} j)",descriptor.cells))?;
                     s.foci.get_mut(&focus).expect("focus").cells=cells;out.push((s,Symbol::Unit));
-                }
-            }Ok(out)
-        },
-        Value::Storage{op:StorageOp::Init,receiver,index,value:Some(payload),..}=>{
-            let mut out=vec![];
-            let after_index=needed_after||m.needs_value(payload);let after_receiver=after_index||m.needs_value(index);
-            for(s,receiver)in value(m,s,receiver,after_receiver)?{let Symbol::Buffer(focus)=receiver else{return Err(error("record contracts Init receiver is not an allocation focus"));};
-                for(s,index)in value(m,s,index,after_index)?{let index=scalar(&index)?.to_string();
-                    let descriptor=m.live_focus(&s,focus)?;let old=descriptor.cells;let cap=descriptor.capacity;
-                    let (payload,nonnull)=m.payload(&s,payload,descriptor.element)?;
-                    let transition=m.bind("Option Nat × (Nat → Option α)",super::storage_model::init_option_at(&old,&index,&payload,&cap))?;
-                    m.interest(&index)?;m.write_index(&index)?;
-                    let bound=m.bind("Prop",format!("{index} < {cap}"))?;let empty=m.bind("Prop",format!("{old} {index} = none"))?;
-                    let mut fail=fork(m,&s,bound.clone(),false)?;fail.foci.get_mut(&focus).expect("focus").cells=old.clone();out.push((fail,Symbol::Sum(1,Box::new(Symbol::Nat("(1 : Nat)".into())))));
-                    let bounded=fork(m,&s,bound,true)?;let mut ok=fork(m,&bounded,empty,true)?;if let Some(nonnull)=nonnull{ok.path.push((nonnull,true));}ok.foci.get_mut(&focus).expect("focus").cells=format!("{transition}.2");out.push((ok,Symbol::Sum(0,Box::new(Symbol::Unit))));
-                    let some=m.bind("Prop",format!("{old} {index} ≠ none"))?;
-                    let mut full=fork(m,&bounded,some,true)?;full.foci.get_mut(&focus).expect("focus").cells=old;out.push((full,Symbol::Sum(1,Box::new(Symbol::Nat("(2 : Nat)".into())))));
                 }
             }Ok(out)
         },
@@ -357,7 +340,7 @@ struct ProofOnlyNodes {
 fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
     fn place(p:&Place,out:&mut ProofOnlyNodes){for p in &p.projections{if let Projection::Index{value:v,..}=p{value(v,out);}}}
     fn value(e:&Expr,out:&mut ProofOnlyNodes){match &e.kind{
-        Value::Storage{op,receiver,index,value:payload,..}=>{value(receiver,out);value(index,out);if let Some(v)=payload{value(v,out);}if op.proof_admitted(){out.storage.insert(e as *const Expr as usize);}},
+        Value::Storage{receiver,index,value:payload,..}=>{value(receiver,out);value(index,out);if let Some(v)=payload{value(v,out);}out.storage.insert(e as *const Expr as usize);},
         Value::ProofUtf8(source) => { out.utf8 = true; value(source, out); },
         Value::Call(c)=>for a in &c.args{value(a,out);},
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}=>place(p,out),

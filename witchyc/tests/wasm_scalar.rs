@@ -925,7 +925,6 @@ fn linear_buffer_identity_and_feature_exclusions_are_not_fake_ownership_evidence
 }
 
 // Recursive Err transfer is a real owner-preserving try_release sink, not an assumed destructor.
-const CONSUME_BUFFER: &str = "fn drain(b: Buffer<U8>) -> U8:\n    unreachable\n";
 const UNBOX_U8: &str = "fn drain(b: Box<U8>) -> U8:\n    return memory.unbox(move b)\n";
 
 #[test]
@@ -1045,10 +1044,10 @@ fn main(arena: Allocator):
 #[test]
 fn typed_storage_thirty_carrier_boundary_is_checked_before_payload() {
     for n in [30, 31, 32] {
-        let source = format!("fn a(p: &mut Buffer<[U8; {n}]>):\n    let _ = memory.init(p, 0, [1; {n}])\nfn main():\n    return\n");
+        let source = format!("fn a(owner: Box<[U8; {n}]>):\n    let _ = memory.unbox(move owner)\nfn main():\n    return\n");
         if n == 30 { compile(&source).unwrap(); }
         else { linear_w0401_refuses(&source, "at most 30 element carriers"); }
-        let (_, report) = witchy_two::wasm::compile_report(&format!("fn a(p: &mut Buffer<[U8; {n}]>):\n    return\nfn main(arena: Allocator):\n    return\n")).unwrap();
+        let (_, report) = witchy_two::wasm::compile_report(&format!("fn a(p: &mut Allocation<[U8; {n}]>):\n    return\nfn main(arena: Allocator):\n    return\n")).unwrap();
         assert!(report.contains(&format!("\"initialized_operations\":{},\"element_carriers\":{n}", n == 30)));
     }
     // The wider array can still travel behind an allocation pointer.
@@ -1056,33 +1055,31 @@ fn typed_storage_thirty_carrier_boundary_is_checked_before_payload() {
 }
 
 #[test]
-fn typed_storage_conditional_payload_cannot_forget_other_linear_owner() {
-    let source = format!("{CONSUME_BUFFER}fn bad(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, drain(move other))\n    return move dst\nfn main():\n    return\n");
+fn an_explicit_guard_cannot_forget_an_owner_on_its_skipped_branch() {
+    let source = format!("{UNBOX_U8}fn overwrite(target: &mut U8, payload: U8):\n    *target = payload\nfn update(target: &mut U8, other: Box<U8>, replace: Bool):\n    if replace:\n        overwrite(target, drain(move other))\nfn main():\n    return\n");
     linear_w0401_refuses(&source, "still holds an owner when it goes out of scope");
-    let positive = format!("{CONSUME_BUFFER}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let value = drain(move other)\n    let _ = memory.init(&mut dst, 18446744073709551615, value)\n    return move dst\nfn main():\n    return\n");
+    let positive = source.replace("    if replace:\n        overwrite(target, drain(move other))", "    let payload = drain(move other)\n    if replace:\n        overwrite(target, payload)");
     compile(&positive).unwrap();
-    let index = "fn index(b: Buffer<U8>) -> U64:\n    let consumed = drain(move b)\n    return 18446744073709551615\n";
-    compile(&format!("{CONSUME_BUFFER}{index}fn good(target: Buffer<U8>, other: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move other), 3)\n    return move dst\nfn main():\n    return\n")).unwrap();
-    linear_w0401_refuses(&format!("{CONSUME_BUFFER}{index}fn bad(target: Buffer<U8>, index_owner: Buffer<U8>, payload_owner: Buffer<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, index(move index_owner), drain(move payload_owner))\n    return move dst\nfn main():\n    return\n"), "still holds an owner when it goes out of scope");
 }
 
 #[test]
 fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() {
-    linear_w0401_refuses("fn count(b: &Buffer<U8>) -> U64:\n    return 0\nfn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    let _ = memory.init(&mut dst, count(&dst), 1)\n    return move dst\nfn main():\n    return\n", "overlapping unique call-argument loans");
+    linear_w0401_refuses("fn count(b: &Allocation<U8>) -> U64:\n    return 0\nfn bad(b: Allocation<U8>) -> Allocation<U8>:\n    var dst = move b\n    memory.init_unchecked(&mut dst, count(&dst), 1)\n    return move dst\nfn main():\n    return\n", "overlapping unique call-argument loans");
     linear_w0401_refuses("fn bad(dst: &mut Allocation<U8>):\n    let _ = memory.replace_unchecked(dst, 0, memory.take_unchecked(dst, 0))\nfn main():\n    return\n", "overlapping unique call-argument loans");
     // Since 2026-11-15 a plain `&dst` argument is taken last; one made by a call stays lent.
-    let source = "fn view(p: &Buffer<U8>) -> &Buffer<U8>:\n    return p\nfn consume(p: &Buffer<U8>, n: Result<(), U64>):\n    return\nfn bad(b: Buffer<U8>) -> Buffer<U8>:\n    var dst = move b\n    consume(view(&dst), memory.init(&mut dst, 0, 1))\n    return move dst\nfn main():\n    return\n";
+    let source = "fn view(p: &Allocation<U8>) -> &Allocation<U8>:\n    return p\nfn consume(p: &Allocation<U8>, n: U8):\n    return\nfn bad(b: Allocation<U8>) -> Allocation<U8>:\n    var dst = move b\n    consume(view(&dst), memory.replace_unchecked(&mut dst, 0, 1))\n    return move dst\nfn main():\n    return\n";
     linear_w0401_refuses(source, "a reference into it is still in use");
-    linear_w0401_refuses("fn bad(p: &mut Buffer<U8>, b: Buffer<U8>):\n    *p = move b\nfn main():\n    return\n", "owned replacement requires a mutable local slot");
-    linear_w0401_refuses("fn bad(b: Buffer<U8>) -> Buffer<U8>:\n    let _ = memory.init(&mut b, 0, 1)\n    return move b\nfn main():\n    return\n", "insufficient root permission");
-    linear_w0401_refuses("fn bad(p: &mut Buffer<U8>) -> Buffer<U8>:\n    return *p\nfn main():\n    return\n", "explicit move");
+    linear_w0401_refuses("fn bad(p: &mut Allocation<U8>, b: Allocation<U8>):\n    *p = move b\nfn main():\n    return\n", "owned replacement requires a mutable local slot");
+    linear_w0401_refuses("fn bad(b: Allocation<U8>) -> Allocation<U8>:\n    memory.init_unchecked(&mut b, 0, 1)\n    return move b\nfn main():\n    return\n", "insufficient root permission");
+    linear_w0401_refuses("fn bad(p: &mut Allocation<U8>) -> Allocation<U8>:\n    return *p\nfn main():\n    return\n", "explicit move");
     // Returning a `&mut` parameter is allowed since 2026-11-15 (`&mut` results).
 }
 
 #[test]
 fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating() {
     for (source, reason) in [
-        ("fn main():\n    let _ = memory.init(1, 0, 2)\n", "typed storage requires a Buffer reference"),
+        ("fn main():\n    memory.init(1, 0, 2)\n", "unsupported memory primitive: `memory.init`"),
+        ("fn main():\n    memory.init_unchecked(1, 0, 2)\n", "typed storage requires a Buffer reference"),
         ("fn main():\n    memory.read(1)\n", "unsupported memory primitive: `memory.read`"),
         ("fn main():\n    memory.swap(1, 0, 2)\n", "unsupported memory primitive: `memory.swap`"),
         ("fn main():\n    memory.initialized(1, 0)\n", "unsupported memory primitive: `memory.initialized`"),
@@ -1091,12 +1088,12 @@ fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating()
         ("fn main():\n    memory.mut(1, 0)\n", "unsupported memory primitive: `memory.mut`"),
         ("fn main():\n    memory.try_init(1, 0, 2)\n", "unsupported memory primitive: `memory.try_init`"),
         ("fn main():\n    memory.take(1, 0)\n", "unsupported memory primitive: `memory.take`"),
-        ("fn bad(p: &mut Buffer<[U8; 31]>):\n    let _ = memory.init(p, 0, [1; 31])\nfn main():\n    return\n", "at most 30 element carriers"),
+        ("fn bad(p: Box<[U8; 31]>):\n    let _ = memory.unbox(move p)\nfn main():\n    return\n", "at most 30 element carriers"),
     ] { linear_w0401_refuses(source, reason); }
-    let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Buffer<U8>):\n    let _ = memory.init(p, 0, true)\nfn main():\n    return\n").unwrap_err();
+    let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Allocation<U8>):\n    memory.init_unchecked(p, 0, true)\nfn main():\n    return\n").unwrap_err();
     assert_eq!(error.code, "W0402"); // invalid payload is checked before any Lean invocation
     // Since 2026-11-15 `&dst` is taken after the other arguments run, and finds `dst` consumed.
-    linear_w0401_refuses(&format!("{CONSUME_BUFFER}fn inspect(other: &Buffer<U8>) -> U8:\n    return 0\nfn hold(p: &Buffer<U8>, value: U8, n: U8):\n    return\nfn bad(dst: Buffer<U8>, other: &Buffer<U8>):\n    hold(&dst, inspect(other), drain(move dst))\nfn main():\n    return\n"), "use of a moved value");
+    linear_w0401_refuses(&format!("{UNBOX_U8}fn inspect(other: &Box<U8>) -> U8:\n    let loan = memory.box_ref(other)\n    return *loan\nfn hold(p: &Box<U8>, value: U8, n: U8):\n    return\nfn bad(dst: Box<U8>, other: &Box<U8>):\n    hold(&dst, inspect(other), drain(move dst))\nfn main():\n    return\n"), "use of a moved value");
 }
 
 const OWNER_VEC: &str = "type Vec<T>:\n    data: Buffer<T>\n    length: U64\n    capacity: U64\n";
@@ -1197,23 +1194,24 @@ fn owner_record_extraction_scope_and_rvalue_projection_are_closed() {
 
 #[test]
 fn owner_record_field_borrows_use_whole_root_and_preserve_parent_availability() {
-    let source = format!("{OWNER_VEC}fn mutate(p: &mut Vec<U8>):\n    let index = (*p).length\n    let _ = memory.init(&mut (*p).data, index, 3)\n    (*p).length += 1\nfn inspect(p: &Vec<U8>) -> U64:\n    return (*p).capacity\nfn main():\n    return\n");
-    compile(&source).unwrap();
+    let source = format!("{OWNER_VEC}fn mutate(p: &mut Vec<U8>):\n    let index = (*p).length\n    (*p).length += 1\nfn inspect(p: &Vec<U8>) -> U64:\n    return (*p).capacity\nfn main():\n    return\n");
+    compile(&source.replace("Buffer<", "Allocation<")).unwrap();
     // Since 2026-11-16 loans are per field: `vector.data` beside `vector.length` is accepted,
     // while the same field, or the whole record beside a field, still overlaps.
-    compile(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &U64):\n    return\nfn ok(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    let _ = memory.init(&mut vector.data, vector.length, 1)\n    hold(&mut vector.data, &vector.length)\n    return move vector\nfn main():\n    return\n")).unwrap();
-    linear_w0401_refuses(&format!("{OWNER_VEC}fn count(storage: &Buffer<U8>) -> U64:\n    return 0\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    let _ = memory.init(&mut vector.data, count(&vector.data), 1)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
-    linear_w0401_refuses(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &Buffer<U8>):\n    return\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector.data)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
-    linear_w0401_refuses(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &Vec<U8>):\n    return\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector)\n    return move vector\nfn main():\n    return\n"), "overlapping unique call-argument loans");
+    compile(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &U64):\n    return\nfn ok(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector.length)\n    return move vector\nfn main():\n    return\n").replace("Buffer<", "Allocation<")).unwrap();
+    linear_w0401_refuses(&format!("{OWNER_VEC}fn count(storage: &Buffer<U8>) -> U64:\n    return 0\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    memory.init_unchecked(&mut vector.data, count(&vector.data), 1)\n    return move vector\nfn main():\n    return\n").replace("Buffer<", "Allocation<"), "overlapping unique call-argument loans");
+    linear_w0401_refuses(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &Buffer<U8>):\n    return\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector.data)\n    return move vector\nfn main():\n    return\n").replace("Buffer<", "Allocation<"), "overlapping unique call-argument loans");
+    linear_w0401_refuses(&format!("{OWNER_VEC}fn hold(a: &mut Buffer<U8>, n: &Vec<U8>):\n    return\nfn bad(v: Vec<U8>) -> Vec<U8>:\n    var vector = move v\n    hold(&mut vector.data, &vector)\n    return move vector\nfn main():\n    return\n").replace("Buffer<", "Allocation<"), "overlapping unique call-argument loans");
     linear_w0401_refuses(&format!("{OWNER_VEC}fn bad(v: Vec<U8>) -> Buffer<U8>:\n    var vector = move v\n    let data = move vector.data\n    vector.length = 0\n    return move data\nfn main():\n    return\n"), "use of a moved value");
 }
 
 #[test]
-fn owner_record_conditional_payload_cannot_forget_another_wrapper() {
-    let source = format!("{OWNER_VEC}{CONSUME_BUFFER}fn finish(v: Vec<U8>) -> U8:\n    return drain(move v.data)\nfn bad(target: Buffer<U8>, other: Vec<U8>) -> Buffer<U8>:\n    var dst = move target\n    let _ = memory.init(&mut dst, 18446744073709551615, finish(move other))\n    return move dst\nfn main():\n    return\n");
+fn a_conditional_write_cannot_forget_another_pointer_owner() {
+    let source = format!("{OWNER_VEC}{UNBOX_U8}fn finish(v: Vec<U8>) -> U8:\n    return drain(move v.data)\nfn update(target: &mut U8, other: Vec<U8>, replace: Bool):\n    if replace:\n        *target = finish(move other)\nfn main():\n    return\n").replace("Buffer<", "Box<");
     linear_w0401_refuses(&source, "still holds an owner when it goes out of scope");
-    compile(&source.replace("    let _ = memory.init(&mut dst, 18446744073709551615, finish(move other))", "    let value = finish(move other)\n    let _ = memory.init(&mut dst, 18446744073709551615, value)")).unwrap();
-    compile(&format!("{OWNER_VEC}fn now_generic<T>(v: Vec<T>) -> Vec<T>:\n    return move v\nfn main():\n    return\n")).unwrap();
+    let positive = source.replace("    if replace:\n        *target = finish(move other)", "    let value = finish(move other)\n    if replace:\n        *target = value");
+    compile(&positive).unwrap();
+    compile(&format!("{OWNER_VEC}fn now_generic<T>(v: Vec<T>) -> Vec<T>:\n    return move v\nfn main():\n    return\n").replace("Buffer<", "Allocation<")).unwrap();
 }
 
 #[test]
@@ -1322,7 +1320,7 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
 fn generic_sccs_keep_scopes_and_propagate_real_target_constraints() {
     compile("fn left<T>(x: T, again: Bool) -> T:\n    if again:\n        return right(x, false)\n    return x\nfn right<U>(x: U, again: Bool) -> U:\n    if again:\n        return left(x, false)\n    return x\nfn main():\n    let a: U8 = left(1,true)\n    let b: U64 = left(2,false)\n").unwrap();
     linear_w0401_refuses("fn grow<T>(x: T):\n    grow([x; 2])\nfn main():\n    return\n", "polymorphic recursion requires identical type substitutions");
-    let transitive="fn init_it<T>(p: &mut Buffer<T>, item: T) -> Result<(),U64>:\n    return memory.init(p, 0, item)\nfn relay<U>(p: &mut Buffer<U>, item: U) -> Result<(),U64>:\n    return init_it(p, item)\nfn bad(p: &mut Buffer<[U8;31]>, item: [U8;31]) -> Result<(),U64>:\n    return relay(p, item)\nfn main():\n    return\n";
+    let transitive="fn unwrap<T>(p: Box<T>) -> T:\n    return memory.unbox(move p)\nfn relay<U>(p: Box<U>) -> U:\n    return unwrap(move p)\nfn bad(p: Box<[U8;31]>) -> [U8;31]:\n    return relay(move p)\nfn main():\n    return\n";
     linear_w0401_refuses(transitive,"at most 30 element carriers");
     linear_w0401_refuses("fn duo<T>(a: T,b: T) -> T:\n    return a\nfn main():\n    let a: [U8;17] = [1;17]\n    let result = duo(a,a)\n", "at most 32 scalar parameters");
 }

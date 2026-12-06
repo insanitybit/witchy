@@ -304,8 +304,6 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
                     Some(crate::compiler::memory_contract::resolve(f,&typed,checker.layouts,plain,sig.definition))
                 }else if crate::compiler::record_contract::eligible(sig.definition,sig.generics.len(),&sig.params,sig.result,checker.layouts) {
                     Some(crate::compiler::record_contract::resolve(f,&typed,checker.layouts,sig.result,sig.definition))
-                }else if crate::compiler::storage_contract::eligible(sig.definition,sig.generics.len(),&sig.params,sig.result,checker.layouts) {
-                    Some(crate::compiler::storage_contract::resolve(f,&typed))
                 }else{None};
                 // A type's invariant, for a proof over numbers (docs/proposal-scalar-invariants.md).
                 let (assumed,shown)=invariant_clauses(f,&sig.params,sig.result,checker.layouts);
@@ -358,7 +356,7 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
                     None=>scalar()?,
                 })
             }else{None};
-            checker.scalar_proof = contract.as_ref().is_some_and(|c|c.memory.is_none()&&c.record.is_none()&&c.storage.is_none());
+            checker.scalar_proof = contract.as_ref().is_some_and(|c|c.memory.is_none()&&c.record.is_none());
             if checker.scalar_proof && let Some(name) = invariant_escape(f, &sig.params, &|ty| checker.scalar_invariant(ty)) {
                 return Err(Diagnostic::new("W0401", f.span.clone(), format!("`{name}`'s fields are written here, which may break its type's invariant until the function returns: use it only through its fields (`(*{name}).field`), not lent, read whole or with a method called on it")));
             }

@@ -1,7 +1,7 @@
 //! Compiler modular-VC rule for sealed, same-allocation owned returns.
 //! This descriptor is derived from actual typed execution, never a Same clause.
 use super::{logical_body::*, record_contract::{Predicate, Term, Root, RecordContract}, record_value::Symbol,
-    storage_contract::error, proof::Goal};
+    memory_contract::error, proof::Goal};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Diagnostic>;

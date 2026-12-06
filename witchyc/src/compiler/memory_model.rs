@@ -1,6 +1,6 @@
 //! Bounded shared/exclusive memory VCs from primary typed IR; Source Flow remains sole borrow authority.
 use super::{record_contract::opaque_element, scalar::Scalar};
-use super::{logical_body::*,logical_place::{Place,Projection},memory_contract::{MemoryContract,Predicate,Number,Element,Path},storage_contract::error,proof::{Goal,SourceIdentity}};
+use super::{logical_body::*,logical_place::{Place,Projection},memory_contract::{MemoryContract,Predicate,Number,Element,Path},memory_contract::error,proof::{Goal,SourceIdentity}};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap,BTreeSet};
 type Result<T>=std::result::Result<T,Diagnostic>;
@@ -24,7 +24,7 @@ impl Inventory{
     fn place(&mut self,p:&Place,program:&Program){for p in &p.projections{if let Projection::Index{value,..}=p{self.value(value,program);}}}
     fn value(&mut self,e:&Expr,program:&Program){match &e.kind{
         Value::Call(c)=>{for a in &c.args{self.value(a,program);}if program.functions[c.definition.0 as usize].contract.as_ref().is_some_and(|c|c.memory.is_some()){self.calls.insert(c.contract_site.expect("primary contracted site"),c.definition);}},
-        Value::Storage{op,receiver,index,value,..}=>{self.value(receiver,program);self.value(index,program);if let Some(v)=value{self.value(v,program);}if op.proof_admitted(){self.unsafe_nodes.insert(e as *const Expr as usize);}},
+        Value::Storage{receiver,index,value,..}=>{self.value(receiver,program);self.value(index,program);if let Some(v)=value{self.value(v,program);}self.unsafe_nodes.insert(e as *const Expr as usize);},
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}=>self.place(p,program),
         Value::Stored(p,v)=>{self.value(v,program);self.place(p,program)},
         Value::TryAlloc{allocator,capacity,..}=>{self.value(allocator,program);self.value(capacity,program);},
@@ -945,7 +945,7 @@ fn nat(s:&Symbol)->Result<&str>{if let Symbol::Nat(n)=s{Ok(n)}else{Err(error("me
 fn prop(s:&Symbol)->Result<&str>{if let Symbol::Prop(n)=s{Ok(n)}else{Err(error("memory proof expected Bool symbolic value"))}}
 fn conjunction(v:Vec<String>)->String{if v.is_empty(){"True".into()}else{format!("({})",v.into_iter().map(|s|format!("({s})")).collect::<Vec<_>>().join(" ∧ "))}}
 fn append(out:&mut String,s:&str)->Result<()>{if out.len().saturating_add(s.len())>super::MAX_SOURCE_BYTES{return Err(error("memory proof statement/prover byte limit"));}out.push_str(s);Ok(())}
-fn identity(f:&Function,kind:&'static str,callee:Option<String>,site:Option<u32>)->SourceIdentity{SourceIdentity{kind,function:f.name.clone(),callee,site,storage:false,record:false,memory:true}}
+fn identity(f:&Function,kind:&'static str,callee:Option<String>,site:Option<u32>)->SourceIdentity{SourceIdentity{kind,function:f.name.clone(),callee,site,record:false,memory:true}}
 #[cfg(test)]
 pub(super) fn prepare(program:&Program)->Result<Vec<Goal>>{Ok(prepare_proved(program)?.0)}
 /// Typed call sites whose complete requirements are proved by the scalar caller.

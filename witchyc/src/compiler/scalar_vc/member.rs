@@ -110,7 +110,7 @@ impl Context<'_> {
         let statement = format!("/- projection columns {schema} -/ ∀ (n : Nat) (s : Nat → Nat → Nat), (∀ i, i ≤ n → {}) → (∀ i, i < n → {}) → s 0 {link_addr} = 0 → s n {link_addr} ≠ 0 → ∃ j, j < n ∧ s n {link_addr} = s j {own_addr} ∧ s n {link_id} = s j {own_id}", local.join(" ∧ "), steps.join(" ∨ "));
         let prover = "  intro n s closed steps outer live\n  cases n with\n  | zero => exact False.elim (live outer)\n  | succ j =>\n    refine ⟨j, Nat.lt_succ_self _, ?_⟩\n    have h := closed j (Nat.le_succ _)\n    have along := steps j (Nat.lt_succ_self _)\n    constructor <;> witchy_inline_omega\n";
         self.member_goals.push(Goal { source_name: self.function.name.clone(), statement, nodes: self.nodes,
-            source: Some(SourceIdentity { kind: "enclosing_member", function: self.function.name.clone(), callee: call.contract_site.map(|_| f.name.clone()), site: call.contract_site, storage: false, record: false, memory: false }),
+            source: Some(SourceIdentity { kind: "enclosing_member", function: self.function.name.clone(), callee: call.contract_site.map(|_| f.name.clone()), site: call.contract_site, record: false, memory: false }),
             prover: Some(prover.into()) });
         Ok(())
     }

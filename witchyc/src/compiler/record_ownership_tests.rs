@@ -74,7 +74,7 @@ fn consuming_mixed_result_remains_outside_constructor_eligibility() {
     // Outside the record model's shapes, a contract is a claim about numbers and is proved as one.
     let source="fn relay<T>(input: Allocation<T>) -> Result<Allocation<T>, U64>:\n    ensures true\n    proof:\n        auto\n    return Ok(move input)\nfn main():\n    return\n";
     let goals=prepared(source).unwrap();
-    assert!(!goals.is_empty()&&goals.iter().all(|g|g.source.as_ref().is_some_and(|s|!s.record&&!s.memory&&!s.storage)));
+    assert!(!goals.is_empty()&&goals.iter().all(|g|g.source.as_ref().is_some_and(|s|!s.record&&!s.memory)));
     // A claim the record model would have to make is still refused there.
     let wrong=source.replace("ensures true","ensures memory.prefix(result, 0, 0)");
     assert!(prepared(&wrong).is_err());

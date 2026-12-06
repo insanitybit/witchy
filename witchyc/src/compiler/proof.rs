@@ -87,7 +87,7 @@ impl Resolver {
 }
 
 #[derive(Clone)]
-pub(super) struct SourceIdentity {pub kind:&'static str,pub function:String,pub callee:Option<String>,pub site:Option<u32>,pub storage:bool,pub record:bool,pub memory:bool}
+pub(super) struct SourceIdentity {pub kind:&'static str,pub function:String,pub callee:Option<String>,pub site:Option<u32>,pub record:bool,pub memory:bool}
 #[derive(Clone)]
 pub(super) struct Goal { pub source_name: String, pub statement: String, pub nodes: usize, pub source:Option<SourceIdentity>,pub prover:Option<String> }
 fn goals(program: &a::Program) -> Result<Vec<Goal>> {
@@ -626,14 +626,14 @@ fn modelled(program: &a::Program, source: &str, name: &str) -> Option<Vec<Part>>
     let logical = super::check::program(program).ok()?;
     let function = logical.functions.iter().find(|f| f.name == name)?;
     let contract = function.contract.as_ref()?;
-    let model = if contract.record.is_some() { "record" } else if contract.memory.is_some() { "memory" } else if contract.storage.is_some() { "storage" } else { return None };
+    let model = if contract.record.is_some() { "record" } else if contract.memory.is_some() { "memory" } else { return None };
     // Calls of functions with no contract in a model's vocabulary: after one, what it was lent
     // is unknown to the model. Of those, the ones with a `requires`, which the model shows at the
     // call with this body's contract in view.
     let mut unread: Vec<String> = Vec::new();
     for edge in &function.calls {
         let Some(callee) = logical.functions.get(edge.definition.0 as usize) else { continue };
-        if callee.contract.as_ref().is_some_and(|c| c.record.is_some() || c.memory.is_some() || c.storage.is_some()) { continue; }
+        if callee.contract.as_ref().is_some_and(|c| c.record.is_some() || c.memory.is_some()) { continue; }
         if !unread.contains(&callee.name) { unread.push(callee.name.clone()); }
     }
     let requiring = |full: &str| advice::function(program, full).is_some_and(|f| !f.requires.is_empty());
@@ -851,12 +851,11 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let super::proof_body::Prepared { goals:source_goals, sites, .. } = prepared;
     let phase = Instant::now();
     let mut measurements = super::proof_measure::Measurements::default();
-    let scalar=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|!s.storage&&!s.record&&!s.memory));
+    let scalar=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|!s.record&&!s.memory));
     let memory=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.memory));
     let record=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.record));
     let record_callers=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.record&&s.kind=="call_precondition"));
     let owned_posts=source_goals.iter().any(|g|g.prover.as_ref().is_some_and(|p|p.starts_with(super::record_post::MARKER)));
-    let storage=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.storage));
     let mut goals = goals(program)?;goals.extend(source_goals);
     measurements.selected_goals = goals.len();
     measurements.statement_bytes = goals.iter().map(|goal| goal.statement.len()).sum();
@@ -868,12 +867,11 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let mut model=MODEL.to_string();
     if scalar{model.push_str("; witchy.checked-source-u64.v1: parameter-only requires, distinct actual-return ensures; pure straightline nongeneric U64; mathematical Nat addition with every runtime add range proved for contracted bodies; every actual call precondition and modular checked post/range; normal-return partial correctness, not stack/host/interruption freedom; translation/VC completeness/layout/emission trusted compiler TCB");}
     if memory{model.push_str(&format!("; {}: actual typed CopyStorage reads and exclusive-borrow initialization require kernel-proved bounds plus initialized or empty cells at every unsafe occurrence and current caller precondition after argument evaluation; author Witchy clauses/auto proofs, actual before/after cell updates, fixed allocation keys/capacities and declared modular posts; one- or two-borrow buffer foci with checked same-prefix and unchanged-suffix contracts; source-authored loop invariants checked for initiation, inductive preservation over fresh mutable head state, and exit/early return; pure guards and restricted effects, normal-return partial correctness without a termination claim; guarded safe wrappers; Source Flow remains trusted exclusive-borrow authority; translation/VC completeness, token/layout/metadata/address arithmetic and emitted Wasm correspondence remain trusted compiler/runtime responsibilities",super::memory_model::MODEL));}
-    if storage{model.push_str(&format!("; {}: arbitrary CopyStorage alpha and complete allocation key; valid focused entry cells; actual Init bounds/Empty transition determines Result and after-cells; source typed call validity implicit, explicit precondition True; normal returns only; physical identity/metadata/bitmap/count/codec/Wasm correspondence and VC translation trusted compiler TCB",super::storage_model::MODEL));}
-    if record{model.push_str(&format!("; {}: generic zero-or-one-entry-owner record paths, independent bounded public headers, declared requirements, actual finite typed moves/stores/checked Init/Take and proof-required InitUnchecked/control/returns; checked Take evaluates receiver then index before its cell snapshot, returns exact old nonempty Option payload and clears only that cell on Ok, preserves state on bounds Err1 or Empty Err2; actual unchecked index bounds and Empty plus supplied payload checked before exact cell update; every Add guarded nonoverflow and every Sub pre-operation no-underflow proved, Nat subtraction never grants missing runtime permission; empty-requires caller sites universally valid without heap or post assumptions, nontrivial sites retain interpreted history/dependencies; normal returns under declared requires; general owned Buffer/record allocation constructors with typed owned Ok/U64 Err and Unit cleanup; zero-entry-owner/mixed-owned Result bodies excluded from legacy same-owner post reuse, demonic allocation failure or fresh empty allocation, logical liveness and exact returned-resource closure; actual helper posts only after arguments/snapshot/havoc and current same-batch body/site proofs with acyclic imports, unsupported/self calls require current-path False without recursive post assumptions; physical allocator freshness/release/count correspondence, identity/layout/codec/emission and VC translation trusted compiler TCB",super::record_model::MODEL));}
-    if record{model.push_str(&format!("; {}: opaque returned elements are Option alpha with nonnull only on their own normal arm; Cell and generic equality normalize actual Element to Some and Stored to its option with known path-local nonnull history; Init inserts that option and caller opaque payload nonnull holds only on successful insertion; no synthetic global alpha witness; actual entry element binders remain; concrete erased element arithmetic/comparisons refused",super::record_model::OPTION_MODEL));}
+    if record{model.push_str(&format!("; {}: generic zero-or-one-entry-owner record paths, independent bounded public headers, declared requirements, finite typed moves, stores, control and returns; direct allocation accesses prove bounds and the required cell state; prefix discard proves initialized Copy elements and empties the proved range; every Add guarded nonoverflow and every Sub pre-operation no-underflow proved, Nat subtraction never grants missing runtime permission; empty-requires caller sites universally valid without heap or post assumptions, nontrivial sites retain interpreted history/dependencies; normal returns under declared requires; owned Allocation and record constructors with typed owned Ok/U64 Err and Unit cleanup; zero-entry-owner/mixed-owned Result bodies excluded from legacy same-owner post reuse, demonic allocation failure or fresh empty allocation, logical liveness and exact returned-resource closure; actual helper posts only after arguments/snapshot/havoc and current same-batch body/site proofs with acyclic imports, unsupported/self calls require current-path False without recursive post assumptions; physical allocator freshness/release/count correspondence, identity/layout/codec/emission and VC translation trusted compiler TCB",super::record_model::MODEL));}
+    if record{model.push_str(&format!("; {}: opaque returned elements are Option alpha with nonnull only on their own normal arm; Cell and generic equality normalize actual Element to Some and Stored to its option with known path-local nonnull history; proved initialization inserts that option only after proving the payload is present; no synthetic global alpha witness; actual entry element binders remain; concrete erased element arithmetic/comparisons refused",super::record_model::OPTION_MODEL));}
     if record_callers{model.push_str(&format!("; {}: actual typed caller prefixes; per-focus allocation with requested capacity and all-None cells on arbitrary normal Ok; Err creates no owner; opaque payload-insensitive occupancy; unknown call havoc; no callee post reuse; only normal reaching-call preconditions; physical allocator freshness/identity/grants/metadata/codec and VC translation trusted compiler TCB",super::record_caller::MODEL));}
     if owned_posts{model.push_str(&format!("; {}: sealed actual same-owner finite returns and modeled single-focus effects; complete body and predecessor-site preconditions required in this atomic batch; demonic typed result arms; immutable after-all-arguments entry snapshots; path-scoped whole Prefix/U64 conjunct projection; Err reuse additionally requires an explicit active-arm after-Prefix on the sealed returned owner, otherwise history unknown; modular dependency and VC translation trusted compiler TCB",super::record_post::MODEL));}
-    if memory||storage||record {model.push_str("; no frame theorem: nothing is claimed about allocations a contract does not name, and no physical heap/component isolation follows; mutable-call cells remain havoced unless actual declared cell posts constrain them; physical footprint correspondence remains trusted compiler/runtime TCB");}
+    if memory||record {model.push_str("; no frame theorem: nothing is claimed about allocations a contract does not name, and no physical heap/component isolation follows; mutable-call cells remain havoced unless actual declared cell posts constrain them; physical footprint correspondence remains trusted compiler/runtime TCB");}
     if goals.iter().any(|g| g.source.as_ref().is_some_and(|s| s.kind == "enclosing_member")) {
         model.push_str("; recursive shared projection v1: finite strict owning descent in the resolved selector, immutable initialized slot-zero focus, variant-specific loan evidence, checked local focus postcondition at each occurrence, exact loaded weak field in the source member, nonnull operand, null outer boundary, matching base and allocation incarnation at an earlier live focus; projection, loan evidence propagation, source-to-VC and Wasm lowering trusted");
     }
@@ -887,7 +885,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let cache = super::proof_cache::Cache::configured(session.as_deref().and_then(|s| s.cache_identity()))?;
     let describe = |goal: &Goal| goal.source.as_ref().map(|identity|{
         let call=identity.callee.as_ref().map(|callee|format!(",\"callee\":\"{callee}\",\"site\":{}",identity.site.expect("call site"))).unwrap_or_default();
-        let model=if identity.storage||identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else if identity.record{super::record_model::MODEL}else{super::storage_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
+        let model=if identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else{super::record_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
         format!(",\"goal_kind\":\"{}\",\"function\":\"{}\"{call}{model}",identity.kind,identity.function)
     }).unwrap_or_default();
     let mut cached: Vec<Option<String>> = Vec::new();
@@ -980,7 +978,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         let goal_id = io(digest::bytes(goal.statement.as_bytes()))?;
         let identity=goal.source.as_ref().map(|identity|{
             let call=identity.callee.as_ref().map(|callee|format!(",\"callee\":\"{callee}\",\"site\":{}",identity.site.expect("call site"))).unwrap_or_default();
-            let model=if identity.storage||identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else if identity.record{super::record_model::MODEL}else{super::storage_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
+            let model=if identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else{super::record_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
             format!(",\"goal_kind\":\"{}\",\"function\":\"{}\"{call}{model}",identity.kind,identity.function)
         }).unwrap_or_default();
         let outcome = if application.as_ref().is_some_and(|p|p.index==index) { "kernel_typed_body_application" } else { "fresh_kernel_checked" };
@@ -1189,7 +1187,7 @@ mod tests {
     fn split_sequents_keep_independent_theorems_and_bounded_groups() {
         let mut goal = Goal { source_name: "f".into(), statement: "True".into(), nodes: 1,
             source: Some(SourceIdentity { kind: "function_body_sequent", function: "f".into(),
-                callee: None, site: None, storage: false, record: false, memory: false }), prover: None };
+                callee: None, site: None, record: false, memory: false }), prover: None };
         let mut goals = vec![goal.clone(); SEQUENTS_PER_REQUEST + 1];
         goal.source = None;
         goals.push(goal);

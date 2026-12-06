@@ -37,14 +37,6 @@ impl Checker<'_> {
             return Ok((self.layouts.str_borrow(), Value::ProofUtf8(Box::new(source))));
         }
         self.layouts.enable_heap();
-        // Direct storage carries no runtime key, length, or initialization bitmap.
-        if method == "init" {
-            if let Some(Ok(id)) = args.first().map(|arg| self.buffer_argument(arg)) {
-                if self.layouts.buffers()[id as usize].direct {
-                    return Err(error(format!("memory.{method} requires runtime cell state; access an Allocation with a storage proof")));
-                }
-            }
-        }
         Ok(match method {
             "fresh_position" => {
                 let [allocator] = args else { return Err(error("memory.fresh_position takes an allocator borrow")); };
@@ -576,27 +568,6 @@ impl Checker<'_> {
                 let op = if replacing { StorageOp::ReplaceUnchecked } else { StorageOp::TakeUnchecked };
                 (element, Value::Storage { op, receiver: Box::new(receiver),
                     index: Box::new(index), value, buffer })
-            }
-            "init" => {
-                let [arg, index, item] = args else { return Err(error("memory.init takes a Buffer borrow, index and value")); };
-                let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
-                self.layouts.copy_storage(element)?;
-                self.element_limits.push(element);
-                let ty = self.layouts.result([Ty::Unit, Ty::U64])?;
-                let saved = self.loans.clone();
-                let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
-                    let index = self.expect(index, Ty::U64)?;
-                    // The operand is evaluated when bounds and occupancy allow the write.
-                    let skipped = self.flow.clone();
-                    let value = self.expect(item, element)?;
-                    self.flow = Flow::join(&skipped, &[(&skipped, false), (&self.flow, false)]);
-                    Ok((receiver, index, value))
-                })();
-                self.loans = saved;
-                let (receiver, index, value) = checked?;
-                (ty, Value::Storage { op: StorageOp::Init, receiver: Box::new(receiver), index: Box::new(index), value: Some(Box::new(value)), buffer })
             }
             _ => return Err(error(format!("unsupported memory primitive: `memory.{method}`"))),
         })

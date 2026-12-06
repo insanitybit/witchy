@@ -32,7 +32,7 @@ pub(super) struct Plan { pub index: usize, pub key: BodyKey }
 pub(super) fn plan_current(goals: &[Goal], sites: &[SiteEvidence], context: &str) -> Result<Option<Plan>> {
     let bodies = goals.iter().enumerate().filter(|(_,g)|g.source.as_ref().is_some_and(|s|s.kind=="function_body")).collect::<Vec<_>>();
     let [(index, goal)] = bodies.as_slice() else { return Ok(None); };
-    let Some(source) = goal.source.as_ref().filter(|s|s.record && !s.storage) else { return Ok(None); };
+    let Some(source) = goal.source.as_ref().filter(|s|s.record) else { return Ok(None); };
     let reached = sites.iter().any(|e|e.reached && e.generic_call_free && e.caller!=e.callee && e.callee_name==source.function && goals.iter().any(|g|
         g.source.as_ref().is_some_and(|s|s.record && s.kind=="call_precondition" && s.function==e.caller_name && s.callee.as_deref()==Some(e.callee_name.as_str()) && s.site==Some(e.site))));
     if !reached { return Ok(None); }

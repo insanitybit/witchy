@@ -14,7 +14,7 @@ pub(super) struct Case {
 fn applies(f: &Function) -> bool {
     matches!(f.params.as_slice(), [Ty::Borrow { mutable: false, .. }])
         && matches!(f.result, Ty::Borrow { mutable: false, .. })
-        && f.contract.as_ref().is_none_or(|c| c.requires.is_empty() && c.storage.is_none()
+        && f.contract.as_ref().is_none_or(|c| c.requires.is_empty()
             && c.record.as_ref().is_none_or(|r| r.requires.is_empty())
             && c.memory.as_ref().is_none_or(|m| m.requires.is_empty()))
 }

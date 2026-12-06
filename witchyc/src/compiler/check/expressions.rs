@@ -454,7 +454,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn finish_expression(&self, t: Ty, kind: Value) -> Result<Expr> {
-        if !self.contracted && matches!(&kind,Value::Storage{op,..} if op.proof_admitted()) {
+        if !self.contracted && matches!(&kind,Value::Storage{..}) {
             self.needs_contract.set(true);
         }
         // In a function proved about a Buffer, a returned value may hold one: the proof sees

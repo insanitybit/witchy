@@ -1,5 +1,5 @@
 //! Typed clauses for generic records with zero or one entry allocation owner. No source body reconstruction.
-use super::{logical_body::{FunctionId,Ty},semantic_types::{Types,Kind},storage_contract::error};
+use super::{logical_body::{FunctionId,Ty},semantic_types::{Types,Kind},memory_contract::error};
 use crate::{ast as a,diagnostic::Diagnostic};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T,Diagnostic>;
@@ -135,7 +135,7 @@ struct Resolve<'a>{scope:&'a BTreeMap<String,(u32,Ty)>,types:&'a Types,element:T
 fn truth(e:&a::Expr)->bool{match &e.kind{
     a::Expression::Bool(_)|a::Expression::Unary("!",_)|a::Expression::Forall{..}=>true,
     a::Expression::Binary(op,..)=>matches!(*op,"&&"|"||"|"<"|"<="|">"|">="|"=="|"!="),
-    _=>super::storage_contract::method(e).is_some_and(|(m,_)|m!="capacity"),
+    _=>super::memory_contract::method(e).is_some_and(|(m,_)|m!="capacity"),
 }}
 impl Resolve<'_> {
     fn count(&mut self,d:usize)->Result<()> {self.nodes+=1;if d>64||self.nodes>4096{return Err(error("record contracts expression complexity limit"));}Ok(())}
@@ -186,7 +186,7 @@ impl Resolve<'_> {
             a::Expression::Integer(n)=>(Term::Literal(*n),Ty::U64),
             a::Expression::Name(n) if self.bound.as_deref()==Some(n.as_str())=>(Term::Bound,Ty::U64),
             a::Expression::Binary("+",a,b)=>(Term::Add(Box::new(self.number(a,d+1)?),Box::new(self.number(b,d+1)?)),Ty::U64),
-            _=>if let Some(("capacity",[v]))=super::storage_contract::method(e){(Term::Capacity(self.buffer(v,d+1)?),Ty::U64)}else{
+            _=>if let Some(("capacity",[v]))=super::memory_contract::method(e){(Term::Capacity(self.buffer(v,d+1)?),Ty::U64)}else{
                 let path = self.path(e, d + 1)?;
                 let ty = path.ty;
                 if !ty.is_count() && ty != self.element {
@@ -217,7 +217,7 @@ impl Resolve<'_> {
             a::Expression::Binary(op@("=="|"!="|"<"|"<="|">"|">="),p,q)=>{let(p,t)=self.term(p,d+1)?;let(q,u)=self.term(q,d+1)?;
                 if !(t.is_count() && u.is_count() || t == u && matches!(*op, "==" | "!=")) { return Err(error("record contracts comparison type mismatch")); }
                 Predicate::Compare(match *op{"=="=>"=","!="=>"≠","<"=>"<","<="=>"≤",">"=>">",_=>"≥"},p,q)},
-            _=>match super::storage_contract::method(e) {
+            _=>match super::memory_contract::method(e) {
                 Some(("prefix",[v,n,c]))=>Predicate::Prefix(self.buffer(v,d+1)?,self.number(n,d+1)?,self.number(c,d+1)?),
                 Some(("utf8_boundary",[v,index]))=>{
                     if self.element != Ty::Unsigned(super::scalar::Scalar::U8) {
@@ -309,7 +309,7 @@ pub(super) fn resolve(f:&a::Function,scope:&BTreeMap<String,(u32,Ty)>,types:&Typ
         let mut found=vec![];sealed(types,Path{root:Root::Arm(arm),fields:vec![],ty,before:false},0,&mut found);
         for p in found{for(module,predicate)in stated(&mut r,p)?{maintains.push((selected,module,predicate));}}
     }
-    let nodes=r.nodes;Ok(super::contract::Contract{requires:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,storage:None,record:Some(RecordContract{requires,ensures,nodes,element,assumes,maintains,module:f.module,mutable_owner}),memory:None})
+    let nodes=r.nodes;Ok(super::contract::Contract{requires:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,record:Some(RecordContract{requires,ensures,nodes,element,assumes,maintains,module:f.module,mutable_owner}),memory:None})
 }
 
 /// Loop invariants of a record-model body: clauses over the current locals and `old` parameters.

@@ -10,13 +10,12 @@ impl Context<'_> {
         let functions = self.functions;
         let callee = &functions[call.definition.0 as usize];
         let claims = match &callee.contract {
-            Some(contract) => match (&contract.record, &contract.memory, &contract.storage) {
-                (Some(record), _, _) => Claims::record(record),
-                (_, Some(memory), _) => {
+            Some(contract) => match (&contract.record, &contract.memory) {
+                (Some(record), _) => Claims::record(record),
+                (_, Some(memory)) => {
                     Claims::memory(memory, super::proves_memory_requirements(self.function, callee, memory))?
                 },
-                (None, None, None) => Claims::scalar(functions, callee, contract)?,
-                _ => Claims::default(),
+                (None, None) => Claims::scalar(functions, callee, contract)?,
             },
             None => Claims::default(),
         };

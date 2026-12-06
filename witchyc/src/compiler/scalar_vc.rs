@@ -307,7 +307,7 @@ struct Outcome {
 /// What is known of the variant a `return` hands back.
 enum Returned { Unknown, Variant(u8), Outcome(Outcome) }
 fn scalar_contract(function: &Function) -> Option<&super::contract::Contract> {
-    function.contract.as_ref().filter(|c| c.storage.is_none() && c.record.is_none() && c.memory.is_none())
+    function.contract.as_ref().filter(|c| c.record.is_none() && c.memory.is_none())
 }
 
 /// A scalar caller can prove numeric requirements of a leaf memory helper. Its
@@ -533,7 +533,7 @@ fn function(
     if let Some(contract) = contract { context.watch(contract)?; }
     if context.block(&function.body)? == Flow::Falls { context.returned(None, Returned::Unknown)?; }
     if let Some(refusal) = context.element_refusal.take() { return Err(refusal); }
-    let identity = |kind: &'static str, callee: Option<String>, site: Option<u32>| SourceIdentity { kind, function: function.name.clone(), callee, site, storage: false, record: false, memory: false };
+    let identity = |kind: &'static str, callee: Option<String>, site: Option<u32>| SourceIdentity { kind, function: function.name.clone(), callee, site, record: false, memory: false };
     let obligations = std::mem::take(&mut context.obligations);
     if let Some(sites) = memory_sites {
         let shown = obligations.iter().filter_map(|obligation| match obligation.kind {

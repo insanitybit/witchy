@@ -1,5 +1,5 @@
 //! Actual borrowed/owned helper calls. Facts come only from current checked clauses.
-use super::{logical_body::*,memory_contract as mc,record_model::Model,record_state::State,record_value::Symbol,storage_contract::error};
+use super::{logical_body::*,memory_contract as mc,record_model::Model,record_state::State,record_value::Symbol,memory_contract::error};
 use crate::diagnostic::Diagnostic;
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T,Diagnostic>;
@@ -40,7 +40,7 @@ impl Model<'_>{
     /// known. The callee's own body is proved by the numeric walk, which relies on no record or
     /// memory contract, so the two cannot lean on each other. `None`: not such a call.
     fn scalar_called(&mut self,s:&State,callee:&Function,call:&InstanceCall,args:&[Symbol])->Result<Option<Vec<(State,Symbol)>>>{
-        let Some(contract)=callee.contract.as_ref().filter(|c|c.storage.is_none()&&c.record.is_none()&&c.memory.is_none()) else{return Ok(None)};
+        let Some(contract)=callee.contract.as_ref().filter(|c|c.record.is_none()&&c.memory.is_none()) else{return Ok(None)};
         if !call.substitutions.is_empty()||!callee.params.iter().all(|t|matches!(t,Ty::Unsigned(_)))||!matches!(callee.result,Ty::Unsigned(_)|Ty::Bool){return Ok(None);}
         if contract.requires.iter().chain(&contract.ensures).any(|c|c.arm.is_some()){return Ok(None);}
         // Render every clause before changing anything, so a call this cannot read is left as before.

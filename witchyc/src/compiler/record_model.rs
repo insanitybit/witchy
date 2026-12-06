@@ -1,5 +1,5 @@
 //! One generic record-body proposition, with shared terms and guarded obligations.
-use super::{logical_body::*,semantic_types::Types,record_contract::{RecordContract,Path,Root,Term,Predicate},record_state::State,record_value::Symbol,record_focus::Focus,record_caller::Caller,proof::{Goal,SourceIdentity},storage_contract::error};
+use super::{logical_body::*,semantic_types::Types,record_contract::{RecordContract,Path,Root,Term,Predicate},record_state::State,record_value::Symbol,record_focus::Focus,record_caller::Caller,proof::{Goal,SourceIdentity},memory_contract::error};
 use super::record_contract::opaque_element;
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap,BTreeSet};
@@ -415,7 +415,7 @@ fn build_body<'a>(f:&Function,c:&'a RecordContract,types:&'a Types,functions:Opt
     let proved_traps = !m.checked_traps.is_empty();
     // Every unsigned `+ - *` of the body is one the proof walked and showed in range.
     let proved_arithmetic = super::record_state::arithmetic_nodes(&f.body).is_subset(&m.shown_arithmetic);
-    let sealed=m.sealed.clone();let imports=m.imports.clone();let goal=m.finish(f,SourceIdentity{kind:"function_body",function:f.name.clone(),callee:None,site:None,storage:false,record:true,memory:false})?;Ok((goal,sealed,imports,(proved_traps,proved_arithmetic)))
+    let sealed=m.sealed.clone();let imports=m.imports.clone();let goal=m.finish(f,SourceIdentity{kind:"function_body",function:f.name.clone(),callee:None,site:None,record:true,memory:false})?;Ok((goal,sealed,imports,(proved_traps,proved_arithmetic)))
 }
 pub(super) fn body(f:&Function,c:&RecordContract,types:&Types)->Result<(Goal,super::record_post::OwnedPost)>{let(goal,sealed,_,_)=build_body(f,c,types,None)?;Ok((goal,sealed))}
 impl<'a> Model<'a>{

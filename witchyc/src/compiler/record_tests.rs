@@ -17,7 +17,7 @@ fn prepared(source:&str)->Result<Vec<Goal>,Diagnostic> {
 #[test]
 fn checked_record_fixture_has_one_generic_obligation_and_no_implicit_prefix() {
     let original=source(CLAUSES);let goals=prepared(&original).unwrap();assert_eq!(goals.len(),1);
-    let id=goals[0].source.as_ref().unwrap();assert!(id.record);assert!(!id.storage);assert_eq!(id.kind,"function_body");
+    let id=goals[0].source.as_ref().unwrap();assert!(id.record);assert_eq!(id.kind,"function_body");
     assert!(goals[0].statement.contains("α Key : Type"));assert!(goals[0].statement.contains("cap = g1"));
     let no_requires=CLAUSES.replace("    requires memory.prefix(input.data, input.length, input.capacity)\n","");
     let changed=prepared(&source(&no_requires)).unwrap();assert_ne!(goals[0].statement,changed[0].statement);
@@ -198,4 +198,34 @@ fn discarding_a_copy_prefix_proves_it_is_initialized_and_release_proves_the_rest
     let too_many = close.replace("memory.take_prefix_unchecked(&mut data, length)",
         "memory.take_prefix_unchecked(&mut data, capacity)");
     assert_ne!(valid, statement(&too_many));
+}
+
+#[test]
+fn direct_initialization_contracts_preserve_snapshot_scope_and_clause_limits() {
+    let source = |post: &str| format!(r#"fn initialize<T>(storage: &mut Allocation<T>, index: U64, item: T) -> Result<(), U64>:
+    ensures match result:
+{post}    proof:
+        auto
+    memory.init_unchecked(storage, index, item)
+    return Ok(())
+fn main():
+    return
+"#);
+    let valid = "        Ok:\n            memory.empty(old(storage), index)\n        Err(code):\n            true\n";
+    assert!(prepared(&source(valid)).is_ok());
+    for invalid in [valid.replace("Err(code)", "Err(index)"),
+        valid.replace("old(storage)", "old(old(storage))")] {
+        let error = prepared(&source(&invalid)).err().expect("invalid snapshot or binder");
+        assert_eq!(error.code, "W0401");
+        assert!(error.message.contains("record contracts"), "{error:?}");
+    }
+    for (leaves, accepted) in [(31, true), (33, false)] {
+        let post = format!("        Ok:\n{}        Err(code):\n            true\n", "            true\n".repeat(leaves));
+        let result = prepared(&source(&post));
+        if accepted {
+            assert!(result.is_ok(), "{:?}", result.err());
+        } else {
+            assert!(result.err().expect("clause limit").message.contains("at most 32 combined predicate clauses"));
+        }
+    }
 }
