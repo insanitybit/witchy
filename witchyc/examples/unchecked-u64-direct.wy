@@ -1,30 +1,44 @@
-fn main(console: Console<Write>):
-    var witness = memory.alloc(1)
-    memory.init(&mut witness, 0, 42)
-    let saved = &witness
-    let created: Result<Vec<U64>, AllocError> = vec_new(2)
-    match created:
-        Ok(empty):
-            match vec_push_spare(move empty, 73):
-                Ok(first):
-                    match vec_push_spare(move first, 74):
-                        Ok(second):
-                            match vec_get_unchecked(move second, 1):
-                                Ok(indexed):
-                                    match indexed.item:
-                                        Some(value):
-                                            console.print_int(value)
-                                        None:
-                                            console.print_int(901)
-                                    discard(move indexed.vector)
-                                Err(kept):
-                                    discard(move kept)
-                        Err(failed):
-                            discard(move failed)
-                Err(failed):
-                    discard(move failed)
-        Err(reason):
-            console.print_int(902)
-    console.print_int(memory.read(saved, 0))
-    memory.end(saved)
-    memory.release(witness)
+sealed type PairStorage<T>:
+    backing: Allocation<T>
+    invariant memory.prefix(backing, 2, 2)
+
+fn new_pair<T>(allocator: &Allocator, first: T, second: T) -> Result<PairStorage<T>, U64>:
+    ensures true
+    proof:
+        auto
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = move made else Err(code):
+        return Err(code)
+    var backing = move owner
+    memory.init_unchecked(&mut backing, 0, first)
+    memory.init_unchecked(&mut backing, 1, second)
+    return Ok(PairStorage(move backing))
+
+fn read_second<T>(storage: &PairStorage<T>) -> T:
+    ensures memory.cell(storage.backing, 1, result)
+    proof:
+        auto
+    return memory.get_unchecked(&(*storage).backing, 1)
+
+fn close<T>(storage: PairStorage<T>):
+    ensures memory.released(old(storage.backing))
+    proof:
+        auto
+    var backing = move storage.backing
+    memory.take_prefix_unchecked(&mut backing, 2)
+    memory.release_allocation(move backing, 2)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<PairStorage<U64>, U64> = new_pair(&allocator, 73, 74)
+    let Ok(storage) = move made else Err(_):
+        console.print_int(902)
+        return
+    let made_witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
+    let Ok(witness) = move made_witness else Err(_):
+        unreachable
+    let saved = memory.box_ref(&witness)
+    console.print_int(read_second(&storage))
+    close(move storage)
+    let observed = *saved
+    let _ = memory.unbox(move witness)
+    console.print_int(observed)
