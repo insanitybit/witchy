@@ -1,35 +1,38 @@
-// General contents reasoning, independent of any container representation.
-lemma initialized_between_at(data: Buffer<U64>, lower: USize, upper: USize, index: USize):
-    requires InitializedBetween(data, lower, upper)
-    requires lower <= index && index < upper
-    ensures memory.initialized(data, index)
+sealed type Initialized<T>:
+    data: Allocation<T>
+    invariant memory.prefix(data, 1, 1)
+
+predicate selected<T>(source: &Initialized<T>, value: T):
+    memory.cell(source.data, 0, value)
+
+fn initialize<T>(allocator: &Allocator, item: T) -> Result<Initialized<T>, U64>:
+    ensures true
     proof:
         auto
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(owner) = move made else Err(code):
+        return Err(code)
+    var data = move owner
+    memory.init_unchecked(&mut data, 0, item)
+    return Ok(Initialized(move data))
 
-// Prefix access explicitly supplies the checked facts needed by the general rule.
-lemma initialized_in_prefix(data: Buffer<U64>, length: USize, index: USize):
-    requires InitializedBetween(data, 0, length)
-    requires index < length
-    ensures memory.initialized(data, index)
+fn read<T>(source: &Initialized<T>) -> T:
+    ensures selected(source, result)
     proof:
-        have contents: InitializedBetween(data, 0, length)
-        have within: 0 <= index && index < length
-        apply initialized_between_at(data, 0, length, index) using contents, within as ready
-        exact ready
+        auto
+    return memory.get_unchecked(&(*source).data, 0)
 
-// Same scalar-return ownership shape as the existing bare unchecked-read control.
-fn named_fact_read() -> U64:
-    var data = memory.alloc(1)
-    if memory.loan_room(1):
-        memory.init(&mut data, 0, 73)
-        let length: USize = 1
-        let index: USize = 0
-        proof:
-            apply initialized_in_prefix(data, length, index)
-        let value = memory.read_unchecked(&data, 0)
-        let removed = memory.take(&mut data, 0)
-        discard(removed)
-        memory.release(data)
-        return value
-    memory.release(data)
-    return 0
+fn close<T>(source: Initialized<T>):
+    ensures memory.released(old(source.data))
+    proof:
+        auto
+    var data = move source.data
+    memory.take_prefix_unchecked(&mut data, 1)
+    memory.release_allocation(move data, 1)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Initialized<U64>, U64> = initialize(&allocator, 73)
+    let Ok(source) = move made else Err(_):
+        unreachable
+    console.print_int(read(&source))
+    close(move source)

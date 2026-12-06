@@ -1,3 +1,5 @@
+import vec
+
 // Native corpus: method dispatch, receiver/argument order, then owned Vec.
 // Inherent methods are resolved from the receiver's named type.
 type Counter:
@@ -12,105 +14,79 @@ type Wrapper<T>:
 
 impl<T> Wrapper<T>:
     fn get(self: Wrapper<T>) -> T:
-        return move self.value
+        return self.value
 
 fn make_counter() -> Counter:
     return Counter(7)
 
 
-// Three explicit host roots let receiver and arguments have separate effects.
 type Receiver:
-    console: Console<Write>
+    count: U64
 
 impl Receiver:
-    fn combine(self: Receiver, first: U64, second: U64) -> Console<Write>:
-        let console = move self.console
+    fn combine(self: Receiver, first: U64, second: U64, console: &Console<Write>):
         console.print_int(first)
         console.print_int(second)
-        return move console
+        if self.count != 2:
+            unreachable
 
-fn make_receiver(console: Console<Write>) -> Receiver:
+fn make_receiver(console: &Console<Write>) -> Receiver:
     console.print_int(91)
-    return Receiver(move console)
+    return Receiver(2)
 
-fn mark(console: Console<Write>, value: U64) -> U64:
+fn mark(console: &Console<Write>, value: U64) -> U64:
     console.print_int(value)
-    discard(move console)
     return value
 
-type Box<A>:
+type Parcel<A>:
     value: A
 
 type Both<A, B>:
     first: A
     second: B
 
-impl<X> Box<X>:
-    fn get(self: Box<X>) -> X:
-        return move self.value
+impl<X> Parcel<X>:
+    fn get(self: Parcel<X>) -> X:
+        return self.value
 
-    fn pair<U>(self: Box<X>, other: U) -> Both<X, U>:
-        return Both(move self.value, move other)
+    fn pair<U>(self: Parcel<X>, other: U) -> Both<X, U>:
+        return Both(self.value, other)
 
-
-fn main(console: Console<Write>, first: Console<Write>, second: Console<Write>):
+fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(2001)
     console.print_int(make_counter().get())
-    console.print_int(Wrapper(42).get())
+    let wrapped: Wrapper<U64> = Wrapper(42)
+    console.print_int(wrapped.get())
     console.print_int(2002)
-    let suite_console = make_receiver(move console).combine(mark(move first, 11), mark(move second, 22))
-    suite_console.print_int(Box(42).get())
-    let pair: Both<U64, Bool> = Box(37).pair(true)
-    suite_console.print_int(pair.first)
-    discard(pair.second)
-    suite_console.print_int(7)
-    suite_console.print_int(2003)
-    var witness: Buffer<U64> = memory.alloc(1)
-    memory.init(&mut witness, 0, 42)
-    let saved = &witness
-    let allocation: Result<Vec<Buffer<U64>>, AllocError> = vec_new(0)
-    let Ok(vector) = move allocation else Err(reason):
-        memory.end(saved)
-        memory.release(witness)
-        discard(move suite_console)
+    make_receiver(&console).combine(mark(&console, 11), mark(&console, 22), &console)
+    let parcel: Parcel<U64> = Parcel(42)
+    console.print_int(parcel.get())
+    let second: Parcel<U64> = Parcel(37)
+    let pair: Both<U64, Bool> = second.pair(true)
+    console.print_int(pair.first)
+    console.print_int(7)
+    console.print_int(2003)
+
+    let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
+    let Ok(owner) = move witness else Err(_):
+        unreachable
+    let offered: Result<Box<U64>, U64> = memory.try_box(&allocator, 73)
+    let Ok(item) = move offered else Err(_):
+        unreachable
+    let made: Result<Vec<Box<U64>>, U64> = Vec.new(&allocator, 0)
+    let Ok(empty) = move made else Err(_):
+        unreachable
+    var vector = move empty
+    let Ok(_) = vector.push_mut(&allocator, move item) else Err(rejected):
+        let _ = memory.unbox(move rejected)
+        vector.release_empty()
+        let _ = memory.unbox(move owner)
         return
-    var item: Buffer<U64> = memory.alloc(1)
-    memory.init(&mut item, 0, 73)
-    let Ok(pushed) = vector.push(move item) else Err(failed):
-        memory.release(failed.item)
-        discard(move failed.vector)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move suite_console)
-        return
-    let Ok(grown) = vec_reserve(move pushed, 3) else Err(failed):
-        discard(move failed.vector)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move suite_console)
-        return
-    let Ok(popped) = vec_pop(move grown) else Err(kept):
-        discard(move kept)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move suite_console)
-        return
-    let Some(recovered) = move popped.item else None:
-        discard(move popped.vector)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move suite_console)
-        return
-    suite_console.print_int(memory.read(&recovered, 0))
-    memory.release(recovered)
-    let Ok(done) = vec_release(move popped.vector) else Err(kept):
-        discard(move kept)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move suite_console)
-        return
-    suite_console.print_int(74)
-    suite_console.print_int(memory.read(saved, 0))
-    memory.end(saved)
-    memory.release(witness)
-    discard(move suite_console)
+    let Ok(_) = vector.reserve_mut(&allocator, 3) else Err(_):
+        unreachable
+    let Ok(recovered) = vector.take_last_mut() else Err(_):
+        unreachable
+    console.print_int(memory.unbox(move recovered))
+    vector.release_empty()
+    console.print_int(74)
+    console.print_int(memory.unbox(move owner))
