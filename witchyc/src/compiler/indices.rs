@@ -21,8 +21,6 @@ pub(super) struct Indices {
     pub capacity: u32,
     pub try_release: u32,
     pub slot_prepare: u32,
-    /// The range modes of `slot_prepare`, a helper of their own.
-    pub range_prepare: u32,
     pub authorize_type: u32,
     pub helper_types: u32,
     /// Type indices for host operations with arities 3, 4, and 5.
@@ -64,7 +62,7 @@ impl Indices {
             })
         });
         Self { print, print_byte, print_word, read_run, read, host, authorize, source, type_info, validate: type_info + 1,
-            try_alloc: type_info + 2, capacity: type_info + 3, try_release: type_info + 4, slot_prepare: type_info + 5, range_prepare: type_info + 6,
+            try_alloc: type_info + 2, capacity: type_info + 3, try_release: type_info + 4, slot_prepare: type_info + 5,
             authorize_type, helper_types: authorize_type + 1, extended_host_types }
     }
 }

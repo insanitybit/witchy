@@ -18,28 +18,16 @@ impl Emitter<'_> {
             Value::EntryAllocator => call(out, self.indices.authorize.expect("typed allocator entry import")),
             Value::TryAlloc { allocator, capacity, type_id, direct } => {
                 self.expr(out, allocator); Self::memory(out, Ty::Allocator, false);
-                let request = if *direct {
-                    let layout = &self.layouts.buffers()[(*type_id - 1) as usize];
-                    crate::compiler::allocator::direct_layout(layout.stride, layout.alignment)
-                } else { u64::from(*type_id) };
+                debug_assert!(*direct);
+                let layout = &self.layouts.buffers()[(*type_id - 1) as usize];
+                let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
-            Value::Capacity(value, type_id) => {
-                self.expr(out, value); Self::memory(out, Ty::Buffer(type_id - 1), false);
-                out.push(0x42); signed(out, *type_id as i64); call(out, self.indices.capacity);
-            }
-            Value::TryRelease(value, type_id) => {
-                self.expr(out, value); out.push(0x42); signed(out, *type_id as i64);
-                call(out, self.indices.try_release);
-                // The allocator ABI returns (tag, untouched owner or zero).
-                if self.layouts.sum(expr.ty).is_some_and(|sum| sum.zero_arm.is_some()) {
-                    let word = self.temporary(Ty::U64);
-                    indexed(out, 0x21, word); out.push(0x1a); get(out, word);
-                }
-            }
+            Value::Capacity(..) | Value::TryRelease(..) =>
+                unreachable!("legacy checked storage is rejected before Wasm emission"),
             Value::Storage { op, receiver, index, value, buffer } =>
-                self.storage(out, expr.ty, *op, receiver, index, value.as_deref(), *buffer),
+                self.storage(out, *op, receiver, index, value.as_deref(), *buffer),
             Value::EntryConsole => out.extend([0x41, 1]), // private main entry, never source construction
             Value::EntryInput => out.extend([0x42, 3]), // likewise, as an i64; the host checks for this value
             // `main`'s directory: the host hands over its handle, and refuses a right it did not grant.

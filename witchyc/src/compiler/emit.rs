@@ -297,7 +297,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
     }
     if memory_exported {
         let mut memory = Vec::new();
-        memory_section(&mut memory, heap.then(|| super::allocator::module_heap(program)));
+        memory_section(&mut memory, heap.then(super::allocator::heap));
         out.splice(memory_section_at..memory_section_at, memory);
     }
     if !program.tasks.used {

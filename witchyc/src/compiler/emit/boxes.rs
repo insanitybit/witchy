@@ -112,18 +112,10 @@ impl Emitter<'_> {
             return;
         }
         if op == BoxOp::FromBuffer {
-            // This projection is inert, including for a capacity-zero buffer.
-            // Storage access still needs a live owner and an initialized cell.
-            if self.layouts.buffers()[id as usize].direct {
-                let word = self.box_word(out, op, &args[0]);
-                get(out, word);
-                return;
-            }
-            self.expr(out, &args[0]);
-            Self::memory(out, Ty::Buffer(id), false);
-            let token = self.temporary(Ty::U64);
-            indexed(out, 0x21, token);
-            Self::allocation_base(out, token);
+            // Reading the allocation's address does not access any element.
+            debug_assert!(self.layouts.buffers()[id as usize].direct);
+            let word = self.box_word(out, op, &args[0]);
+            get(out, word);
             return;
         }
         if op == BoxOp::PointerAddress {

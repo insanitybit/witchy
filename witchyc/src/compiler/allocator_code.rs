@@ -41,15 +41,4 @@ impl Code {
     pub fn store_to(&mut self, address: u32, value: impl FnOnce(&mut Self), opcode: u8, align: u8) {
         self.get(address); self.op(0xa7); value(self); self.bytes.extend([opcode, align | 0x40, super::allocator::METADATA_MEMORY, 0]);
     }
-    pub fn address(&mut self, base: u32, offset: u64) {
-        self.get(base); self.i64(offset); self.op(0x7c); self.op(0xa7);
-    }
-    /// Every helper access is to the allocator's own memory (index 1): alignment with the
-    /// memory-index flag, the index, then a zero offset. Program memory (index 0) is never named here.
-    pub fn load(&mut self, base: u32, offset: u64, opcode: u8, align: u8) {
-        self.address(base, offset); self.bytes.extend([opcode, align | 0x40, super::allocator::METADATA_MEMORY, 0]);
-    }
-    pub fn store(&mut self, base: u32, offset: u64, value: impl FnOnce(&mut Self), opcode: u8, align: u8) {
-        self.address(base, offset); value(self); self.bytes.extend([opcode, align | 0x40, super::allocator::METADATA_MEMORY, 0]);
-    }
 }

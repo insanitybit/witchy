@@ -928,21 +928,16 @@ fn linear_buffer_identity_and_feature_exclusions_are_not_fake_ownership_evidence
 const DRAIN_U8: &str = "fn drain(b: Buffer<U8>) -> U8:\n    let freed = memory.try_release(move b)\n    match move freed:\n        Ok:\n            return 7\n        Err(still):\n            return drain(move still)\n";
 
 #[test]
-fn typed_allocator_factory_capacity_try_release_and_exact_indices_are_recorded() {
-    let source = format!("{DRAIN_U8}fn cap(b: &Buffer<U8>) -> U64:\n    return memory.capacity(b)\nfn main(output: Console<Write>, arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 3)\n    match move r:\n        Ok(b):\n            output.print_int(cap(&b))\n            let consumed = drain(move b)\n        Err(code):\n            output.print_int(code)\n");
-    let (bytes, report) = witchy_two::wasm::compile_report(&source).unwrap();
-    // Allocator state has its own memory (2026-11-14): program memory 0, metadata memory 1.
+fn pointer_heap_uses_a_private_extent_map() {
+    let source = "fn value(owner: Box<U8>) -> U8:\n    return memory.unbox(move owner)\nfn main(out: Console<Write>, arena: Allocator):\n    let r: Result<Box<U8>, U8> = memory.try_box(&arena, 37)\n    match move r:\n        Ok(owner):\n            out.print_int(U8.to_u64(value(move owner)))\n        Err(item):\n            out.print_int(U8.to_u64(item))\n";
+    let (bytes, report) = witchy_two::wasm::compile_report(source).unwrap();
     assert_eq!(wasm_section_payload(&bytes, 5).unwrap(), &[2, 1, 3, 3, 1, 1, 1]);
     assert!(report.contains("\"runtime_profile\":\"witchy.buffer.v2\""));
-    assert!(report.contains("\"contract\":\"witchy.typed-buffer.v3\""));
-    // The default stack is 16 KiB since 2026-11-18.
     assert!(report.contains("\"frame_memory\":{\"pages\":3,\"maximum_pages\":3,\"stack_low\":50176,\"stack_high\":66560,\"stack_alignment\":8,\"allocator\":true,\"memory_exported\":true}"));
-    // I=4 actual imports (print, print_u8 since 2026-11-15, print_word since 2026-11-19,
-    // authorize), N=3 source functions, six arithmetic helpers, then six storage helpers.
     assert!(report.contains("\"imports\":{\"print\":0,\"authorize\":3}"));
-    assert!(report.contains("\"helpers\":{\"type_info\":13,\"validate\":14,\"try_alloc\":15,\"capacity\":16,\"try_release\":17,\"slot_prepare\":18}"));
-    // The allocator rewrite of 2026-11-14 keeps no full-count table.
-    assert!(report.contains("\"initialization_bitmap_low\":7232,\"initialization_bitmap_high\":19520,\"element_carrier_limit\":30"));
+    assert!(report.contains("\"try_alloc\":14,\"capacity\":15,\"try_release\":16"), "{report}");
+    assert!(report.contains("\"metadata_slots\":0"));
+    assert!(report.contains("\"initialization_bitmap_low\":3136,\"initialization_bitmap_high\":3136"));
     assert!(report.contains("\"element\":\"U8\",\"stride\":1,\"alignment\":1,\"initialized_operations\":true,\"element_carriers\":1"));
 }
 
@@ -964,7 +959,9 @@ fn allocator_only_empty_type_table_and_nonheap_buffer_borrows_remain_distinct() 
     assert!(report.contains("\"imports\":{\"print\":null,\"authorize\":0}"));
     assert!(report.contains("\"helpers\":{\"type_info\":8,\"validate\":9,\"try_alloc\":10,\"capacity\":11,\"try_release\":12,\"slot_prepare\":13}"));
     assert!(report.contains("\"type_ids\":[]"));
-    compile(&format!("{DRAIN_U8}fn main(arena: Allocator, out: Console<Write>):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 0)\n    match move r:\n        Ok(b):\n            out.print_int(memory.capacity(&b))\n            let consumed = drain(move b)\n        Err(code):\n            out.print_int(code)\n")).unwrap();
+    let error = compile(&format!("{DRAIN_U8}fn main(arena: Allocator):\n    let r: Result<Buffer<U8>, U64> = memory.try_alloc(&arena, 0)\n    match move r:\n        Ok(b):\n            let consumed = drain(move b)\n        Err(code):\n            return\n")).unwrap_err();
+    assert_eq!(error.code, "W0403");
+    assert!(error.message.contains("Wasm storage operations require Allocation<T>"));
     // An unreached function is not emitted (2026-11-15), so it selects no frame either.
     let (bytes, report) = witchy_two::wasm::compile_report("fn unused(b: &mut Buffer<U8>):\n    return\nfn main():\n    return\n").unwrap();
     assert!(wasm_section_payload(&bytes, 5).is_none());
@@ -1016,13 +1013,29 @@ fn allocator_namespace_context_authority_and_migration_fail_closed() {
 }
 
 #[test]
-fn typed_storage_infers_copy_results_and_preserves_nested_layout_fields() {
-    let source = "type Inner:\n    wide: U64\n    small: U8\ntype Outer:\n    inner: Inner\n    flag: Bool\nfn ops(p: &mut Buffer<Outer>) -> Result<Outer, U64>:\n    let n = memory.capacity(p)\n    let initialized = memory.init(p, 0, Outer(Inner(9, 2), true))\n    let read = memory.read(p, 0)\n    let swapped = memory.swap(p, 0, Outer(Inner(4, 3), false))\n    return memory.take(p, 0)\nfn drain(b: Buffer<Outer>):\n    let freed = memory.try_release(move b)\n    match move freed:\n        Ok:\n            return\n        Err(still):\n            drain(move still)\nfn main(arena: Allocator):\n    let made: Result<Buffer<Outer>, U64> = memory.try_alloc(&arena, 1)\n    match move made:\n        Ok(b):\n            var buffer = move b\n            let taken = ops(&mut buffer)\n            drain(move buffer)\n        Err(code):\n            return\n";
-    // `main` reaches `ops`: an unreached function adds no allocator type table (2026-11-15).
+fn typed_box_access_preserves_nested_layout_fields() {
+    let source = r#"type Inner:
+    wide: U64
+    small: U8
+
+type Outer:
+    inner: Inner
+    flag: Bool
+
+fn main(arena: Allocator):
+    let made: Result<Box<Outer>, Outer> = memory.try_box(&arena, Outer(Inner(9, 2), true))
+    match move made:
+        Ok(owner):
+            var boxed = move owner
+            let place = memory.box_mut(&mut boxed)
+            (*place).inner = Inner(4, 3)
+            let _ = memory.unbox(move boxed)
+        Err(item):
+            return
+"#;
     let (_, report) = witchy_two::wasm::compile_report(source).unwrap();
     assert!(report.contains("\"element\":\"Outer\",\"stride\":24,\"alignment\":8,\"initialized_operations\":true,\"element_carriers\":3"));
     assert!(report.contains("\"byte_offset\":16"));
-    compile("fn a(p: &mut Buffer<[U16; 3]>) -> Result<[U16; 3], U64>:\n    let r = memory.init(p, 1, [2; 3])\n    return memory.swap(p, 1, [3; 3])\nfn main():\n    return\n").unwrap();
 }
 
 #[test]
@@ -1309,29 +1322,37 @@ fn generic_sccs_keep_scopes_and_propagate_real_target_constraints() {
     linear_w0401_refuses("fn duo<T>(a: T,b: T) -> T:\n    return a\nfn main():\n    let a: [U8;17] = [1;17]\n    let result = duo(a,a)\n", "at most 32 scalar parameters");
 }
 
-const GENERIC_VEC_OPS:&str="type Refused<T>:\n    vector: Vec<T>\n    item: T\ntype Popped<T>:\n    vector: Vec<T>\n    item: T\nfn vec_push_spare<T>(input: Vec<T>, item: T) -> Result<Vec<T>,Refused<T>>:\n    var vector = move input\n    let index = vector.length\n    if index < vector.capacity:\n        let initialized = memory.init(&mut vector.data, index, item)\n        match initialized:\n            Ok:\n                vector.length += 1\n                return Ok(move vector)\n            Err(reason):\n                return Err(Refused(move vector,item))\n    return Err(Refused(move vector,item))\nfn vec_take_last<T>(input: Vec<T>) -> Result<Popped<T>,Vec<T>>:\n    var vector = move input\n    if vector.length == 0:\n        return Err(move vector)\n    let index = vector.length - 1\n    let taken = memory.take(&mut vector.data,index)\n    match taken:\n        Ok(item):\n            vector.length = index\n            return Ok(Popped(move vector,item))\n        Err(reason):\n            return Err(move vector)\nfn vec_try_release<T>(input: Vec<T>) -> Result<(),Vec<T>>:\n    let length = input.length\n    let capacity = input.capacity\n    let result = memory.try_release(move input.data)\n    match move result:\n        Ok:\n            return Ok(())\n        Err(data):\n            return Err(Vec(move data,length,capacity))\nfn vec_close<T>(input: Vec<T>):\n    if input.length == 0:\n        let released = vec_try_release(move input)\n        match move released:\n            Ok:\n                return\n            Err(kept):\n                vec_close(move kept)\n                return\n    let popped = vec_take_last(move input)\n    match move popped:\n        Ok(removed):\n            let remaining = move removed.vector\n            vec_close(move remaining)\n        Err(kept):\n            vec_close(move kept)\n";
+const GENERIC_BOX_OPS: &str = r#"fn roundtrip<T>(arena: &Allocator, item: T) -> Result<T, T>:
+    let made: Result<Box<T>, T> = memory.try_box(arena, item)
+    match move made:
+        Ok(owner):
+            return Ok(memory.unbox(move owner))
+        Err(back):
+            return Err(back)
+"#;
 
 #[test]
-fn generic_source_vec_algorithms_specialize_for_multiple_real_copy_layouts() {
-    // Only functions `main` reaches are instantiated since 2026-11-15, so `main` drives each
-    // wrapper over a freshly allocated Vec.
-    let push = |f: &str, x: &str| format!("            let pushed = {f}(Vec(move b, 0, 1), {x})\n            match move pushed:\n                Ok(v):\n                    vec_close(move v)\n                Err(refused):\n                    let v = move refused.vector\n                    vec_close(move v)\n");
-    let driver = |name: &str, element: &str, body: String| format!("fn {name}(arena: &Allocator):\n    let made: Result<Buffer<{element}>, U64> = memory.try_alloc(arena, 1)\n    match move made:\n        Ok(b):\n{body}        Err(code):\n            return\n");
-    let mut drivers = driver("bytes", "U8", push("byte", "7"));
-    drivers += &driver("words", "U64", "            let taken = word(Vec(move b, 0, 1))\n            match move taken:\n                Ok(popped):\n                    let v = move popped.vector\n                    vec_close(move v)\n                Err(v):\n                    vec_close(move v)\n".to_string());
-    drivers += &driver("bools", "Bool", "            boolean(Vec(move b, 0, 1))\n".to_string());
-    drivers += &driver("records", "Pair", push("record", "Pair(1, 2)"));
-    drivers += "fn main(arena: Allocator):\n    bytes(&arena)\n    words(&arena)\n    bools(&arena)\n    records(&arena)\n";
-    let source=format!("{OWNER_VEC}{GENERIC_VEC_OPS}type Pair:\n    small: U8\n    wide: U64\nfn byte(v: Vec<U8>,x: U8) -> Result<Vec<U8>,Refused<U8>>:\n    return vec_push_spare(move v,x)\nfn word(v: Vec<U64>) -> Result<Popped<U64>,Vec<U64>>:\n    return vec_take_last(move v)\nfn boolean(v: Vec<Bool>):\n    vec_close(move v)\nfn record(v: Vec<Pair>,x: Pair) -> Result<Vec<Pair>,Refused<Pair>>:\n    return vec_push_spare(move v,x)\n{drivers}");
-    let (_,report)=witchy_two::wasm::compile_report(&source).unwrap();
-    for name in ["U8","U64","Bool","Pair"]{assert!(report.contains(&format!("\"name\":\"Buffer<{name}>\"")));}
-    assert!(report.contains("\"name\":\"vec_push_spare\",\"checks\":1,\"instances\":2"));
-    // Each driver closes what it made, so vec_close is specialized for all four layouts.
-    assert!(report.contains("\"name\":\"vec_close\",\"checks\":1,\"instances\":4"));
+fn generic_pointer_owners_specialize_for_multiple_real_copy_layouts() {
+    let source = format!("{GENERIC_BOX_OPS}{}", r#"
+type Pair:
+    small: U8
+    wide: U64
+
+fn main(arena: Allocator):
+    let byte: U8 = 7
+    let word: U64 = 8
+    let _ = roundtrip(&arena, byte)
+    let _ = roundtrip(&arena, word)
+    let _ = roundtrip(&arena, true)
+    let _ = roundtrip(&arena, Pair(1, 2))
+"#);
+    let (_, report) = witchy_two::wasm::compile_report(&source).unwrap();
+    for name in ["U8", "U64", "Bool", "Pair"] {
+        assert!(report.contains(&format!("\"element\":\"{name}\"")));
+    }
+    assert!(report.contains("\"name\":\"roundtrip\",\"checks\":1,\"instances\":4"));
     assert!(report.contains("\"runtime_profile\":\"witchy.buffer.v2\""));
     assert!(!report.contains("$<"));
-    let wide=format!("{OWNER_VEC}{GENERIC_VEC_OPS}fn wide(v: Vec<[U8;26]>,x: [U8;26]) -> Result<Vec<[U8;26]>,Refused<[U8;26]>>:\n    return vec_push_spare(move v,x)\nfn main():\n    return\n");
-    let e=compile(&wide).unwrap_err();assert_eq!(e.code,"W0403");assert!(e.message.contains("32 private carriers"));
 }
 
 #[test]

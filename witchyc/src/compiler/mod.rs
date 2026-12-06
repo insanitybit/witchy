@@ -389,6 +389,13 @@ fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::Che
     let catalog = executable.then(|| proof_reach::Catalog::of(source, &checked_source.syntax, &logical.functions));
     let (syntax,logical) = checked_source.into_parts();
     let mut checked = if executable { concrete::program(logical) } else { concrete::package_program(logical) }?;
+    if executable && checked.layouts.slot_operations {
+        return Err(Diagnostic::new(
+            "W0403",
+            0..0,
+            "Wasm storage operations require Allocation<T>; track occupancy in the owning collection",
+        ));
+    }
     let unreached = catalog.map(|catalog| catalog.unreached(&checked.definitions.iter().copied().collect())).unwrap_or_default();
     measurements.concrete_planning_ns = phase.elapsed().as_nanos();
     measurements.check_ns = check_ns + start.elapsed().as_nanos();

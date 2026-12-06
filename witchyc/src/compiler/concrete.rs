@@ -138,6 +138,9 @@ impl Lower<'_> {
                     self.layouts.position_ids = true;
                     0
                 } else { self.element_layout(id)? };
+                if op == BoxOp::FromBuffer && !self.layouts.buffers()[element as usize].direct {
+                    self.layouts.slot_operations = true;
+                }
                 let args = vs.into_iter().map(|v| self.expr(v, locals)).collect::<Result<_>>()?;
                 c::Value::BoxOp(op, element, args)
             },
