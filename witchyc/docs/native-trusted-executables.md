@@ -392,6 +392,11 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   guest sandbox is installed verifies, another role's domain is refused, and the language's
   `Signer` binds only a declared descriptor argument (not an unopened one, not a development
   flag, not a short seed); Exec beside a secret is refused at build.
+- **TLS record crypto on Linux** uses the same pinned AWS-LC provider. An executable
+  that calls TLS 1.3 AES-GCM initializes the provider's two algorithm selectors
+  before confinement. Sealing and opening still run under the guest's ordinary
+  syscall filter. The native CLI test checks both AES-GCM suites, a bad tag, a
+  short nonce, unchanged output on refusal, and 48-byte tag comparison.
 - **no_new_privs and Landlock, by process** (Linux): `no_new_privs` is set at the first
   instruction of the launch and inherited by every process: the supervisor (socket-entry), the
   guest, the broker, the runner and every program (so a setuid or file-capability program gains

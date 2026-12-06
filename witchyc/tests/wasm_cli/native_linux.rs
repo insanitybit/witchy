@@ -645,6 +645,24 @@ fn linux_native_serves_a_sandboxed_connection() {
 
 #[cfg(witchy_native_aws_lc)]
 #[test]
+fn linux_native_tls_record_crypto_preserves_output_on_failed_authentication() {
+    let fixture = Fixture::new();
+    let executable = fixture.0.join("tls-record");
+    success(Command::new(super::compiler_path())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["build", "tests/fixtures/crypto/tls-aead.wy", "-o"])
+        .arg(&executable)
+        .arg("--target=linux-arm64")
+        .output().unwrap());
+    assert_eq!(
+        success(Command::new(executable).arg("--output").output().unwrap()),
+        include_bytes!("../fixtures/crypto/tls-aead.expected")
+    );
+}
+
+#[cfg(witchy_native_aws_lc)]
+#[test]
 fn linux_native_signs_from_an_embedded_descriptor_grant() {
     let fixture = Fixture::new();
     let executable = fixture.0.join("signer");

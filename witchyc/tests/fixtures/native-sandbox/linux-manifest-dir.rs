@@ -1,6 +1,8 @@
 #![no_std]
 use core::ffi::c_int;
 #[unsafe(no_mangle)]
+static witchy_uses_tls_aead: u8 = 0;
+#[unsafe(no_mangle)]
 static witchy_entry_grants: u64 = 1 | 1024;
 const PLAN: &[u8; 124] = b"witchy-launch-plan\t1\t0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\noutput\ndir\tread\tany\tcwd\tdata\t-\t-\nend\n\0";
 #[unsafe(no_mangle)]

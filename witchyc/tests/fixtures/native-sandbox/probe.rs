@@ -3,6 +3,9 @@
 use core::ffi::{c_int, c_long, c_void};
 
 #[unsafe(no_mangle)]
+static witchy_uses_tls_aead: u8 = 0;
+
+#[unsafe(no_mangle)]
 static witchy_entry_grants: u64 =
     cfg!(console) as u64 | ((cfg!(allocator) as u64) << 1) | ((cfg!(args) as u64) << 6);
 

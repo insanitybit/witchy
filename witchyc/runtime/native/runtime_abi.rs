@@ -28,7 +28,7 @@ mod pkix_abi;
 mod p384;
 #[cfg(witchy_native_aws_lc)]
 mod p384_slots;
-#[cfg(all(target_os = "macos", witchy_native_aws_lc))]
+#[cfg(witchy_native_aws_lc)]
 mod tls_record;
 mod directory;
 mod entry_budget;
@@ -220,6 +220,16 @@ unsafe fn witchy_launch_native(
     stdout: sys::Stream,
     stderr: sys::Stream,
 ) -> core::ffi::c_int {
+    #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+    {
+        unsafe extern "C" {
+            // Read-only data emitted with the entry, independently of its grants.
+            safe static witchy_uses_tls_aead: u8;
+        }
+        if witchy_uses_tls_aead != 0 {
+            tls_record::prepare();
+        }
+    }
     if per_connection {
         return unsafe {
             connection_queue::launch_connections(

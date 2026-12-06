@@ -453,12 +453,12 @@ impl Body<'_, '_> {
             }
             Logical::Host(op @ (HostOp::Aes128GcmSeal | HostOp::Aes128GcmOpen |
                 HostOp::Aes256GcmSeal | HostOp::Aes256GcmOpen | HostOp::VerifyTag48), None, operands) => {
-                #[cfg(not(all(target_os = "macos", witchy_native_aws_lc)))]
+                #[cfg(not(witchy_native_aws_lc))]
                 {
                     let _ = (op, operands);
-                    return Err(error("native TLS record cryptography requires macOS ARM64 with WITCHY_NATIVE_AWS_LC_ROOT"));
+                    return Err(error("native TLS record cryptography requires a compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
                 }
-                #[cfg(all(target_os = "macos", witchy_native_aws_lc))]
+                #[cfg(witchy_native_aws_lc)]
                 {
                     use super::storage::Runtime;
                     if *op == HostOp::VerifyTag48 {

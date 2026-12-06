@@ -47,9 +47,9 @@ pub(super) enum Runtime {
     PublicVerify,
     #[cfg(witchy_native_aws_lc)]
     PkixVerify,
-    #[cfg(all(target_os = "macos", witchy_native_aws_lc))]
+    #[cfg(witchy_native_aws_lc)]
     TlsAead,
-    #[cfg(all(target_os = "macos", witchy_native_aws_lc))]
+    #[cfg(witchy_native_aws_lc)]
     VerifyTag48,
     #[cfg(witchy_native_aws_lc)]
     SecretRead,
@@ -104,9 +104,9 @@ impl Runtime {
             Self::PublicVerify => aws_lc("witchy_public_mldsa_verify", 7, true),
             #[cfg(witchy_native_aws_lc)]
             Self::PkixVerify => aws_lc("witchy_pkix_verify", 10, true),
-            #[cfg(all(target_os = "macos", witchy_native_aws_lc))]
+            #[cfg(witchy_native_aws_lc)]
             Self::TlsAead => aws_lc("witchy_tls13_aead", 11, true),
-            #[cfg(all(target_os = "macos", witchy_native_aws_lc))]
+            #[cfg(witchy_native_aws_lc)]
             Self::VerifyTag48 => aws_lc("witchy_verify_tag48", 4, true),
             #[cfg(witchy_native_aws_lc)]
             Self::SecretRead => aws_lc("witchy_secret_read", 3, true),

@@ -41,6 +41,16 @@ unsafe extern "C" {
 const TAG_BYTES: usize = 16;
 const MAX_CIPHERTEXT: usize = (1 << 14) + 256;
 
+#[cfg(target_os = "linux")]
+pub(super) fn prepare() {
+    // The selectors perform one-time initialization using glibc's pthread_once.
+    // Complete it before the guest installs its syscall filter.
+    unsafe {
+        aes128();
+        aes256();
+    }
+}
+
 /// The emitter supplies readable input and a writable destination of the
 /// stated lengths. Failed authentication must leave that destination intact.
 #[unsafe(no_mangle)]

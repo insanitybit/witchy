@@ -2,6 +2,9 @@
 use core::ffi::c_int;
 
 #[unsafe(no_mangle)]
+static witchy_uses_tls_aead: u8 = 0;
+
+#[unsafe(no_mangle)]
 static witchy_entry_grants: u64 = 1 | 2 | 32768;
 const PLAN: &[u8; 150] = b"witchy-launch-plan\t1\t0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\noutput\nallocator\nsecret\ttargets\tsign/witchy-2/targets\tfd\t3\nend\n\0";
 #[unsafe(no_mangle)]

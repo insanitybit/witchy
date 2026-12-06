@@ -472,6 +472,16 @@ fn object(
         times.functions += 1;
     }
     let phase = Instant::now();
+    #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+    {
+        let uses_tls_aead = module.get_name("witchy_tls13_aead").is_some();
+        let flag = module
+            .declare_data("witchy_uses_tls_aead", Linkage::Export, false, false)
+            .map_err(error)?;
+        let mut data = DataDescription::new();
+        data.define(Box::new([u8::from(uses_tls_aead)]));
+        module.define_data(flag, &data).map_err(error)?;
+    }
     let bytes = module.finish().emit().map_err(error)?;
     times.object_ns = phase.elapsed().as_nanos();
     Ok(NativeObject { bytes, requires_aws_lc })
