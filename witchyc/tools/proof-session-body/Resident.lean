@@ -272,10 +272,19 @@ private def readModule (input : IO.FS.Stream) (r : Request) (scope : String) : I
   return body
 
 private def elaborate (base : Environment) (nonce : String) (seq : Nat)
-    (scope marker body : String) (localsOnly : Bool) : IO (Environment × MessageLog) := do
+    (scope marker body : String) (localsOnly : Bool) (reuseInline := false) : IO (Environment × MessageLog) := do
   let mainModule := Name.str .anonymous s!"Resident_{nonce}_{seq}"
   let plan := auditPlan body scope marker
   let inputBody := (plan.map Prod.fst).getD body
+  let inputBody := if reuseInline && plan.isSome then
+    let required := prelude scope
+    match required.splitOn "elab \"witchy_inline_omega\"" with
+    | [options, declaration] =>
+      let declaration := "elab \"witchy_inline_omega\"" ++ declaration
+      let blanked := String.ofList (declaration.toList.map fun c => if c == '\n' then c else ' ')
+      options ++ blanked ++ (inputBody.drop required.length).toString
+    | _ => inputBody
+  else inputBody
   let input := Parser.mkInputContext inputBody s!"resident_{nonce}_{seq}.lean"
   let parsed ← Elab.IO.processCommands input {} (Elab.Command.mkState (base.setMainModule mainModule) {} options)
   let state := parsed.commandState
@@ -314,7 +323,7 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   else fixedImports root
   reply binding nonce load "loaded-untrusted"
   deadline 0
-  let mut installed : Option (String × Environment) := none
+  let mut installed : Option (String × Environment × Bool) := none
   let mut queued : Array (Request × String × Task (Except IO.Error (Environment × MessageLog))) := #[]
   let mut queueStart := 1
   let operationLimit := 16
@@ -347,25 +356,27 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
     deadline 10
     let isInstall := r.op == "INSTALL_BODY"
     let mut base := imported
+    let mut reuseInline := false
     if isInstall then
       require (installed.isNone && r.body != zero) "INSTALL slot/key refused"
     else if r.body != zero then
-      let some (key, library) := installed | throw (IO.userError "body not installed")
+      let some (key, library, support) := installed | throw (IO.userError "body not installed")
       require (key == r.body) "selected body mismatch"
       base := library
+      reuseInline := support
     let scope := if isInstall then "WitchyBody_" ++ r.body else "WitchyScalar"
     let body ← readModule input r scope
     reply binding nonce r "begin"
     let (env, messages) ← if let some (q, original, task) := queued[seq - queueStart]? then do
       require ({q with op := "CHECK"} == r && original == body) "queued check identity mismatch"
       IO.ofExcept task.get
-    else elaborate base nonce seq scope r.marker body localsOnly
+    else elaborate base nonce seq scope r.marker body localsOnly (reuseInline := reuseInline)
     let okay ← auditMessages messages scope r.marker isInstall
     let okay := okay && env.header.trustLevel == 0 && (!isInstall || installInventory env scope localsOnly)
     reply binding nonce r (if okay then "ok" else "error")
     if seq + 1 == queueStart + queued.size then queued := #[]
     deadline (if queued.isEmpty then 0 else 10)
     if !okay then return 1 -- sticky terminal failure; no later request/fallback
-    if isInstall then installed := some (r.body, env)
+    if isInstall then installed := some (r.body, env, r.marker == s!"WITCHY_RING_SUPPORT_INSTALL_V2:{r.body}:1")
     -- CHECK env deliberately discarded. ZERO always used imported, not library.
   return 1

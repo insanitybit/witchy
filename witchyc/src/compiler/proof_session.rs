@@ -474,7 +474,7 @@ impl Session {
         if ring {
             let key = io(digest::bytes(format!("{context}:fixed-ring-support").as_bytes()))?;
             let typed_key = super::proof_body::BodyKey::parse(&key)?;
-            let marker = format!("WITCHY_BODY_INSTALL_V2:{key}:1");
+            let marker = format!("WITCHY_RING_SUPPORT_INSTALL_V2:{key}:1");
             let body = super::proof_module::stage_ring_support(&typed_key, &marker)?;
             native.source = io(digest::bytes(body.as_bytes()))?;
             native.body = key.clone();
