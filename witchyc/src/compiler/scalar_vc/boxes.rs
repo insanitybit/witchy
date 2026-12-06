@@ -113,7 +113,7 @@ impl Context<'_> {
 
     fn direct_element<'e>(&self, loan: &'e Expr, mutable: bool) -> Option<(u32, &'e Place, &'e Expr)> {
         let Value::Storage { op, receiver, index, buffer, .. } = &loan.kind else { return None };
-        if !self.types.buffers()[*buffer as usize].direct || !Self::stable_index(index)
+        if !self.types.element_layouts()[*buffer as usize].direct || !Self::stable_index(index)
             || !matches!((op, mutable), (StorageOp::RefUnchecked, false) | (StorageOp::MutUnchecked, true)) { return None; }
         let owner = box_place(receiver)?;
         owner.projections.iter().all(|p| matches!(p, Projection::Field { .. })).then_some((owner.root, owner, index))

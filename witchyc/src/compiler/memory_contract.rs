@@ -67,14 +67,14 @@ impl MemoryContract {
 }
 fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usize>{
     *visits+=1;if depth>16||*visits>4096{return None;}match t{
-        Ty::Bool=>Some(0),ty if ty.is_count()=>Some(0),t if t==element=>Some(0),Ty::Buffer(i) if types.buffers()[i as usize].element==element=>Some(1),
+        Ty::Bool=>Some(0),ty if ty.is_count()=>Some(0),t if t==element=>Some(0),Ty::Allocation(i) if types.element_layouts()[i as usize].element==element=>Some(1),
         Ty::Aggregate(_)=>{let r=types.get(t)?;if !matches!(r.kind,Kind::Record(_)){return None;}let mut owners=0;for f in &r.fields{owners+=shape(f.ty,element,types,depth+1,visits)?;}Some(owners)},_=>None,
     }
 }
 pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,types:&Types)->bool{
     let Some(element)=super::record_contract::element(owner,generics,params,result,types) else{return false;};
     let mut borrows=0;let mut direct=true;let mut mutable=0;
-    for t in params{match *t{t if t==Ty::U64||t==element=>{},Ty::Borrow{pointee:super::logical_body::Pointee::Slice(id),mutable:false} if types.slice_element(id)==element=>{},Ty::Borrow{pointee,mutable:m}=>{borrows+=1;mutable+=usize::from(m);direct&=matches!(pointee.ty(),Ty::Buffer(_));if !matches!(shape(pointee.ty(),element,types,0,&mut 0),Some(1..)){return false;}},_=>return false,}}
+    for t in params{match *t{t if t==Ty::U64||t==element=>{},Ty::Borrow{pointee:super::logical_body::Pointee::Slice(id),mutable:false} if types.slice_element(id)==element=>{},Ty::Borrow{pointee,mutable:m}=>{borrows+=1;mutable+=usize::from(m);direct&=matches!(pointee.ty(),Ty::Allocation(_));if !matches!(shape(pointee.ty(),element,types,0,&mut 0),Some(1..)){return false;}},_=>return false,}}
     // A slice of the elements (`Vec.as_slice`) is a result like a reference to one.
     let ordinary=matches!(result,Ty::Slice(i) if types.slice_element(i)==element)||result==element||result==Ty::Unit||result==Ty::Bool||result==Ty::U64||types.result_sum(result).is_some_and(|s|s.arms==[element,Ty::U64]||s.arms==[Ty::Unit,element]||s.arms==[element,element]);
     let unit_code_result=types.result_sum(result).is_some_and(|s|s.arms==[Ty::Unit,Ty::U64])&&!params.contains(&element);
@@ -117,7 +117,7 @@ impl Resolve<'_>{
         a::Expression::Field(v,n)=>{let mut p=self.path(v,depth+1)?;let r=self.types.get(p.ty).ok_or_else(||error("memory contracts field requires typed record"))?;let(i,f)=r.fields.iter().enumerate().find(|(_,f)|f.name==*n).ok_or_else(||error("memory contracts unknown field"))?;p.fields.push(i);p.ty=f.ty;Ok(p)},
         _=>Err(error("memory contracts require borrowed parameter/field paths")),
     }}
-    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Buffer(i) if self.types.buffers()[i as usize].element==self.element){return Err(error("memory contracts require the generic borrowed Buffer leaf"));}Ok(p)}
+    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("memory contracts require the generic borrowed Buffer leaf"));}Ok(p)}
     fn number(&mut self,e:&a::Expr,d:usize)->Result<Number>{self.count(d)?;Ok(match &e.kind{
         a::Expression::Integer(n)=>Number::Literal(*n),a::Expression::Name(n) if self.bound.as_deref()==Some(n.as_str())=>Number::Bound,
         // `result.len()` of a returned slice: how many cells it holds (memory_model `Symbol::Slice`).
@@ -171,7 +171,7 @@ impl Resolve<'_>{
             }
             let path = self.path(b,d+1)?;
             let bytes = match path.ty {
-                Ty::Buffer(id) => self.types.buffers()[id as usize].element,
+                Ty::Allocation(id) => self.types.element_layouts()[id as usize].element,
                 Ty::Slice(id) => self.types.slice_element(id),
                 _ => return Err(error("memory.utf8 needs a byte buffer or shared byte slice")),
             };

@@ -47,9 +47,14 @@ pub(super) struct ResultSum { pub arms: [Ty; 2] }
 #[derive(Clone, Debug)]
 struct SumDefinition { name: String, parameters: Vec<String>, variants: Vec<(String, TemplateType)> }
 #[derive(Clone, Debug)]
-/// A direct Allocation stores one payload pointer. Its capacity and initialized places
-/// are tracked by proofs. A legacy Buffer also supports runtime queries per cell.
-pub(super) struct Buffer { pub element: Ty, pub direct: bool }
+/// Layout of the element reached by an Allocation, Box, or typed pointer.
+pub(super) struct ElementLayout { pub element: Ty, pub direct: bool }
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LayoutEntry {
+    Value(Ty),
+    Element(u32),
+}
 /// Resolved template syntax is semantic, not a second AST type-definition map.
 #[derive(Clone, Debug)]
 enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation(Box<Self>), OwnedBox(Box<Self>), Pointer(PointerKind, Box<Self>),
@@ -81,13 +86,13 @@ enum SliceType {
 pub(super) struct Types {
     wasm32: bool,
     definitions: Vec<Definition>, names: BTreeMap<String, usize>,
-    pub aggregates: Vec<Aggregate>, sums: Vec<Sum>, buffers: Vec<Buffer>,
+    pub aggregates: Vec<Aggregate>, sums: Vec<Sum>, element_layouts: Vec<ElementLayout>,
     /// The element type of each slice type `[T]`, by its number.
     slices: Vec<SliceType>,
     text_literals: Vec<std::sync::Arc<str>>,
     /// `grantable capability` names: reported by `wasm-caps` as user capabilities.
     pub grantable: BTreeSet<String>,
-    pub order: Vec<Ty>,
+    pub order: Vec<LayoutEntry>,
     instances: Vec<(usize, Vec<Ty>, Ty)>,
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
     /// Each variant name, with every sum that has a variant of that name and its tag there.
@@ -206,13 +211,13 @@ impl Types {
         }
         // A generic record nothing uses is never instantiated, so what instantiating would refuse
         // whatever its arguments is checked on the template itself: a `()` field, and holding
-        // itself other than behind a Buffer or a reference (integration review: both were
+        // itself other than behind an allocation or a reference (integration review: both were
         // accepted until the record was used).
         for id in 0..types.definitions.len() {
             if types.definitions[id].parameters.is_empty() { continue; }
             *at = record_spans.get(id).and_then(place);
             if types.definitions[id].fields.iter().any(|(_, t)| matches!(t, TemplateType::Base(Ty::Unit))) { return Err(error("unit or duplicate aggregate field")); }
-            if types.holds_itself(id) { return Err(error("a record type can contain itself only inside a Buffer: its values have a fixed size")); }
+            if types.holds_itself(id) { return Err(error("a record type can contain itself only through indirection: its values have a fixed size")); }
         }
         for id in 0..types.definitions.len() {
             *at = record_spans.get(id).and_then(place);
@@ -338,7 +343,7 @@ impl Types {
     }
     /// Whether record `start`'s fields reach `start` again through what is held inline: records,
     /// sums, arrays, Results, anonymous records and unions, with type arguments put in place.
-    /// A Buffer or a reference holds a fixed-size handle, so the search stops there.
+    /// An Allocation or reference has a fixed-size pointer, so the search stops there.
     fn holds_itself(&self, start: usize) -> bool {
         use TemplateType as T;
         let mut pending: Vec<TemplateType> = self.definitions[start].fields.iter().map(|(_, t)| t.clone()).collect();
@@ -381,7 +386,7 @@ impl Types {
         }
     }
     fn roles(&self, id: usize, params: &[Role], stack: &mut BTreeSet<usize>, depth: usize, visits: &mut usize) -> Result<Role> {
-        // A record met inside itself is valid only behind a Buffer, where its shape does not matter.
+        // A record met inside itself is valid only behind an allocation, where its shape does not matter.
         if !stack.insert(id) { return Ok(Role { leaves: 1, owners: 1 }); }
         let fields = &self.definitions[id].fields;
         if fields.is_empty() || fields.len()>32 { return Err(error(format!("aggregate shape limit: a record has 1 to 32 fields, and this one has {}", fields.len()))); }
@@ -424,7 +429,7 @@ impl Types {
                 for (_,arm) in variants { let arm=self.role(arm,params,stack,depth+1,visits)?; role.leaves+=arm.leaves; role.owners+=arm.owners; }
                 if role.leaves>32 { return Err(error(SLOTS)); } Ok(role) },
             T::Sum(id,args) => {
-                // A sum met inside itself is valid only behind a Buffer, where its shape does not matter.
+                // A sum met inside itself is valid only behind an allocation, where its shape does not matter.
                 let key=*id+(1<<40);
                 if stack.contains(&key) { return Ok(Role { leaves: 1, owners: 1 }); }
                 let args = args.iter().map(|t| self.role(t,params,stack,depth+1,visits)).collect::<Result<Vec<_>>>()?;
@@ -442,19 +447,19 @@ impl Types {
             _ => Err(error("record fields require stored values: loans and capabilities are unsupported")),
         }
     }
-    fn storage_id(&mut self, element: Ty, direct: bool) -> Result<u32> {
+    fn element_layout_id(&mut self, element: Ty, direct: bool) -> Result<u32> {
         if !direct || element != Ty::Unit { self.storable(element)?; }
         // Check even an existing descriptor. Its element may have been a
         // recursive record whose fields were still being resolved when it was first seen.
         if self.authority_in(element, 0) {
-            return Err(error("a Buffer does not hold a capability, or a value that holds one"));
+            return Err(error("an allocation does not hold a capability, or a value that holds one"));
         }
-        if let Some(id) = self.buffers.iter().position(|b| b.element == element && b.direct == direct) {
+        if let Some(id) = self.element_layouts.iter().position(|b| b.element == element && b.direct == direct) {
             return Ok(id as u32);
         }
-        let id = self.buffers.len() as u32;
-        self.buffers.push(Buffer { element, direct });
-        self.order.push(Ty::Buffer(id));
+        let id = self.element_layouts.len() as u32;
+        self.element_layouts.push(ElementLayout { element, direct });
+        self.order.push(LayoutEntry::Element(id));
         Ok(id)
     }
 
@@ -470,11 +475,11 @@ impl Types {
             }
             T::OwnedBox(element) => {
                 let element = self.materialize(element, params)?;
-                Ok(Ty::OwnedBox(self.storage_id(element, element == Ty::Unit)?))
+                Ok(Ty::OwnedBox(self.element_layout_id(element, element == Ty::Unit)?))
             }
             T::Allocation(element) => {
                 let element = self.materialize(element, params)?;
-                Ok(Ty::Buffer(self.storage_id(element, true)?))
+                Ok(Ty::Allocation(self.element_layout_id(element, true)?))
             }
             T::Array(element,n) => { let element=self.materialize(element,params)?; self.array(element,*n) },
             T::Result(ok,err) => { let ok=self.materialize(ok,params)?; let err=self.materialize(err,params)?; self.result([ok,err]) },
@@ -520,7 +525,7 @@ impl Types {
         let properties=self.combine(fields.iter().map(|(_,t)|*t)); let concrete=fields.iter().all(|(_,t)|self.concrete(*t));
         let fields=fields.into_iter().map(|(name,ty)| Field { name, ty }).collect();
         let ty=Ty::Aggregate(self.aggregates.len() as u32); self.aggregates.push(Aggregate { kind:Kind::Record(String::new()), fields, origin:None, concrete, properties, building:false, recursive:false });
-        self.order.push(ty); Ok(ty)
+        self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     /// A brand new at one opening: a record of no fields that no source can name, Copy and of no
     /// size. Equal only to itself.
@@ -551,7 +556,7 @@ impl Types {
         if self.brand_origin(t).is_some() { return true; }
         match t {
             Ty::Borrow{pointee,..}=>self.mentions_brand(pointee.ty(),depth+1),
-            Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Buffer(i)=>self.mentions_brand(self.buffers[i as usize].element,depth+1),
+            Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i)=>self.mentions_brand(self.element_layouts[i as usize].element,depth+1),
             Ty::Slice(i)=>self.mentions_brand(self.slice_element(i),depth+1),
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize]; match (&a.origin,&a.kind) {
                 (Some((_,args)),_)=>args.iter().any(|t|self.mentions_brand(*t,depth+1)),
@@ -569,16 +574,16 @@ impl Types {
         Ok(match t {
             Ty::Borrow{mutable,pointee}=>{let inner=self.erase_inner(pointee.ty(),depth+1)?; match super::logical_body::Pointee::from_ty(inner) { Some(pointee)=>Ty::Borrow{mutable,pointee}, None=>t }},
             Ty::Pointer(kind, i) => {
-                let element = self.erase_inner(self.buffers[i as usize].element,depth+1)?;
+                let element = self.erase_inner(self.element_layouts[i as usize].element,depth+1)?;
                 self.pointer_to(kind, element)?
             }
             Ty::OwnedBox(i) => {
-                let element = self.erase_inner(self.buffers[i as usize].element,depth+1)?;
-                Ty::OwnedBox(self.storage_id(element, element == Ty::Unit)?)
+                let element = self.erase_inner(self.element_layouts[i as usize].element,depth+1)?;
+                Ty::OwnedBox(self.element_layout_id(element, element == Ty::Unit)?)
             }
-            Ty::Buffer(i) => {
-                let element = self.erase_inner(self.buffers[i as usize].element,depth+1)?;
-                Ty::Buffer(self.storage_id(element, self.buffers[i as usize].direct)?)
+            Ty::Allocation(i) => {
+                let element = self.erase_inner(self.element_layouts[i as usize].element,depth+1)?;
+                Ty::Allocation(self.element_layout_id(element, self.element_layouts[i as usize].direct)?)
             }
             Ty::Slice(i) if self.is_str(i) => t,
             Ty::Slice(i)=>{let e=self.erase_inner(self.slice_element(i),depth+1)?; self.slice_of(e)?},
@@ -617,8 +622,8 @@ impl Types {
         if depth > 16 { return true; }
         let all = |this: &Self, xs: Vec<Ty>, ys: Vec<Ty>| xs.len() == ys.len() && xs.into_iter().zip(ys).all(|(x, y)| this.same_inside(x, y, depth + 1));
         match (a, b) {
-            (Ty::Pointer(left, i), Ty::Pointer(right, j)) => left == right && self.same_inside(self.buffers[i as usize].element, self.buffers[j as usize].element, depth + 1),
-             (Ty::OwnedBox(i), Ty::OwnedBox(j)) | (Ty::Buffer(i), Ty::Buffer(j)) => self.buffers[i as usize].direct == self.buffers[j as usize].direct && self.same_inside(self.buffers[i as usize].element, self.buffers[j as usize].element, depth + 1),
+            (Ty::Pointer(left, i), Ty::Pointer(right, j)) => left == right && self.same_inside(self.element_layouts[i as usize].element, self.element_layouts[j as usize].element, depth + 1),
+             (Ty::OwnedBox(i), Ty::OwnedBox(j)) | (Ty::Allocation(i), Ty::Allocation(j)) => self.element_layouts[i as usize].direct == self.element_layouts[j as usize].direct && self.same_inside(self.element_layouts[i as usize].element, self.element_layouts[j as usize].element, depth + 1),
             (Ty::Aggregate(i), Ty::Aggregate(j)) => {
                 let (x, y) = (&self.aggregates[i as usize], &self.aggregates[j as usize]);
                 match (&x.origin, &y.origin) {
@@ -650,7 +655,7 @@ impl Types {
                 Ty::Param { .. } => out.push(t),
                 Ty::Sum(i) => { let sum = &self.sums[i as usize]; pending.extend(sum.arms.iter().copied()); if let Some((_, args)) = &sum.origin { pending.extend(args.iter().copied()); } }
                 Ty::Aggregate(i) => { let record = &self.aggregates[i as usize]; pending.extend(record.fields.iter().map(|f| f.ty)); if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); } }
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
                 _ => {}
             }
@@ -677,7 +682,7 @@ impl Types {
                 Ty::Param { .. } => { let reached = open(t); if named.iter().all(|parameter| *parameter == t || reached.contains(parameter)) { return true; } },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 // A reference field reaches what it points at: a view lent by `&` lends what it
                 // borrows (docs/design-references-to-views.md).
                 Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
@@ -707,14 +712,14 @@ impl Types {
                 }
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 _ => {}
             }
         }
         out
     }
     /// Whether a reference to `pointee` (a `[T]` reaching its elements) could point into the
-    /// storage of a value of type `t` itself: its fields, elements and arms, and what its Buffers
+    /// storage of a value of type `t` itself: its fields, elements and arms, and what its allocations
     /// own, but not past a reference it holds, which points at another's storage. A type
     /// parameter could be anything, so it could.
     pub fn owns_storage_of(&self, t: Ty, pointee: Ty) -> bool {
@@ -730,7 +735,7 @@ impl Types {
                 Ty::Borrow { .. } => {}
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => { let a = &self.aggregates[i as usize]; if let Kind::Array(e, _) = a.kind { pending.push(e); } pending.extend(a.fields.iter().map(|f| f.ty)); }
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 Ty::Slice(i) => pending.push(self.slice_element(i)),
                 _ => {}
             }
@@ -764,7 +769,7 @@ impl Types {
     /// Whether a value of this type is, or holds, a `&` reference.
     pub fn lends_shared(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { mutable, .. } => return !mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Buffer(_) => {}, _ => return false }
+        match t { Ty::Borrow { mutable, .. } => return !mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -774,14 +779,14 @@ impl Types {
                 Ty::Borrow { mutable: false, .. } => return true,
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 _ => {}
             }
         }
         false
     }
     pub fn lends_unique(&self, t: Ty) -> bool {
-        match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Buffer(_) => {}, _ => return false }
+        match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -791,7 +796,7 @@ impl Types {
                 Ty::Borrow { mutable: true, .. } => return true,
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 _ => {}
             }
         }
@@ -806,7 +811,7 @@ impl Types {
             if seen.contains(&t) { continue; }
             seen.push(t);
             match t {
-                Ty::OwnedBox(i) | Ty::Buffer(i) => if !self.properties(self.buffers[i as usize].element).copy { return true; },
+                Ty::OwnedBox(i) | Ty::Allocation(i) => if !self.properties(self.element_layouts[i as usize].element).copy { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
                 _ => {}
@@ -835,7 +840,7 @@ impl Types {
     /// Whether a value of this type holds a reference, and so keeps its source lent.
     pub fn lends(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { .. } => return true, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Buffer(_) => {}, _ => return false }
+        match t { Ty::Borrow { .. } => return true, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
         // Walk identities, not expanded type names. Recursive owners and shared
         // subgraphs must terminate, and a reference at any depth must be seen.
         let mut pending = vec![t];
@@ -847,7 +852,7 @@ impl Types {
                 Ty::Borrow { .. } => return true,
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Buffer(i) => pending.push(self.buffers[i as usize].element),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 _ => {}
             }
         }
@@ -861,7 +866,7 @@ impl Types {
         // hold of the finished graph is that nothing stored, and nothing a reference points at,
         // holds a reference.
         let pointee = |t: &Ty| matches!(t, Ty::Borrow { pointee, .. } if self.lends(pointee.ty()));
-        if self.buffers.iter().any(|b| self.lends(b.element))
+        if self.element_layouts.iter().any(|b| self.lends(b.element))
             || self.aggregates.iter().any(|a| match a.kind {
                 Kind::Record(_) => a.fields.iter().any(|f| pointee(&f.ty) || matches!(f.ty, Ty::Borrow { mutable: true, .. })),
                 _ => a.fields.iter().any(|f| self.lends(f.ty)) })
@@ -888,14 +893,14 @@ impl Types {
             // A closure that took over an owner is called once and consumed; a `fn(...)` parameter
             // may be called any number of times.
             if self.record_name(ty).is_some_and(|n| n.starts_with("Closure#")) && !self.properties(ty).copy {
-                return Err(error("record/Buffer type arguments require non-unit Copy storage without ownership: this closure took over what it captured, so it is called once, by itself (`f(x)`); it cannot be given where a `fn(...)` is expected, which may be called again"));
+                return Err(error("record/allocation type arguments require non-unit Copy storage without ownership: this closure took over what it captured, so it is called once, by itself (`f(x)`); it cannot be given where a `fn(...)` is expected, which may be called again"));
             }
             // Name the type, and say what to do instead (most often an element of a Vec of owners:
             // `keys.get(i)` copies one out).
             if !self.properties(ty).copy && !matches!(ty, Ty::Unit | Ty::Borrow { .. }) && let Ok(shown) = self.type_name(ty) {
-                return Err(error(format!("this copies a `{shown}`, which is not copied (it owns something): lend an element instead (`v.cell(i)`, `&v[i]`), or move it out (`take_last_mut`, `replace_mut`); to give back a whole container of owners, call `discard()` (it closes each element), not `close()`. (In the checker's terms: record/Buffer type arguments require non-unit Copy storage without ownership)")));
+                return Err(error(format!("this copies a `{shown}`, which is not copied (it owns something): lend an element instead (`v.cell(i)`, `&v[i]`), or move it out (`take_last_mut`, `replace_mut`); to give back a whole container of owners, call `discard()` (it closes each element), not `close()`. (In the checker's terms: record/allocation type arguments require non-unit Copy storage without ownership)")));
             }
-            return Err(error("record/Buffer type arguments require non-unit Copy storage without ownership")); } Ok(())
+            return Err(error("record/allocation type arguments require non-unit Copy storage without ownership")); } Ok(())
     }
     /// The file that owns a sealed record type.
     pub fn sealed_in(&self,t:Ty)->Option<u32> { self.get(t)?.origin.as_ref().and_then(|(id,_)|self.definitions[*id].sealed) }
@@ -904,7 +909,7 @@ impl Types {
         if d.invariants.is_empty(){None}else{Some((d.sealed?,&d.invariants))} }
     pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner.0,index)); }
     /// A type argument of a generic function. `()` is one too: a function stores nothing by
-    /// itself, and a record or Buffer it builds from the argument is checked where it is made.
+    /// itself, and a record or allocation it builds from the argument is checked where it is made.
     pub fn function_argument(&self, ty: Ty, any: bool) -> Result<()> { self.argument(ty, any, false) }
     /// Whether a function's type parameter `index` appears only as the whole type of parameters
     /// `&T`, and nowhere in its result. Generic code that holds a `T` only behind a shared
@@ -951,7 +956,7 @@ impl Types {
         if !any && self.str_view(ty) { return Ok(()); }
         if any { self.storable(ty) } else { self.copy_storage(ty) }
     }
-    /// A value that can live in a Buffer cell or a record field: Copy storage, or one owner.
+    /// A value that can live in an allocation cell or a record field: Copy storage, or one owner.
     /// The element type of a slice type.
     pub fn slice_element(&self, id: u32) -> Ty {
         match self.slices[id as usize] {
@@ -995,13 +1000,13 @@ impl Types {
         if self.lends(ty) {
             return Err(error("this type holds a reference (a view such as `Span`), and a Vec or record stores values: store an owner (a `String`) or the positions instead")); }
         if matches!(ty,Ty::Unit) || !(self.properties(ty).copy || self.supported_linear(ty)) {
-            return Err(error("record/Buffer type arguments require non-unit storage: Copy values or one owner")); } Ok(())
+            return Err(error("record/allocation type arguments require non-unit storage: Copy values or one owner")); } Ok(())
     }
     /// A record that holds shared references and no unique one (`Span`): a view, copied
     /// freely, whose loans the checker follows. It may be a field (`anonymous`), a generic
-    /// record's type argument, and a function's copied type argument; never a Buffer element.
+    /// record's type argument, and a function's copied type argument; never an allocation element.
     /// It is copied, so it holds no owner beside its references (found by an automated
-    /// security review: a view beside a Buffer would be duplicated by generic code).
+    /// security review: a view beside an allocation would be duplicated by generic code).
     /// `&str`: borrowed UTF-8, which generic code takes by value as it takes a `Span`.
     pub fn str_view(&self, t: Ty) -> bool { matches!(t, Ty::Borrow { mutable: false, pointee: super::logical_body::Pointee::Slice(id) } if self.is_str(id)) }
     /// `str` itself, which generic code holds only behind `&` (`map.get(text)` with `Q = str`).
@@ -1009,7 +1014,7 @@ impl Types {
     pub fn shared_view(&self, t: Ty) -> bool { matches!(t, Ty::Aggregate(_)) && self.lends(t) && !self.lends_unique(t) && self.properties(t).copy }
     fn record(&mut self, id: usize, args: &[Ty]) -> Result<Ty> {
         for t in args { if !self.shared_view(*t) && !self.str_view(*t) { self.storable(*t)?; } }
-        const ITSELF:&str="a record type can contain itself only inside a Buffer: its values have a fixed size";
+        const ITSELF:&str="a record type can contain itself only through indirection: its values have a fixed size";
         if let Some((_,_,ty))=self.instances.iter().find(|(d,a,_)| *d==id && a==args) {
             let Ty::Aggregate(found)=*ty else { unreachable!() };
             if self.aggregates[found as usize].building { self.aggregates[found as usize].recursive=true; }
@@ -1017,7 +1022,7 @@ impl Types {
         }
         if self.aggregates.iter().filter(|a| a.building).count()>=16 { return Err(error(ITSELF)); }
         // Symbolic identity is (definition,args); never expand argument names while interning.
-        // The type exists before its fields do, so that a Buffer inside it can name it.
+        // The type exists before its fields do, so that an allocation inside it can name it.
         let name=self.definitions[id].name.clone();
         let concrete=args.iter().all(|t|self.concrete(*t));
         let found=self.aggregates.len(); let ty=Ty::Aggregate(found as u32);
@@ -1035,7 +1040,7 @@ impl Types {
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
         let properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(fields.iter().map(|f|f.ty)) };
         let record=&mut self.aggregates[found]; record.fields=fields; record.properties=properties; record.building=false;
-        self.order.push(ty); Ok(ty)
+        self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     pub fn has_record(&self,name:&str)->bool { self.names.contains_key(name) }
     pub fn has_alias(&self,name:&str)->bool { self.aliases.contains_key(name) }
@@ -1055,7 +1060,7 @@ impl Types {
             .ok_or_else(|| error("generic record constructor requires a matching concrete expected type: write the type on the `let`, or give field values whose types settle every type parameter"))
     }
     /// A generic record's type from the types of the values given for its fields, when they
-    /// settle every type parameter: `Pack(move data, 0)` with `data` a `Buffer<U64>` is a
+    /// settle every type parameter: `Pack(move data, 0)` with `data` a `allocation<U64>` is a
     /// `Pack<U64>`. `None` when a parameter is left open. The constructor's own check then
     /// holds each value to its field's type as usual.
     pub fn constructed(&mut self,name:&str,fields:&[Option<Ty>])->Result<Option<Ty>> {
@@ -1074,9 +1079,9 @@ impl Types {
         if depth>16 { return; }
         match pattern {
             T::Param(i) => { if let Some(slot)=solved.get_mut(*i) { if slot.is_none() { *slot=Some(actual); } } }
-            T::Pointer(kind, element) => if let Ty::Pointer(actual_kind, b)=actual && *kind == actual_kind { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); },
-            T::OwnedBox(element) => if let Ty::OwnedBox(b)=actual { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); },
-            T::Allocation(element) => if let Ty::Buffer(b)=actual { if self.buffers[b as usize].direct { let held=self.buffers[b as usize].element; self.settle(element,held,solved,depth+1); } },
+            T::Pointer(kind, element) => if let Ty::Pointer(actual_kind, b)=actual && *kind == actual_kind { let held=self.element_layouts[b as usize].element; self.settle(element,held,solved,depth+1); },
+            T::OwnedBox(element) => if let Ty::OwnedBox(b)=actual { let held=self.element_layouts[b as usize].element; self.settle(element,held,solved,depth+1); },
+            T::Allocation(element) => if let Ty::Allocation(b)=actual { if self.element_layouts[b as usize].direct { let held=self.element_layouts[b as usize].element; self.settle(element,held,solved,depth+1); } },
             T::Record(id,args) => if let Some(Aggregate{origin:Some((origin,given)),..})=self.get(actual) {
                 if origin==id { for(pattern,actual)in args.iter().zip(given.clone()){ self.settle(pattern,actual,solved,depth+1); } }
             },
@@ -1095,7 +1100,7 @@ impl Types {
         if let Some(id)=self.aggregates.iter().position(|a| a.kind==kind) { return Ok(Ty::Aggregate(id as u32)); }
         let fields=(0..n).map(|i| Field { name:i.to_string(),ty:element }).collect();
         let properties=self.properties(element);let concrete=self.concrete(element);
-        let id=self.aggregates.len(); self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false }); let ty=Ty::Aggregate(id as u32); self.order.push(ty); Ok(ty)
+        let id=self.aggregates.len(); self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false }); let ty=Ty::Aggregate(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     pub fn result(&mut self,arms:[Ty;2])->Result<Ty> {
         if let Some(id)=self.sums.iter().position(|s| s.origin.is_none() && !s.anonymous && s.arms==arms) { return Ok(Ty::Sum(id as u32)); }
@@ -1122,17 +1127,17 @@ impl Types {
     fn intern_sum(&mut self,arms:Vec<Ty>,names:Vec<String>,origin:Option<(usize,Vec<Ty>)>)->Result<Ty> {
         let properties=self.combine(arms.iter().copied());
         let concrete=arms.iter().all(|t|self.concrete(*t))&&origin.iter().all(|(_,args)|args.iter().all(|t|self.concrete(*t)));
-        let id=self.sums.len(); self.sums.push(Sum { arms, names, origin, concrete, properties, anonymous: false, building: false, recursive: false }); let ty=Ty::Sum(id as u32); self.order.push(ty); Ok(ty)
+        let id=self.sums.len(); self.sums.push(Sum { arms, names, origin, concrete, properties, anonymous: false, building: false, recursive: false }); let ty=Ty::Sum(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     /// The declared sum `id` at these type arguments.
     fn declared_sum(&mut self,id:usize,args:&[Ty])->Result<Ty> {
-        const ITSELF:&str="a sum type can contain itself only inside a Buffer: its values have a fixed size";
+        const ITSELF:&str="a sum type can contain itself only through indirection: its values have a fixed size";
         if let Some(found)=self.sums.iter().position(|s| s.origin.as_ref().is_some_and(|(d,a)| *d==id && a==args)) {
             if self.sums[found].building { self.sums[found].recursive=true; }
             return Ok(Ty::Sum(found as u32));
         }
         if self.sums.iter().filter(|s| s.building).count()>=16 { return Err(error(ITSELF)); }
-        // The type exists before its variants do, so that a Buffer inside it can name it.
+        // The type exists before its variants do, so that an allocation inside it can name it.
         // Until then it is an owner of unknown shape; a sum that holds itself is one anyway.
         let variants=self.sum_definitions[id].variants.clone();
         let found=self.sums.len(); let ty=Ty::Sum(found as u32);
@@ -1141,15 +1146,15 @@ impl Types {
             properties: Properties{copy:false,implicit_discard:false}, anonymous: false, building: true, recursive: false });
         let arms=variants.iter().map(|(_,t)| self.materialize(t,args)).collect::<Result<Vec<_>>>()?;
         let recursive=self.sums[found].recursive;
-        // Naming itself is fine behind a Buffer, whose handle has a fixed size; held directly, the value would have none.
+        // Naming itself is fine behind an allocation, whose handle has a fixed size; held directly, the value would have none.
         if recursive && arms.iter().any(|t| self.holds_inline(*t,ty,0)) { return Err(error(ITSELF)); }
-        if recursive && arms.iter().any(|t| self.lends(*t)) { return Err(error("a sum that is stored in a Buffer cannot hold a reference")); }
+        if recursive && arms.iter().any(|t| self.lends(*t)) { return Err(error("a sum that is stored in an allocation cannot hold a reference")); }
         let properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(arms.iter().copied()) };
         let concrete=concrete&&arms.iter().all(|t|self.concrete(*t));
         let sum=&mut self.sums[found]; sum.arms=arms; sum.properties=properties; sum.concrete=concrete; sum.building=false;
-        self.order.push(ty); Ok(ty)
+        self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
-    /// Whether a value of type `t` holds a `target` directly, not behind a Buffer.
+    /// Whether a value of type `t` holds a `target` directly, not behind an allocation.
     fn holds_inline(&self,t:Ty,target:Ty,depth:usize)->bool { t==target || depth<32 && match t {
         Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_inline(f.ty,target,depth+1))
             || matches!(self.aggregates[i as usize].kind,Kind::Array(element,_) if self.holds_inline(element,target,depth+1)),
@@ -1183,7 +1188,7 @@ impl Types {
         Ty::Sum(_)=>self.sum(t)?.origin.as_ref().map(|(id,_)|self.sum_definitions[*id].name.as_str()),_=>None } }
     /// Whether a value of this type carries a console or allocator, at any depth of records.
     pub fn holds_capability(&self,t:Ty)->bool { self.capability_in(t,0) }
-    /// Records nest without cycles (a record holds itself only through a Buffer, which is not
+    /// Records nest without cycles (a record holds itself only through an allocation, which is not
     /// followed here), so the walk ends; past 128 levels it fails closed.
     fn capability_in(&self,t:Ty,depth:usize)->bool { match t {
         Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>true,
@@ -1191,12 +1196,12 @@ impl Types {
         Ty::Aggregate(_)=>self.get(t).is_some_and(|r|r.fields.iter().any(|f|self.capability_in(f.ty,depth+1))),
         _=>false } }
     /// Like `holds_capability`, and through the arms of sums as well.
-    /// Whether a value of this type holds a capability anywhere: in fields, arms, Buffer
+    /// Whether a value of this type holds a capability anywhere: in fields, arms, allocation
     /// elements or through references. Each type is visited once, so recursive types end, and
     /// no depth cutoff is needed (there are at most a few hundred types).
     pub fn authority_in(&self,t:Ty,_depth:usize)->bool { self.authority_walk(t,&mut BTreeSet::new()) }
     fn authority_walk(&self,t:Ty,seen:&mut BTreeSet<(u8,u32)>)->bool {
-        let key=match t { Ty::Aggregate(i)=>(0,i), Ty::Sum(i)=>(1,i), Ty::Buffer(i)=>(2,i), Ty::OwnedBox(i)=>(5,i), _=>(3,0) };
+        let key=match t { Ty::Aggregate(i)=>(0,i), Ty::Sum(i)=>(1,i), Ty::Allocation(i)=>(2,i), Ty::OwnedBox(i)=>(5,i), _=>(3,0) };
         if key.0<3 && !seen.insert(key) { return false; }
         match t {
             // A task may hold what its input held, but nothing generic can run it: stepping is
@@ -1211,7 +1216,7 @@ impl Types {
             Ty::Aggregate(_)=>self.get(t).is_some_and(|r|r.fields.iter().any(|f|self.authority_walk(f.ty,seen))),
             Ty::Sum(_)=>self.sum(t).is_some_and(|s|s.arms.iter().any(|a|self.authority_walk(*a,seen))),
             // A type still being built is taken to hold one: the check fails closed.
-            Ty::OwnedBox(i) | Ty::Buffer(i)=>self.buffers.get(i as usize).is_none_or(|b|self.authority_walk(b.element,seen)),
+            Ty::OwnedBox(i) | Ty::Allocation(i)=>self.element_layouts.get(i as usize).is_none_or(|b|self.authority_walk(b.element,seen)),
             // A slice holds its elements (found by an automated security review).
             Ty::Slice(i)=>self.authority_walk(self.slice_element(i),seen),
             Ty::Borrow{pointee,..}=>!matches!(pointee,super::logical_body::Pointee::Param(..))&&self.authority_walk(pointee.ty(),seen),
@@ -1272,15 +1277,15 @@ impl Types {
     pub fn result_sum(&self,t:Ty)->Option<ResultSum> { self.sum(t).filter(|s| s.origin.is_none() && !s.anonymous).map(|s| ResultSum { arms: [s.arms[0], s.arms[1]] }) }
     pub fn pointer_to(&mut self, kind: PointerKind, element: Ty) -> Result<Ty> {
         // Unit has zero stride and is only supported in direct storage.
-        let id = self.storage_id(element, element == Ty::Unit)?;
+        let id = self.element_layout_id(element, element == Ty::Unit)?;
         Ok(Ty::Pointer(kind, id))
     }
-    pub fn buffers(&self)->&[Buffer] { &self.buffers }
+    pub fn element_layouts(&self)->&[ElementLayout] { &self.element_layouts }
     pub fn owner_field(&self,t:Ty)->Option<&Field> { self.get(t)?.fields.iter().find(|f| !self.properties(f.ty).copy) }
     /// The one owner field of a record that has exactly one.
     pub fn sole_owner_field(&self,t:Ty)->Option<&Field> { let mut owners=self.get(t)?.fields.iter().filter(|f| !self.properties(f.ty).copy);let first=owners.next()?;owners.next().is_none().then_some(first) }
     pub fn record_name(&self,t:Ty)->Option<&str> { match &self.get(t)?.kind { Kind::Record(name)=>Some(name),_=>None } }
-    pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Buffer(_)=>true,
+    pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
         Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some(),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t)),_=>false } }
     pub fn properties(&self,t:Ty)->Properties { match t {
@@ -1291,7 +1296,7 @@ impl Types {
         Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>Properties{copy:false,implicit_discard:true},Ty::Borrow{mutable:false,..}=>Properties{copy:true,implicit_discard:true},
         // A unique reference is not copied; dropping one loses nothing.
         Ty::Borrow{..}=>Properties{copy:false,implicit_discard:true},
-        Ty::OwnedBox(_) | Ty::Buffer(_)=>Properties{copy:false,implicit_discard:false},
+        Ty::OwnedBox(_) | Ty::Allocation(_)=>Properties{copy:false,implicit_discard:false},
         Ty::Aggregate(i)=>self.aggregates[i as usize].properties,
         Ty::Sum(i)=>self.sums[i as usize].properties,_=>Properties{copy:true,implicit_discard:true} } }
     fn combine(&self,types:impl Iterator<Item=Ty>)->Properties { types.fold(Properties{copy:true,implicit_discard:true},|p,t| { let next=self.properties(t); Properties{copy:p.copy&&next.copy,implicit_discard:p.implicit_discard&&next.implicit_discard} }) }
@@ -1309,10 +1314,10 @@ impl Types {
             Ty::Unsigned(s)=>Self::name_append(out,s.layout().name)?,Ty::I64=>Self::name_append(out,"I64")?,Ty::F64=>Self::name_append(out,"F64")?,Ty::Bool=>Self::name_append(out,"Bool")?,
             Ty::Unit=>Self::name_append(out,"()")?,Ty::Console=>Self::name_append(out,"Console<Write>")?,Ty::Input=>Self::name_append(out,"Console<Read>")?,Ty::Host(h)=>Self::name_append(out,h.name())?,Ty::Allocator=>Self::name_append(out,"Allocator")?,
             Ty::Pointer(kind, i)=>{Self::name_append(out, match kind { PointerKind::Const => "*const ", PointerKind::Mut => "*mut " })?;
-                self.name_inner(self.buffers[i as usize].element,out,depth+1,visits)?;
+                self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;
             },
-            Ty::OwnedBox(i)=>{Self::name_append(out,"Box<")?;self.name_inner(self.buffers[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
-            Ty::Buffer(i)=>{Self::name_append(out,if self.buffers[i as usize].direct { "Allocation<" } else { "Buffer<" })?;self.name_inner(self.buffers[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
+            Ty::OwnedBox(i)=>{Self::name_append(out,"Box<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
+            Ty::Allocation(i)=>{Self::name_append(out,"Allocation<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
             Ty::Slice(i) if self.is_str(i) => Self::name_append(out,"str")?,
             Ty::Slice(i)=>{Self::name_append(out,"[")?;self.name_inner(self.slice_element(i),out,depth+1,visits)?;Self::name_append(out,"]")?;},
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=&a.origin {
@@ -1337,7 +1342,7 @@ impl Types {
         }Ok(())
     }
     pub fn concrete(&self,t:Ty)->bool { match t {
-        Ty::Param{..}=>false,Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Buffer(i)=>self.concrete(self.buffers[i as usize].element),
+        Ty::Param{..}=>false,Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i)=>self.concrete(self.element_layouts[i as usize].element),
         Ty::Aggregate(i)=>self.aggregates[i as usize].concrete,
         Ty::Sum(i)=>self.sums[i as usize].concrete,
         Ty::Borrow{pointee,..}=>self.concrete(pointee.ty()),Ty::Slice(i)=>self.concrete(self.slice_element(i)),_=>true }
@@ -1364,16 +1369,16 @@ impl Types {
         Ok(match t {
             Ty::Param{owner:o,index} if o==owner=>*args.get(index as usize).ok_or_else(||error("unbound function type parameter"))?,
             Ty::Pointer(kind, i) => {
-                let element = self.sub_inner(self.buffers[i as usize].element,owner,args,depth+1,visits)?;
+                let element = self.sub_inner(self.element_layouts[i as usize].element,owner,args,depth+1,visits)?;
                 self.pointer_to(kind, element)?
             }
             Ty::OwnedBox(i) => {
-                let element = self.sub_inner(self.buffers[i as usize].element,owner,args,depth+1,visits)?;
-                Ty::OwnedBox(self.storage_id(element, element == Ty::Unit)?)
+                let element = self.sub_inner(self.element_layouts[i as usize].element,owner,args,depth+1,visits)?;
+                Ty::OwnedBox(self.element_layout_id(element, element == Ty::Unit)?)
             }
-            Ty::Buffer(i) => {
-                let element = self.sub_inner(self.buffers[i as usize].element,owner,args,depth+1,visits)?;
-                Ty::Buffer(self.storage_id(element, self.buffers[i as usize].direct)?)
+            Ty::Allocation(i) => {
+                let element = self.sub_inner(self.element_layouts[i as usize].element,owner,args,depth+1,visits)?;
+                Ty::Allocation(self.element_layout_id(element, self.element_layouts[i as usize].direct)?)
             }
             Ty::Slice(i) if self.is_str(i) => t,
             Ty::Slice(i)=>{let e=self.sub_inner(self.slice_element(i),owner,args,depth+1,visits)?; self.slice_of(e)?},
@@ -1416,7 +1421,7 @@ impl Types {
         let mut pending=vec![t];let mut seen=vec![];
         while let Some(t)=pending.pop(){if seen.contains(&t){continue;}seen.push(t);match t {
             Ty::Param{owner:o,index} if o==owner=>out[index as usize]=true,
-            Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Buffer(i)=>pending.push(self.buffers[i as usize].element),
+            Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i)=>pending.push(self.element_layouts[i as usize].element),
             Ty::Slice(i)=>pending.push(self.slice_element(i)),
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=&a.origin{pending.extend(args)}else if let Kind::Array(t,_)=a.kind{pending.push(t)}else{pending.extend(a.fields.iter().map(|f|f.ty))}},
             Ty::Sum(i)=>{let s=&self.sums[i as usize];pending.extend(s.arms.iter().copied());if let Some((_,args))=&s.origin{pending.extend(args.iter().copied());}},Ty::Borrow{pointee,..}=>pending.push(pointee.ty()),_=>{} }
@@ -1456,10 +1461,9 @@ impl Types {
                     return Err(self.conflict(t,a));}}else{*slot=Some(a);}continue;}}
             if p==a&&(self.concrete(p)||matches!(p,Ty::Param{..})){continue;}
             match(p,a){
-                // A Buffer and a Allocation are two types, whatever they hold.
-                (Ty::Buffer(a),Ty::Buffer(b)) if self.buffers[a as usize].direct!=self.buffers[b as usize].direct=>return Err(Diagnostic::new("W0402",0..0,"generic nominal shape conflict")),
-                (Ty::Pointer(left, a),Ty::Pointer(right, b)) if left == right => pending.push((self.buffers[a as usize].element, self.buffers[b as usize].element)),
-                 (Ty::OwnedBox(a),Ty::OwnedBox(b)) | (Ty::Buffer(a),Ty::Buffer(b))=>pending.push((self.buffers[a as usize].element,self.buffers[b as usize].element)),
+                (Ty::Allocation(a),Ty::Allocation(b)) if self.element_layouts[a as usize].direct!=self.element_layouts[b as usize].direct=>return Err(Diagnostic::new("W0402",0..0,"generic nominal shape conflict")),
+                (Ty::Pointer(left, a),Ty::Pointer(right, b)) if left == right => pending.push((self.element_layouts[a as usize].element, self.element_layouts[b as usize].element)),
+                 (Ty::OwnedBox(a),Ty::OwnedBox(b)) | (Ty::Allocation(a),Ty::Allocation(b))=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
                 (Ty::Slice(a),Ty::Slice(b)) if !self.is_str(a) && !self.is_str(b) => pending.push((self.slice_element(a),self.slice_element(b))),
                 (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
                     (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),

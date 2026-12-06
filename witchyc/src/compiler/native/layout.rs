@@ -142,7 +142,7 @@ impl Layout<'_> {
         };
         let nonnull = match payload {
             Ty::OwnedBox(_) => true,
-            Ty::Buffer(id) => self.types.buffers()[id as usize].direct,
+            Ty::Allocation(id) => self.types.element_layouts()[id as usize].direct,
             Ty::Borrow { pointee, .. } => !matches!(pointee, Pointee::Slice(_) | Pointee::Host(_) |
                 Pointee::Console | Pointee::Input | Pointee::Allocator | Pointee::Param(..)),
             _ => false,
@@ -181,7 +181,7 @@ impl Layout<'_> {
             | Ty::Bool
             | Ty::Console
             | Ty::Allocator
-            | Ty::Buffer(_) | Ty::OwnedBox(_) | Ty::Pointer(_, _) => 1,
+            | Ty::Allocation(_) | Ty::OwnedBox(_) | Ty::Pointer(_, _) => 1,
             Ty::Host(host) | Ty::Borrow { pointee: Pointee::Host(host), .. }
                 if super::host_grant(host).is_some()
                     || (super::BROKERED && matches!(host, crate::compiler::host::Host::Socket | crate::compiler::host::Host::Group | crate::compiler::host::Host::Run))

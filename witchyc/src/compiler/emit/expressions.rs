@@ -18,7 +18,7 @@ impl Emitter<'_> {
             Value::EntryAllocator => call(out, self.indices.authorize.expect("typed allocator entry import")),
             Value::TryAlloc { allocator, capacity, type_id } => {
                 self.expr(out, allocator); Self::memory(out, Ty::Allocator, false);
-                let layout = &self.layouts.buffers()[(*type_id - 1) as usize];
+                let layout = &self.layouts.element_layouts()[(*type_id - 1) as usize];
                 let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);

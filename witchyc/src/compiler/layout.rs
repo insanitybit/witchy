@@ -46,7 +46,7 @@ pub(super) struct Layouts {
     heap_operations: bool,
     pub direct_operations: bool,
     pub position_ids: bool,
-    buffers: Vec<super::pointee_layout::PointeeLayout>,
+    element_layouts: Vec<super::pointee_layout::PointeeLayout>,
     /// Each slice type's element and its stride in bytes (docs/design-slices.md).
     slices: Vec<(Ty, u64)>,
     pub static_text: bool,
@@ -79,15 +79,15 @@ impl Layouts {
     /// included, and of every type argument list a generic type is used with; it has no one
     /// place in the source, so the message says so and gives the numbers.
     fn room(&self) -> Result<()> {
-        let (records, sums, buffers) = (self.aggregates.len(), self.sums.len(), self.buffers.len());
-        if records + sums + buffers < MAX_DESCRIPTORS { return Ok(()); }
-        Err(error(format!("the whole program lays out more than {MAX_DESCRIPTORS} types ({records} records and arrays, {sums} sum types, {buffers} pointee layouts, counting each imported file's and each type argument list a generic type is given): this is a limit on the compiler's work, not on one file; use fewer distinct instances of generic types, or split the program")))
+        let (records, sums, element_layouts) = (self.aggregates.len(), self.sums.len(), self.element_layouts.len());
+        if records + sums + element_layouts < MAX_DESCRIPTORS { return Ok(()); }
+        Err(error(format!("the whole program lays out more than {MAX_DESCRIPTORS} types ({records} records and arrays, {sums} sum types, {element_layouts} pointee layouts, counting each imported file's and each type argument list a generic type is given): this is a limit on the compiler's work, not on one file; use fewer distinct instances of generic types, or split the program")))
     }
     pub fn slice_element(&self, id: u32) -> (Ty, u64) { self.slices[id as usize] }
     pub fn reserve_pointee(&mut self, element_name: String, allocation: bool) -> Result<u32> {
         self.room()?;
-        let index = self.buffers.len() as u32;
-        self.buffers.push(super::pointee_layout::PointeeLayout { element: Ty::Unit, element_name, allocation, stride: 0, alignment: 1 });
+        let index = self.element_layouts.len() as u32;
+        self.element_layouts.push(super::pointee_layout::PointeeLayout { element: Ty::Unit, element_name, allocation, stride: 0, alignment: 1 });
         Ok(index)
     }
     pub fn finish_pointee(&mut self, index: u32, element: Ty) -> Result<()> {
@@ -95,11 +95,11 @@ impl Layouts {
             return Err(error("pointees require concrete storage: Copy values or one owner"));
         }
         let (stride, alignment) = self.storage(element)?;
-        if stride == 0 && !self.buffers[index as usize].allocation {
+        if stride == 0 && !self.element_layouts[index as usize].allocation {
             return Err(error("non-allocation pointees require nonzero storage size"));
         }
         if alignment > 8 { return Err(error("pointee alignment exceeds 8")); }
-        let entry = &mut self.buffers[index as usize];
+        let entry = &mut self.element_layouts[index as usize];
         (entry.element, entry.stride, entry.alignment) = (element, stride, alignment);
         Ok(())
     }
@@ -113,8 +113,8 @@ impl Layouts {
         }
     }
     pub fn buffers_receipt(&self) -> Option<String> {
-        if self.buffers.is_empty() { return None; }
-        let entries = self.buffers.iter().enumerate().map(|(id, buffer)| {
+        if self.element_layouts.is_empty() { return None; }
+        let entries = self.element_layouts.iter().enumerate().map(|(id, buffer)| {
             let name = if buffer.allocation { "Allocation" } else { "Pointee" };
             format!("{{\"id\":{id},\"name\":\"{name}<{}>\",\"ownership\":\"linear\",\"carrier\":\"i64\",\"frame_storage\":true,\"element\":\"{}\",\"element_stride\":{},\"element_alignment\":{}}}",
                 buffer.element_name, buffer.element_name, buffer.stride, buffer.alignment)
@@ -397,7 +397,7 @@ impl Layouts {
         if !matches!(layout.kind, Kind::Record(_)) { return None; }
         layout.fields.iter().find(|field| !self.properties(field.ty).copy)
     }
-    pub fn buffers(&self) -> &[super::pointee_layout::PointeeLayout] { &self.buffers }
+    pub fn element_layouts(&self) -> &[super::pointee_layout::PointeeLayout] { &self.element_layouts }
     pub fn uses_heap(&self) -> bool { self.allocator_used || self.heap_operations }
     pub fn capabilities_receipt(&self) -> Option<String> {
         let mut entries = Vec::new();

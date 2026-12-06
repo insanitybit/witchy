@@ -40,7 +40,7 @@ fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usi
     *visits+=1;if depth>16||*visits>4096{return None;}
     match t {
         ty if ty.is_count()=>Some(0),t if t==element=>Some(0),
-        Ty::Buffer(i) if types.buffers()[i as usize].element==element=>Some(1),
+        Ty::Allocation(i) if types.element_layouts()[i as usize].element==element=>Some(1),
         Ty::Aggregate(_)=>{let r=types.get(t)?;if !matches!(r.kind,Kind::Record(_)){return None;}
             // A record of any number of allocations is one owner here: it is moved whole.
             let mut owners=0;for f in &r.fields{owners+=shape(f.ty,element,types,depth+1,visits)?;}if owners>=1{Some(1)}else{None}},
@@ -54,7 +54,7 @@ pub(super) fn element(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,typ
     const MAX_ALLOCATIONS: usize = 64;
     if generics > 1 { return None; }
     let parameter = (generics == 1).then_some(Ty::Param { owner, index: 0 });
-    if parameter.is_some() && !types.buffers().iter().any(|buffer| buffer.direct && matches!(buffer.element, Ty::Sum(_))) {
+    if parameter.is_some() && !types.element_layouts().iter().any(|buffer| buffer.direct && matches!(buffer.element, Ty::Sum(_))) {
         return parameter;
     }
     fn allocations(ty: Ty, types: &Types, depth: usize, visits: &mut usize, out: &mut Vec<(Ty, bool)>) {
@@ -62,8 +62,8 @@ pub(super) fn element(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,typ
         if depth > 16 { *visits = MAX_VISITS + 1; }
         if out.len() > MAX_ALLOCATIONS || *visits > MAX_VISITS { return; }
         match ty {
-            Ty::Buffer(id) => {
-                let buffer = &types.buffers()[id as usize];
+            Ty::Allocation(id) => {
+                let buffer = &types.element_layouts()[id as usize];
                 out.push((buffer.element, buffer.direct));
             }
             Ty::Aggregate(_) => if let Some(record) = types.get(ty) {
@@ -99,7 +99,7 @@ pub(super) fn opaque_element(element: Ty) -> bool {
 pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,types:&Types)->bool {
     let Some(t)=element(owner,generics,params,result,types) else{return false;};let mut owners=0;let mut visits=0;let mut mutable_owner=false;
     for p in params {match *p {
-        Ty::Buffer(_)|Ty::Aggregate(_)=>{if shape(*p,t,types,0,&mut visits)!=Some(1){return false;}owners+=1;},
+        Ty::Allocation(_)|Ty::Aggregate(_)=>{if shape(*p,t,types,0,&mut visits)!=Some(1){return false;}owners+=1;},
         Ty::Borrow{mutable:false,pointee:super::logical_body::Pointee::Allocator}=>{},
         Ty::Borrow{mutable:true,pointee} if !mutable_owner => {
             if shape(pointee.ty(),t,types,0,&mut visits)!=Some(1){return false;}
@@ -115,7 +115,7 @@ pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,ty
     if mutable_owner {
         return types.result_sum(result).is_some_and(|sum|sum.arms==[Ty::Unit,Ty::U64]);
     }
-    let owned=|ty:Ty,visits:&mut usize|matches!(ty,Ty::Aggregate(_)|Ty::Buffer(_))&&shape(ty,t,types,0,visits)==Some(1);
+    let owned=|ty:Ty,visits:&mut usize|matches!(ty,Ty::Aggregate(_)|Ty::Allocation(_))&&shape(ty,t,types,0,visits)==Some(1);
     // A consuming operation that cannot fail returns the owner directly.
     let Some(sum)=types.result_sum(result) else{return owners==1&&owned(result,&mut visits);};
     // Constructors may start with no owner; their typed failure carries only a
@@ -177,10 +177,10 @@ impl Resolve<'_> {
         let p=self.raw_path(e,d)?;
         if self.base.is_some(){return Ok(p);}
         if self.ensures {if let Root::Parameter(id)=p.root {
-            if self.scope.values().any(|(i,t)|*i==id&&matches!(t,Ty::Aggregate(_)|Ty::Buffer(_))){return Err(error("record contracts consumed record parameters require old snapshots"));}
+            if self.scope.values().any(|(i,t)|*i==id&&matches!(t,Ty::Aggregate(_)|Ty::Allocation(_))){return Err(error("record contracts consumed record parameters require old snapshots"));}
         }}Ok(p)
     }
-    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Buffer(i) if self.types.buffers()[i as usize].element==self.element){return Err(error("record contracts view requires the generic Buffer leaf"));}Ok(p)}
+    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("record contracts view requires the generic Buffer leaf"));}Ok(p)}
     fn term(&mut self,e:&a::Expr,d:usize)->Result<(Term,Ty)> {
         self.count(d)?;Ok(match &e.kind {
             a::Expression::Integer(n)=>(Term::Literal(*n),Ty::U64),

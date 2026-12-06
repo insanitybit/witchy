@@ -53,10 +53,10 @@ impl Model<'_> {
     pub fn needs_value(&self,e:&Expr)->bool{self.caller.as_ref().is_some_and(|c|super::contract_sites::has_record(e,c.functions))}
     pub fn record_call(&self,call:&InstanceCall)->bool{self.caller.as_ref().is_some_and(|c|c.functions[call.definition.0 as usize].contract.as_ref().is_some_and(|c|c.record.is_some()))}
     pub fn allocation(&mut self,s:&mut State,buffer:u32,capacity:String)->Result<u32>{
-        self.count()?;if !self.is_caller()&&self.contract.is_some_and(|c|self.types.buffers()[buffer as usize].element!=c.element){return Err(error("record allocation requires actual generic element"));}let id=self.next_focus;self.next_focus+=1;let key=self.ghost("Key")?;
+        self.count()?;if !self.is_caller()&&self.contract.is_some_and(|c|self.types.element_layouts()[buffer as usize].element!=c.element){return Err(error("record allocation requires actual generic element"));}let id=self.next_focus;self.next_focus+=1;let key=self.ghost("Key")?;
         for other in s.foci.values(){s.path.push((format!("{} → {key} ≠ {}",other.live,other.key),true));}
         let cells=self.bind("Nat → Option α","(fun _ : Nat => (none : Option α))".into())?;
-        s.foci.insert(id,Focus{element:self.types.buffers()[buffer as usize].element,key,capacity,cells,provenance:"allocation",known:true,live:"True".into(),moved:None});Ok(id)
+        s.foci.insert(id,Focus{element:self.types.element_layouts()[buffer as usize].element,key,capacity,cells,provenance:"allocation",known:true,live:"True".into(),moved:None});Ok(id)
     }
     pub fn element_option(&self,s:&State,value:&Symbol)->Result<String>{
         match value {
@@ -123,7 +123,7 @@ impl Model<'_> {
         Ok(match ty {
             Ty::U64=>{let n=self.ghost("Nat")?;s.path.push((format!("{n} ≤ {}",u64::MAX),true));Symbol::Nat(n)},
             Ty::Param{..}=>{let slot=self.ghost("Option α")?;s.path.push((format!("{slot} ≠ none"),true));Symbol::Stored(slot)},
-            Ty::Buffer(_)=>Symbol::Buffer(id),
+            Ty::Allocation(_)=>Symbol::Buffer(id),
             Ty::Aggregate(_)=>{
                 let fields=self.types.get(ty).ok_or_else(||error("owned post missing typed record"))?.fields.iter().map(|f|f.ty).collect::<Vec<_>>();
                 let mut values=vec![];for ty in fields{values.push(self.fresh_owned(ty,id,s)?);}Symbol::Record(values)
@@ -180,12 +180,12 @@ impl Model<'_> {
         Ty::Param{..}=>Symbol::Element(self.ghost("α")?),
         t if self.element()==Some(t) && opaque_element(t)=>Symbol::Element(self.ghost("α")?),
         Ty::Borrow{mutable:false,pointee:Pointee::Allocator}=>Symbol::Permission,
-        Ty::Borrow{mutable:true,pointee} if matches!(pointee.ty(),Ty::Buffer(_) | Ty::Aggregate(_))=>self.entry_value(pointee.ty(),s)?,
+        Ty::Borrow{mutable:true,pointee} if matches!(pointee.ty(),Ty::Allocation(_) | Ty::Aggregate(_))=>self.entry_value(pointee.ty(),s)?,
         Ty::Borrow{mutable:false,pointee:Pointee::Slice(_)}=>Symbol::SliceLength(self.ranged_ghost()?),
         // Opaque: the body can pass it on to read-only helpers, and no clause can name what is behind it.
         Ty::Borrow{mutable:false,..} if !self.is_caller()=>Symbol::Permission,
         Ty::Allocator|Ty::Console|Ty::Input|Ty::Borrow{pointee:Pointee::Console|Pointee::Input,..} if self.is_caller()=>Symbol::Permission,
-        Ty::Buffer(i)=>{let id=self.next_focus;self.next_focus+=1;let element=self.types.buffers()[i as usize].element;
+        Ty::Allocation(i)=>{let id=self.next_focus;self.next_focus+=1;let element=self.types.element_layouts()[i as usize].element;
             // Every additional owned buffer has its own entry state. Sharing the
             // first key and contents would identify distinct live allocations.
             let(key,capacity,cells)=if self.is_caller()||self.importing||id != 0{let k=self.ghost("Key")?;let c=self.ranged_ghost()?;let v=self.ghost("Nat → Option α")?;self.validity.push(format!("∀ j : Nat, {c} ≤ j → {v} j = none"));(k,c,v)}else{("key".into(),"cap".into(),"cells".into())};
@@ -400,7 +400,7 @@ fn build_body<'a>(f:&Function,c:&'a RecordContract,types:&'a Types,functions:Opt
     let mut m=Model::new(types,Some(c),None,c.nodes);m.functions=functions;m.function=Some(f.definition);m.result_type=Some(f.result);
     // Legacy sealed reuse requires one entry owner and an owner in both arms.
     // Constructors and code-valued failure arms need resource closure only.
-    m.modular=(f.result!=Ty::Unit&&types.result_sum(f.result).is_none())||!f.params.iter().any(|p|matches!(p,Ty::Buffer(_)|Ty::Aggregate(_)))||types.result_sum(f.result).is_some_and(|s|s.arms.contains(&Ty::U64)||s.arms.contains(&Ty::Unit))||f.result==Ty::Unit||!f.calls.is_empty()||f.params.iter().any(|p|matches!(p,Ty::Borrow{pointee:Pointee::Allocator,..}));
+    m.modular=(f.result!=Ty::Unit&&types.result_sum(f.result).is_none())||!f.params.iter().any(|p|matches!(p,Ty::Allocation(_)|Ty::Aggregate(_)))||types.result_sum(f.result).is_some_and(|s|s.arms.contains(&Ty::U64)||s.arms.contains(&Ty::Unit))||f.result==Ty::Unit||!f.calls.is_empty()||f.params.iter().any(|p|matches!(p,Ty::Borrow{pointee:Pointee::Allocator,..}));
     let mut state=State{locals:BTreeMap::new(),foci:BTreeMap::new(),path:vec![],dependencies:BTreeSet::new()};m.enter(f,&mut state)?;
     for p in &c.requires{m.requirements(p,&state)?;}
     // A sealed value that arrives satisfies its type's invariant.

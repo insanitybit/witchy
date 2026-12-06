@@ -44,7 +44,7 @@ impl Emitter<'_> {
     }
     fn release_box(&self, out: &mut Vec<u8>, address: u32, id: u32) {
         get(out, address); out.push(0x42);
-        signed(out, (crate::compiler::allocator::DIRECT_STORAGE | self.layouts.buffers()[id as usize].stride) as i64);
+        signed(out, (crate::compiler::allocator::DIRECT_STORAGE | self.layouts.element_layouts()[id as usize].stride) as i64);
         call(out, self.indices.try_release);
         // Only Buffer cells contribute to the allocator's initialized-cell count.
         out.extend([0x1a, 0x1a]);
@@ -65,7 +65,7 @@ impl Emitter<'_> {
             get(out, word);
             return;
         }
-        let layout = &self.layouts.buffers()[id as usize];
+        let layout = &self.layouts.element_layouts()[id as usize];
         let element = layout.element;
         if op == BoxOp::AllocateOwned {
             let request = crate::compiler::allocator::direct_layout(layout.stride, layout.alignment);
@@ -102,7 +102,7 @@ impl Emitter<'_> {
             self.expr(out, &args[0]);
             self.expr(out, &args[1]);
             out.push(0x42);
-            signed(out, self.layouts.buffers()[id as usize].stride as i64);
+            signed(out, self.layouts.element_layouts()[id as usize].stride as i64);
             out.extend([0x7e, 0x7c, 0xa7, 0xad]); // multiply, add, wrap to memory32 and zero-extend
             return;
         }
@@ -113,7 +113,7 @@ impl Emitter<'_> {
         }
         if op == BoxOp::FromAllocation {
             // Reading the allocation's address does not access any element.
-            debug_assert!(self.layouts.buffers()[id as usize].allocation);
+            debug_assert!(self.layouts.element_layouts()[id as usize].allocation);
             let word = self.box_word(out, op, &args[0]);
             get(out, word);
             return;

@@ -95,7 +95,7 @@ impl Model<'_>{
             };
             Symbol::Slice(length, contents)
         },
-        Ty::Buffer(_)=>{let id=self.foci.len() as u32;let suffix=if id==0{String::new()}else{id.to_string()};self.foci.push(Focus{key:format!("key{suffix}"),cap:format!("cap{suffix}"),entry:format!("cells{suffix}"),mutable});Symbol::Buffer(id)},
+        Ty::Allocation(_)=>{let id=self.foci.len() as u32;let suffix=if id==0{String::new()}else{id.to_string()};self.foci.push(Focus{key:format!("key{suffix}"),cap:format!("cap{suffix}"),entry:format!("cells{suffix}"),mutable});Symbol::Buffer(id)},
         Ty::Unsigned(s) if s.is_size() => {
             let n = self.ghost("Nat")?;
             self.requires.push(format!("{n} ≤ {}", s.layout().maximum()));
@@ -520,7 +520,7 @@ impl Model<'_>{
     fn loop_invariants(&mut self,s:&State,invariants:&[Predicate])->Result<Vec<(String,bool)>>{let before=self.entry.clone();let cells=self.entry_cells();let mut out=vec![];for p in invariants{out.extend(self.flat(p,&s.locals,&s.cells,&before,&cells,None)?);}Ok(out)}
     fn loop_state(&mut self,mut s:State)->Result<State>{
         // A record behind a shared borrow cannot change during the loop; one behind an exclusive borrow could.
-        if self.function.params.iter().any(|t|matches!(t,Ty::Borrow{pointee,mutable} if *mutable&&!matches!(pointee.ty(),Ty::Buffer(_)))){return Err(error("memory proof loop requires direct borrowed Buffer foci"));}
+        if self.function.params.iter().any(|t|matches!(t,Ty::Borrow{pointee,mutable} if *mutable&&!matches!(pointee.ty(),Ty::Allocation(_)))){return Err(error("memory proof loop requires direct borrowed Buffer foci"));}
         for (id,v) in &mut s.locals{let local=&self.function.locals[*id as usize];if local.mutable{if !matches!(local.ty,Ty::Unsigned(_))||!matches!(v,Symbol::Nat(_)){return Err(error("memory proof loop mutable head locals must be U64"));}let n=self.ghost("Nat")?;self.ranges.push(n.clone());*v=Symbol::Nat(n);}}
         // The cells may have changed, but not past the capacity: every write in the body is
         // shown to be below it.

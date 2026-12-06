@@ -42,7 +42,7 @@ impl OwnedPost {
             projection(clause, &mut parts);
             if parts.iter().any(|p| matches!(p, Predicate::Prefix(path, _, _) if
                 matches!(path.root, Root::Arm(a) if a == arm) && !path.before &&
-                matches!(path.ty, Ty::Buffer(_)) && path.fields == *fields)) { return true; }
+                matches!(path.ty, Ty::Allocation(_)) && path.fields == *fields)) { return true; }
         }
         false
     }

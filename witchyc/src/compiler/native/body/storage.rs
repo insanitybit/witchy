@@ -221,13 +221,13 @@ impl Body<'_, '_> {
 
     /// Whether `buffer` is a `Allocation`.
     pub(super) fn is_direct(&self, buffer: u32) -> Result<bool> {
-        self.layout.types.buffers().get(buffer as usize).map(|b| b.direct).ok_or_else(|| error("missing native buffer type"))
+        self.layout.types.element_layouts().get(buffer as usize).map(|b| b.direct).ok_or_else(|| error("missing native buffer type"))
     }
 
     pub(super) fn buffer_element(&self, buffer: u32) -> Result<Ty> {
         self.layout
             .types
-            .buffers()
+            .element_layouts()
             .get(buffer as usize)
             .map(|b| b.element)
             .ok_or_else(|| error("missing native buffer element"))

@@ -84,7 +84,7 @@ pub(super) fn receipt(program: &Program, indices: &Indices) -> String {
     let h = heap();
     let print = indices.print.map(|i| i.to_string()).unwrap_or_else(|| "null".into());
     let authorize = indices.authorize.expect("heap authorizer import");
-    let layouts = program.layouts.buffers().iter().enumerate().map(|(id, buffer)| {
+    let layouts = program.layouts.element_layouts().iter().enumerate().map(|(id, buffer)| {
         format!("{{\"layout_id\":{id},\"element\":\"{}\",\"stride\":{},\"alignment\":{},\"initialized_operations\":{},\"element_carriers\":{}}}",
             buffer.element_name, buffer.stride, buffer.alignment,
             program.layouts.flat(buffer.element).len() <= ELEMENT_CARRIERS, program.layouts.flat(buffer.element).len())

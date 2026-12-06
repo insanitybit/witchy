@@ -138,7 +138,7 @@ fn explicit_returned_err_prefix_enables_both_paths_without_implicit_history() {
 fn only_active_after_owner_prefix_crosses_the_err_history_barrier() {
     use super::record_contract::{Path, Root, Predicate, Term, RecordContract};
     let sealed = record_post::OwnedPost { arms: BTreeMap::from([(0, vec![0]), (1, vec![0, 0])]) };
-    let path = Path {root: Root::Arm(1), fields: vec![0, 0], ty: Ty::Buffer(0), before: false};
+    let path = Path {root: Root::Arm(1), fields: vec![0, 0], ty: Ty::Allocation(0), before: false};
     let prefix = |path| Predicate::Prefix(path, Term::Literal(0), Term::Literal(1));
     let eligible = |selected, predicate| sealed.returned_prefix(&RecordContract {
         requires: vec![], ensures: vec![(selected, predicate)], nodes: 0,

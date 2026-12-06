@@ -13,7 +13,7 @@ impl Checker<'_> {
         let address = self.expr(address)?;
         let Ty::Pointer(kind, id) = address.ty else { return Err(error("following a pointer requires a typed pointer")); };
         let compatible = kind == PointerKind::Mut || !mutable;
-        if !compatible || self.layouts.buffers()[id as usize].element != pointee.ty() {
+        if !compatible || self.layouts.element_layouts()[id as usize].element != pointee.ty() {
             return Err(error("pointer and loan must have matching element type and compatible mutability"));
         }
         let result = witness.ty;
@@ -78,7 +78,7 @@ impl Checker<'_> {
                 let Ty::OwnedBox(id) = box_ty else {
                     return Err(error("try_box requires a box in the success arm"));
                 };
-                if self.layouts.buffers()[id as usize].element != item { return Err(error("try_box returns the original item on failure")); }
+                if self.layouts.element_layouts()[id as usize].element != item { return Err(error("try_box returns the original item on failure")); }
                 let [grant, value] = args else { return Err(error("try_box takes an allocator loan and a value")); };
                 self.element_limits.push(item);
                 let (saved, mark) = (self.loans.clone(), self.carried.len());
@@ -91,7 +91,7 @@ impl Checker<'_> {
                 let [arg] = args else { return Err(error("unbox takes one owner")); };
                 let owner = self.expr(arg)?;
                 let Ty::OwnedBox(id) = owner.ty else { return Err(error("unbox takes an owning Box<T>")); };
-                let element = self.layouts.buffers()[id as usize].element;
+                let element = self.layouts.element_layouts()[id as usize].element;
                 self.element_limits.push(element);
                 (element, Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, id, vec![owner]))
             }
@@ -105,24 +105,24 @@ impl Checker<'_> {
                     _ => self.hint(arg).and_then(|ty| match ty { Ty::Borrow { pointee, .. } => Some(pointee.ty()), _ => None }),
                 };
                 if matches!(method, "as_ptr" | "as_mut_ptr")
-                    && let Some(Ty::Buffer(id)) = ty
+                    && let Some(Ty::Allocation(id)) = ty
                 {
                     let mutable = method == "as_mut_ptr";
                     let kind = if mutable { PointerKind::Mut } else { PointerKind::Const };
-                    let allocation = &self.layouts.buffers()[id as usize];
+                    let allocation = &self.layouts.element_layouts()[id as usize];
                     if !allocation.direct {
                         return Err(error("forming a raw allocation pointer requires Allocation<T>"));
                     }
                     let element = allocation.element;
                     let result = self.layouts.pointer_to(kind, element)?;
                     let (saved, mark) = (self.loans.clone(), self.carried.len());
-                    let owner = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Buffer(id) })?;
+                    let owner = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Allocation(id) })?;
                     self.keep(saved, mark, result);
                     return Ok((result, Value::BoxOp(BoxOp::FromAllocation, id, vec![owner])));
                 }
                 if let Some(Ty::OwnedBox(id)) = ty {
                     let mutable = matches!(method, "box_mut" | "as_mut_ptr" | "raw_mut");
-                    let element = self.layouts.buffers()[id as usize].element;
+                    let element = self.layouts.element_layouts()[id as usize].element;
                     let pointee = Pointee::from_ty(element).ok_or_else(|| error("box element must be storable"))?;
                     let loan = Ty::Borrow { mutable, pointee };
                     let (result, operation) = match method {
@@ -162,7 +162,7 @@ impl Checker<'_> {
                     let loan = self.expr(arg)?;
                     let Ty::Borrow { mutable, pointee } = loan.ty else { return Err(error("forming a raw pointer requires a loan")); };
                     if method == "as_mut_ptr" && !mutable { return Err(error("forming a mutable raw pointer requires an exclusive loan")); }
-                    if matches!(pointee, Pointee::Buffer(_) | Pointee::Slice(_)) {
+                    if matches!(pointee, Pointee::Allocation(_) | Pointee::Slice(_)) {
                         return Err(error("forming a raw pointer requires a sized data loan, Box<T>, or Allocation<T>"));
                     }
                     let kind = if method == "as_mut_ptr" { PointerKind::Mut } else { PointerKind::Const };
@@ -176,7 +176,7 @@ impl Checker<'_> {
             "try_allocate" => {
                 let ty = expected.ok_or_else(|| error("memory.try_allocate requires Result<Allocation<T>, U64> context"))?;
                 let arms = self.layouts.result_sum(ty).ok_or_else(|| error("memory.try_allocate requires Result<Allocation<T>, U64> context"))?.arms;
-                let [Ty::Buffer(buffer), error_ty] = arms else { return Err(error("memory.try_allocate requires Result<Allocation<T>, U64> context")); };
+                let [Ty::Allocation(buffer), error_ty] = arms else { return Err(error("memory.try_allocate requires Result<Allocation<T>, U64> context")); };
                 if error_ty != Ty::U64 { return Err(error("memory.try_allocate error type must be U64")); }
                 let [allocator, capacity] = args else { return Err(error("memory.try_allocate takes an allocator borrow and capacity")); };
                 let saved = self.loans.clone();
@@ -184,7 +184,7 @@ impl Checker<'_> {
                 let result = allocator.and_then(|allocator| Ok((allocator, self.expect(capacity, Ty::U64)?)));
                 self.loans = saved;
                 let (allocator, capacity) = result?;
-                if !self.layouts.buffers()[buffer as usize].direct {
+                if !self.layouts.element_layouts()[buffer as usize].direct {
                     return Err(error("memory.try_allocate returns an Allocation<T>"));
                 }
                 (ty, Value::TryAlloc { allocator: Box::new(allocator), capacity: Box::new(capacity), type_id: buffer + 1 })
@@ -198,7 +198,7 @@ impl Checker<'_> {
                 let member = self.expect(member, walk.ty)?;
                 let edge = self.expr(edge)?;
                 let Ty::Pointer(PointerKind::Const, id) = edge.ty else { return Err(error("the member link must be a shared pointer to the node")); };
-                if self.layouts.buffers()[id as usize].element != pointee.ty() { return Err(error("member and link must designate the same element type")); }
+                if self.layouts.element_layouts()[id as usize].element != pointee.ty() { return Err(error("member and link must designate the same element type")); }
                 let focus = self.expect(focus, walk.ty)?;
                 let result = walk.ty;
                 self.keep(saved, mark, result);
@@ -274,8 +274,8 @@ impl Checker<'_> {
             "release_allocation" => {
                 let [owner, capacity] = args else { return Err(error("release_allocation takes an owned Allocation and its capacity")); };
                 let owner = self.expr(owner)?;
-                let Ty::Buffer(id) = owner.ty else { return Err(error("release_allocation requires an owned Allocation")); };
-                if !self.layouts.buffers()[id as usize].direct { return Err(error("release_allocation requires an owned Allocation")); }
+                let Ty::Allocation(id) = owner.ty else { return Err(error("release_allocation requires an owned Allocation")); };
+                if !self.layouts.element_layouts()[id as usize].direct { return Err(error("release_allocation requires an owned Allocation")); }
                 let capacity = self.expect(capacity, Ty::U64)?;
                 (Ty::Unit, Value::Storage { op: StorageOp::ReleaseAllocation,
                     receiver: Box::new(owner), index: Box::new(capacity), value: None, buffer: id })
@@ -285,12 +285,12 @@ impl Checker<'_> {
                     return Err(error("memory.get_unchecked takes a shared allocation reference and a U64 index"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 self.layouts.copy_storage(element)?;
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Allocation(buffer) })?;
                     let index = self.expect(index, Ty::U64)?;
                     Ok((receiver, index))
                 })();
@@ -305,12 +305,12 @@ impl Checker<'_> {
                     return Err(error("a cell loan takes a storage reference and an index"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 let pointee = Pointee::from_ty(element).ok_or_else(|| error("a cell loan needs a storable element"))?;
                 let ty = Ty::Borrow { mutable, pointee };
                 let (saved, mark) = (self.loans.clone(), self.carried.len());
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Allocation(buffer) })?;
                     Ok((receiver, self.expect(position, Ty::U64)?))
                 })();
                 if checked.is_err() { self.loans = saved.clone(); }
@@ -326,15 +326,15 @@ impl Checker<'_> {
             "slice_unchecked" | "slice_mut_unchecked" => {
                 let mutable = method == "slice_mut_unchecked";
                 let [arg, from, to] = args else {
-                    return Err(error("memory.slice_unchecked takes a Buffer reference and two U64 positions"));
+                    return Err(error("memory.slice_unchecked takes a Allocation reference and two U64 positions"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!() };
                 let ty = Ty::Borrow { mutable, pointee: Pointee::Slice(id) };
                 let (saved, mark) = (self.loans.clone(), self.carried.len());
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Allocation(buffer) })?;
                     let from = self.expect(from, Ty::U64)?;
                     let to = self.expect(to, Ty::U64)?;
                     Ok((receiver, from, to))
@@ -347,14 +347,14 @@ impl Checker<'_> {
             }
             "init_unchecked" => {
                 let [arg, index, item] = args else {
-                    return Err(error("memory.init_unchecked takes exclusive Buffer reference, U64 index and item"));
+                    return Err(error("memory.init_unchecked takes exclusive Allocation reference, U64 index and item"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let index = self.expect(index, Ty::U64)?;
                     // Unlike checked init, payload ALWAYS executes; the exclusive
                     // receiver loan remains live through index and payload checking.
@@ -368,20 +368,20 @@ impl Checker<'_> {
             }
             "move_prefix_unchecked" => {
                 let [from, to, count] = args else {
-                    return Err(error("memory.move_prefix_unchecked takes two exclusive Buffer references of one element type and a U64 count"));
+                    return Err(error("memory.move_prefix_unchecked takes two exclusive Allocation references of one element type and a U64 count"));
                 };
                 let buffer = self.buffer_argument(from)?;
                 if self.buffer_argument(to)? != buffer {
                     return Err(error("memory.move_prefix_unchecked moves between Buffers of one element type"));
                 }
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 // Both buffers are lent uniquely at once: the loan check refuses one
                 // buffer passed twice.
                 let checked: Result<_> = (|| {
-                    let source = self.argument(from, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
-                    let target = self.argument(to, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let source = self.argument(from, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
+                    let target = self.argument(to, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let count = self.expect(count, Ty::U64)?;
                     Ok((source, target, count))
                 })();
@@ -395,13 +395,13 @@ impl Checker<'_> {
                     return Err(error("memory.discard_range_unchecked takes an exclusive Allocation reference and a start and end"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let storage = &self.layouts.buffers()[buffer as usize];
+                let storage = &self.layouts.element_layouts()[buffer as usize];
                 if !storage.direct || !self.layouts.properties(storage.element).copy {
                     return Err(error("memory.discard_range_unchecked requires an Allocation of Copy elements"));
                 }
                 let saved = self.loans.clone();
                 let checked = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let from = self.expect(from, Ty::U64)?;
                     let to = self.expect(to, Ty::U64)?;
                     Ok((receiver, from, to))
@@ -413,10 +413,10 @@ impl Checker<'_> {
             }
             "take_prefix_unchecked" => {
                 let [arg, count] = args else {
-                    return Err(error("memory.take_prefix_unchecked takes an exclusive Buffer reference and a U64 count"));
+                    return Err(error("memory.take_prefix_unchecked takes an exclusive Allocation reference and a U64 count"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 // Emptying an owner's cell would lose the owner.
                 if !self.layouts.properties(element).copy {
                     return Err(error("memory.take_prefix_unchecked empties Copy elements only: an element that holds an owner is taken out, not dropped"));
@@ -424,7 +424,7 @@ impl Checker<'_> {
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let count = self.expect(count, Ty::U64)?;
                     Ok((receiver, count))
                 })();
@@ -435,15 +435,15 @@ impl Checker<'_> {
             }
             "read_word_unchecked" => {
                 let [arg, at, count] = args else {
-                    return Err(error("memory.read_word_unchecked takes a Buffer<U8> reference, a U64 position and a U64 count"));
+                    return Err(error("memory.read_word_unchecked takes a Allocation<U8> reference, a U64 position and a U64 count"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                if self.layouts.buffers()[buffer as usize].element != Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
-                    return Err(error("memory.read_word_unchecked reads bytes: its buffer is a Buffer<U8>"));
+                if self.layouts.element_layouts()[buffer as usize].element != Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
+                    return Err(error("memory.read_word_unchecked reads bytes: its buffer is a Allocation<U8>"));
                 }
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: false, pointee: Pointee::Allocation(buffer) })?;
                     let at = self.expect(at, Ty::U64)?;
                     let count = self.expect(count, Ty::U64)?;
                     Ok((receiver, at, count))
@@ -455,15 +455,15 @@ impl Checker<'_> {
             }
             "init_word_unchecked" => {
                 let [arg, at, word, count] = args else {
-                    return Err(error("memory.init_word_unchecked takes an exclusive Buffer<U8> reference, a U64 position, a U64 word and a U64 count"));
+                    return Err(error("memory.init_word_unchecked takes an exclusive Allocation<U8> reference, a U64 position, a U64 word and a U64 count"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                if self.layouts.buffers()[buffer as usize].element != Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
-                    return Err(error("memory.init_word_unchecked writes bytes: its buffer is a Buffer<U8>"));
+                if self.layouts.element_layouts()[buffer as usize].element != Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
+                    return Err(error("memory.init_word_unchecked writes bytes: its buffer is a Allocation<U8>"));
                 }
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let at = self.expect(at, Ty::U64)?;
                     let word = self.expect(word, Ty::U64)?;
                     let count = self.expect(count, Ty::U64)?;
@@ -477,10 +477,10 @@ impl Checker<'_> {
             }
             "fill_unchecked" => {
                 let [arg, count, item] = args else {
-                    return Err(error("memory.fill_unchecked takes an exclusive Buffer reference, a U64 count and an item"));
+                    return Err(error("memory.fill_unchecked takes an exclusive Allocation reference, a U64 count and an item"));
                 };
                 let buffer = self.buffer_argument(arg)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 // One value in many cells is a copy of it.
                 if !self.layouts.properties(element).copy {
                     return Err(error("memory.fill_unchecked fills with Copy elements only: an owner cannot be in two cells"));
@@ -488,7 +488,7 @@ impl Checker<'_> {
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(arg, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let count = self.expect(count, Ty::U64)?;
                     let value = self.expect(item, element)?;
                     Ok((receiver, count, value))
@@ -503,14 +503,14 @@ impl Checker<'_> {
                     return Err(error("memory.init_slice_unchecked takes a mutable buffer, an offset and a shared slice"));
                 };
                 let buffer = self.buffer_argument(target)?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 if !matches!(element, Ty::Unsigned(s) if s.layout().maximum() < u64::MAX) {
                     return Err(error("memory.init_slice_unchecked requires a narrow unsigned element type"));
                 }
                 let Ty::Slice(slice) = self.layouts.slice_of(element)? else { unreachable!("slice type") };
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let target = self.argument(target, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let target = self.argument(target, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let at = self.expect(at, Ty::U64)?;
                     let source = self.argument(source, Ty::Borrow { mutable: false, pointee: Pointee::Slice(slice) })?;
                     Ok((target, at, source))
@@ -522,13 +522,13 @@ impl Checker<'_> {
             }
             "copy_into_unchecked" => {
                 let [from, to, at, count] = args else {
-                    return Err(error("memory.copy_into_unchecked takes a Buffer reference, an exclusive Buffer reference of the same element type, a U64 offset and a U64 count"));
+                    return Err(error("memory.copy_into_unchecked takes a Allocation reference, an exclusive Allocation reference of the same element type, a U64 offset and a U64 count"));
                 };
                 let buffer = self.buffer_argument(from)?;
                 if self.buffer_argument(to)? != buffer {
                     return Err(error("memory.copy_into_unchecked copies between Buffers of one element type"));
                 }
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 // A copy of an owner would be a second owner of one thing.
                 if !self.layouts.properties(element).copy {
                     return Err(error("memory.copy_into_unchecked copies Copy elements only: an element that holds an owner is moved, not copied"));
@@ -536,8 +536,8 @@ impl Checker<'_> {
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let source = self.argument(from, Ty::Borrow { mutable: false, pointee: Pointee::Buffer(buffer) })?;
-                    let target = self.argument(to, Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let source = self.argument(from, Ty::Borrow { mutable: false, pointee: Pointee::Allocation(buffer) })?;
+                    let target = self.argument(to, Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let at = self.expect(at, Ty::U64)?;
                     let count = self.expect(count, Ty::U64)?;
                     Ok((source, target, at, count))
@@ -551,14 +551,14 @@ impl Checker<'_> {
             "take_unchecked" | "replace_unchecked" => {
                 let replacing = method == "replace_unchecked";
                 if args.len() != if replacing { 3 } else { 2 } {
-                    return Err(error("unchecked take or replace takes an exclusive Buffer loan, index and (for replace) the new value"));
+                    return Err(error("unchecked take or replace takes an exclusive Allocation loan, index and (for replace) the new value"));
                 }
                 let buffer = self.buffer_argument(&args[0])?;
-                let element = self.layouts.buffers()[buffer as usize].element;
+                let element = self.layouts.element_layouts()[buffer as usize].element;
                 self.element_limits.push(element);
                 let saved = self.loans.clone();
                 let checked: Result<_> = (|| {
-                    let receiver = self.argument(&args[0], Ty::Borrow { mutable: true, pointee: Pointee::Buffer(buffer) })?;
+                    let receiver = self.argument(&args[0], Ty::Borrow { mutable: true, pointee: Pointee::Allocation(buffer) })?;
                     let index = self.expect(&args[1], Ty::U64)?;
                     let value = args.get(2).map(|item| self.expect(item, element).map(Box::new)).transpose()?;
                     Ok((receiver, index, value))

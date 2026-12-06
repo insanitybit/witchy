@@ -1,5 +1,5 @@
 //! Sole logical-body -> concrete layout/register/frame boundary. No AST or ownership recheck.
-use super::{ir as c, logical_body as s, layout::{Layouts, Kind}, semantic_types::{Types, Kind as SemanticKind},
+use super::{ir as c, logical_body as s, layout::{Layouts, Kind}, semantic_types::{Types, LayoutEntry, Kind as SemanticKind},
     place::{Place,Projection}, logical_place, frame::Frame, match_arm::Arm, borrow::Pointee};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, HashMap};
@@ -41,7 +41,7 @@ impl Lower<'_> {
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
             s::Ty::Pointer(_, _)=>c::Ty::Unsigned(super::scalar::Scalar::U32),
             s::Ty::OwnedBox(_)=>c::Ty::OwnedBox,
-            s::Ty::Buffer(id) => c::Ty::Allocation(self.element_layout(id)?),
+            s::Ty::Allocation(id) => c::Ty::Allocation(self.element_layout(id)?),
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 let kind=a.kind.clone(); let fields=a.fields.clone();
                 let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
@@ -69,7 +69,7 @@ impl Lower<'_> {
     }
     fn element_layout(&mut self, id: u32) -> Result<u32> {
         if let Some(layout) = self.pointee_layouts.get(&id) { return Ok(*layout); }
-        let pointee = &self.types.buffers()[id as usize];
+        let pointee = &self.types.element_layouts()[id as usize];
         let name = self.types.type_name(pointee.element)?;
         let layout = self.layouts.reserve_pointee(name, pointee.direct)?;
         self.pointee_layouts.insert(id, layout);
@@ -78,7 +78,7 @@ impl Lower<'_> {
         Ok(layout)
     }
     fn buffer(&mut self, id: u32) -> Result<u32> {
-        if !self.types.buffers()[id as usize].direct {
+        if !self.types.element_layouts()[id as usize].direct {
             return Err(error("storage operations require Allocation<T>"));
         }
         self.layouts.direct_operations = true;
@@ -295,19 +295,34 @@ fn lower_plan(plan:super::instances::Plan, main_parameters:usize, secret_slots:V
         Ok(name) if e.span==(0..0) && !e.message.starts_with("the whole program") && !e.message.starts_with("in type `") =>
             Diagnostic::new(e.code,0..0,format!("in type `{name}`: {}",e.message)),
         _=>e };
-    for t in &plan.types.order {if plan.types.concrete(*t)&&!matches!(t,s::Ty::Sum(_)){lower.ty(*t).map_err(|e|in_type(*t,e))?;}}
-    for t in plan.constant_limits.iter().chain(plan.instances.iter().flat_map(|i|i.function.element_limits.iter())) {let t=lower.ty(*t)?;
-        if lower.layouts.flat(t).len()>super::allocator::ELEMENT_CARRIERS {
-            return Err(Diagnostic::new("W0401",0..0,"initialized Buffer operations require at most 30 element carriers"));
+    for entry in &plan.types.order {
+        match *entry {
+            LayoutEntry::Value(t) if plan.types.concrete(t) && !matches!(t, s::Ty::Sum(_)) => {
+                lower.ty(t).map_err(|e| in_type(t, e))?;
+            }
+            LayoutEntry::Element(id) if plan.types.concrete(plan.types.element_layouts()[id as usize].element) => {
+                let element = plan.types.element_layouts()[id as usize].element;
+                lower.element_layout(id).map_err(|e| in_type(element, e))?;
+            }
+            _ => {}
         }
     }
-    for t in &plan.types.order {if plan.types.concrete(*t){lower.ty(*t).map_err(|e|in_type(*t,e))?;}}
-    // Likewise the allocator and the heap: a library may name `Allocator` or a Buffer in
+    for t in plan.constant_limits.iter().chain(plan.instances.iter().flat_map(|i|i.function.element_limits.iter())) {let t=lower.ty(*t)?;
+        if lower.layouts.flat(t).len()>super::allocator::ELEMENT_CARRIERS {
+            return Err(Diagnostic::new("W0401",0..0,"initialized allocation operations require at most 30 element carriers"));
+        }
+    }
+    for entry in &plan.types.order {
+        if let LayoutEntry::Value(t) = *entry && plan.types.concrete(t) {
+            lower.ty(t).map_err(|e| in_type(t, e))?;
+        }
+    }
+    // Likewise the allocator and the heap: a library may name `Allocator` or an Allocation in
     // functions the program never reaches (`Show.push_on`), and a program that never holds one
     // must run without an allocator grant.
     let holds=|wanted:&dyn Fn(s::Ty)->bool| plan.instances.iter().any(|i|i.function.locals.iter().any(|l| wanted(l.ty) || matches!(l.ty,s::Ty::Borrow{pointee,..} if wanted(pointee.ty()))));
     let allocator=holds(&|t| t==s::Ty::Allocator);
-    let heap=allocator || holds(&|t| matches!(t,s::Ty::Buffer(_)) || plan.types.get(t).is_some_and(|a| a.fields.iter().any(|f| matches!(f.ty,s::Ty::Buffer(_)))));
+    let heap=allocator || holds(&|t| matches!(t,s::Ty::Allocation(_)) || plan.types.get(t).is_some_and(|a| a.fields.iter().any(|f| matches!(f.ty,s::Ty::Allocation(_)))));
     // A body nothing reaches is not emitted, but the limits its types decide hold for it as for
     // any other, so a function is not refused only once something calls it: 32 numbers of
     // parameters and of result, and 256 locals outside the frame. Arrays are left out of that
@@ -400,7 +415,12 @@ pub(super) fn test_layouts(source:&str, requests:&[crate::ast::Type])->Result<(L
     let syntax=crate::compiler::parse(source)?; let mut types=Types::new(&syntax)?;
     let ids=requests.iter().map(|t|types.ty(t)).collect::<Result<Vec<_>>>()?;
     let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&types);
-    for t in &types.order {lower.ty(*t)?;}
+    for entry in &types.order {
+        match *entry {
+            LayoutEntry::Value(t) => { lower.ty(t)?; }
+            LayoutEntry::Element(id) => { lower.element_layout(id)?; }
+        }
+    }
     let ids=ids.into_iter().map(|t|lower.ty(t)).collect::<Result<_>>()?;
     Ok((lower.layouts,ids))
 }

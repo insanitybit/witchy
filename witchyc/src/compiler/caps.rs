@@ -35,7 +35,7 @@ pub(super) fn held(types: &Types, ty: Ty, out: &mut BTreeSet<Cow<'static, str>>,
         Ty::Aggregate(id) => if seen.insert(id) { for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { held(types, field.ty, out, seen, depth + 1); } },
         Ty::Sum(id) => if seen.insert(u32::MAX - id) { for arm in types.sum(ty).map(|s| s.arms.as_slice()).unwrap_or_default() { held(types, *arm, out, seen, depth + 1); } },
         // Refused by the type checker, and read here anyway.
-        Ty::Buffer(id) => if let Some(buffer) = types.buffers().get(id as usize) { held(types, buffer.element, out, seen, depth + 1) },
+        Ty::Allocation(id) => if let Some(buffer) = types.element_layouts().get(id as usize) { held(types, buffer.element, out, seen, depth + 1) },
         _ => {}
     }
 }

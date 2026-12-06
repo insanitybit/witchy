@@ -73,10 +73,10 @@ impl Checker<'_> {
     pub(super) fn buffer_argument(&self, expr: &a::Expr) -> Result<u32> {
         let ty = match &expr.kind {
             a::Expression::Name(name) => match self.scope.get(name).map(|local| local.ty) {
-                Some(Ty::Borrow { pointee: Pointee::Buffer(id), .. }) => Some(Ty::Buffer(id)), _ => None },
+                Some(Ty::Borrow { pointee: Pointee::Allocation(id), .. }) => Some(Ty::Allocation(id)), _ => None },
             a::Expression::Unary("&" | "&mut", value) => self.hint(value), _ => None,
         };
-        if let Some(Ty::Buffer(id)) = ty { Ok(id) } else { Err(error("typed storage requires a Buffer reference")) }
+        if let Some(Ty::Allocation(id)) = ty { Ok(id) } else { Err(error("typed storage requires a Buffer reference")) }
     }
     pub(super) fn argument(&mut self, expr: &a::Expr, expected: Ty) -> Result<Expr> {
         if let Some(inner) = self.collapsed(expr, Some(expected)) { return self.argument(inner, expected); }

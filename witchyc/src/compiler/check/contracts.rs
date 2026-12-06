@@ -50,7 +50,7 @@ impl Checker<'_> {
             }
             shared = false;
             // The cells of a buffer, for an `elements.` clause: the path to the buffer itself.
-            if *name == "#buffer" { return matches!(ty, Ty::Buffer(_)).then_some((path, Ty::U64)); }
+            if *name == "#buffer" { return matches!(ty, Ty::Allocation(_)).then_some((path, Ty::U64)); }
             // `v[i]` in an invariant over a container's elements: any one element, as the
             // container's `index` method reads it (scalar_vc `ELEMENT_METHOD`, resolved there to
             // the buffer that method's body reads).
@@ -90,8 +90,8 @@ impl Checker<'_> {
                 ty = match sig.result {
                     Ty::Borrow { mutable: false, pointee } => { shared = true; substitute(pointee.ty())? }
                     Ty::Pointer(kind, id) => {
-                        let item = substitute(self.layouts.buffers()[id as usize].element)?;
-                        Ty::Pointer(kind, self.layouts.buffers().iter().position(|b| b.element == item)? as u32)
+                        let item = substitute(self.layouts.element_layouts()[id as usize].element)?;
+                        Ty::Pointer(kind, self.layouts.element_layouts().iter().position(|b| b.element == item)? as u32)
                     }
                     _ => return None,
                 };
@@ -103,7 +103,7 @@ impl Checker<'_> {
                 ty = Ty::U64;
                 continue;
             }
-            if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Buffer(_)) {
+            if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) {
                 let identity = *name == "#incarnation";
                 path.push(if identity { crate::compiler::scalar_vc::BOX_ID } else { crate::compiler::scalar_vc::BOX_ADDRESS });
                 ty = Ty::U64;

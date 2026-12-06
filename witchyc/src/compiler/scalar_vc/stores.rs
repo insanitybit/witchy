@@ -87,8 +87,8 @@ impl Context<'_> {
                 self.hypotheses.push(Prop::Compare(">", word.clone(), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), word));
                 writes.push(((root, join(path, &[BOX_ID])), incarnation));
-                if let Ty::Borrow { pointee: Pointee::Buffer(id), .. } = args[0].ty
-                    && self.types.buffers()[id as usize].direct
+                if let Ty::Borrow { pointee: Pointee::Allocation(id), .. } = args[0].ty
+                    && self.types.element_layouts()[id as usize].direct
                     && matches!(e.ty, Ty::Pointer(PointerKind::Const | PointerKind::Mut, _)) {
                     writes.push(((root, join(path, &[RAW_INDEX])), Math::Literal(0)));
                 }

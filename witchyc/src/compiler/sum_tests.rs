@@ -39,11 +39,11 @@ fn an_owner_inside_a_variant_is_still_owned(){
 }
 #[test]
 fn declarations_are_closed_and_finite(){
-    const ITSELF:&str="can contain itself only inside a Buffer";
+    const ITSELF:&str="can contain itself only through indirection";
     assert!(refused("type List:\n    Cons(List)\n    Nil\n").contains(ITSELF));
     // Through a record field or another sum it is still held directly.
-    assert!(refused("type Link:\n    item: U64\n    rest: List\n\ntype List:\n    Cons(Link)\n    Nil\n").contains("only inside a Buffer"));
-    assert!(refused("type Chain:\n    item: U64\n    rest: Chain\n").contains("a record type can contain itself only inside a Buffer"));
+    assert!(refused("type Link:\n    item: U64\n    rest: List\n\ntype List:\n    Cons(Link)\n    Nil\n").contains("only through indirection"));
+    assert!(refused("type Chain:\n    item: U64\n    rest: Chain\n").contains("a record type can contain itself only through indirection"));
     assert!(refused("type Even:\n    More(Odd)\n    Done\n\ntype Odd:\n    Next(Even)\n").contains(ITSELF));
     assert!(refused("type Tree:\n    Fork(Option<Tree>)\n    Leaf\n").contains(ITSELF));
     // Another type may have a variant of the same name; the expected type picks (sum/shared-variant.wy).
@@ -77,7 +77,7 @@ fn a_sum_holds_itself_behind_a_pointer_owner(){
 fn a_record_holds_itself_behind_a_pointer_owner(){
     checked("type Node:\n    value: U64\n    children: Box<Node>\n\nfn value(node: &Node) -> U64:\n    return (*node).value\n").unwrap();
     checked("type Rows<T>:\n    cells: Allocation<T>\n    count: U64\n\ntype Node:\n    value: U64\n    children: Rows<Node>\n\nfn value(node: &Node) -> U64:\n    return (*node).value\n").unwrap();
-    assert!(refused("type Both<T>:\n    left: T\n    right: T\n\ntype Node:\n    value: U64\n    children: Both<Node>\n").contains("only inside a Buffer"));
+    assert!(refused("type Both<T>:\n    left: T\n    right: T\n\ntype Node:\n    value: U64\n    children: Both<Node>\n").contains("only through indirection"));
 }
 #[test]
 fn a_rest_arm_takes_the_variants_that_have_no_arm(){

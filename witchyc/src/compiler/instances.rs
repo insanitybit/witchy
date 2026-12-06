@@ -97,7 +97,7 @@ impl Builder {
         p.root_ty=self.types.substitute(p.root_ty,owner,args)?;p.ty=self.types.substitute(p.ty,owner,args)?;
         for proj in &mut p.projections{if let Projection::Index{value,..}=proj{*value=self.expr(value.clone(),owner,args)?;}}Ok(p)
     }
-    fn buffer(&mut self,id:u32,owner:FunctionId,args:&[Ty])->Result<u32>{let Ty::Buffer(i)=self.types.substitute(Ty::Buffer(id),owner,args)? else{unreachable!()};Ok(i)}
+    fn buffer(&mut self,id:u32,owner:FunctionId,args:&[Ty])->Result<u32>{let Ty::Allocation(i)=self.types.substitute(Ty::Allocation(id),owner,args)? else{unreachable!()};Ok(i)}
     fn expr(&mut self,mut e:Expr,owner:FunctionId,args:&[Ty])->Result<Expr>{
         e.ty=self.types.substitute(e.ty,owner,args)?;
         e.kind=match e.kind {

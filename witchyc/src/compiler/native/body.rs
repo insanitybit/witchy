@@ -207,8 +207,8 @@ fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
     for ordinal in 0..count {
         let field = layout.field(record, ordinal)?;
         match field.ty {
-            Ty::Buffer(buffer) => {
-                let Some(described) = layout.types.buffers().get(buffer as usize) else { return Ok(None) };
+            Ty::Allocation(buffer) => {
+                let Some(described) = layout.types.element_layouts().get(buffer as usize) else { return Ok(None) };
                 if !described.direct || !layout.is_plain_data(described.element) {
                     return Ok(None);
                 }

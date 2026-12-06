@@ -4,7 +4,7 @@ impl Emitter<'_> {
     /// `count * stride` payload bytes from `from` to `to` in program memory, eight at a time and
     /// then byte by byte. The runs are in distinct allocations, so they do not overlap.
     fn copy_bytes(&mut self, out: &mut Vec<u8>, to: u32, from: u32, count: u32, buffer: u32) {
-        let stride = self.layouts.buffers()[buffer as usize].stride;
+        let stride = self.layouts.element_layouts()[buffer as usize].stride;
         let bytes = self.temporary(Ty::U64);
         get(out, count); out.push(0x42); signed(out, stride as i64); out.push(0x7e); indexed(out, 0x21, bytes);
         let at = self.temporary(Ty::U64);
@@ -23,7 +23,7 @@ impl Emitter<'_> {
         }
     }
     pub(super) fn proved_cell(&mut self, out: &mut Vec<u8>, base: u32, index: u32, buffer: u32) -> u32 {
-        let descriptor = &self.layouts.buffers()[buffer as usize];
+        let descriptor = &self.layouts.element_layouts()[buffer as usize];
         let stride = descriptor.stride;
         get(out, base);
         get(out, index); out.push(0x42); signed(out, stride as i64); out.extend([0x7e, 0x7c]);
@@ -33,8 +33,8 @@ impl Emitter<'_> {
     }
     pub(super) fn storage(&mut self, out: &mut Vec<u8>, op: StorageOp, receiver: &Expr,
         index: &Expr, value: Option<&Expr>, buffer: u32) {
-        let element = self.layouts.buffers()[buffer as usize].element;
-        let descriptor = &self.layouts.buffers()[buffer as usize];
+        let element = self.layouts.element_layouts()[buffer as usize].element;
+        let descriptor = &self.layouts.element_layouts()[buffer as usize];
         let stride = descriptor.stride;
         let word = Ty::Allocation(buffer);
         self.expr(out, receiver);
@@ -144,7 +144,7 @@ impl Emitter<'_> {
                 let incoming = incoming.expect("a fill's item");
                 let zero = self.temporary(Ty::U64); out.extend([0x42, 0]); indexed(out, 0x21, zero);
                 let at = self.proved_cell(out, base, zero, buffer);
-                let stride = self.layouts.buffers()[buffer as usize].stride;
+                let stride = self.layouts.element_layouts()[buffer as usize].stride;
                 let left = self.temporary(Ty::U64); get(out, index); indexed(out, 0x21, left);
                 // One-byte cells: eight at a time while eight remain, the byte in every place of
                 // one word (a store a byte was 16 instructions a byte, 2026-11-22). The same
