@@ -1,7 +1,7 @@
 # Legacy architecture retirement
 
-The active compiler uses the Rust frontend and `src/wasm`, emits Wasm, and runs
-it through the Wasmtime host. Required source obligations are checked by Lean.
+The active compiler uses the Rust frontend under `src/compiler` and targets
+Wasm and native ARM64. Required source obligations are checked by Lean.
 See [current architecture](proof-architecture.md),
 [production builds](wasm-production-build.md) and
 [proof-required memory](wasm-proof-memory.md).
@@ -16,12 +16,10 @@ only `wasm_scalar` and `wasm_cli`; library tests remain enabled.
 ## Preserved boundaries
 
 - Some old producer and native-routing source islands remain unchanged while
-  ownership is unresolved. These include the old `call_program` source family,
-  native entry points and `source_files.rs`. They are outside the active module
-  graph and do not promise a buildable historical backend.
-- The held native entry point still names `scripts/bootstrap-lean.sh`, so that
-  script remains. The active isolated process runner, its metadata and guard
-  tests also remain together. A partial deletion beneath these consumers would
+  ownership is unresolved. These include the old `call_program` source family and
+  native entry points. They are outside the active module graph and do not promise a buildable historical backend.
+- The repository bootstrap calls `scripts/bootstrap-lean.sh`. The measurement
+  runners use `scripts/harness.py` for process-group cleanup and source snapshots. A partial deletion beneath these consumers would
   break a current or held dependency.
 - All active frontend/Wasm code, Wasmtime host, proof templates/session helpers,
   generic libraries, examples and current fixture files remain. Installed
@@ -34,8 +32,9 @@ only `wasm_scalar` and `wasm_cli`; library tests remain enabled.
 The obsolete project Lean test/audit targets and native resident-pilot and
 measurement experiments have also been retired. They are outside the active
 Wasm compiler and current proof-session helper dependency graph. The active
-checker generates obligations using `src/wasm` templates and imports the Lean
-SDK; it does not import the old project `Witchy` umbrella.
+checker generates obligations using the active compiler templates and imports the Lean
+SDK. The compiler embeds `proof/Witchy/Utf8.lean` directly in its generated
+proof module. The kernel-replay fixtures still import project modules.
 
 Some held native/source-routing consumers still name project Lean modules.
 Their conservative transitive import closure of 165 modules remains unchanged,

@@ -53,7 +53,7 @@ impl Model<'_>{
         Ok(Some(vec![(after,answer)]))
     }
     fn memory_focus(&self,p:&mc::Path,bindings:&BTreeMap<u32,Symbol>,s:&State,old:&State)->Result<super::record_focus::Focus>{
-        let Symbol::Buffer(id)=path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))? else{return Err(error("owned memory clause requires actual Buffer"));};
+        let Symbol::Allocation(id)=path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))? else{return Err(error("owned memory clause requires actual Buffer"));};
         self.focus(if p.before{old}else{s},*id).cloned()
     }
     fn memory_number(&mut self,n:&mc::Number,bindings:&BTreeMap<u32,Symbol>,s:&State,old:&State)->Result<String>{
@@ -109,7 +109,7 @@ impl Model<'_>{
     /// The same record with every number replaced by one nothing is known about yet.
     fn changed_numbers(&mut self,value:&Symbol)->Result<Symbol>{self.count()?;Ok(match value{
         Symbol::Nat(_)=>Symbol::Nat(self.ranged_ghost()?),Symbol::Prop(_)=>Symbol::Prop(self.ghost("Prop")?),
-        Symbol::Buffer(id)=>Symbol::Buffer(*id),Symbol::Unit=>Symbol::Unit,
+        Symbol::Allocation(id)=>Symbol::Allocation(*id),Symbol::Unit=>Symbol::Unit,
         Symbol::Record(fields)=>Symbol::Record(fields.iter().map(|f|self.changed_numbers(f)).collect::<Result<_>>()?),
         _=>return Err(error("a borrowed record that holds an element cannot be passed to a proved helper yet")),
     })}
@@ -191,7 +191,7 @@ impl Model<'_>{
                     if *mutable{after.foci.get_mut(&id).expect("focus").cells=self.ghost("Nat → Option α")?;}}
                 if *mutable{
                     // A borrowed record comes back with numbers the callee chose; its clauses say which.
-                    if !matches!(actual,Symbol::Buffer(_)){let changed=self.changed_numbers(&actual)?;bindings.insert(i as u32,changed.clone());written.push((i,changed));}}
+                    if !matches!(actual,Symbol::Allocation(_)){let changed=self.changed_numbers(&actual)?;bindings.insert(i as u32,changed.clone());written.push((i,changed));}}
             }}
             self.imports.insert((call.definition.0,site));
             // A Bool or number answer is one outcome, its value unknown but for the callee's clauses.

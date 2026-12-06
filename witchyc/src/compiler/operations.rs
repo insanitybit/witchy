@@ -181,13 +181,13 @@ pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
     FillUnchecked,
     /// Proved: `count <= 8`, the receiver's cells `at..at + count` are empty and within it. They
     /// are written from the low `count` bytes of `word`, lowest first; the rest is unchanged. A
-    /// `Buffer<U8>` only. `index` is `at`; `value` is `(word, count)` as an aggregate of the two,
+    /// `Allocation<U8>` only. `index` is `at`; `value` is `(word, count)` as an aggregate of the two,
     /// which no code evaluates as one (docs/proposal-cell-ranges.md).
     InitWordUnchecked,
     /// Initialize a vacant range from a shared slice of the same numeric element type.
     InitSliceUnchecked,
     /// Proved: `count <= 8` and the receiver's cells `at..at + count` all hold values, within it.
-    /// Their bytes as one U64, lowest first, the rest 0. A `Buffer<U8>` only; nothing changes.
+    /// Their bytes as one U64, lowest first, the rest 0. A `Allocation<U8>` only; nothing changes.
     /// `index` is `at`; `value` is the count.
     ReadWordUnchecked }
 

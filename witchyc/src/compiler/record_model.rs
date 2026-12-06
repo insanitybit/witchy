@@ -93,7 +93,7 @@ impl Model<'_> {
         let functions=self.caller.as_ref().expect("caller context").functions;let callee=&functions[call.definition.0 as usize];
         if let Some(contract)=callee.contract.as_ref().and_then(|c|c.record.as_ref()){
             if call.substitutions.len()!=1{return Err(error("record caller requires one actual CopyStorage substitution"));}
-            fn elements(v:&Symbol,s:&State,out:&mut Vec<Ty>){match v{Symbol::Buffer(id)=>if let Some(f)=s.foci.get(id){out.push(f.element);},Symbol::Record(fs)=>for v in fs{elements(v,s,out);},_=>{}}}
+            fn elements(v:&Symbol,s:&State,out:&mut Vec<Ty>){match v{Symbol::Allocation(id)=>if let Some(f)=s.foci.get(id){out.push(f.element);},Symbol::Record(fs)=>for v in fs{elements(v,s,out);},_=>{}}}
             // Every allocation the arguments own holds the call's element type, and is live.
             let mut actual=vec![];for v in &args{elements(v,&s,&mut actual);}if actual.is_empty()||actual.iter().any(|t|*t!=call.substitutions[0]){return Err(error("record caller actual allocation element/substitution mismatch"));}
             for (focus,_) in super::record_post::owners(&Symbol::Record(args.clone())){self.focus(&s,focus)?;}
@@ -123,7 +123,7 @@ impl Model<'_> {
         Ok(match ty {
             Ty::U64=>{let n=self.ghost("Nat")?;s.path.push((format!("{n} ≤ {}",u64::MAX),true));Symbol::Nat(n)},
             Ty::Param{..}=>{let slot=self.ghost("Option α")?;s.path.push((format!("{slot} ≠ none"),true));Symbol::Stored(slot)},
-            Ty::Allocation(_)=>Symbol::Buffer(id),
+            Ty::Allocation(_)=>Symbol::Allocation(id),
             Ty::Aggregate(_)=>{
                 let fields=self.types.get(ty).ok_or_else(||error("owned post missing typed record"))?.fields.iter().map(|f|f.ty).collect::<Vec<_>>();
                 let mut values=vec![];for ty in fields{values.push(self.fresh_owned(ty,id,s)?);}Symbol::Record(values)
@@ -189,7 +189,7 @@ impl Model<'_> {
             // Every additional owned buffer has its own entry state. Sharing the
             // first key and contents would identify distinct live allocations.
             let(key,capacity,cells)=if self.is_caller()||self.importing||id != 0{let k=self.ghost("Key")?;let c=self.ranged_ghost()?;let v=self.ghost("Nat → Option α")?;self.validity.push(format!("∀ j : Nat, {c} ≤ j → {v} j = none"));(k,c,v)}else{("key".into(),"cap".into(),"cells".into())};
-            s.foci.insert(id,Focus{element,key,capacity,cells,provenance:"entry",known:true,live:"True".into(),moved:None});Symbol::Buffer(id)},
+            s.foci.insert(id,Focus{element,key,capacity,cells,provenance:"entry",known:true,live:"True".into(),moved:None});Symbol::Allocation(id)},
         Ty::Aggregate(_)=>{let fields=self.types.get(t).expect("record").fields.iter().map(|f|f.ty).collect::<Vec<_>>();let mut values=vec![];for t in fields{values.push(self.entry_value(t,s)?);}Symbol::Record(values)},
         _=>return Err(error("record caller unsupported entry type")),
     })}
@@ -200,7 +200,7 @@ impl Model<'_> {
             Root::Local(id)=>self.locals.as_ref().and_then(|locals|locals.get(&id)),
         }.and_then(|v|v.field(&p.fields)).ok_or_else(||error("record contracts missing actual ghost path"))?;Ok(value)
     }
-    pub(super) fn focus_path(&self,p:&Path,s:&State,result:Option<(u8,&Symbol)>)->Result<Focus>{let Symbol::Buffer(id)=self.path(p,result)? else{return Err(error("record contracts ghost view is not an allocation focus"));};let view=if p.before{self.before.as_ref().unwrap_or(s)}else{s};Ok(self.focus(view,*id)?.clone())}
+    pub(super) fn focus_path(&self,p:&Path,s:&State,result:Option<(u8,&Symbol)>)->Result<Focus>{let Symbol::Allocation(id)=self.path(p,result)? else{return Err(error("record contracts ghost view is not an allocation focus"));};let view=if p.before{self.before.as_ref().unwrap_or(s)}else{s};Ok(self.focus(view,*id)?.clone())}
     pub(super) fn cells(&self,p:&Path,s:&State,result:Option<(u8,&Symbol)>)->Result<String>{let focus=self.focus_path(p,s,result)?;Ok(focus.cells)}
     pub(super) fn term(&mut self,t:&Term,s:&State,result:Option<(u8,&Symbol)>)->Result<String> {
         self.count()?;let text=match t {
@@ -263,7 +263,7 @@ impl Model<'_> {
                 format!("(Witchy.Utf8.ValidCells {cells} {start} {count})")
             },
             Predicate::Same(a,b)=>{let a=self.focus_path(a,s,result)?;let b=self.focus_path(b,s,result)?;format!("({} = {})",a.key,b.key)},
-            Predicate::Released(p)=>{let Symbol::Buffer(id)=self.path(p,result)? else{return Err(error("released requires allocation path"));};released(s,*id,0)?},
+            Predicate::Released(p)=>{let Symbol::Allocation(id)=self.path(p,result)? else{return Err(error("released requires allocation path"));};released(s,*id,0)?},
             _=>{let parts=self.flat(p,s,result)?;format!("({})",parts.into_iter().map(|(s,_)|format!("({s})")).collect::<Vec<_>>().join(" ∧ "))},
         };self.bounded(text)
     }
@@ -288,8 +288,8 @@ impl Model<'_> {
         Symbol::Unit=>Symbol::Unit,Symbol::Permission=>Symbol::Permission,
         Symbol::Nat(_)=>Symbol::Nat(self.ranged_ghost()?),Symbol::Prop(_)=>Symbol::Prop(self.ghost("Prop")?),Symbol::Element(_)=>Symbol::Element(self.ghost("α")?),
         Symbol::Record(fields)=>{let mut values=vec![];for field in fields{values.push(self.arbitrary(field,s)?);}Symbol::Record(values)},
-        Symbol::Buffer(id)=>{let key=self.ghost("Key")?;let capacity=self.ranged_ghost()?;let cells=self.ghost("Nat → Option α")?;self.validity.push(format!("∀ j : Nat, {capacity} ≤ j → {cells} j = none"));
-            let focus=s.foci.get_mut(id).ok_or_else(||error("record loop owner missing allocation focus"))?;focus.key=key;focus.capacity=capacity;focus.cells=cells;focus.live="True".into();focus.moved=None;Symbol::Buffer(*id)},
+        Symbol::Allocation(id)=>{let key=self.ghost("Key")?;let capacity=self.ranged_ghost()?;let cells=self.ghost("Nat → Option α")?;self.validity.push(format!("∀ j : Nat, {capacity} ≤ j → {cells} j = none"));
+            let focus=s.foci.get_mut(id).ok_or_else(||error("record loop owner missing allocation focus"))?;focus.key=key;focus.capacity=capacity;focus.cells=cells;focus.live="True".into();focus.moved=None;Symbol::Allocation(*id)},
         _=>return Err(error("record loops cannot reassign this kind of value")),
     })}
     pub fn returned(&mut self,s:&State,value:&Symbol)->Result<()> {

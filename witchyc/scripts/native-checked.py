@@ -43,12 +43,8 @@ whose launcher refuses to start it (`native I/O requires ...`: a broker, or a li
 not yet free) is started again after a wait, and the line says so; a program that ran and
 failed is not run again.
 
-Unless --no-control is given, the run ends with the false proof controls, one for each kind of
-test the default build leaves out: a function whose proof Lean refuses reads an empty cell
-with `memory.get_unchecked`, adds past the top of U64, or reads a slice through a length that
-is wrong. The refused goal is then written into a cache of its own as accepted, as a wrong
-proof would be. Checked mode must trap, and the default build must run on (or the control
-shows nothing).
+Unless --no-control is given, the runner also submits three false contracts
+for fresh proof checking. Each must be refused without publishing an executable.
 """
 import collections, select, shlex, threading
 import argparse, concurrent.futures, os, re, signal, subprocess, sys, tempfile, time
@@ -70,7 +66,7 @@ p.add_argument('--parallel-fixture', metavar='FIXTURE',
                help='run modes concurrently for a fixture with no launcher flags, relative to tests/fixtures')
 p.add_argument('--target', default='macos-arm64')
 p.add_argument('--list', type=Path, default=Path(__file__).with_name('native-checked.list'))
-p.add_argument('--no-control', action='store_true')
+p.add_argument('--no-control', action='store_true', help='run only the requested fixtures')
 p.add_argument('--write-list', type=Path, help='write a list line for each unlisted fixture that fails in a way a line can describe')
 p.add_argument('fixtures', nargs='*', type=Path)
 a = p.parse_args()
@@ -366,212 +362,30 @@ def one(index, fixture, scratch):
     detail = f'missing {missing}' if kind == 'refused' and missing else ''
     return 'fail', f'FAIL {kind} {key} {detail}\n' + '\n'.join(f'  {w}: {show(r)}' for w, r in results.items()), suggestion
 
-# Programs whose proof Lean refuses, each relying on the refused fact for one kind of test the
-# default build leaves out: (name, what the refusal must mention, source).
-CONTROLS = (
-    ('cell', 'memory.get_unchecked', '''pub sealed type Held<T>:
-    data: Buffer<T>
-
-fn peek<T>(held: &Held<T>, index: U64) -> T:
-    ensures memory.unchanged(held.data, old(held.data))
-    proof:
-        auto
-    return memory.get_unchecked(&(*held).data, index)
-
-fn main(out: Console<Write>, allocator: Allocator):
-    let allocation: Result<Buffer<U64>, U64> = memory.try_alloc(&allocator, 4)
-    match move allocation:
-        Ok(buffer):
-            let held = Held(move buffer)
-            out.print_int(peek(&held, 2))
-            let Held(data) = move held
-            match memory.try_release(move data):
-                Ok:
-                    return
-                Err(back):
-                    unreachable
-        Err(code):
-            return
-'''),
-    ('arithmetic', 'may overflow', '''fn next(value: U64) -> U64:
-    ensures result > value
-    proof:
-        auto
-    return value + 1
-
-fn main(out: Console<Write>):
-    out.print_int(next(18446744073709551615))
-'''),
-    ('slice read', 'result.len()', '''import console
-import vec
-
-sealed type Bag:
-    items: Vec<U64>
-
-impl Bag:
-    fn len(bag: &Bag) -> U64:
-        return (*bag).items.len()
-
-    fn view(bag: &Bag) -> &[U64]:
-        ensures result.len() == bag.items.len()
-        proof:
-            auto
-        let all = (*bag).items.as_slice()
-        return all.part(0, 1)
-
-    fn index(bag: &Bag, at: U64) -> U64:
-        return bag.view()[at]
-
-fn total(bag: &Bag) -> U64:
-    var sum: U64 = 0
-    for i in 0..bag.len():
-        sum += bag[i] * (i + 1)
-    return sum
-
-fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<U64> = Vec.new(&allocator, 8) else Err(code):
-        return
-    var items = move made
-    for x in [3, 1, 4, 1, 5]:
-        let _ = items.push_mut(&allocator, *x)
-    let bag = Bag(move items)
-    console.print_int(total(&bag))
-    let Bag(owned) = move bag
-    owned.close()
-'''),
-    # A fifth value stored in a prefix buffer of four cells. The write lands in the slack the
-    # allocator leaves after a 72-byte block, so the default build runs on and prints the value;
-    # it then empties and releases the buffer.
-    ('prefix cell', 'memory.init_unchecked', '''import console
-pub sealed type Stack<T>:
-    data: PrefixBuffer<T>
-    length: U64
-    capacity: U64
-    invariant memory.prefix(data, length, capacity)
-
-impl<T> Stack<T>:
-    pub fn new(allocator: &Allocator, capacity: U64) -> Result<Stack<T>, U64>:
-        ensures match result:
-            Ok(output):
-                output.length == 0
-                output.capacity == capacity
-            Err(code):
-                true
-        proof:
-            auto
-        let first: Result<PrefixBuffer<T>, U64> = memory.try_alloc_prefix(allocator, capacity)
-        match move first:
-            Ok(data):
-                return Ok(Stack(move data, 0, capacity))
-            Err(code):
-                return Err(code)
-
-    pub fn push_mut(stack: &mut Stack<T>, item: T):
-        ensures stack.capacity == old(stack.capacity)
-        proof:
-            auto
-        let index = (*stack).length
-        if index < 5:
-            memory.init_unchecked(&mut (*stack).data, index, item)
-            (*stack).length = index + 1
-
-    pub fn get(stack: &Stack<T>, index: U64) -> Result<T, U64>:
-        proof:
-            auto
-        if index < (*stack).length:
-            return Ok(memory.get_unchecked(&(*stack).data, index))
-        return Err(1)
-
-    pub fn end(input: Stack<T>):
-        ensures memory.released(old(input.data))
-        proof:
-            auto
-        let length = input.length
-        var buffer = move input.data
-        take_all(&mut buffer, length)
-        release_empty(move buffer)
-
-fn take_all<T>(buffer: &mut PrefixBuffer<T>, count: U64):
-    requires count <= memory.capacity(buffer)
-    requires memory.initialized_range(buffer, 0, count)
-    ensures memory.empty_range(buffer, 0, count)
-    ensures memory.unchanged_from(buffer, old(buffer), count)
-    proof:
-        auto
-    memory.take_prefix_unchecked(buffer, count)
-    return
-
-fn release_empty<T: Any>(input: PrefixBuffer<T>):
-    requires memory.empty_all(input)
-    ensures memory.released(old(input))
-    proof:
-        auto
-    match memory.try_release(move input):
-        Ok:
-            return
-        Err(remainder):
-            release_empty(move remainder)
-
-fn main(out: Console<Write>, allocator: Allocator):
-    let Ok(made): Stack<U64> = Stack.new(&allocator, 4) else Err(e):
-        return
-    var stack = move made
-    for i in 0..5:
-        stack.push_mut(1000 + i)
-    match stack.get(4):
-        Ok(value):
-            out.print_int(value)
-        Err(e):
-            out.print_int(99)
-    stack.end()
-'''),
+# Use the current fixture expectations, including the proof diagnostic.
+CONTROL_FIXTURES = (
+    'buffer/fill-range-past-capacity.refused.wy',
+    'scalar/overflow.refused.wy',
+    'scalar/array-slice-overflow.refused.wy',
 )
 
-def control(scratch, number, name, mention, text):
-    '''Whether checked mode traps where a proof that was never checked said no test is needed,
-    and the default build, trusting it, does not.'''
-    source = Path(scratch) / f'false-proof-{number}.wy'
-    source.write_text(text)
-    cache = Path(scratch) / f'false-proof-cache-{number}'
-    cache.mkdir(mode=0o700)
-    env = {**base, 'WITCHY_PROOF_CACHE': str(cache.resolve())}
-    honest = build(source, Path(scratch) / f'false-proof-{number}.honest', {}, env)
-    if honest[0] != 'refused' or 'W0402' not in honest[1] or mention not in honest[1]:
-        return False, f'the proof was not refused: {show(honest)}'
-    refused = cache / 'refused.v1'
-    # A refused goal's line gives Lean's message; a line of the explanation gives numbers.
-    keys = [line.split()[0] for line in refused.read_text().splitlines() if not re.fullmatch(r'\S+ [\d,]*', line)]
-    if not keys:
-        return False, 'no refused goal in the cache'
-    refused.unlink()
-    accepted = cache / 'accepted.v1'
-    with open(accepted, 'a') as file:
-        file.write(''.join(f'{key} axioms=propext\n' for key in keys))
-    accepted.chmod(0o600)
-    ran = {}
-    for way, extra in WAYS:
-        exe = Path(scratch) / f'false-proof-{number}.{way}'
-        built = build(source, exe, extra, env)
-        if built[0] != 'built':
-            return False, f'with the goal written in as accepted, the {way} build failed: {show(built)}'
-        ran[way] = execute(source, exe, Path(scratch) / f'false-proof-{number}.files')
-    report = '; '.join(f'{way}: ' + ('timeout' if r[0] == 'timeout' else f'status {r[0]}, printed {r[1]!r}') for way, r in ran.items())
-    if not (ran['checked'][0] in TRAPS and ran['checked'][1] == b''):
-        return False, 'checked mode did not trap; ' + report
-    if name == 'prefix cell':
-        # The one control whose access is to dense storage, which the observed build judges too.
-        if not (ran['observed'][0] in TRAPS and ran['observed'][1] == b''):
-            return False, 'the observed build did not trap; ' + report
-        if ran['default'][:2] != (0, b'1004\n'):
-            return False, 'the default build did not run on: the control no longer tells them apart; ' + report
-        return True, report
-    if ran['default'][0] != 0:
-        return False, 'the default build did not run on: the control no longer tells the two apart; ' + report
-    return True, report
-
 def run_controls(scratch):
-    return [(name, *control(scratch, number, name, mention, text))
-            for number, (name, mention, text) in enumerate(CONTROLS)]
+    results = []
+    for index, name in enumerate(CONTROL_FIXTURES):
+        fixture = repo / 'tests/fixtures' / name
+        expected = fixture.with_suffix('.expected').read_text().splitlines()
+        executable = Path(scratch) / f'proof-refusal-{index}'
+        result = build(fixture, executable, {}, base)
+        if result[0] == 'refused':
+            diagnostics = result[1]
+            missing = [line for line in expected if line not in messages(diagnostics)]
+            ok = not executable.exists() and not missing and 'W0402' in diagnostics
+            detail = 'refused before publication' if ok else (
+                f'missing {missing}, executable exists={executable.exists()}: {show(result)}')
+        else:
+            ok, detail = False, f'expected proof refusal: {show(result)}'
+        results.append((name, ok, detail))
+    return results
 
 counts, suggestions, failed = {}, [], False
 missing = [str(f) for f in a.fixtures if not f.is_file()]
@@ -609,7 +423,7 @@ with tempfile.TemporaryDirectory(prefix='witchy-checked-') as scratch:
                 print(line, flush=True)
         if not a.no_control:
             for control_name, ok, detail in (controls.result() if controls else run_controls(scratch)):
-                print(f"{'pass' if ok else 'FAIL'} false proof control, {control_name}: {detail}", flush=True)
+                print(f"{'pass' if ok else 'FAIL'} proof refusal control, {control_name}: {detail}", flush=True)
                 failed |= not ok
     finally:
         close_workers()

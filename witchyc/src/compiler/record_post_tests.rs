@@ -78,8 +78,8 @@ fn whole_conjunct_projection_never_erases_inside_or_or_negation() {
 fn actual_return_seal_and_atomic_dependency_failures_refuse() {
     use super::record_value::Symbol;
     let mut seal = record_post::OwnedPost::default();
-    assert!(seal.returned(0, &Symbol::Buffer(1), 0).is_err());
-    assert!(seal.returned(0, &Symbol::Record(vec![Symbol::Buffer(0), Symbol::Buffer(0)]), 0).is_err());
+    assert!(seal.returned(0, &Symbol::Allocation(1), 0).is_err());
+    assert!(seal.returned(0, &Symbol::Record(vec![Symbol::Allocation(0), Symbol::Allocation(0)]), 0).is_err());
     let program = program(&source(POSTS));
     let function = program.functions.iter().find(|f| f.name == "twice").unwrap();
     let callee = program.functions.iter().find(|f| f.name == "vec_push_spare").unwrap();

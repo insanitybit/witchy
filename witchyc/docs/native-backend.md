@@ -558,9 +558,9 @@ without it symbols are numbered only. `WITCHY_COUNT_ALLOCATIONS=1` at run time m
 runtime print `allocations: N` on standard output when the program returns: how many
 allocations it asked for.
 
-## Buffer values and the three builds
+## Allocation values and the three builds
 
-A native `Allocation<T>` stores a direct pointer. A proved element access computes its address from that pointer and the element stride. The default build emits the load or store directly. Checked and observed builds track allocation bounds and initialization in separate instrumentation and compare the independently computed address. The legacy `Buffer<T>` still uses a slot, generation and occupancy bitmap for dynamic queries.
+A native `Allocation<T>` stores a direct pointer. A proved element access computes its address from that pointer and the element stride. The default build emits the load or store directly. Checked and observed builds track allocation bounds and initialization in separate instrumentation and compare the independently computed address.
 
 ## Full native qualification on macOS ARM64
 
@@ -587,7 +587,7 @@ for cache_state in cold warm; do
 done
 ```
 
-Both invocations run the four false-proof controls with separate caches.
+Both invocations run the three proof-refusal controls with fresh admission and check that each leaves the output path empty.
 Check both exit statuses and keep the output files with the timing logs.
 `--private-proof-cache` instead starts with an empty directory that the runner
 removes at exit. A small cold admission check uses that option with
@@ -656,8 +656,8 @@ On macOS ARM64, use the same warmed proof cache and a previous
   >qualification-fast.out 2>qualification-fast.timing
 ```
 
-The fast runner defaults to seven fixture workers and retains all four
-false-proof controls. Each resident compiler process has one fixed mode
+The fast runner defaults to seven fixture workers and runs the three
+proof-refusal controls through fresh admission. Each resident compiler process has one fixed mode
 and runs the ordinary build pipeline with a fresh proof session per request.
 Clang supplies the native linker command for the run. For plain native
 objects, the runner links an object once per sweep and reuses the result
@@ -677,7 +677,7 @@ Pass `--linker /absolute/path/to/ld64.mold` with `--fast` to select a
 Mach-O build of Mold. Keep the `ld64.mold` invocation name, including when
 it is a symlink to `mold`. Clang still selects the SDK and derives the
 link arguments. The alternate linker applies to plain native qualification
-workers. False-proof controls, provider links, and sanitizer links retain
+workers. Proof-refusal controls, provider links, and sanitizer links retain
 their existing driver paths. Each invocation starts with an empty link
 cache.
 

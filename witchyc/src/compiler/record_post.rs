@@ -14,7 +14,7 @@ pub(super) struct OwnedPost { pub arms: BTreeMap<u8, Vec<usize>> }
 pub(super) fn owners(value: &Symbol) -> Vec<(u32, Vec<usize>)> {
     fn collect(value: &Symbol, path: &mut Vec<usize>, out: &mut Vec<(u32, Vec<usize>)>) {
         match value {
-            Symbol::Buffer(id) => out.push((*id, path.clone())),
+            Symbol::Allocation(id) => out.push((*id, path.clone())),
             Symbol::Record(fields) => for (i, value) in fields.iter().enumerate() {
                 path.push(i); collect(value, path, out); path.pop();
             },

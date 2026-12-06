@@ -102,7 +102,7 @@ pub(super) enum Value {
     /// holding a closure, its argument, a save area and a stack, from the call that will start it:
     /// `entry` is that call, `work.call(input)`, whose arguments are evaluated and kept, not run.
     /// The result is `Result<Task, A>`, the argument handed back when there is no memory.
-    /// `buffer` is the type id the block is allocated as (Buffer<U64>).
+    /// `buffer` is the type id the allocation holds (for example, U64).
     TaskSpawn { allocator: Box<Expr>, bytes: Box<Expr>, entry: Box<Expr>, buffer: u32 },
     /// Run a task (`&mut Task`) until it finishes, `Ok(())`, or pauses, `Err(token)`.
     /// Runs a task, handing a paused one the word its pause returns.

@@ -93,7 +93,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
         Value::Storage{op:StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked,receiver,index,value:incoming,..} if !m.is_caller()=>{
             let mut out=vec![];
             for(s,receiver)in value(m,s,receiver,true)?{
-                let Symbol::Buffer(focus)=receiver else{return Err(error("record unchecked Take receiver requires an allocation focus"));};
+                let Symbol::Allocation(focus)=receiver else{return Err(error("record unchecked Take receiver requires an allocation focus"));};
                 for(s,index)in value(m,s,index,true)?{
                     let index=scalar(&index)?.to_string();let descriptor=m.live_focus(&s,focus)?;
                     let old=descriptor.cells;
@@ -117,7 +117,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
         Value::Storage{op:StorageOp::InitUnchecked,receiver,index,value:Some(payload),..} if !m.is_caller()=>{
             let mut out=vec![];
             for(s,receiver)in value(m,s,receiver,m.needs_value(index)||m.needs_value(payload))?{
-                let Symbol::Buffer(focus)=receiver else{return Err(error("record contracts unchecked Init receiver is not an allocation focus"));};
+                let Symbol::Allocation(focus)=receiver else{return Err(error("record contracts unchecked Init receiver is not an allocation focus"));};
                 for(mut s,index)in value(m,s,index,m.needs_value(payload))?{let index=scalar(&index)?.to_string();
                     let descriptor=m.live_focus(&s,focus)?;let (payload,nonnull)=m.payload(&s,payload,descriptor.element)?;
                     if nonnull.is_some(){return Err(error("record unchecked Init requires actual nonempty generic payload history"));}
@@ -140,7 +140,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                     // A successful direct allocation in memory32 fits in a target-word count.
                     ok.path.push((format!("{cap} ≤ {}", u32::MAX), true));
                 }
-                let id=m.allocation(&mut ok,type_id - 1,cap)?;out.push((ok,Symbol::Sum(0,Box::new(Symbol::Buffer(id)))));
+                let id=m.allocation(&mut ok,type_id - 1,cap)?;out.push((ok,Symbol::Sum(0,Box::new(Symbol::Allocation(id)))));
             }}Ok(out)
         },
         Value::Exchange(left, right) => {
@@ -160,7 +160,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
         Value::Storage { op: StorageOp::TakePrefixUnchecked, receiver, index, .. } if !m.is_caller() => {
             let mut out = Vec::new();
             for (s, receiver) in value(m, s, receiver, true)? {
-                let Symbol::Buffer(id) = receiver else {
+                let Symbol::Allocation(id) = receiver else {
                     return Err(error("prefix discard requires an allocation focus"));
                 };
                 for (mut s, count) in value(m, s, index, true)? {
@@ -181,7 +181,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
         Value::Storage { op: StorageOp::ReleaseAllocation, receiver, index, .. } if !m.is_caller() => {
             let mut out = Vec::new();
             for (s, owner) in value(m, s, receiver, true)? {
-                let Symbol::Buffer(id) = owner else { return Err(error("release requires an owned allocation")); };
+                let Symbol::Allocation(id) = owner else { return Err(error("release requires an owned allocation")); };
                 for (mut s, supplied) in value(m, s, index, true)? {
                     let f = m.live_focus(&s, id)?;
                     m.check(&s, format!("{} = {}", scalar(&supplied)?, f.capacity), false)?;
@@ -244,7 +244,7 @@ fn run_after(m:&mut Model<'_>,body:&[Stmt],states:Vec<State>,continuation:bool)-
                         let ids=yes.locals.keys().chain(no.locals.keys()).copied().collect::<BTreeSet<_>>();
                         for id in ids{match(yes.locals.get(&id),no.locals.get(&id)){
                             (Some(Symbol::Nat(x)),Some(Symbol::Nat(y))) if x!=y=>{let n=m.ghost("Nat")?;joined.path.push((format!("{guard} → {n} = {x}"),true));joined.path.push((format!("¬ {guard} → {n} = {y}"),true));joined.locals.insert(id,Symbol::Nat(n));},
-                            (Some(x),Some(y)) if format!("{x:?}")==format!("{y:?}")=>{joined.locals.insert(id,x.clone());},
+                            (Some(x),Some(y)) if x==y=>{joined.locals.insert(id,x.clone());},
                             // A local bound in only one branch is out of scope afterwards.
                             (Some(_),None)|(None,Some(_))=>{},
                             _=>{same=false;},
@@ -305,7 +305,7 @@ fn only_numbers(body:&[Stmt])->bool{
         Stmt::Replace(_,p,e)|Stmt::StorePlace(p,None,e)=>p.projections.is_empty()&&!p.pointer&&matches!(e.ty,Ty::Unsigned(_))&&pure(e),
         Stmt::If(c,a,b)=>pure(c)&&only_numbers(a)&&only_numbers(b),Stmt::Expire(_)=>true,_=>false})
 }
-pub(super) fn owner_ids(v:&Symbol,out:&mut Vec<u32>){match v{Symbol::Buffer(id)=>out.push(*id),Symbol::Record(fields)=>for field in fields{owner_ids(field,out);},Symbol::Sum(_,payload)=>owner_ids(payload,out),_=>{}}}
+pub(super) fn owner_ids(v:&Symbol,out:&mut Vec<u32>){match v{Symbol::Allocation(id)=>out.push(*id),Symbol::Record(fields)=>for field in fields{owner_ids(field,out);},Symbol::Sum(_,payload)=>owner_ids(payload,out),_=>{}}}
 /// Locals a block can change, including the owner behind a direct initialization.
 fn assigned_locals(body:&[Stmt],out:&mut BTreeSet<u32>){for s in body{match s{
     Stmt::Set(id,_)=>{out.insert(*id);},Stmt::Replace(_,p,_)|Stmt::StorePlace(p,_,_)=>{out.insert(p.root);},

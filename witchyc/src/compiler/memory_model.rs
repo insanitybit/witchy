@@ -7,7 +7,7 @@ type Result<T>=std::result::Result<T,Diagnostic>;
 pub(super) const MODEL:&str="witchy.proof-required-memory.v5";
 #[derive(Clone)]
 /// `Slice` carries a count and, where modeled, a snapshot of its cells.
-enum Symbol{Unit,Nat(String),Prop(String),Slot(String),Buffer(u32),Record(Vec<Self>),Sum(u8,Box<Self>),Slice(String, Option<String>)}
+enum Symbol{Unit,Nat(String),Prop(String),Slot(String),Allocation(u32),Record(Vec<Self>),Sum(u8,Box<Self>),Slice(String, Option<String>)}
 impl Symbol{fn field(&self,fields:&[usize])->Option<&Self>{let mut v=self;for i in fields{let Self::Record(fs)=v else{return None;};v=fs.get(*i)?;}Some(v)}fn store(&mut self,fields:&[usize],value:Self)->Option<()>{if let Some((i,rest))=fields.split_first(){let Self::Record(fs)=self else{return None;};fs.get_mut(*i)?.store(rest,value)}else{*self=value;Some(())}}}
 #[derive(Clone)]
 struct State{locals:BTreeMap<u32,Symbol>,path:Vec<String>,cells:BTreeMap<u32,String>}
@@ -95,7 +95,7 @@ impl Model<'_>{
             };
             Symbol::Slice(length, contents)
         },
-        Ty::Allocation(_)=>{let id=self.foci.len() as u32;let suffix=if id==0{String::new()}else{id.to_string()};self.foci.push(Focus{key:format!("key{suffix}"),cap:format!("cap{suffix}"),entry:format!("cells{suffix}"),mutable});Symbol::Buffer(id)},
+        Ty::Allocation(_)=>{let id=self.foci.len() as u32;let suffix=if id==0{String::new()}else{id.to_string()};self.foci.push(Focus{key:format!("key{suffix}"),cap:format!("cap{suffix}"),entry:format!("cells{suffix}"),mutable});Symbol::Allocation(id)},
         Ty::Unsigned(s) if s.is_size() => {
             let n = self.ghost("Nat")?;
             self.requires.push(format!("{n} ≤ {}", s.layout().maximum()));
@@ -112,7 +112,7 @@ impl Model<'_>{
     fn entry_cells(&self)->BTreeMap<u32,String>{self.foci.iter().enumerate().map(|(i,f)|(i as u32,f.entry.clone())).collect()}
     fn path<'s>(&self,p:&Path,locals:&'s BTreeMap<u32,Symbol>,before:&'s BTreeMap<u32,Symbol>)->Result<&'s Symbol>{let locals=if p.before{before}else{locals};locals.get(&p.root).and_then(|v|v.field(&p.fields)).ok_or_else(||error("memory proof missing actual typed path"))}
     fn number(&mut self,n:&Number,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<String>{self.count()?;Ok(match n{Number::Literal(n)=>format!("({n} : Nat)"),Number::Path(p)=>match self.path(p,locals,before)?{Symbol::Slice(length,_)=>length.clone(),value=>nat(value)?.into()},Number::Capacity(p)=>self.foci[self.buffer(p,locals,before)? as usize].cap.clone(),Number::Add(a,b)=>format!("({} + {})",self.number(a,locals,before)?,self.number(b,locals,before)?),Number::Bound=>"j".into()})}
-    fn buffer(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<u32>{if let Symbol::Buffer(id)=self.path(p,locals,before)?{Ok(*id)}else{Err(error("memory proof expected borrowed Buffer focus"))}}
+    fn buffer(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,before:&BTreeMap<u32,Symbol>)->Result<u32>{if let Symbol::Allocation(id)=self.path(p,locals,before)?{Ok(*id)}else{Err(error("memory proof expected borrowed Buffer focus"))}}
     fn cells(&self,p:&Path,locals:&BTreeMap<u32,Symbol>,cells:&BTreeMap<u32,String>,before:&BTreeMap<u32,Symbol>,old_cells:&BTreeMap<u32,String>)->Result<String>{let id=self.buffer(p,locals,before)?;(if p.before{old_cells}else{cells}).get(&id).cloned().ok_or_else(||error("memory proof missing focused cells"))}
     fn flat(&mut self,p:&Predicate,locals:&BTreeMap<u32,Symbol>,cells:&BTreeMap<u32,String>,before:&BTreeMap<u32,Symbol>,old_cells:&BTreeMap<u32,String>,result:Option<&Symbol>)->Result<Vec<(String,bool)>>{
         if let Predicate::Binary("∧",a,b)=p{let mut out=self.flat(a,locals,cells,before,old_cells,result)?;out.extend(self.flat(b,locals,cells,before,old_cells,result)?);return Ok(out);}
@@ -274,7 +274,7 @@ impl Model<'_>{
             // U64: it is emitted with no test and no narrowing once shown.
             if matches!(op,Binary::Add){self.check(s,format!("{v} ≤ {}",match e.ty{Ty::Unsigned(scalar)=>scalar.layout().maximum(),_=>u64::MAX}))?;}if add{self.shown.insert(e as *const Expr as usize);Symbol::Nat(v)}else{Symbol::Prop(v)}},
         Value::Storage{op:StorageOp::GetUnchecked|StorageOp::RefUnchecked,receiver,index,value:None,..}=>{
-            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof operation requires buffer"));};let i=nat(&self.value(s,index)?)?.to_owned();self.indices.insert(i.clone());let cap=self.foci[id as usize].cap.clone();let cells=s.cells[&id].clone();
+            let Symbol::Allocation(id)=self.value(s,receiver)? else{return Err(error("memory proof operation requires buffer"));};let i=nat(&self.value(s,index)?)?.to_owned();self.indices.insert(i.clone());let cap=self.foci[id as usize].cap.clone();let cells=s.cells[&id].clone();
             self.seen.insert(e as *const Expr as usize);
             self.check(s,format!("{i} < {cap}"))?;
             self.check(s,format!("{cells} {i} ≠ none"))?;
@@ -283,7 +283,7 @@ impl Model<'_>{
         // A slice of cells `from..to`: in order, within the allocation, and each holding a value
         // (docs/design-slices.md). The slice itself is not followed further by this model.
         Value::Storage{op:StorageOp::SliceUnchecked,receiver,index,value:Some(to),..}=>{
-            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof slice requires buffer"));};
+            let Symbol::Allocation(id)=self.value(s,receiver)? else{return Err(error("memory proof slice requires buffer"));};
             let from=nat(&self.value(s,index)?)?.to_string();let to=nat(&self.value(s,to)?)?.to_string();
             let cap=self.foci[id as usize].cap.clone();let cells=s.cells[&id].clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(from.clone());self.indices.insert(to.clone());
@@ -302,7 +302,7 @@ impl Model<'_>{
         // may store any value there, so from here on the cell holds an arbitrary one. What is
         // proved after this point, the type's invariant included, cannot depend on it.
         Value::Storage{op:StorageOp::MutUnchecked,receiver,index,value:None,..}=>{
-            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof unchecked reference requires buffer"));};if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked `&mut` reference requires exclusive borrowed focus"));}
+            let Symbol::Allocation(id)=self.value(s,receiver)? else{return Err(error("memory proof unchecked reference requires buffer"));};if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked `&mut` reference requires exclusive borrowed focus"));}
             if self.in_loop{return Err(error("memory proof takes a `&mut` cell reference outside loops only"));}
             let i=nat(&self.value(s,index)?)?.to_owned();let old=s.cells[&id].clone();let cap=self.foci[id as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(i.clone());self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{old} {i} ≠ none"))?;
@@ -315,8 +315,8 @@ impl Model<'_>{
         // target are all empty; afterwards the target's first `n` cells are the source's old
         // ones, in order, and the source's are empty. Everything else is as it was.
         Value::Storage{op:StorageOp::MovePrefixUnchecked,receiver,index,value:Some(target),..}=>{
-            let Symbol::Buffer(from)=self.value(s,receiver)? else{return Err(error("memory proof range move requires buffers"));};
-            let Symbol::Buffer(to)=self.value(s,target)? else{return Err(error("memory proof range move requires buffers"));};
+            let Symbol::Allocation(from)=self.value(s,receiver)? else{return Err(error("memory proof range move requires buffers"));};
+            let Symbol::Allocation(to)=self.value(s,target)? else{return Err(error("memory proof range move requires buffers"));};
             if from==to{return Err(error("memory proof range move requires two buffers"));}
             if !self.foci[from as usize].mutable||!self.foci[to as usize].mutable{return Err(error("memory proof range move requires exclusive borrowed foci"));}
             let n=nat(&self.value(s,index)?)?.to_string();
@@ -332,7 +332,7 @@ impl Model<'_>{
         },
         // Clear an initialized Copy range without reading its payload.
         Value::Storage{op:StorageOp::TakePrefixUnchecked | StorageOp::DiscardRangeUnchecked,receiver,index,value,..}=>{
-            let Symbol::Buffer(b) = self.value(s, receiver)? else { return Err(error("memory proof range discard requires an allocation")); };
+            let Symbol::Allocation(b) = self.value(s, receiver)? else { return Err(error("memory proof range discard requires an allocation")); };
             if !self.foci[b as usize].mutable { return Err(error("memory proof range discard requires an exclusive borrowed focus")); }
             let (from, to) = if let Some(end) = value {
                 let from = nat(&self.value(s, index)?)?.to_owned();
@@ -356,7 +356,7 @@ impl Model<'_>{
         // The proved word read of a byte buffer: `count <= 8`, cells `at..at+count` within it and
         // holding values. The word is a number nothing here knows; nothing changes.
         Value::Storage{op:StorageOp::ReadWordUnchecked,receiver,index,value:Some(count),..}=>{
-            let Symbol::Buffer(b)=self.value(s,receiver)? else{return Err(error("memory proof word read requires a buffer"));};
+            let Symbol::Allocation(b)=self.value(s,receiver)? else{return Err(error("memory proof word read requires a buffer"));};
             if opaque_element(self.contract.element){return Err(error("memory proof word read requires a byte buffer"));}
             let a=nat(&self.value(s,index)?)?.to_string();let n=nat(&self.value(s,count)?)?.to_string();
             let cells=s.cells[&b].clone();let cap=self.foci[b as usize].cap.clone();
@@ -372,7 +372,7 @@ impl Model<'_>{
         Value::Storage{op:StorageOp::InitWordUnchecked,receiver,index,value:Some(pair),..}=>{
             let Value::Aggregate(parts)=&pair.kind else{return Err(error("memory proof word write requires word and count"));};
             let [word,count]=parts.as_slice() else{return Err(error("memory proof word write requires word and count"));};
-            let Symbol::Buffer(b)=self.value(s,receiver)? else{return Err(error("memory proof word write requires a buffer"));};
+            let Symbol::Allocation(b)=self.value(s,receiver)? else{return Err(error("memory proof word write requires a buffer"));};
             if !self.foci[b as usize].mutable{return Err(error("memory proof word write requires an exclusive borrowed focus"));}
             if opaque_element(self.contract.element){return Err(error("memory proof word write requires a byte buffer"));}
             let a=nat(&self.value(s,index)?)?.to_string();self.value(s,word)?;let n=nat(&self.value(s,count)?)?.to_string();
@@ -388,7 +388,7 @@ impl Model<'_>{
         // Preserve the source values when the slice's backing cells are visible.
         // An opaque source still guarantees that each copied cell is initialized.
         Value::Storage { op: StorageOp::InitSliceUnchecked, receiver, index, value: Some(source), .. } => {
-            let Symbol::Buffer(target) = self.value(s, receiver)? else { return Err(error("memory proof slice copy requires a target buffer")); };
+            let Symbol::Allocation(target) = self.value(s, receiver)? else { return Err(error("memory proof slice copy requires a target buffer")); };
             if !self.foci[target as usize].mutable { return Err(error("memory proof slice copy requires an exclusive target")); }
             let at = nat(&self.value(s, index)?)?.to_owned();
             let Symbol::Slice(count, contents) = self.value(s, source)? else { return Err(error("memory proof slice copy requires a shared slice")); };
@@ -413,7 +413,7 @@ impl Model<'_>{
         // The proved range fill of a Copy element: cells `0..n` are empty and `n` fits; afterwards
         // each holds the item and everything else is as it was.
         Value::Storage{op:StorageOp::FillUnchecked,receiver,index,value:Some(payload),..}=>{
-            let Symbol::Buffer(b)=self.value(s,receiver)? else{return Err(error("memory proof range fill requires a buffer"));};
+            let Symbol::Allocation(b)=self.value(s,receiver)? else{return Err(error("memory proof range fill requires a buffer"));};
             if !self.foci[b as usize].mutable{return Err(error("memory proof range fill requires an exclusive borrowed focus"));}
             let n=nat(&self.value(s,index)?)?.to_string();
             let slot = match self.value(s, payload)? {
@@ -435,8 +435,8 @@ impl Model<'_>{
         Value::Storage{op:StorageOp::CopyIntoUnchecked,receiver,index,value:Some(pair),..}=>{
             let Value::Aggregate(parts)=&pair.kind else{return Err(error("memory proof range copy requires target and offset"));};
             let [target,at]=parts.as_slice() else{return Err(error("memory proof range copy requires target and offset"));};
-            let Symbol::Buffer(from)=self.value(s,receiver)? else{return Err(error("memory proof range copy requires buffers"));};
-            let Symbol::Buffer(to)=self.value(s,target)? else{return Err(error("memory proof range copy requires buffers"));};
+            let Symbol::Allocation(from)=self.value(s,receiver)? else{return Err(error("memory proof range copy requires buffers"));};
+            let Symbol::Allocation(to)=self.value(s,target)? else{return Err(error("memory proof range copy requires buffers"));};
             if from==to{return Err(error("memory proof range copy requires two buffers"));}
             if !self.foci[to as usize].mutable{return Err(error("memory proof range copy requires an exclusive borrowed target"));}
             let n=nat(&self.value(s,index)?)?.to_string();let a=nat(&self.value(s,at)?)?.to_string();
@@ -468,7 +468,7 @@ impl Model<'_>{
         },
         // The proved take: in bounds and holding a value, which moves out and leaves the cell empty.
         Value::Storage{op:StorageOp::TakeUnchecked | StorageOp::ReplaceUnchecked,receiver,index,value:incoming,..}=>{
-            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof unchecked take or replace requires buffer"));};
+            let Symbol::Allocation(id)=self.value(s,receiver)? else{return Err(error("memory proof unchecked take or replace requires buffer"));};
             if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked take or replace requires exclusive borrowed focus"));}
             let i=nat(&self.value(s,index)?)?.to_string();
             let replacement = if let Some(incoming) = incoming {
@@ -485,7 +485,7 @@ impl Model<'_>{
             s.cells.insert(id,updated);Symbol::Slot(format!("{old} {i}"))
         },
         Value::Storage{op:StorageOp::InitUnchecked,receiver,index,value:Some(payload),..}=>{
-            let Symbol::Buffer(id)=self.value(s,receiver)? else{return Err(error("memory proof initialization requires buffer"));};if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked write requires exclusive borrowed focus"));}
+            let Symbol::Allocation(id)=self.value(s,receiver)? else{return Err(error("memory proof initialization requires buffer"));};if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked write requires exclusive borrowed focus"));}
             let i=nat(&self.value(s,index)?)?.to_string();let payload=self.value(s,payload)?;let slot=match payload {
                 Symbol::Slot(slot) => slot,
                 Symbol::Nat(value) if !opaque_element(self.contract.element) => format!("some {value}"),
@@ -542,13 +542,13 @@ impl Model<'_>{
             Symbol::Record(fields) => Symbol::Record(fields.iter().map(|field| {
                 self.forget_mutable_record_fields(s, field)
             }).collect::<Result<_>>()?),
-            Symbol::Buffer(id) => {
+            Symbol::Allocation(id) => {
                 if !self.foci[*id as usize].mutable {
                     return Err(error("memory proof mutable record contains a shared focus"));
                 }
                 let cells = self.ghost("Nat → Option α")?;
                 s.cells.insert(*id, cells);
-                Symbol::Buffer(*id)
+                Symbol::Allocation(*id)
             }
             Symbol::Nat(_) => {
                 let value = self.ghost("Nat")?;
@@ -608,8 +608,8 @@ impl Model<'_>{
         // Every buffer the callee may write gets fresh cells, not only its contract's focus
         // (review: a helper writing two buffers left the other's old cells beside the callee's
         // ensures about them, and what followed was proved from the contradiction).
-        let written:Vec<u32>=self.program.functions[c.definition.0 as usize].params.iter().enumerate().filter(|(_,t)|matches!(t,Ty::Borrow{mutable:true,..})).filter_map(|(i,_)|match bindings.get(&(i as u32)){Some(Symbol::Buffer(id))=>Some(*id),_=>None}).collect();
-        for id in written{if !self.foci[id as usize].mutable{return Err(error("memory proof callee writes a buffer this function holds only shared"));}if contract.mutable&&matches!(bindings.get(&contract.borrow),Some(Symbol::Buffer(focus)) if *focus==id){continue;}let fresh=self.ghost("Nat → Option α")?;s.cells.insert(id,fresh);}
+        let written:Vec<u32>=self.program.functions[c.definition.0 as usize].params.iter().enumerate().filter(|(_,t)|matches!(t,Ty::Borrow{mutable:true,..})).filter_map(|(i,_)|match bindings.get(&(i as u32)){Some(Symbol::Allocation(id))=>Some(*id),_=>None}).collect();
+        for id in written{if !self.foci[id as usize].mutable{return Err(error("memory proof callee writes a buffer this function holds only shared"));}if contract.mutable&&matches!(bindings.get(&contract.borrow),Some(Symbol::Allocation(focus)) if *focus==id){continue;}let fresh=self.ghost("Nat → Option α")?;s.cells.insert(id,fresh);}
         let arms:Vec<(Option<u8>,Ty)>=match self.program.types.result_sum(contract.result){Some(sum)=>sum.arms.iter().enumerate().map(|(i,t)|(Some(i as u8),*t)).collect(),None=>vec![(None,contract.result)]};
         let mut out=vec![];
         for(arm,ty)in arms{self.count()?;let mut facts=vec![];
