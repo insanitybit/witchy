@@ -1,51 +1,45 @@
-// Explicit failure dispositions retain their ordinary checked release obligations.
-fn main(console: Console<Write>):
-    var witness: Buffer<U64> = memory.alloc(1)
-    memory.init(&mut witness, 0, 42)
-    let saved = &witness
-    let allocation: Result<Vec<Buffer<U64>>, AllocError> = vec_new(0)
-    let Ok(vector) = move allocation else Err(reason):
-        memory.end(saved)
-        memory.release(witness)
-        discard(move console)
+import vec
+
+fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
+    let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
+    let Ok(owner) = move made else Err(_):
+        unreachable
+    return move owner
+
+fn close_boxes(input: Vec<Box<U64>>):
+    var vector = move input
+    while vector.len() > 0:
+        let Ok(item) = vector.take_last_mut() else Err(_):
+            unreachable
+        let _ = memory.unbox(move item)
+    vector.release_empty()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let witness = boxed(&allocator, 42)
+    let allocation: Result<Vec<Box<U64>>, U64> = Vec.new(&allocator, 0)
+    let Ok(vector) = move allocation else Err(_):
+        let _ = memory.unbox(move witness)
         return
-    var item: Buffer<U64> = memory.alloc(1)
-    memory.init(&mut item, 0, 73)
-    let Ok(pushed) = vector.push(move item) else Err(failed):
-        memory.release(failed.item)
-        discard(move failed.vector)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move console)
+    let item = boxed(&allocator, 73)
+    let saved = memory.box_ref(&witness)
+    let push_result = vector.push(&allocator, move item)
+    let saved_value = *saved
+    let _ = memory.unbox(move witness)
+    let Ok(pushed) = move push_result else Err(failed):
+        let VecPushError(empty, unused) = move failed
+        let _ = memory.unbox(move unused)
+        close_boxes(move empty)
         return
-    let Ok(grown) = vec_reserve(move pushed, 3) else Err(failed):
-        discard(move failed.vector)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move console)
+    let Ok(grown) = pushed.reserve(&allocator, 3) else Err(kept):
+        close_boxes(move kept)
         return
-    let Ok(popped) = vec_pop(move grown) else Err(kept):
-        discard(move kept)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move console)
+    let Ok(popped) = grown.take_last() else Err(kept):
+        kept.release_empty()
         return
-    let Some(recovered) = move popped.item else None:
-        discard(move popped.vector)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move console)
-        return
-    console.print_int(memory.read(&recovered, 0))
-    memory.release(recovered)
-    let Ok(done) = vec_release(move popped.vector) else Err(kept):
-        discard(move kept)
-        memory.end(saved)
-        memory.release(witness)
-        discard(move console)
+    let VecTaken(rest, recovered) = move popped
+    console.print_int(memory.unbox(move recovered))
+    let Ok(_) = rest.try_release() else Err(kept):
+        close_boxes(move kept)
         return
     console.print_int(74)
-    console.print_int(memory.read(saved, 0))
-    memory.end(saved)
-    memory.release(witness)
-    discard(move console)
+    console.print_int(saved_value)

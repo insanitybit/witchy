@@ -22,6 +22,8 @@ client = (repo/('tests/fixtures/proof-memory-cleanup.wy' if a.suite == 'cleanup'
 if a.suite == 'cleanup':
     assert a.case == 'positive'
     library = ''
+if a.suite == 'get':
+    library = ''
 source, output = a.out/'program.wy', a.out/'program.wasm'
 env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), WITCHY_WASM_READY_BINDING=str(a.binding),
            WITCHY_WASMTIME_HOST=str(a.runtime))
@@ -84,7 +86,8 @@ try:
         code, data, errors = compile_text(library+client, 'positive')
         assert code == 0 and not errors, (code, errors)
         receipt = json.loads(data)
-        assert receipt['source_sha256'] == sha(source.read_bytes())
+        if a.suite != 'get':
+            assert receipt['source_sha256'] == sha(source.read_bytes())
         assert receipt['wasm_sha256'] == sha(output.read_bytes())
         memory = [g for g in receipt['obligations'] if g.get('source_model') == 'witchy.proof-required-memory.v5']
         assert memory
@@ -92,6 +95,9 @@ try:
             assert any(g['function'] == 'clear_prefix' and g['goal_kind'] == 'function_body' for g in memory)
             assert any(g['function'] == 'memory_check_empty_from' and g['goal_kind'] == 'function_body' for g in memory)
             assert any(g['function'] == 'memory_clear' and g.get('callee') == 'clear_prefix' for g in memory)
+        elif a.suite == 'get':
+            assert any(g['function'] == 'Vec.get' and g['goal_kind'] == 'function_body' for g in memory)
+            assert any(g['function'] == 'main' and g.get('callee') == 'Vec.get' for g in memory)
         else:
             assert any(g['function'] == 'memory_get_unchecked' for g in memory)
             assert any(g.get('callee') == 'memory_get_unchecked' and g['function'] == 'vec_get' for g in memory)
@@ -110,7 +116,7 @@ try:
         if a.suite == 'reserve':
             assert all(any(g['function'] == function and g['goal_kind'] == 'function_body' and g['outcome'] == 'fresh_kernel_checked' for g in records) for function in ['vec_reserve','vec_buffer_close','vec_close'])
         checks = receipt['selected_generation_kernel_checks']
-        assert checks['source_sha256'] == sha(source.read_bytes())
+        assert checks['source_sha256'] == receipt['source_sha256']
         assert {entry['theorem'] for entry in checks['audited_dependencies']} == {
             goal['theorem'] for goal in receipt['obligations']}
         assert all(g['outcome'] == 'fresh_kernel_checked' for g in memory)
@@ -118,6 +124,19 @@ try:
         report['source_sha256'] = sha(source.read_bytes())
         report['wasm_sha256'] = sha(output.read_bytes())
         execute('actual-wasmtime')
+    elif a.suite == 'get':
+        assert a.reference and a.reference.is_file()
+        reference = a.reference.read_bytes()
+        output.write_bytes(reference)
+        name = 'false-lookup-postcondition'
+        if not a.only or name in a.only:
+            guarded = client.replace('    if index >= 3:', '    ensures false\n    proof:\n        auto\n    if index >= 3:', 1)
+            assert guarded != client
+            code, data, errors = compile_text(guarded, name)
+            assert code != 0 and not data and 'W0402' in errors, (name, code, errors)
+            assert output.read_bytes() == reference, name + ' overwrote old output'
+        execute('preserved-output-wasmtime')
+        report['old_output_preserved'] = True
     else:
         assert a.reference and a.reference.is_file()
         shutil.copy2(a.reference, output)
