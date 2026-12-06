@@ -988,12 +988,21 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         let outcome = if application.as_ref().is_some_and(|p|p.index==index) { "kernel_typed_body_application" } else { "fresh_kernel_checked" };
         inventory.push(format!("{{\"declaration\":\"{}\",\"theorem\":\"WitchyScalar.goal_{}\"{},\"expected_statement\":\"{}\",\"statement_sha256\":\"{goal_id}\",\"checked_nodes\":{},\"outcome\":\"{outcome}\"{identity}}}", goal.source_name, index - batches[batch].start, if batches.len() > 1 { format!(",\"request\":{batch}") } else { String::new() }, goal.statement, goal.nodes));
     }
+    // Resident support uses the existing bounded install slot. It applies to
+    // a single ring batch, whose actual theorem and audit are still fresh.
+    let staged_ring = if batches.len() == 1 && application.is_none() && cache.is_some() {
+        session.as_deref().and_then(|s| s.staged_ring_support()).map(str::to_owned)
+    } else { None };
+    let mut staged_ring_selected = false;
     let marker_prefix = if session.as_deref().is_some_and(|s|s.body_enabled()) { "WITCHY_BODY_CHECK_V2" } else { "WITCHY_SCALAR_FRESH_V1" };
     let mut requests = Vec::new();
     for range in &batches {
         let references = goals[range.clone()].iter().collect::<Vec<_>>();
         let applied = application.as_ref().filter(|p| range.contains(&p.index)).map(|p| (p.index - range.start, &p.key));
-        let emitted = super::proof_module::emit(super::proof_module::Namespace::Current, &references, applied)?;
+        let mut emitted = super::proof_module::emit(super::proof_module::Namespace::Current, &references, applied)?;
+        if staged_ring.is_some() {
+            staged_ring_selected = super::proof_module::use_staged_ring_support(&mut emitted)?;
+        }
         let request_id = io(digest::bytes(format!("{source_id}:{model_id}:{audit_id}:{}", emitted.text).as_bytes()))?;
         let marker = format!("{marker_prefix}:{request_id}:{}", references.len());
         let module = emitted.audited(&marker)?;
@@ -1020,6 +1029,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     };
     let mut all = Vec::new();
     let (installation_id, dependencies, native_id) = if let Some(session) = session {
+        if staged_ring_selected { session.select_body(staged_ring.as_deref())?; }
         let context = checker_context(&compiler_id, &imports_id, &audit_id);
         let (mut sdk, mut helper) = (String::new(), String::new());
         let mut queued_until = 0;
@@ -1028,7 +1038,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             if request > 0 && !session.available() {
                 session.renew_within_build()?;
             }
-            if application.is_none() && request >= queued_until {
+            if application.is_none() && !staged_ring_selected && request >= queued_until {
                 queued_until = request + session.queue_independent(&requests[request..]);
             }
             let output;

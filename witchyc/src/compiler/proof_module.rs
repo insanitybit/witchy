@@ -181,3 +181,18 @@ mod tests {
         assert!(text.contains("theorem ValidCells.asciiRange"));
     }
 }
+
+pub(super) fn stage_ring_support(key: &BodyKey, marker: &str) -> Result<String> {
+    let witness = Goal { source_name: "ring_support".into(), statement: "True".into(), nodes: 1, source: None, prover: None };
+    emit_with_support(Namespace::Body(key), &[&witness], None, RingSupport::Include)?.audited(marker)
+}
+
+pub(super) fn use_staged_ring_support(module: &mut Emitted) -> Result<bool> {
+    let prelude = include_str!("proof_prelude.lean.in");
+    let (required, _) = prelude.split_once("-- Whether a hypothesis").ok_or_else(error)?;
+    let ring = include_str!("../../proof/Witchy/Ring.lean").strip_prefix("import Lean\n").ok_or_else(error)?;
+    let full = format!("{IMPORTS}{prelude}end WitchyScalar\n{ring}namespace WitchyScalar\n");
+    let Some(rest) = module.text.strip_prefix(&full) else { return Ok(false) };
+    module.text = format!("{IMPORTS}{required}set_option linter.unusedVariables false\n{rest}");
+    Ok(true)
+}

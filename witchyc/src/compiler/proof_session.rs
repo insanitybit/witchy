@@ -55,6 +55,7 @@ unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; fn getpgid(pid: i32) 
 pub(super) struct Session {
     native: Option<Native>,
     staged: bool,
+    staged_ring: bool,
     ready: Option<super::ready::Binding>,
     poisoned: bool,
     request: String,
@@ -95,7 +96,7 @@ struct Native {
     /// A full SDK snapshot taken after this helper's LOAD matched `sdk` (see `verify`).
     verified: bool,
 }
-impl Default for Session { fn default() -> Self { Self { native: None, staged: false, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
+impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
 fn bound_context(context: &str, generation: Option<&str>) -> String {
     generation.map_or_else(|| context.into(), |sdk|
         format!("{context}:selected_readonly_generation_no_concurrent_mutation:{sdk}"))
@@ -455,9 +456,12 @@ impl Session {
     }
     /// A single-use LOAD, with the ordinary identity bracket repeated when the
     /// subsequent proof request consumes it.
-    pub(super) fn stage(&mut self) -> Result<()> {
+    pub(super) fn stage(&mut self, ring: bool) -> Result<()> {
         let binding = self.ready.as_ref().ok_or_else(|| error("preload requires a ready binding"))?;
         binding.validate()?;
+        if ring && super::proof_cache::Cache::configured(Some(&binding.identity))?.is_none() {
+            return Err(error("ring support preload requires a configured proof cache"));
+        }
         let compiler = io(digest::file(&io(std::env::current_exe())?))?;
         let imports = io(digest::bytes(super::proof::IMPORTS.as_bytes()))?;
         let audit = io(digest::bytes(super::proof::AUDIT.as_bytes()))?;
@@ -467,6 +471,21 @@ impl Session {
         let mut native = Native::launch(sdk, binding.root.clone(), binding.root.clone(),
             binding.helper.clone(), &context, true, false)?;
         if native.helper_id != binding.helper_id { return Err(error("preload helper identity differs")); }
+        if ring {
+            let key = io(digest::bytes(format!("{context}:fixed-ring-support").as_bytes()))?;
+            let typed_key = super::proof_body::BodyKey::parse(&key)?;
+            let marker = format!("WITCHY_BODY_INSTALL_V2:{key}:1");
+            let body = super::proof_module::stage_ring_support(&typed_key, &marker)?;
+            native.source = io(digest::bytes(body.as_bytes()))?;
+            native.body = key.clone();
+            native.seq += 1;
+            let output = native.exchange("INSTALL_BODY", &body, &marker, "ok", "")?;
+            super::proof::validate_body_install(&output, &marker, &key)?;
+            native.idle(false)?;
+            self.installed_body = Some(key);
+            self.staged_ring = true;
+        }
+        // The post-LOAD snapshot also covers the residents installed above.
         Native::verify(&mut [&mut native], &mut Measurements::default())?;
         self.native = Some(native);
         self.staged = true;
@@ -536,6 +555,9 @@ impl Session {
     }
     pub(super) fn body_enabled(&self) -> bool { self.body_mode }
     pub(super) fn installed_body(&self) -> Option<&str> { self.installed_body.as_deref() }
+    pub(super) fn staged_ring_support(&self) -> Option<&str> {
+        self.staged_ring.then(|| self.installed_body()).flatten()
+    }
     pub(super) fn queue_body(&mut self, key: &str, module: String, marker: String) -> Result<()> {
         if !self.body_mode || self.poisoned || self.installed_body.is_some() || self.pending_body.is_some()
             || !super::proof_wire2::hash(key) || key == super::proof_wire2::ZERO { self.refuse(); return Err(error("body diagnostic install state refused")); }

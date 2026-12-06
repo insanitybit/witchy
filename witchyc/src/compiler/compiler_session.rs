@@ -315,14 +315,14 @@ impl Session {
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let mut reply = Reply::default();
         match args.as_slice() {
-            ["prepare-proof-checker"] => {
+            ["prepare-proof-checker"] | ["prepare-proof-checker", "ring"] => {
                 let mut staged = self.staged_checker.lock().unwrap();
                 if staged.is_some() {
                     return Err("a proof checker is already preloaded".into());
                 }
                 let mut checker = proof_session::Session::publishing().map_err(proof_error)?
                     .ok_or("no selected proof checker binding")?;
-                checker.stage().map_err(proof_error)?;
+                checker.stage(args.len() == 2).map_err(proof_error)?;
                 *staged = Some(checker);
             }
             ["input-key", input] => {
