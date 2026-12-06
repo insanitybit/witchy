@@ -12,7 +12,23 @@ pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instan
     pub unreached:Vec<Instance>}
 impl Plan {
     pub(super) fn instance_name(&self, instance: &Instance) -> String {
-        let name = self.definitions[instance.definition.0 as usize].name.split('@').next().unwrap_or("").replace('#', "");
+        self.display_name(instance, false)
+    }
+
+    pub(super) fn wasm_instance_name(&self, instance: &Instance) -> String {
+        self.display_name(instance, true)
+    }
+
+    fn display_name(&self, instance: &Instance, stable: bool) -> String {
+        let name = self.definitions[instance.definition.0 as usize].name.split('@').next().unwrap_or("");
+        // An interpolation's internal record name contains a byte offset. It is
+        // useful to the checker, but the Wasm backtrace can name its operation
+        // without changing whenever an earlier local moves in the source.
+        let name = if stable && let Some((_, operation)) = name.strip_prefix("Format#").and_then(|name| name.split_once('.')) {
+            format!("interpolation.{operation}")
+        } else {
+            name.replace('#', "")
+        };
         let args: Vec<_> = instance.arguments.iter().filter_map(|t| self.types.type_name(*t).ok())
             .map(|name| name.split('@').next().unwrap_or("").to_string()).collect();
         if args.is_empty() { name } else { format!("{name}<{}>", args.join(", ")) }

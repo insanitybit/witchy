@@ -330,7 +330,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
     let mut entries = Vec::new();
     let mut count = 0u32;
     let names = &mut entries;
-    for (ordinal, f) in program.names.iter().enumerate().take(program.functions.len()) {
+    for (ordinal, f) in program.backtrace_names.iter().enumerate().take(program.functions.len()) {
         unsigned(names, indices.source + ordinal as u32);
         // `Name@file` and generated `#` parts are the compiler's; the person wrote the rest.
         let shown: String = f.split('@').next().unwrap_or(f).split('#').next().unwrap_or(f)

@@ -174,6 +174,7 @@ pub(super) struct Program {
     pub instance_receipt: String,
     /// Each function's name, as source writes it, with its type arguments.
     pub names: Vec<String>,
+    pub backtrace_names: Vec<String>,
     /// Which functions may pause, and the kinds of task (pause.rs).
     pub tasks: super::pause::Tasks,
     /// Each function's source definition.

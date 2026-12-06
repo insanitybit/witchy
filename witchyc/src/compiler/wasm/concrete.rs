@@ -271,6 +271,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     let selected=plan.definitions.iter().map(|f|(f.name.clone(),f.checked_nodes)).collect();
     let definitions=plan.instances.iter().map(|i|i.definition.0).collect::<Vec<_>>();
     let names=plan.instances.iter().map(|i|plan.instance_name(i)).collect();
+    let backtrace_names=plan.instances.iter().map(|i|plan.wasm_instance_name(i)).collect();
     let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
     // A library may name `Console<Read>` in functions the program never reaches: the module
     // imports the input function only when an emitted function holds the grant or a reference to it.
@@ -355,7 +356,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     }).collect::<Result<_>>()?;
     lower.layouts.heap(allocator, heap || lower.layouts.allocation_operations || lower.layouts.position_ids);
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
-        selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
+        selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,backtrace_names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
     use super::imports::Family;
     for family in [Family::FileSnapshot, Family::Crypto] {
