@@ -73,7 +73,7 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     refused("fn run() -> U64:\n    var point = Point(3, 4)\n    let Seen(inner, n) = Seen(&point, 1)\n    bump(&mut point)\n    return n + inner.x\n", "");
     refused("fn run() -> U64:\n    var point = Point(3, 4)\n    let pair = .{count: 2, seen: Seen(&point, 1)}\n    let .{count, seen} = pair\n    bump(&mut point)\n    return count + sum(seen)\n", "");
     refused("fn run(point: &Point) -> U64:\n    let pair = (2, Seen(point, 1))\n    var (count, seen) = pair\n    return count\n", "opened with `let`, not `var`");
-    assert!(checked("fn run(items: Buffer<Seen>) -> Buffer<Seen>:\n    return move items\n").is_err());
+    assert!(checked("fn run(items: Box<Seen>) -> Box<Seen>:\n    return move items\n").is_err());
     assert!(checked("fn run(point: &Point) -> U64:\n    let pair: [Seen; 2] = [Seen(point, 1), Seen(point, 2)]\n    return 0\n").is_err());
     assert!(checked("type Loop:\n    next: &Loop\n    n: U64\n\nfn run() -> U64:\n    return 0\n").is_err());
     refused("type Outer:\n    inner: &Seen\n\nfn run() -> U64:\n    return 0\n", "not at a value that holds a reference");
@@ -87,8 +87,8 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     // tests/fixtures/references/view-borrowed-generic.refused.wy.)
     // A record holding a reference beside an owner is no copied view: generic code would
     // duplicate the owner.
-    assert!(checked("type Mixed:\n    point: &Point\n    items: Buffer<U64>\n\nfn twice<T>(x: T) -> T:\n    return x\n\nfn run(point: &Point, items: Buffer<U64>) -> U64:\n    let m = twice(Mixed(point, move items))\n    return 0\n").is_err());
-    assert!(checked("fn keep<T>(x: T) -> Buffer<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let b = keep(Seen(point, 1))\n    return 0\n").is_err());
+    assert!(checked("type Mixed:\n    point: &Point\n    items: Box<U64>\n\nfn twice<T>(x: T) -> T:\n    return x\n\nfn run(point: &Point, items: Box<U64>) -> U64:\n    let m = twice(Mixed(point, move items))\n    return 0\n").is_err());
+    assert!(checked("fn keep<T>(x: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let b = keep(Seen(point, 1))\n    return 0\n").is_err());
 }
 #[test]
 fn a_reference_in_a_view_is_used_by_name_and_no_proof_reads_a_view() {

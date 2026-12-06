@@ -1,6 +1,6 @@
 //! Anonymous sums: tags, widening, and what each refusal says.
 use crate::diagnostic::Diagnostic;
-const TYPES:&str="type Small = .[Empty | TooBig(U64)]\ntype Wide = .[Empty | Missing | TooBig(U64)]\ntype Other = .[Empty | TooBig(U8)]\ntype Held = .[None | Some(Buffer<U8>)]\n\n";
+const TYPES:&str="type Small = .[Empty | TooBig(U64)]\ntype Wide = .[Empty | Missing | TooBig(U64)]\ntype Other = .[Empty | TooBig(U8)]\ntype Held = .[None | Some(Box<U8>)]\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::concrete::program(logical)?;Ok(())
@@ -14,7 +14,7 @@ fn tags_build_values_of_the_expected_sum_and_a_match_takes_them_apart(){
     checked("fn make() -> Result<U64, Small>:\n    return Err(.TooBig(3))\n").unwrap();
     checked("fn same(e: .[TooBig(U64) | Empty]) -> Small:\n    return e\n").unwrap();
     checked("fn pair<T>(value: T) -> .[One(T) | Two(T)]:\n    return .Two(value)\n\nfn use_it() -> .[One(U64) | Two(U64)]:\n    return pair(4)\n").unwrap();
-    checked("fn hold(data: Buffer<U8>) -> Held:\n    return .Some(move data)\n").unwrap();
+    checked("fn hold(data: Box<U8>) -> Held:\n    return .Some(move data)\n").unwrap();
 }
 #[test]
 fn a_smaller_sum_widens_at_arguments_returns_bindings_and_the_question_mark(){
@@ -22,7 +22,7 @@ fn a_smaller_sum_widens_at_arguments_returns_bindings_and_the_question_mark(){
     checked("fn widen(e: Small) -> Wide:\n    return e\n").unwrap();
     checked("fn widen(e: Small) -> Wide:\n    let wide: Wide = e\n    return wide\n").unwrap();
     checked("fn small() -> Result<U64, Small>:\n    return Ok(1)\n\nfn wide() -> Result<U64, Wide>:\n    let n = small()?\n    return Ok(n + 1)\n").unwrap();
-    checked("fn held() -> Result<U64, Held>:\n    return Ok(1)\n\nfn wide() -> Result<U64, .[None | Some(Buffer<U8>) | Late]>:\n    let n = held()?\n    return Ok(n)\n").unwrap();
+    checked("fn held() -> Result<U64, Held>:\n    return Ok(1)\n\nfn wide() -> Result<U64, .[None | Some(Box<U8>) | Late]>:\n    let n = held()?\n    return Ok(n)\n").unwrap();
 }
 #[test]
 fn widening_never_drops_a_tag_or_changes_what_one_holds(){
@@ -47,5 +47,5 @@ fn a_match_on_an_anonymous_sum_names_every_tag_with_its_dot(){
 #[test]
 fn a_proof_over_numbers_passes_anonymous_sums_by_and_a_memory_proof_refuses_them(){
     checked("fn f(n: U64) -> Small:\n    ensures n == n\n    proof:\n        auto\n    return .Empty\n").unwrap();
-    assert!(refused("fn f(buffer: &mut Buffer<U8>) -> U64:\n    ensures memory.same_allocation(buffer, old(buffer))\n    proof:\n        auto\n    let e: Small = .Empty\n    return 0\n").contains("anonymous sum"));
+    assert!(refused("fn f(buffer: &mut Allocation<U8>) -> U64:\n    ensures memory.same_allocation(buffer, old(buffer))\n    proof:\n        auto\n    let e: Small = .Empty\n    return 0\n").contains("anonymous sum"));
 }
