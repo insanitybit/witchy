@@ -377,17 +377,36 @@ fn check_wasm(source: &str, checked_source: std::sync::Arc<compiler_session::Che
     let logical = &checked_source.logical;
     let check_ns = measurements.primary_typed_check_ns;
     let start = Instant::now();
-    let phase = start;
-    let source_goals = if compiler_session::active() { checked_source.prepared()?.clone() } else { source_vc::prepare_with_sites(logical)? };
-    measurements.vc_generation_ns = phase.elapsed().as_nanos();
-    let phase = Instant::now();
     let nopanic: std::collections::BTreeMap<u32, std::ops::Range<usize>> = logical.functions.iter().filter_map(|f| Some((f.definition.0, f.nopanic.clone()?))).collect();
-    // An executable proves what it can run and its own files (proof_reach.rs); a package, all.
+    // The goals and concrete plan both read the typed body. Keep lowering on
+    // this lane, where the build's heap configuration is installed.
     let catalog = executable.then(|| proof_reach::Catalog::of(source, &checked_source.syntax, &logical.functions));
-    let (syntax,logical) = checked_source.into_parts();
-    let mut checked = if executable { concrete::program(logical) } else { concrete::package_program(logical) }?;
+    let (source_goals, syntax, mut checked) = if compiler_session::active() {
+        let prepared = checked_source.clone();
+        let (goals, planned) = std::thread::scope(|scope| {
+            let goals = parallel::spawn(scope, || {
+                let started = Instant::now();
+                (prepared.prepared().cloned(), started.elapsed().as_nanos())
+            });
+            let planning = Instant::now();
+            let (syntax, logical) = checked_source.into_parts();
+            let checked = if executable { concrete::program(logical) } else { concrete::package_program(logical) };
+            measurements.concrete_planning_ns = planning.elapsed().as_nanos();
+            (goals.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), (syntax, checked))
+        });
+        measurements.vc_generation_ns = goals.1;
+        (goals.0?, planned.0, planned.1?)
+    } else {
+        let phase = Instant::now();
+        let goals = source_vc::prepare_with_sites(logical)?;
+        measurements.vc_generation_ns = phase.elapsed().as_nanos();
+        let planning = Instant::now();
+        let (syntax, logical) = checked_source.into_parts();
+        let checked = if executable { concrete::program(logical) } else { concrete::package_program(logical) }?;
+        measurements.concrete_planning_ns = planning.elapsed().as_nanos();
+        (goals, syntax, checked)
+    };
     let unreached = catalog.map(|catalog| catalog.unreached(&checked.definitions.iter().copied().collect())).unwrap_or_default();
-    measurements.concrete_planning_ns = phase.elapsed().as_nanos();
     measurements.check_ns = check_ns + start.elapsed().as_nanos();
     let start = Instant::now();
     let (source_goals, left_out) = unreached.select(source_goals);
