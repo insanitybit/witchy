@@ -4,6 +4,7 @@ use std::{collections::VecDeque, fs::File, io::{self, Read}, path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender}, thread::{self, JoinHandle}};
 const READERS:usize=4;
 const SOURCE_READERS: usize = 8;
+const SOURCE_FILES_PER_READER: usize = 4;
 const SOURCE_CHUNK: usize = 1024 * 1024;
 const CHUNK:usize=65_536;
 const QUEUED_CHUNKS:usize=4;
@@ -43,13 +44,24 @@ impl<'a> Ordered<'a>{
     pub fn new(hash:&'a mut Hash, hash_files: bool)->io::Result<Self>{
         let mut pool=Self{hash,workers:vec![],free:vec![],events:VecDeque::new(),metadata:0};
         let readers = if hash_files { SOURCE_READERS } else { READERS };
+        let files_per_reader = if hash_files { SOURCE_FILES_PER_READER } else { 1 };
         for id in 0..readers {
-            let(tx,rx)=mpsc::sync_channel::<Job>(0);
+            let(tx,rx)=mpsc::sync_channel::<Job>(files_per_reader - 1);
             let handle=thread::Builder::new().name(format!("proof-reader-{id}")).spawn(move||{
-                while let Ok(job)=rx.recv(){let result=read(&job, hash_files);if job.chunks.send(result.map(|()|vec![])).is_err(){continue;}}
+                while let Ok(job) = rx.recv() {
+                    let result = read(&job, hash_files);
+                    if job.chunks.send(result.map(|()| vec![])).is_err() {
+                        // Shutdown drops replies before joining. Leave queued files unread.
+                        break;
+                    }
+                }
             })?;
-            pool.workers.push(Worker{jobs:Some(tx),handle:Some(handle)});pool.free.push(id);
-        }Ok(pool)
+            pool.workers.push(Worker{jobs:Some(tx),handle:Some(handle)});
+        }
+        for _ in 0..files_per_reader {
+            pool.free.extend(0..readers);
+        }
+        Ok(pool)
     }
     pub fn update(&mut self,bytes:&[u8])->io::Result<()> {
         while self.events.len()>=EVENTS||self.metadata.saturating_add(bytes.len())>CHUNK {

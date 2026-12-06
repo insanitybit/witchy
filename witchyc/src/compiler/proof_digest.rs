@@ -305,6 +305,31 @@ mod tests {
         tree.parity();
     }
     #[test]
+    fn source_reader_preserves_order_and_joins_after_a_queued_error() {
+        let tree = Tree::new();
+        let mut actual = platform::Hash::new().unwrap();
+        let mut expected = platform::Hash::new().unwrap();
+        let mut reader = super::reader::Ordered::new(&mut actual, true).unwrap();
+        for index in 0..64 {
+            let path = tree.0.join(index.to_string());
+            let data = vec![index as u8; index * 7];
+            fs::write(&path, &data).unwrap();
+            reader.file(path, data.len() as u64).unwrap();
+            expected.update(super::bytes(&data).unwrap().as_bytes()).unwrap();
+        }
+        reader.finish().unwrap();
+        assert_eq!(actual.finish().unwrap(), expected.finish().unwrap());
+
+        let mut actual = platform::Hash::new().unwrap();
+        let mut reader = super::reader::Ordered::new(&mut actual, true).unwrap();
+        reader.file(tree.0.join("missing"), 1).unwrap();
+        for _ in 0..31 {
+            reader.file(tree.0.join("1"), 7).unwrap();
+        }
+        assert!(reader.finish().is_err());
+    }
+
+    #[test]
     fn early_walk_error_cancels_four_pending_large_files(){
         use std::os::unix::net::UnixListener;
         let tree=Tree::new();for i in 0..4{fs::write(tree.0.join(format!("a{i}")),vec![i as u8;65_536*19]).unwrap();}
