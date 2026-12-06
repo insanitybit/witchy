@@ -1,21 +1,17 @@
-fn main(console: Console<Write>):
-    var data: Buffer<U16> = memory.alloc(2)
+// A fixed array has inline elements even when the whole array lives in a box.
+fn main(console: Console<Write>, allocator: Allocator):
     let first: U16 = 0
     let second: U16 = 65535
-    memory.init(&mut data, 0, first)
-    memory.init(&mut data, 1, second)
-    let array = array_from_buffer(move data, 2)
-    let replacement: U16 = 7
-    match array_replace(move array, 1, replacement):
-        Ok(changed):
-            console.print_int(U16.to_u64(changed.previous))
-            var restored = array_into_buffer(move changed.array)
-            let observed: U16 = memory.read(&restored, 0)
-            console.print_int(U16.to_u64(observed))
-            let a: U16 = memory.take(&mut restored, 0)
-            let b: U16 = memory.take(&mut restored, 1)
-            console.print_int(U16.to_u64(a))
-            console.print_int(U16.to_u64(b))
-            memory.release(restored)
-        Err(failed):
-            discard(move failed)
+    let made: Result<Box<[U16; 2]>, [U16; 2]> = memory.try_box(&allocator, [first, second])
+    let Ok(owner) = move made else Err(_):
+        return
+    var boxed = move owner
+    let view = memory.box_mut(&mut boxed)
+    let previous = (*view)[1]
+    (*view)[1] = 7
+    let observed = (*view)[0]
+    let values = memory.unbox(move boxed)
+    console.print_int(U16.to_u64(previous))
+    console.print_int(U16.to_u64(observed))
+    console.print_int(U16.to_u64(values[0]))
+    console.print_int(U16.to_u64(values[1]))

@@ -1,14 +1,8 @@
-fn main(console: Console<Write>):
-    var bytes: Buffer<U8> = memory.alloc(3)
-    let zero: U8 = 0
-    let last: U8 = 255
-    memory.init(&mut bytes, 0, zero)
-    memory.init(&mut bytes, 1, last)
-    memory.init(&mut bytes, 2, zero)
-    let a: U8 = memory.take(&mut bytes, 0)
-    let b: U8 = memory.take(&mut bytes, 1)
-    let c: U8 = memory.take(&mut bytes, 2)
-    console.print_int(U8.to_u64(a))
-    console.print_int(U8.to_u64(b))
-    console.print_int(U8.to_u64(c))
-    memory.release(bytes)
+fn main(console: Console<Write>, allocator: Allocator):
+    let bytes: [U8; 3] = [0, 255, 0]
+    let made: Result<Box<[U8; 3]>, [U8; 3]> = memory.try_box(&allocator, bytes)
+    let Ok(owner) = move made else Err(_):
+        return
+    let restored = memory.unbox(move owner)
+    for byte in restored:
+        console.print_int(U8.to_u64(*byte))
