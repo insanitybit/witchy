@@ -1,91 +1,36 @@
-fn main(console: Console<Write>):
-    var witness = memory.alloc(1)
-    memory.init(&mut witness, 0, 42)
-    let saved = &witness
-    var held: Buffer<USize> = memory.alloc(1)
-    memory.init(&mut held, 0, 37)
-    let allocation: Result<Vec<Bool>, AllocError> = vec_new(2)
-    match allocation:
-        Ok(vector):
-            match vec_push_spare(move vector, true):
-                Ok(once):
-                    match vec_push_spare(move once, false):
-                        Ok(second):
-                            match reserve_beside(move second, 5, move held):
-                                Ok(grown):
-                                    console.print_int(memory.read(&grown.held, 0))
-                                    memory.release(grown.held)
-                                    let measured = vec_len(move grown.vector)
-                                    console.print_int(measured.length)
-                                    match vec_pop(move measured.vector):
-                                        Ok(last):
-                                            match last.item:
-                                                Some(item):
-                                                    if item:
-                                                        console.print_int(90)
-                                                    else:
-                                                        console.print_int(73)
-                                                None:
-                                                    console.print_int(91)
-                                            match vec_pop(move last.vector):
-                                                Ok(front):
-                                                    match front.item:
-                                                        Some(item):
-                                                            if item:
-                                                                console.print_int(74)
-                                                        None:
-                                                            console.print_int(92)
-                                                    match vec_release(move front.vector):
-                                                        Ok(unit):
-                                                            console.print_int(75)
-                                                        Err(kept):
-                                                            discard(move kept)
-                                                Err(kept):
-                                                    discard(move kept)
-                                        Err(kept):
-                                            discard(move kept)
-                                Err(failed):
-                                    console.print_int(76)
-                                    console.print_int(memory.read(&failed.held, 0))
-                                    memory.release(failed.held)
-                                    let measured = vec_len(move failed.vector)
-                                    console.print_int(measured.length)
-                                    match vec_pop(move measured.vector):
-                                        Ok(last):
-                                            match last.item:
-                                                Some(item):
-                                                    if item:
-                                                        console.print_int(90)
-                                                    else:
-                                                        console.print_int(73)
-                                                None:
-                                                    console.print_int(91)
-                                            match vec_pop(move last.vector):
-                                                Ok(front):
-                                                    match front.item:
-                                                        Some(item):
-                                                            if item:
-                                                                console.print_int(74)
-                                                        None:
-                                                            console.print_int(92)
-                                                    match vec_release(move front.vector):
-                                                        Ok(unit):
-                                                            console.print_int(75)
-                                                        Err(kept):
-                                                            discard(move kept)
-                                                Err(kept):
-                                                    discard(move kept)
-                                        Err(kept):
-                                            discard(move kept)
-                        Err(failed):
-                            memory.release(held)
-                            discard(move failed)
-                Err(failed):
-                    memory.release(held)
-                    discard(move failed)
-        Err(reason):
-            memory.release(held)
-            console.print_int(93)
-    console.print_int(memory.read(saved, 0))
-    memory.end(saved)
-    memory.release(witness)
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
+    let Ok(owner) = move witness else Err(_):
+        unreachable
+    let held: Result<Box<U64>, U64> = memory.try_box(&allocator, 37)
+    let Ok(other) = move held else Err(_):
+        unreachable
+    let made: Result<Vec<Bool>, U64> = Vec.new(&allocator, 2)
+    let Ok(initial) = move made else Err(_):
+        unreachable
+    var vector = move initial
+    if let Err(_) = vector.push_spare_mut(true):
+        unreachable
+    if let Err(_) = vector.push_spare_mut(false):
+        unreachable
+    let held_value = memory.box_ref(&other)
+    if let Err(_) = vector.reserve_mut(&allocator, 5):
+        console.print_int(76)
+    console.print_int(*held_value)
+    let _ = memory.unbox(move other)
+    console.print_int(vector.len())
+    let Ok(last) = vector.take_last_mut() else Err(_):
+        unreachable
+    if last:
+        console.print_int(90)
+    else:
+        console.print_int(73)
+    let Ok(first) = vector.take_last_mut() else Err(_):
+        unreachable
+    if first:
+        console.print_int(74)
+    vector.release_empty()
+    console.print_int(75)
+    console.print_int(memory.unbox(move owner))
