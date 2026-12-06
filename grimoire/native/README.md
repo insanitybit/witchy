@@ -50,3 +50,25 @@ The worker passes only the designated Lean SDK variable to the bound compiler.
 The compiler selects its host target, checks proofs, and publishes the
 executable inside the prepared directory. Its diagnostics flow through
 standard error and a refusal preserves the prior artifact.
+
+## Staging verified releases
+
+`stage_package.wy` takes the complete payload from a registry fetch and the
+package name, version, and SHA-384 from the verified lock. It checks the
+captured bytes against that coordinate and digest, then uses Coven's package
+record and import-closure checks. It unpacks both release formats, including
+the opaque body of a version 1 release. Publication creates `files/`
+exclusively and prints the entry path after publication. The staging root
+belongs to the caller's private build directory.
+
+```sh
+witchyc build grimoire/native/stage_package.wy -o "$work/grimoire-stage-package" \
+  --target=native --manifest=grimoire/native/stage_package.grants.toml
+"$work/grimoire-stage-package" --payload-file "$payload" --stage-root "$package_stage" \
+  -- "$name" "$version" "$sha384_pin"
+```
+
+The caller still authenticates the lock and registry, checks the complete
+dependency graph and reviewed policy, and attaches the staged release to the
+prepared build. The witness in `grimoire/tests/native_stage_witness.py` also
+accepts the prepared builder to check that handoff and artifact preservation.

@@ -1,0 +1,165 @@
+import "@release-files"
+import args
+import console
+import crypto
+import discard
+import encoding
+import fs
+import span
+import string
+import vec
+import "diagnostics.wy"
+
+fn locked_payload(payload: Span, pin: &String, allocator: &Allocator) -> Bool:
+    if !pin.span().starts_with_text("sha384:") || pin.byte_len() != 103:
+        return false
+    var digest: [U8; 48] = [0; 48]
+    if let Err(_) = crypto.sha384(payload.as_bytes(), digest.slice_mut()):
+        return false
+    let Ok(saved): String = String.from_str(allocator, "sha384:") else Err(_):
+        return false
+    using var actual: String = move saved:
+        if let Err(_) = push_hex(&mut actual, allocator, digest.slice()):
+            return false
+        return actual.eq(pin)
+
+fn send_path(folder: &Dir<Write>, path: Span):
+    for byte in path.as_bytes():
+        folder.raw_path_byte(*byte)
+
+fn stage_dir(root: &Dir<Write>, allocator: &Allocator, name: &mut String) -> Result<(), U64>:
+    for index in 0..64:
+        name.clear()
+        name.push_text(allocator, ".grimoire-release-")?
+        name.push_decimal(allocator, index)?
+        send_path(root, name.span())
+        let code = root.raw_make_dir()
+        if code == 0:
+            return Ok(())
+        if code != 6:
+            return Err(3)
+    return Err(3)
+
+fn make_parents(folder: &Dir<Write>, path: Span) -> Result<(), U64>:
+    for index in 0..path.len():
+        if path.byte_or_end(index) == '/':
+            send_path(folder, path.part(0, index))
+            let code = folder.raw_make_dir()
+            if code != 0 && code != 6:
+                return Err(3)
+    return Ok(())
+
+fn write_file(folder: &Dir<Write>, path: Span, bytes: &[U8]) -> Result<(), U64>:
+    make_parents(folder, path)?
+    send_path(folder, path)
+    let file = folder.raw_open_new()
+    if file.raw_status() != 0:
+        file.abandon()
+        return Err(3)
+    if let Err(_) = file.write_bytes(bytes):
+        file.abandon()
+        return Err(3)
+    if let Err(_) = file.finish():
+        return Err(3)
+    return Ok(())
+
+fn write_files(folder: &Dir<Write>, release: &ReleaseFiles) -> Result<(), U64>:
+    for index in 0..release.count():
+        let path = release.path(index)?
+        let content = release.content(index)?
+        write_file(folder, path, content.as_bytes())?
+    return Ok(())
+
+// A shared parent may still hold files from a later path. Each path retries its
+// own parents, and removing the stage root checks that cleanup completed.
+fn remove_path(folder: &Dir<Write>, path: Span):
+    send_path(folder, path)
+    let removed = folder.raw_remove()
+    var length = path.len()
+    while length != 0:
+        length -= 1
+        if path.byte_or_end(length) == '/':
+            send_path(folder, path.part(0, length))
+            let empty = folder.raw_remove_empty_dir()
+
+fn publish(root: &Dir<Write>, output: &Console<Write>, allocator: &Allocator, release: &ReleaseFiles) -> Result<(), U64>:
+    let entry = release.entry()?
+    using var stage: String = String.with_capacity(allocator, 32)?:
+        stage_dir(root, allocator, &mut stage)?
+        send_path(root, stage.span())
+        let folder = root.raw_open_dir()
+        if folder.raw_status() != 0:
+            folder.close()
+            send_path(root, stage.span())
+            if root.raw_remove_empty_dir() != 0:
+                return Err(4)
+            return Err(3)
+        if let Ok(_) = write_files(&folder, release):
+            send_path(root, stage.span())
+            root.raw_rename_from()
+            send_path(root, Span.of("files".as_bytes()))
+            if root.raw_rename_new() == 0:
+                folder.close()
+                output.write("files/")
+                output.write_bytes(entry.as_bytes())
+                output.line("")
+                return Ok(())
+        for index in 0..release.count():
+            if let Ok(path) = release.path(index):
+                remove_path(&folder, path)
+        folder.close()
+        send_path(root, stage.span())
+        if root.raw_remove_empty_dir() != 0:
+            return Err(4)
+        return Err(3)
+
+fn stage(args: &Args, output: &Console<Write>, folder: &Dir<Write>, payload: Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
+    using bytes: Vec<U8> = move payload:
+        if args.count() != 3:
+            return Err(2)
+        let Ok(name): String = args.get(allocator, 0) else Err(_):
+            return Err(2)
+        using package: String = move name:
+            let Ok(version): String = args.get(allocator, 1) else Err(_):
+                return Err(2)
+            using exact: String = move version:
+                let Ok(pin): String = args.get(allocator, 2) else Err(_):
+                    return Err(2)
+                using locked: String = move pin:
+                    if !locked_payload(Span.of(bytes.as_slice()), &locked, allocator):
+                        return Err(1)
+                    let Ok(release): ReleaseFiles = release_files(move bytes, package.span(), exact.span(), allocator) else Err(_):
+                        return Err(1)
+                    let result = publish(folder, output, allocator, &release)
+                    release.close()
+                    return result
+
+fn capture(input: File<Read>, args: &Args, output: &Console<Write>, folder: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let size = input.snapshot_remaining()
+    if size == 0 || size > 1048576:
+        input.close()
+        return Err(1)
+    let Ok(empty): Vec<U8> = Vec.filled(allocator, size, 0) else Err(_):
+        input.close()
+        return Err(1)
+    using var bytes: Vec<U8> = move empty:
+        let read = input.read_to_end_into(bytes.as_mut_slice())
+        input.close()
+        let Ok(length) = read else Err(_):
+            return Err(1)
+        if length != size:
+            return Err(1)
+        return stage(args, output, folder, move bytes, allocator)
+
+fn main(args: Args, payload: File<Read>, folder: Dir<Write>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = capture(move payload, &args, &out, &folder, &allocator)
+    if let Err(code) = result:
+        if code == 2:
+            err.line("expected locked package name, version, and SHA-384 digest")
+        else if code == 3:
+            err.line("could not publish the staged package")
+        else if code == 4:
+            err.line("could not clean the private package stage")
+        else:
+            err.line("the release does not match its locked coordinate or bytes")
+    return result

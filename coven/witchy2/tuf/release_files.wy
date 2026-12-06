@@ -1,0 +1,72 @@
+// A release's source paths and byte slices after canonical record and import
+// closure checks. Authentication and the expected payload digest belong to
+// the caller that selected the release.
+import "package_imports.wy"
+import "package_record.wy"
+import discard
+import span
+import vec
+
+pub sealed type ReleaseFiles:
+    bytes: Vec<U8>
+    layout: ReleaseLayout
+
+type ReleaseLayout:
+    files: Vec<PackageFile>
+    entry_index: U64
+    body_at: U64
+    multi: Bool
+
+impl ReleaseFiles:
+    pub fn count(view: &ReleaseFiles) -> U64:
+        if view.layout.multi:
+            return view.layout.files.len()
+        return 1
+
+    pub fn path(view: &ReleaseFiles, index: U64) -> Result<Span, U64>:
+        if !view.layout.multi && index == 0:
+            return Ok(Span.of("source.wy".as_bytes()))
+        let Ok(file) = view.layout.files.at(index) else Err(_):
+            return Err(1)
+        return Ok(file_name(Span.of(view.bytes.as_slice()), file))
+
+    pub fn content(view: &ReleaseFiles, index: U64) -> Result<Span, U64>:
+        if !view.layout.multi && index == 0:
+            let payload = Span.of(view.bytes.as_slice())
+            return Ok(payload.part(view.layout.body_at, payload.len()))
+        let Ok(file) = view.layout.files.at(index) else Err(_):
+            return Err(1)
+        return Ok(file_content(Span.of(view.bytes.as_slice()), file))
+
+    pub fn entry(view: &ReleaseFiles) -> Result<Span, U64>:
+        return view.path(view.layout.entry_index)
+
+    pub fn close(view: ReleaseFiles):
+        let ReleaseFiles(bytes, layout) = move view
+        layout.files.close()
+        bytes.close()
+
+pub fn release_files(payload: Vec<U8>, name: Span, version: Span, allocator: &Allocator) -> Result<ReleaseFiles, U64>:
+    using bytes: Vec<U8> = move payload:
+        let layout = inspect(Span.of(bytes.as_slice()), name, version, allocator)?
+        return Ok(ReleaseFiles(move bytes, move layout))
+
+fn inspect(wire: Span, name: Span, version: Span, allocator: &Allocator) -> Result<ReleaseLayout, U64>:
+    let Ok(header) = package_header(wire) else Err(_):
+        return Err(1)
+    if !header.name.same(name) || !header.version.same(version):
+        return Err(1)
+    if !header.multi && !header.after_requires.starts_with_text("\n"):
+        return Err(1)
+    let capacity: U64 = if header.multi: 4 else: 0
+    var files: Vec<PackageFile> = Vec.new(allocator, capacity)?
+    if !header.multi:
+        let body_at = wire.len() - header.after_requires.len() + 1
+        return Ok(ReleaseLayout(move files, 0, body_at, false))
+    let Ok(entry) = package_files(wire, header.after_requires, &mut files, allocator) else Err(_):
+        files.close()
+        return Err(1)
+    if let Err(_) = check_import_closure(wire, header.requirements, &files, entry, allocator):
+        files.close()
+        return Err(1)
+    return Ok(ReleaseLayout(move files, entry, 0, true))
