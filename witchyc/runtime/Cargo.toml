@@ -1,0 +1,35 @@
+[workspace]
+members = ["sqlite"]
+default-members = ["sqlite"]
+resolver = "3"
+
+[package]
+name = "witchy-native-sqlite-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "native/runtime_abi.rs"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[[test]]
+name = "sqlite_broker"
+required-features = ["sqlite"]
+
+[dependencies]
+witchy-sqlite-scope = { path = "sqlite", optional = true }
+
+[features]
+default = ["sqlite"]
+sqlite = ["dep:witchy-sqlite-scope"]
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+
+[lints.rust]
+clashing_extern_declarations = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(witchy_native_aws_lc)", "cfg(witchy_native_ub_checks)", "cfg(kani)"] }

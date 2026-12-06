@@ -3,7 +3,9 @@ use std::ffi::CString;
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, c_void};
 use std::fs;
-use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::ptr::null_mut;

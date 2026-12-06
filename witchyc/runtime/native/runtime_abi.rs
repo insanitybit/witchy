@@ -1,6 +1,12 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+// This variant and its scoped SQLite engine share one Rust panic runtime.
+#[cfg(feature = "sqlite")]
+extern crate std;
+#[cfg(feature = "sqlite")]
+extern crate witchy_sqlite_scope;
+
 mod broker_directory;
 mod broker_endpoint;
 mod broker_loop;
@@ -92,8 +98,11 @@ mod signer_binding;
 #[cfg(witchy_native_aws_lc)]
 mod signer_crypto;
 mod socket_primitives;
+#[cfg(feature = "sqlite")]
+pub mod sqlite_broker;
 mod tasks;
 
+#[cfg(not(feature = "sqlite"))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     unsafe extern "C" {
@@ -105,7 +114,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 
 // The diagnostic static archive includes core's unwind metadata, but guest
 // execution is compiled with panic=abort and never unwinds across this ABI.
-#[cfg(any(witchy_native_ub_checks, target_os = "linux"))]
+#[cfg(all(not(feature = "sqlite"), any(witchy_native_ub_checks, target_os = "linux")))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_eh_personality() -> ! {
     unsafe extern "C" {
