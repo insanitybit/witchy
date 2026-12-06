@@ -1,0 +1,85 @@
+#!/bin/bash
+# A service launcher for the two pinned native Witchy executables.
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/bin LC_ALL=C
+
+die() {
+    printf 'coven mirror: %s\n' "$*" >&2
+    exit 1
+}
+
+check_pin() {
+    local file=$1 expected=$2 digest
+    [[ "$expected" =~ ^sha384:[a-f0-9]{96}$ ]] || die "a SHA-384 pin is required for $file"
+    digest=$(/usr/bin/sha384sum < "$file")
+    [[ "sha384:${digest%% *}" == "$expected" ]] || die "executable pin differs for $file"
+}
+
+directory=$(cd -- "$(dirname -- "$0")" && pwd -P)
+mirror="$directory/coven-mirror"
+verify="$directory/coven-mirror-tls-check"
+check_pin "$mirror" "${COVEN_MIRROR_EXECUTABLE_PIN:-}"
+check_pin "$verify" "${COVEN_MIRROR_TLS_CHECK_PIN:-}"
+ca_pin=${COVEN_MIRROR_TLS_CA_PIN:-}
+[[ "$ca_pin" =~ ^sha384:[a-f0-9]{96}$ ]] || die 'an independent TLS CA SHA-384 pin is required'
+: "${CREDENTIALS_DIRECTORY:?Coven mirror requires its service credentials}"
+[[ "$CREDENTIALS_DIRECTORY" == /* ]] || die 'service credential directory must be absolute'
+
+# The native launch plans open published without following links and bind
+# both workers to the same directory identity.
+published=$(/usr/bin/stat -c '%d:%i' -- published)
+work=$(mktemp -d)
+child=
+cleanup() {
+    if [[ -n "$child" ]]; then
+        kill -TERM "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    rm -rf -- "$work" 3<&- 4<&- 5<&-
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+
+# Reopen the same immutable systemd credential at offset zero for the
+# verifier. It consumes its copy independently of the listener.
+exec 3< "$CREDENTIALS_DIRECTORY/mirror.der"
+exec 4< "$CREDENTIALS_DIRECTORY/mirror-ca.pem"
+exec 5< /proc/self/fd/3
+/usr/bin/env -i "$verify" --published-id "$published" --key-fd 5 --ca-fd 4 \
+    3<&- </dev/null > "$work/identity" || die 'native TLS identity check failed'
+exec 4<&- 5<&-
+receipt=$(
+    exec 3<&-
+    /usr/bin/od -An -v -tx1 "$work/identity" | /usr/bin/tr -d ' \n'
+)
+# Exact response: verified plus a line feed followed by the digest bytes.
+[[ "$receipt" == "76657269666965640a${ca_pin#sha384:}" ]] \
+    || die 'TLS identity was refused or the CA bundle differs from its pin'
+
+if [[ -z "${NOTIFY_SOCKET:-}" ]]; then
+    cleanup
+    trap - EXIT
+    exec /usr/bin/env -i "$mirror" --published-id "$published" --key-fd 3 </dev/null
+fi
+
+# The unit starts in a private network namespace. The ingress joins it
+# after the mirror reports readiness.
+/usr/bin/env -i "$mirror" --published-id "$published" --key-fd 3 </dev/null &
+child=$!
+exec 3<&-
+deadline=$((SECONDS + 10))
+while (( SECONDS < deadline )) && kill -0 "$child" 2>/dev/null; do
+    if /usr/bin/env -i /usr/bin/timeout 0.2s /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8419' 2>/dev/null; then
+        kill -0 "$child" 2>/dev/null || die 'native mirror stopped during startup'
+        /usr/bin/systemd-notify --ready
+        status=0
+        wait "$child" || status=$?
+        child=
+        exit "$status"
+    fi
+    sleep 0.05
+done
+die 'native listener did not become ready'

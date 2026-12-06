@@ -11,13 +11,22 @@ import tempfile
 import time
 from http.client import HTTPResponse
 
-if len(sys.argv) != 3:
-    raise SystemExit("usage: native_mirror_witness.py MIRROR TLS_CHECK")
+bundle = None
+notify = sys.argv[-1] == "--systemd-notify"
+arguments = sys.argv[1:-1] if notify else sys.argv[1:]
+if len(arguments) == 2 and arguments[0] == "--bundle":
+    bundle = Path(arguments[1]).resolve()
+    libexec = bundle / "opt/coven/libexec"
+    binary = libexec / "coven-mirror"
+    verify = libexec / "coven-mirror-tls-check"
+elif len(arguments) == 2 and not notify:
+    binary = Path(arguments[0]).resolve()
+    verify = Path(arguments[1]).resolve()
+else:
+    raise SystemExit("usage: native_mirror_witness.py MIRROR TLS_CHECK | --bundle EXTRACTED_BUNDLE [--systemd-notify]")
 if not ssl.HAS_TLSv1_3:
     raise SystemExit("the mirror witness needs a Python TLS client with TLS 1.3 support")
 
-binary = Path(sys.argv[1]).resolve()
-verify = Path(sys.argv[2]).resolve()
 with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
     root = Path(name).resolve()
     published = root / "published"
@@ -53,6 +62,7 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
     authority_path = published / "tls/authority"
     authority_path.write_text("localhost:8419\n")
     trust = root / "ca.pem"
+    notification = None
     def check_identity(authority, wanted, published_id=identity, signer=key_file):
         authority_path.write_text(authority + "\n")
         with signer.open("rb") as key, trust.open("rb") as ca:
@@ -68,11 +78,44 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
     check_identity("localhost:8419", b"refused\n", signer=other_key)
     check_identity("localhost:8419", None, f"{sta.st_dev}:{sta.st_ino + 1}")
     check_identity("localhost:8419", b"verified\n" + hashlib.sha384(trust.read_bytes()).digest())
-    with key_file.open("rb") as key, log.open("wb") as stderr:
-        process = subprocess.Popen([binary, "--published-id", identity, "--key-fd", str(key.fileno())],
-                                   env={"PATH": "/nonexistent"}, cwd=root, stderr=stderr,
-                                   stdout=subprocess.DEVNULL, pass_fds=(key.fileno(),))
+    if bundle is None:
+        with key_file.open("rb") as key, log.open("wb") as stderr:
+            process = subprocess.Popen([binary, "--published-id", identity, "--key-fd", str(key.fileno())],
+                                       env={"PATH": "/nonexistent"}, cwd=root, stderr=stderr,
+                                       stdout=subprocess.DEVNULL, pass_fds=(key.fileno(),))
+    else:
+        credentials = root / "credentials"
+        credentials.mkdir(mode=0o700)
+        key_file.rename(credentials / "mirror.der")
+        trust.rename(credentials / "mirror-ca.pem")
+        trust = credentials / "mirror-ca.pem"
+        pins = dict(line.split("=", 1) for line in (bundle / "pins/mirror.env").read_text().splitlines())
+        ca_pin = "sha384:" + hashlib.sha384(trust.read_bytes()).hexdigest()
+        environment = dict(pins, CREDENTIALS_DIRECTORY=str(credentials),
+                           COVEN_MIRROR_TLS_CA_PIN=ca_pin, PATH="/usr/bin:/bin", TMPDIR=str(root))
+        launch = [libexec / "coven-mirror-native-launch"]
+        for key, refusal in (("COVEN_MIRROR_TLS_CA_PIN", b"CA bundle differs"),
+                             ("COVEN_MIRROR_EXECUTABLE_PIN", b"executable pin differs")):
+            rejected = dict(environment)
+            rejected[key] = "sha384:" + "0" * 96
+            checked = subprocess.run(launch, cwd=root, env=rejected, capture_output=True, timeout=8)
+            assert checked.returncode and not checked.stdout and refusal in checked.stderr, checked
+        if notify:
+            notification = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            notification.settimeout(10)
+            notification.bind(str(root / "notify"))
+            environment["NOTIFY_SOCKET"] = str(root / "notify")
+        with log.open("wb") as stderr:
+            process = subprocess.Popen(launch, env=environment, cwd=root, stderr=stderr,
+                                       stdout=subprocess.DEVNULL)
     try:
+        if notification is not None:
+            ready = notification.recv(4096)
+            assert b"READY=1" in ready.splitlines(), ready
+            barrier, descriptors, _, _ = socket.recv_fds(notification, 4096, 1)
+            for descriptor in descriptors:
+                os.close(descriptor)
+            assert b"BARRIER=1" in barrier.splitlines() and len(descriptors) == 1, barrier
         deadline = time.monotonic() + 5
         port = 8419
         while True:
@@ -84,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
                 time.sleep(0.01)
         authority = f"localhost:{port}"
         (published / "tls/authority").write_text(authority + "\n")
-        trusted = ssl.create_default_context(cafile=root / "ca.pem")
+        trusted = ssl.create_default_context(cafile=trust)
         def request(method, path, host=authority):
             with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
                 with trusted.wrap_socket(raw, server_hostname="localhost") as tls:
@@ -103,6 +146,14 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         print(log.read_text(), file=sys.stderr)
         raise
     finally:
+        if notification is not None:
+            notification.close()
         if process.poll() is None:
             process.terminate()
         process.wait(5)
+    if bundle is not None:
+        assert not list(root.glob("tmp.*")), "the launcher left staging files"
+    if notification is not None:
+        assert process.returncode == 143, process.returncode
+        with socket.socket() as client:
+            assert client.connect_ex(("127.0.0.1", 8419)) != 0, "the listener survived shutdown"

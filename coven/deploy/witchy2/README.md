@@ -7,6 +7,32 @@ HTTP, and the public files. The forwarding service has no TLS key and
 does not receive plaintext. The service units use the Debian systemd
 binary path. [systemd socket proxy](https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html)
 
+## Build the native mirror bundle
+
+On a trusted Linux build machine of the destination architecture, use
+`witchyc` built with the pinned AWS-LC FIPS provider and configure the
+pinned Lean SDK. From `coven/`, run:
+
+```sh
+WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh mirror-native ./mirror-release
+```
+
+Use the archive verification and installation below with
+`mirror-release/coven-mirror-native.tar`. The bundle provides the native
+Witchy listener, the TLS identity checker and the systemd unit and launcher.
+Install the two executable pins from `pins/mirror.env` and add the
+independently provisioned `COVEN_MIRROR_TLS_CA_PIN`. Systemd supplies the
+key and CA files as service credentials. The launcher checks the executable
+pins, validates the published identity and CA pin, and reports readiness
+after the listener binds in the service's private network namespace.
+
+The provisioned public tree, authority, certificate chain and key use the
+paths below. The other bundle roles provide the existing administration
+and provisioning commands. To check an extracted native bundle in a
+disposable Linux environment, run the mirror witness with
+`--bundle EXTRACTED_BUNDLE --systemd-notify`. The witness uses Python as
+an independent TLS client and checks the launcher's readiness notification.
+
 ## Build and install the runtime
 
 On the trusted build machine use the matching Witchy compiler and Linux

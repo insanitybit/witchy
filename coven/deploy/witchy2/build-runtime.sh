@@ -3,24 +3,37 @@
 set -euo pipefail
 umask 022
 
-if [[ $# != 3 || ( "$1" != mirror && "$1" != private && "$1" != runner && "$1" != publisher && "$1" != release ) ]]; then
+if [[ $# == 2 && "$1" == mirror-native ]]; then
+    role=$1
+    output=$2
+elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
+    role=$1
+    host=$2
+    output=$3
+else
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror-native NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
-role=$1
-host=$2
-output=$3
 deploy=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(cd -- "$deploy/../../witchy2" && pwd -P)
 compiler=${WITCHYC:-witchyc}
-if [[ ! -f "$host" || ! -x "$host" ]]; then
-    echo "supply the executable Linux Witchy Wasmtime host from the matching toolchain" >&2
-    exit 2
+if [[ "$role" == mirror-native ]]; then
+    case $(uname -sm) in
+        'Linux aarch64') native_target=linux-arm64 ;;
+        'Linux x86_64') native_target=linux-x86-64 ;;
+        *) echo "build the native mirror on its Linux target" >&2; exit 2 ;;
+    esac
+else
+    if [[ ! -f "$host" || ! -x "$host" ]]; then
+        echo "supply the executable Linux Witchy Wasmtime host from the matching toolchain" >&2
+        exit 2
+    fi
+    case $(LC_ALL=C file -bL -- "$host") in
+        'ELF 64-bit LSB '*aarch64* | 'ELF 64-bit LSB '*x86-64*) ;;
+        *) echo "Coven deployment requires a Linux ARM64 or x86-64 ELF host" >&2; exit 2 ;;
+    esac
 fi
-case $(LC_ALL=C file -bL -- "$host") in
-    'ELF 64-bit LSB '*aarch64* | 'ELF 64-bit LSB '*x86-64*) ;;
-    *) echo "Coven deployment requires a Linux ARM64 or x86-64 ELF host" >&2; exit 2 ;;
-esac
 
 hash() {
     if command -v sha384sum >/dev/null 2>&1; then
@@ -36,11 +49,14 @@ stage=$(mktemp -d "$output/.build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tree="$stage/tree"
 prefix="$tree/opt/coven"
-mkdir -p "$prefix/bin" "$prefix/libexec/coven" "$tree/systemd" "$tree/pins"
-install -m 0755 "$host" "$prefix/bin/witchy-wasmtime-host"
-install -m 0755 "$src/coven" "$prefix/libexec/coven/coven"
-install -m 0644 "$src"/coven_*.py "$src"/witchy_{compiler,release}.py "$prefix/libexec/coven/"
-ln -s ../libexec/coven/coven "$prefix/bin/coven"
+mkdir -p "$prefix/libexec" "$tree/systemd" "$tree/pins"
+if [[ "$role" != mirror-native ]]; then
+    mkdir -p "$prefix/bin" "$prefix/libexec/coven"
+    install -m 0755 "$host" "$prefix/bin/witchy-wasmtime-host"
+    install -m 0755 "$src/coven" "$prefix/libexec/coven/coven"
+    install -m 0644 "$src"/coven_*.py "$src"/witchy_{compiler,release}.py "$prefix/libexec/coven/"
+    ln -s ../libexec/coven/coven "$prefix/bin/coven"
+fi
 
 build() {
     local entry=$1 destination=$2 pages=$3 stack=$4
@@ -56,7 +72,19 @@ pin() {
     printf '%s=sha384:%s\n' "$2" "${checksum%% *}"
 }
 
-if [[ "$role" == mirror ]]; then
+if [[ "$role" == mirror-native ]]; then
+    install -m 0644 "$deploy/coven-mirror-native.service" "$tree/systemd/coven-mirror.service"
+    install -m 0644 "$deploy"/coven-public.{service,socket} "$tree/systemd/"
+    install -m 0755 "$deploy/coven-mirror-native-launch" "$prefix/libexec/"
+    "$compiler" build "$src/mirror_https.wy" -o "$prefix/libexec/coven-mirror" \
+        "--target=$native_target" "--manifest=$src/mirror-https.native.grants.toml"
+    "$compiler" build "$src/mirror_tls_check.wy" -o "$prefix/libexec/coven-mirror-tls-check" \
+        "--target=$native_target" "--manifest=$src/mirror-tls-check.native.grants.toml"
+    {
+        pin "$prefix/libexec/coven-mirror" COVEN_MIRROR_EXECUTABLE_PIN
+        pin "$prefix/libexec/coven-mirror-tls-check" COVEN_MIRROR_TLS_CHECK_PIN
+    } > "$tree/pins/mirror.env"
+elif [[ "$role" == mirror ]]; then
     install -m 0644 "$deploy"/coven-{mirror.service,public.service,public.socket} "$tree/systemd/"
     build mirror_https "$prefix/libexec/coven-mirror.wasm" 9 16384
     build mirror_tls_check "$prefix/libexec/coven-mirror-tls-check.wasm" 48 65536
