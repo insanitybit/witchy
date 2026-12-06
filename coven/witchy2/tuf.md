@@ -428,6 +428,16 @@ launcher verifies the directory's owner, mode, and access ACL. Run
 `python3 coven/witchy2/tests/native_cache_lock_witness.py "$(command -v witchyc)"`
 to check contention, independent caches, and lock release on process exit.
 
+The history request can exceed the default 1 MiB native `Exec` request
+budget. Set `[limits].exec-request-bytes` to cover the frame and metadata
+when launching the history worker through `Exec`. This witness checks
+the default limit, refusal one byte below the request size, and the exact
+checkpoint saved at the configured limit.
+
+```sh
+python3 coven/witchy2/tests/native_checkpoint_exec_witness.py "$(command -v witchyc)" "$selector_fixture"
+```
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass

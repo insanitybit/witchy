@@ -15,7 +15,6 @@ use core::{
 const EXEC: u64 = 262144;
 const HANDLE_BASE: u64 = 1 << 24;
 const MAX_HANDLES: usize = 4096;
-const MAX_PENDING: usize = 1 << 20;
 const CHUNK: usize = 16384;
 
 unsafe extern "C" {
@@ -33,6 +32,7 @@ struct Entry {
     args: Buffer,
     argc: u32,
     invalid: bool,
+    over_request_budget: bool,
     arg: [u8; 4097],
     arg_len: usize,
     output: Buffer,
@@ -64,6 +64,7 @@ impl Entry {
             args: Buffer::EMPTY,
             argc: 0,
             invalid: false,
+            over_request_budget: false,
             arg: [0; 4097],
             arg_len: 0,
             output: Buffer::EMPTY,
@@ -229,6 +230,7 @@ fn reset(entry: &mut Entry) {
     entry.arg_len = 0;
     entry.argc = 0;
     entry.invalid = false;
+    entry.over_request_budget = false;
     entry.deadline = 0;
     entry.output_limit = 0;
     entry.limited = false;
@@ -246,9 +248,16 @@ fn send(channel: c_int, bytes: &[u8], send: fn(c_int, &[u8]) -> c_int) {
     }
 }
 
+fn request_room(entry: &mut Entry, bytes: usize) -> bool {
+    if PENDING.get() + bytes > super::exec_pending::request_limit() {
+        entry.over_request_budget = true;
+    }
+    !entry.over_request_budget
+}
+
 fn start(entry: &mut Entry, program: u32) -> u64 {
-    if entry.invalid || entry.refused != 0 {
-        let code = if entry.refused != 0 { entry.refused } else { 2 };
+    if entry.over_request_budget || entry.invalid || entry.refused != 0 {
+        let code = if entry.over_request_budget { 3 } else if entry.refused != 0 { entry.refused } else { 2 };
         reset(entry);
         return failed(code);
     }
@@ -349,10 +358,10 @@ fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
             }
         }
         2 => {
-            if entry.kind != 1 || value > 255 || PENDING.get() >= MAX_PENDING {
+            if entry.kind != 1 || value > 255 {
                 trap();
             }
-            if entry.arg_len <= 4096 {
+            if entry.arg_len <= 4096 && request_room(entry, 1) {
                 entry.arg[entry.arg_len] = value as u8;
                 entry.arg_len += 1;
                 PENDING.set(PENDING.get() + 1);
@@ -367,14 +376,15 @@ fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
             if length > 4096 || entry.arg[..length].contains(&0) || entry.argc >= 64 {
                 entry.invalid = true;
                 PENDING.set(PENDING.get() - length);
-            } else {
-                if PENDING.get() >= MAX_PENDING
-                    || !entry.args.append(&entry.arg[..length])
+            } else if request_room(entry, 1) {
+                if !entry.args.append(&entry.arg[..length])
                     || !entry.args.append(&[0])
                 {
                     trap();
                 }
                 PENDING.set(PENDING.get() + 1);
+            } else {
+                PENDING.set(PENDING.get() - length);
             }
             entry.argc = entry.argc.saturating_add(1);
             entry.arg_len = 0;
@@ -423,14 +433,15 @@ fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
             entry.code as u64
         }
         8 => {
-            if entry.kind != 1
-                || value > 255
-                || PENDING.get() >= MAX_PENDING
-                || !entry.input.append(&[value as u8])
-            {
+            if entry.kind != 1 || value > 255 {
                 trap();
             }
-            PENDING.set(PENDING.get() + 1);
+            if request_room(entry, 1) {
+                if !entry.input.append(&[value as u8]) {
+                    trap();
+                }
+                PENDING.set(PENDING.get() + 1);
+            }
             0
         }
         9 => {
@@ -472,7 +483,7 @@ fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
             0
         }
         13 | 14 => {
-            if entry.kind != 1 || value > 255 || PENDING.get() >= MAX_PENDING {
+            if entry.kind != 1 || value > 255 {
                 trap();
             }
             if op == 13 && entry.env_name_len <= 64 {
@@ -505,8 +516,10 @@ fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
                 return 0;
             }
             let need = name + value + 2;
-            if PENDING.get() + need > MAX_PENDING
-                || !entry.env.append(&entry.env_name[..name])
+            if !request_room(entry, need) {
+                return 0;
+            }
+            if !entry.env.append(&entry.env_name[..name])
                 || !entry.env.append(b"=")
                 || !entry.env.append(&entry.env_value[..value])
                 || !entry.env.append(&[0])

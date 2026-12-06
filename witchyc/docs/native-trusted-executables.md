@@ -148,6 +148,10 @@ checked `main`, before proof work:
 - `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
   plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
   argument can choose or add a program.
+- `[limits].exec-request-bytes` bounds pending native `Exec` arguments,
+  environment, and standard input together. The default is 1 MiB and the
+  manifest can set a value from 0 to 4194304 bytes. A command that exceeds
+  the bound fails with `TooLarge` before spawning a child.
 - A `File<Read>` snapshots up to 1 MiB by default. A native manifest may
   set `[limits].file-bytes` from 1 to 2097152 for that file. The run's
   `fs-bytes` budget still applies.

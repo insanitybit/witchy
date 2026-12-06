@@ -437,6 +437,7 @@ struct NativeLaunch {
     exec_processes_seen: bool,
     exec_budget_seen: bool,
     exec_budget: u64,
+    exec_request_bytes: Option<usize>,
     exec_deadline_ms: Option<u32>,
     dir_fd: c_int,
     write_dir_fd: c_int,
@@ -500,6 +501,7 @@ impl NativeLaunch {
             exec_processes_seen: false,
             exec_budget_seen: false,
             exec_budget: 1048576,
+            exec_request_bytes: None,
             exec_deadline_ms: None,
             dir_fd: -1,
             write_dir_fd: -1,
@@ -845,6 +847,9 @@ impl NativeLaunch {
                 return 2;
             }
             super::exec_guest::configure_budget(self.exec_budget);
+            if let Some(bytes) = self.exec_request_bytes {
+                super::exec_pending::configure_request_limit(bytes);
+            }
             witchy_exec_granted();
             let (programs, count) = super::exec_guest::program_names();
             // SAFETY: program_names returns the table of live launch names.
@@ -1388,6 +1393,15 @@ fn read_manifest(
                         .filter(|&bytes| (1..=super::broker_directory::MAX_WRITE_BYTES).contains(&bytes))
                     else { return fail(); };
                     if required & 2048 == 0 || mac.write_file_bytes.replace(bytes as usize).is_some() {
+                        return fail();
+                    }
+                    continue;
+                }
+                if name == b"exec-request-bytes" {
+                    let Some(bytes) = super::budget::parse_limit(value)
+                        .filter(|&bytes| bytes <= super::exec_pending::MAX_BYTES as u64)
+                    else { return fail(); };
+                    if required & 262144 == 0 || mac.exec_request_bytes.replace(bytes as usize).is_some() {
                         return fail();
                     }
                     continue;

@@ -23,6 +23,9 @@ use std::collections::BTreeMap;
 #[path = "../../../runtime/native/exec_deadline_limits.rs"]
 mod exec_deadline;
 
+#[path = "../../../runtime/native/exec_request_limits.rs"]
+mod exec_request_limits;
+
 #[path = "../../../runtime/native/file_limits.rs"]
 mod file_limits;
 
@@ -571,6 +574,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
             "net-bytes" => (takes(&["Net", "Listener", "Socket"]), 1 << 40),
             "exec-bytes" => (takes(&["Exec"]), 256 << 20),
+            "exec-request-bytes" => (takes(&["Exec"]), exec_request_limits::MAX_BYTES as u64),
             "exec-deadline-ms" => (takes(&["Exec"]), u64::from(exec_deadline::MAX_MS)),
             // Linux: each program's RLIMIT_NPROC is the user's process count when it starts plus
             // this (not enforced for root, which the kernel exempts).
@@ -582,7 +586,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             // Beside the run's own: each connection's worker and broker start with this much.
             "fs-bytes-per-connection" => (takes(&["Socket"]) && takes(&["File<Read>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "fs-entries-per-connection" => (takes(&["Socket"]) && takes(&["Dir", "Dir<Write>"]), 1 << 40),
-            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, write-file-bytes, fs-entries, net-bytes, exec-bytes, exec-deadline-ms, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
+            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, write-file-bytes, fs-entries, net-bytes, exec-bytes, exec-request-bytes, exec-deadline-ms, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
         };
         if !applies { errors.push(format!("[limits].{key} limits a grant main does not take")); continue; }
         let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-deadline-ms" | "exec-processes" | "file-bytes" | "write-file-bytes");
@@ -619,6 +623,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         shown_limits.push(format!("exec-deadline-ms = {} (default)", exec_deadline::DEFAULT_MS));
     }
     if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-processes ")) { shown_limits.push("exec-processes = 256 (default)".into()); }
+    if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-request-bytes ")) {
+        shown_limits.push(format!("exec-request-bytes = {} (default)", exec_request_limits::DEFAULT_BYTES));
+    }
     if !shown_limits.is_empty() { review.push(format!("limits: {}", shown_limits.join(", "))); }
     // Each connection runs in a new worker from a supervisor that never ran guest code, with a
     // broker of its own: a read file and the input are read once at launch and each worker reads
@@ -828,6 +835,16 @@ mod tests {
         let two = format!("{text}output = {{ root = \"/tmp/output\", lock-ms = 0 }}\n");
         assert!(planned(&two, &[parameter("state", "Dir<Read>"), parameter("output", "Dir<Write>")])
             .unwrap_err().contains("lock only one directory"));
+    }
+
+    #[test]
+    fn exec_request_budget_applies_only_to_an_exec_grant() {
+        let text = "[launch]\nversion = 1\n[exec]\nexec = { dir = \"/tmp/exec\", programs = [\"worker\"] }\n[limits]\nexec-request-bytes = 4194304\n";
+        let entry = [parameter("exec", "Exec")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("limit\texec-request-bytes\t4194304\n"));
+        assert!(planned(text, &[]).unwrap_err().contains("limits a grant main does not take"));
+        assert!(planned(&text.replace("4194304", "4194305"), &entry).unwrap_err().contains("from 0 to 4194304"));
     }
 
     #[test]
