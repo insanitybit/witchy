@@ -1,6 +1,6 @@
-// A bounded FIFO that owns its items, as one sealed type: the storage beside the numbers its
-// invariants are about. `push` and `pop` take `&mut` into `slots`, which no invariant reads,
-// and their contracts and the invariants are proved over `head`, `count` and `capacity`.
+// A sealed FIFO that owns its items. The invariants bound its indices and require
+// storage for the entire ring. Push and pop borrow individual elements, preserving
+// the storage length even though they may change the element.
 import console
 import option
 import vec
@@ -18,13 +18,19 @@ pub sealed type Ring<T>:
     invariant capacity <= 65536
     invariant head < capacity
     invariant count <= capacity
+    invariant slots.len() >= capacity
 
 impl<T: Any + Discard> Ring<T>:
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<Ring<T>, U64>:
+        ensures true
+        proof:
+            auto
         if capacity == 0 || capacity > 65536:
             return Err(1)
         var slots: Vec<Option<T>> = Vec.new(allocator, capacity)?
         for index in 0..capacity:
+            invariant index <= capacity
+            invariant slots.len() == index
             match slots.push_mut(allocator, None):
                 Ok:
                     ()

@@ -87,6 +87,5 @@ packages/config-app.wy launch-refused usage: executable
 packages/httpd-app.wy launch-refused usage: executable
 programs/fileserver.wy killed SIGALRM (no client connects, and the native launcher's deadline ends the wait)
 programs/ledger.wy launch-refused usage: executable
-thin-links/box.wy differs prints a box address, which is the target's
 tls/record.wy build-refused macos-arm64 native target: native TLS record cryptography requires
 vec-string/bulk-append-no-room.wy differs the heap that is full is the Wasm build's; on native there is room

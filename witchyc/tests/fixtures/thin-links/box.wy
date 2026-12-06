@@ -6,7 +6,11 @@ fn main(out: Console<Write>, a: Allocator):
             out.print_int(original)
         Ok(owner):
             var x = move owner
-            out.print_int(memory.ptr_address(memory.as_ptr(&x)))
+            let address = memory.ptr_address(memory.as_ptr(&x))
+            if address != 0 && address % 8 == 0:
+                out.print_int(1)
+            else:
+                out.print_int(0)
             let loan = memory.box_mut(&mut x)
             *loan = 43
             out.print_int(memory.unbox(move x))
