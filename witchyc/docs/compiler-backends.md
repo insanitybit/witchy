@@ -66,7 +66,7 @@ cancellation on both targets. A differential check against local main produced
 byte-identical Wasm for directory traversal, bulk file I/O, secret-store file
 descriptors, and TCP cancellation.
 
-On macOS ARM64, 605 Rust tests passed and one was ignored. Wasm passed all
+On macOS ARM64, 606 Rust tests passed and one was ignored. Wasm passed all
 2,106 runnable fixtures and eleven guarded-form comparisons with both fresh
 and warm proof caches. Native passed 2,019 fixtures in each cache state,
 including exact output comparisons, with zero failures or timeouts. The
@@ -74,6 +74,10 @@ qualification list accounts for the other 87 expectations specific to this
 target. All three independent false-contract controls refused before native
 publication. The focused native secret-store lookup-rights test also passed
 with the pinned FIPS provider.
+
+After rebasing over the stable-backtrace change, twelve focused fixtures
+passed on both targets. Four interpolation fixtures also emitted byte-identical
+Wasm modules against local main, including their backtrace labels.
 
 During qualification the split build paths exposed three embedded copies of
 all 81 bundled standard modules. The shared static table restores one embedded
