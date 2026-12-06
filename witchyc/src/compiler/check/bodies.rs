@@ -3,6 +3,19 @@ use super::diagnostics::missing_main;
 use super::*;
 use crate::compiler::logical_body::EntryGrant;
 
+#[derive(Clone)]
+struct BodyCheckpoint {
+    input: a::Program,
+    layouts: Types,
+    functions: Vec<Function>,
+    effects: Vec<crate::compiler::effects::Facts>,
+    assertion_sites: BTreeMap<(usize, usize), (u32, String, String)>,
+}
+
+thread_local! {
+    static BODY_CHECKPOINT: std::cell::RefCell<Option<BodyCheckpoint>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(super) fn checked_program(program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<Program> {
     let mut expanded = prepare(program)?;
     loop {
@@ -133,7 +146,31 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
         signatures.get(key).and_then(|s| s.params.first()).copied().ok_or_else(|| error("missing checked test reporter"))
     }).transpose()?;
     LATER.with(|later| later.borrow_mut().clear());
-    for declaration in &program.declarations {
+    let checkpoint = crate::compiler::compiler_session::active()
+        .then(|| program.declarations.iter().position(|d| {
+            matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
+        })).flatten();
+    let mut start = 0;
+    if let Some(index) = checkpoint {
+        BODY_CHECKPOINT.with_borrow(|saved| {
+            if let Some(saved) = saved.as_ref().filter(|saved| program.same_except_body(&saved.input, index)) {
+                layouts = saved.layouts.clone();
+                functions = saved.functions.clone();
+                effects = saved.effects.clone();
+                assertion_sites = saved.assertion_sites.clone();
+                start = index;
+            }
+        });
+    }
+    let mut pending = None;
+    for (slot, declaration) in program.declarations.iter().enumerate().skip(start) {
+        if start == 0 && first.is_none() && required.is_empty()
+            && checkpoint == Some(slot) && slot > 0 {
+            pending = Some(BodyCheckpoint {
+                input: program.clone(), layouts: layouts.clone(), functions: functions.clone(),
+                effects: effects.clone(), assertion_sites: assertion_sites.clone(),
+            });
+        }
         let a::Declaration::Function(f) = declaration else {
             continue;
         };
@@ -470,6 +507,9 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
         crate::compiler::scalar_vc::view_projection(&functions,id).map_err(|mut e|{e.span=span.clone();e})?;
     }
     layouts.validate_reference_storage()?;
+    if required.is_empty() && let Some(pending) = pending {
+        BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
+    }
     let implements = program.implements.iter().map(|i| (i.trait_name.clone(), i.target.clone())).collect();
     Ok(Program { assertion_sites,
         functions,

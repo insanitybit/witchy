@@ -409,6 +409,34 @@ pub struct Program {
     pub key_roots: Vec<(String, u32)>,
 }
 
+// A new AST field requires an explicit equality decision.
+macro_rules! equal_fields_except {
+    ($value:expr, $other:expr, $ty:ident, $omitted:ident, $($field:ident),+ $(,)?) => {{
+        let $ty { $omitted: _, $($field),+ } = $value;
+        true $(&& $field == &$other.$field)+
+    }};
+}
+
+impl Program {
+    pub(crate) fn same_except_body(&self, other: &Self, index: usize) -> bool {
+        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots)
+            || self.declarations.len() != other.declarations.len()
+        {
+            return false;
+        }
+        self.declarations.iter().zip(&other.declarations).enumerate().all(|(at, (left, right))| {
+            if at != index {
+                return left == right;
+            }
+            match (left, right) {
+                (Declaration::Function(left), Declaration::Function(right)) =>
+                    equal_fields_except!(left, right, Function, body, name, generics, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, borrows),
+                _ => false,
+            }
+        })
+    }
+}
+
 /// `impl Trait for Type`, after its methods became functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Implements {
