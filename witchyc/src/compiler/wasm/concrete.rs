@@ -253,6 +253,29 @@ pub(super) fn apply_proofs(program: &mut c::Program, proved: &std::collections::
     program.proved_unreachable = flags(UNREACHABLE_PROVED);
 }
 
+/// Keep interpolation labels stable when a preceding edit shifts source offsets.
+fn interpolation_backtrace_name(definition: &str, display_name: &str) -> Option<String> {
+    let definition = definition.split('@').next()?.strip_prefix("Format#")?;
+    let (_, operation) = definition.split_once('.')?;
+    let mut name = format!("interpolation.{operation}");
+    if let Some(arguments) = display_name.find('<') {
+        name.push_str(&display_name[arguments..]);
+    }
+    Some(name)
+}
+
+#[cfg(test)]
+#[test]
+fn interpolation_backtrace_labels_keep_types_and_ignore_offsets() {
+    for offset in [11, 243] {
+        let definition = format!("Format#{offset}.push_onto@main");
+        let display_name = format!("Format{offset}.push_onto<U64, U8>");
+        assert_eq!(interpolation_backtrace_name(&definition, &display_name).as_deref(),
+            Some("interpolation.push_onto<U64, U8>"));
+    }
+    assert_eq!(interpolation_backtrace_name("Format11.push_onto", "Format11.push_onto"), None);
+}
+
 pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,crate::compiler::host::SlotKind)>, executable:bool)->Result<c::Program> {
     let main_params=plan.instances.get(plan.main as usize).map(|i|i.function.locals.iter().take(main_parameters).map(|l|l.ty).collect::<Vec<_>>()).unwrap_or_default();
     // What each emitted function holds, by name: a refusal below says which one imports it.
@@ -271,8 +294,12 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     }).collect::<Result<Vec<_>>>()?.join(",");
     let selected=plan.definitions.iter().map(|f|(f.name.clone(),f.checked_nodes)).collect();
     let definitions=plan.instances.iter().map(|i|i.definition.0).collect::<Vec<_>>();
-    let names=plan.instances.iter().map(|i|plan.instance_name(i)).collect();
-    let backtrace_names=plan.instances.iter().map(|i|plan.wasm_instance_name(i)).collect();
+    let (names, backtrace_names) = plan.instances.iter().map(|instance| {
+        let name = plan.instance_name(instance);
+        let definition = &plan.definitions[instance.definition.0 as usize].name;
+        let backtrace = interpolation_backtrace_name(definition, &name);
+        (name, backtrace)
+    }).unzip();
     let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
     // A library may name `Console<Read>` in functions the program never reaches: the module
     // imports the input function only when an emitted function holds the grant or a reference to it.

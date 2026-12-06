@@ -15,12 +15,12 @@ choose their own frame and storage layouts, calling conventions, runtime checks,
 and instruction encodings.
 
 `src/compiler/native/` lowers the logical program through Cranelift and builds
-a native object. `src/compiler/wasm/` owns the Wasm IR, storage and linear memory,
-task lowering, import indices, module encoding, and layout receipts. Each
-backend owns artifact publication. The Wasm package test driver owns the
-test-image format and its runtime adapter. Its lowered representation is
-private. A resident Wasm build can overlap proof preparation with backend
-lowering.
+a native object. `src/compiler/wasm/` owns the Wasm IR, storage and linear
+memory, task lowering, import indices, module encoding, backtrace labels, and
+layout receipts. Each backend owns artifact publication. The Wasm package test
+driver owns the test-image format and its runtime adapter. Its lowered
+representation is private. A resident Wasm build can overlap proof preparation
+with backend lowering.
 
 ## Deliberate target differences
 
