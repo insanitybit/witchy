@@ -22,7 +22,6 @@ witchyc build grimoire/native/grimoire.wy -o "$work/grimoire-limited" \
 python3 grimoire/tests/native_scaffold_witness.py "$work/grimoire" "$work/grimoire-limited"
 ```
 
-The standalone binary passes the words after `--` to its Witchy entry point.
-Running `"$work/grimoire" -- new sample --tool` creates `sample` under the
+Running `"$work/grimoire" new sample --tool` creates `sample` under the
 current directory. Both build and launch use the normal native proof and
 capability checks. Python is used by the optional qualification harness.

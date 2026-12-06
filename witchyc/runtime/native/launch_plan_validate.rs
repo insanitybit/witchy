@@ -27,7 +27,7 @@ fn fields(line: &[u8]) -> Option<([&[u8]; MAX_FIELDS], usize)> {
 fn record_width(tag: &[u8]) -> Option<usize> {
     Some(match tag {
         b"flag" => 6,
-        b"limit" | b"args" | b"store" | b"object" | b"identity" => 3,
+        b"limit" | b"args" | b"cli-args" | b"store" | b"object" | b"identity" => 3,
         b"socket" | b"env" | b"grant" | b"net" | b"listen" | b"exec-env" => 2,
         b"output" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,

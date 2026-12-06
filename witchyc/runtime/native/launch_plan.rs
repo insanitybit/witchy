@@ -170,12 +170,12 @@ impl Launch {
         find_flag(self, name).map(|index| self.flags[index])
     }
 
-    /// How many words follow `--`.
+    /// How many words are bound to Args.
     pub(super) fn word_count(&self) -> c_uint {
         self.word_count
     }
 
-    /// The words after `--`, in order.
+    /// The words bound to Args, in order.
     pub(super) fn words(&self) -> impl Iterator<Item = &CStr> {
         // SAFETY: `witchy_launch_arguments` stores only argument strings,
         // which outlive the launch, and counts the ones it stored.
@@ -374,19 +374,29 @@ fn find_flag(launch: &Launch, name: &[u8]) -> Option<usize> {
     (0..launch.flag_count as usize).find(|&i| launch.flags[i].name() == name)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Words {
+    None,
+    AfterSeparator,
+    CommandLine,
+}
+
 /// Checks all argument names and values before duplicating inherited descriptors.
 /// The launch keeps pointers to the arguments, which must outlive it. A
 /// missing list is refused.
 pub(super) fn witchy_launch_arguments(
     launch: &mut Launch,
     args: Option<&Argv<'_>>,
-    words: bool,
+    words: Words,
 ) -> bool {
     let Some(args) = args else {
         return refuse();
     };
+    if words == Words::CommandLine && launch.flag_count != 0 {
+        return refuse();
+    }
     let mut i = 1usize;
-    let mut after_words = false;
+    let mut after_words = words == Words::CommandLine;
     while i < args.len() {
         let Some(argument) = args.get(i) else {
             return refuse();
@@ -402,7 +412,7 @@ pub(super) fn witchy_launch_arguments(
             continue;
         }
         if arg == b"--" {
-            if !words {
+            if words == Words::None {
                 return argument_refuse(None, b"this executable takes no words after `--`");
             }
             after_words = true;
@@ -939,7 +949,7 @@ pub(super) mod opening {
         let args = unsafe { Argv::new(3, argv.as_ptr().cast()) };
         let mut launch: Launch = unsafe { core::mem::zeroed() };
         assert!(witchy_launch_read(&text, &mut launch));
-        assert!(witchy_launch_arguments(&mut launch, args.as_ref(), false));
+        assert!(witchy_launch_arguments(&mut launch, args.as_ref(), Words::None));
         let fd = witchy_launch_open(&mut launch, 1, c"arg", c"input", c"literal", &root_c);
         assert!(fd >= 0);
         let mut leaf = [0 as c_char; 256];
@@ -1107,7 +1117,7 @@ mod tests {
         let args = unsafe { Argv::new(argv.len() as c_int, argv.as_ptr().cast()) };
         let mut launch: Launch = unsafe { core::mem::zeroed() };
         assert!(witchy_launch_read(&text, &mut launch));
-        assert!(witchy_launch_arguments(&mut launch, args.as_ref(), false));
+        assert!(witchy_launch_arguments(&mut launch, args.as_ref(), Words::None));
         assert_eq!(witchy_launch_descriptor(&launch, &name), pipe_fds[0]);
         let copy = witchy_launch_take(&mut launch, pipe_fds[0]);
         assert!(copy >= 3 && copy != pipe_fds[0]);
@@ -1140,7 +1150,7 @@ mod tests {
         let args = unsafe { Argv::new(1, argv.as_ptr().cast()) };
         let mut launch: Launch = unsafe { core::mem::zeroed() };
         assert!(witchy_launch_read(&text, &mut launch));
-        assert!(!witchy_launch_arguments(&mut launch, args.as_ref(), false));
+        assert!(!witchy_launch_arguments(&mut launch, args.as_ref(), Words::None));
         assert_eq!(launch.sources[0].copy, -1);
         unsafe {
             close(pipe_fds[0]);

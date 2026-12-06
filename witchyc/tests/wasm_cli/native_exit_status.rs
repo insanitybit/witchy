@@ -45,3 +45,48 @@ fn main(args: Args, out: Console<Write>) -> Result<(), U64>:
     assert!(!refused.status.success(), "{refused:?}");
     assert!(String::from_utf8_lossy(&refused.stderr).contains("main must return unit"), "{refused:?}");
 }
+
+#[test]
+fn native_command_line_words_are_data() {
+    let fixture = Fixture::new();
+    let source = r#"fn main(args: Args, out: Console<Write>):
+    for index in 0..args.raw_count():
+        let length = args.raw_select(index)
+        for byte in 0..length:
+            out.print_byte(U8.truncate(args.raw_byte(byte)))
+        out.print_byte(U8.truncate(10))
+"#;
+    let manifest = "[launch]\nversion = 1\n[args]\nargs = { count = 3, max-bytes = 32, command-line = true }\n";
+    fs::write(fixture.0.join("words.wy"), source).unwrap();
+    fs::write(fixture.0.join("words.toml"), manifest).unwrap();
+    let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
+    let built = Command::new(super::compiler_path())
+        .current_dir(&fixture.0)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["build", "words.wy", "-o", "words", target, "--manifest=words.toml"])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+
+    let run = |words: &[&str]| {
+        Command::new(fixture.0.join("words")).env_clear().args(words).output().unwrap()
+    };
+    let empty = run(&[]);
+    assert!(empty.status.success() && empty.stdout.is_empty(), "{empty:?}");
+    let passed = run(&["--dir=/etc", "--", "café"]);
+    assert!(passed.status.success(), "{passed:?}");
+    assert_eq!(passed.stdout, "--dir=/etc\n--\ncafé\n".as_bytes());
+    for invalid in [
+        run(&["a", "b", "c", "d"]),
+        run(&["a word whose bytes exceed the configured maximum"]),
+    ] {
+        assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
+        assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    }
+
+    fs::write(fixture.0.join("words.toml"), format!("{manifest}\n[flags]\ndata = {{ type = \"path\", required = true }}\n")).unwrap();
+    let refused = fixture.run(&["native-plan", "words.wy", "words.toml"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot be combined with declared launch flags"), "{refused:?}");
+}

@@ -319,17 +319,34 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             }
             ("env", _) => wrong("an Env is a list of variable names (`[\"LANG\"]`)"),
             ("args", _) => {
-                let limits = match value {
-                    Value::Bool(true) => Some((16, 4096)),
-                    Value::Table(table) if !table.is_empty() && table.keys().all(|k| k == "count" || k == "max-bytes") => {
+                let admission = match value {
+                    Value::Bool(true) => Some(((16, 4096), false)),
+                    Value::Table(table) if !table.is_empty() && table.keys().all(|k| matches!(k.as_str(), "count" | "max-bytes" | "command-line")) => {
                         let number = |key: &str, default: u64, most: u64| match table.get(key) { None => Some(default), Some(Value::Number(n)) if (0..=most).contains(n) => Some(*n), _ => None };
-                        number("count", 16, 256).zip(number("max-bytes", 4096, 65_536))
+                        let command_line = match table.get("command-line") {
+                            None => Some(false),
+                            Some(Value::Bool(value)) => Some(*value),
+                            _ => None,
+                        };
+                        number("count", 16, 256).zip(number("max-bytes", 4096, 65_536)).zip(command_line)
                     }
                     _ => None,
                 };
-                let Some((count, bytes)) = limits else { wrong("an Args is `true` or `{ count = 16, max-bytes = 4096 }` (at most 256 words and 65536 bytes)"); continue };
-                records.push(vec!["args".into(), count.to_string(), bytes.to_string()]);
-                review.push(format!("{name}: Args, at most {count} words and {bytes} bytes, the words after `--`"));
+                let Some(((count, bytes), command_line)) = admission else {
+                    wrong("an Args is `true` or a table with `count` (0 to 256), `max-bytes` (0 to 65536) and the boolean `command-line`");
+                    continue;
+                };
+                if command_line && !flags.is_empty() {
+                    wrong("`command-line = true` cannot be combined with declared launch flags");
+                    continue;
+                }
+                let (record, words) = if command_line {
+                    ("cli-args", "every word after the executable name")
+                } else {
+                    ("args", "the words after `--`")
+                };
+                records.push(vec![record.into(), count.to_string(), bytes.to_string()]);
+                review.push(format!("{name}: Args, at most {count} words and {bytes} bytes, {words}"));
             }
             ("net", Value::List(items)) if !items.is_empty() && items.len() <= 16 && items.iter().all(|i| matches!(i, Value::Text(t) if !t.contains(',') && !t.chars().any(char::is_control) && t.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok()))) => {
                 let endpoints: Vec<String> = items.iter().map(|i| if let Value::Text(t) = i { t.clone() } else { unreachable!() }).collect();

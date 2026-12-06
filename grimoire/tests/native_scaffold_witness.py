@@ -17,7 +17,7 @@ def exercise(binary, limited):
         workspace = Path(directory).resolve()
 
         def run(*words, executable=binary):
-            return subprocess.run([executable, "--", "new", *words], cwd=workspace,
+            return subprocess.run([executable, "new", *words], cwd=workspace,
                                   env={"PATH": "/nonexistent"}, capture_output=True, timeout=5)
 
         app = {"witchy.toml", "main.grants.toml", "main.policy", "main.wy"}

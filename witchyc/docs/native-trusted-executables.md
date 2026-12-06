@@ -80,6 +80,16 @@ accepted and changes nothing: a native launch never follows a link.
 declared argument or a runtime source, which only a manifest-bound native executable
 resolves.
 
+## Command-line programs
+
+An `Args` grant normally binds the words following a literal `--`. A native
+command-line program can use `[args]` with
+`args = { count = 16, max-bytes = 4096, command-line = true }` to bind every
+word after the executable name, including any `--`. Count, byte and UTF-8
+checks still apply. A command-line grant cannot be combined with `[flags]`.
+The manifest can use fixed paths, inherited descriptors, and other sources
+that need no launch flags.
+
 ## Process status
 
 A native `main` may return `Result<(), U64>`. `Ok(())` exits with status 0.

@@ -892,7 +892,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"input" => 8,
         b"clock" => 16,
         b"rand" => 32,
-        b"args" => 64,
+        b"args" | b"cli-args" => 64,
         b"env" => 128,
         b"file" => 256,
         b"listen" => 512,
@@ -973,7 +973,7 @@ fn read_manifest(
     use super::launch_args::witchy_args_bind;
     use super::launch_env::witchy_bind_env;
     use super::launch_plan::opening::{witchy_launch_open, witchy_launch_open_parent};
-    use super::launch_plan::{witchy_launch_arguments, witchy_launch_read};
+    use super::launch_plan::{Words, witchy_launch_arguments, witchy_launch_read};
     #[cfg(witchy_native_aws_lc)]
     use super::launch_plan::{witchy_launch_descriptor, witchy_launch_take};
     use super::policy_grants_abi::witchy_bind_policy_grant;
@@ -1003,6 +1003,7 @@ fn read_manifest(
         return fail();
     }
     let mut planned = 0u64;
+    let mut words = Words::None;
     for record in launch.records() {
         let Some(grant) = manifest_grant(record) else {
             return fail();
@@ -1012,9 +1013,16 @@ fn read_manifest(
         if grant & planned & UNIQUE != 0 {
             return fail();
         }
+        if grant == ARGS {
+            words = if record.field(0).is_some_and(|tag| tag.to_bytes() == b"cli-args") {
+                Words::CommandLine
+            } else {
+                Words::AfterSeparator
+            };
+        }
         planned |= grant;
     }
-    if planned != required || !witchy_launch_arguments(launch, args, required & 64 != 0) {
+    if planned != required || !witchy_launch_arguments(launch, args, words) {
         return fail();
     }
     let mut mac = NativeLaunch::new();
@@ -1048,7 +1056,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"args" => {
+            b"args" | b"cli-args" => {
                 let parse = |value: Option<&CStr>, max: u64| -> Option<u32> {
                     let bytes = value?.to_bytes();
                     if !bytes.iter().all(u8::is_ascii_digit) {
@@ -1079,9 +1087,12 @@ fn read_manifest(
                     {
                         // SAFETY: the stream is the C runtime's own, and the
                         // format takes the two unsigned numbers given.
-                        unsafe {
-                            fprintf(err.as_ptr(), c"launch refused: the words after `--` are at most %u, %u bytes in all, UTF-8\n".as_ptr(), words, bytes);
-                        }
+                        let format = if tag == b"cli-args" {
+                            c"launch refused: the command line accepts at most %u words, %u bytes in all, UTF-8\n"
+                        } else {
+                            c"launch refused: the words after `--` are at most %u, %u bytes in all, UTF-8\n"
+                        };
+                        unsafe { fprintf(err.as_ptr(), format.as_ptr(), words, bytes) };
                         return Err(2);
                     }
                     if !witchy_args_bind(word) {
