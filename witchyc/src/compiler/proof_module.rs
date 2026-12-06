@@ -108,7 +108,25 @@ fn emit_with_support(
                     rest = optional.split_once(RING_END).ok_or_else(error)?.1;
                 }
             }
-            text.push_str(rest);
+            if matches!(ring_support, RingSupport::Include)
+                && rest.contains(RING_START)
+                && goal.source.as_ref().is_some_and(|s| s.memory && s.kind == "function_body")
+            {
+                // The candidate must close the whole current goal. Shape
+                // mismatches fall through to the generated proof script.
+                text.push_str("  first\n");
+                for (script, complete) in [(include_str!("proof_ring_direct.lean.in"), true), (rest, false)] {
+                    text.push_str("  |\n");
+                    for line in script.lines() {
+                        text.push_str("  ");
+                        text.push_str(line);
+                        text.push('\n');
+                    }
+                    if complete { text.push_str("    done\n"); }
+                }
+            } else {
+                text.push_str(rest);
+            }
         }
         else if goal.statement=="True" { text.push_str("  exact True.intro\n"); }
         else { text.push_str("  intros\n  first | with_reducible assumption | witchy_inline_omega | assumption | simp_all\n"); }

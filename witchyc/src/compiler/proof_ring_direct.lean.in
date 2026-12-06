@@ -1,0 +1,35 @@
+  intros α Key key cap cells g0 g1 g2 hcap0 hout0 hr0 hr1 hr2 hr3 hr4 hr5 hr6 v0 v1 v2 v3 v4 v5 v6
+  try dsimp only [v0, v1, v2, v3, v4, v5, v6] at *
+  try dsimp only [v0, v1, v2, v3, v4, v5, v6] at *
+  subst cap
+  refine ⟨?_, ?_, ?_, ?_, True.intro⟩
+  · intro zero
+    exact ⟨rfl, rfl, rfl, zero, rfl, hr4, hr5, hr6, True.intro⟩
+  · intro nonempty
+    have positive := Nat.pos_of_ne_zero nonempty
+    have capacityPositive := Nat.lt_of_lt_of_le positive hr4
+    have bounded := hr5.elim id (fun zero => zero.symm ▸ capacityPositive)
+    have entry := (hr6 g0 ⟨Nat.zero_le g0, bounded⟩).2
+      (Or.inl ⟨Nat.le_refl g0, Nat.lt_add_of_pos_right positive⟩)
+    exact ⟨entry.1, entry.2, capacityPositive, True.intro⟩
+  · intro nonempty guard
+    have positive := Nat.pos_of_ne_zero nonempty
+    have next := Nat.lt_sub_iff_add_lt.mp guard
+    have nextBound := Nat.le_of_lt (Nat.lt_of_lt_of_le next hr2)
+    have lengthBound := Nat.le_trans (Nat.sub_le g1 1) hr4
+    refine ⟨Nat.le_trans nextBound (of_decide_eq_true rfl), nextBound, positive,
+      Nat.le_trans lengthBound hr2, rfl, rfl, Nat.sub_add_cancel positive,
+      rfl, lengthBound, Or.inl next, ?_, True.intro⟩
+    intro j bound
+    exact WitchyRing.pop_front_cells_next cells g2 g0 g1 j bound.2 hr4 positive next (hr6 j bound)
+  · intro nonempty guard
+    have positive := Nat.pos_of_ne_zero nonempty
+    have capacityPositive := Nat.lt_of_lt_of_le positive hr4
+    have bounded := hr5.elim id (fun zero => zero.symm ▸ capacityPositive)
+    have wrap : g0 + 1 = g2 := Nat.le_antisymm (Nat.succ_le_of_lt bounded)
+      (Nat.le_of_not_gt (fun next => guard (Nat.lt_sub_iff_add_lt.mpr next)))
+    have lengthBound := Nat.le_trans (Nat.sub_le g1 1) hr4
+    refine ⟨Nat.zero_le _, positive, Nat.le_trans lengthBound hr2, rfl, rfl,
+      Nat.sub_add_cancel positive, rfl, lengthBound, Or.inr rfl, ?_, True.intro⟩
+    intro j bound
+    exact WitchyRing.pop_front_cells_wrap cells g2 g0 g1 j bound.2 hr4 positive wrap (hr6 j bound)
