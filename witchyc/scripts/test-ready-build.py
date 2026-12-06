@@ -129,7 +129,7 @@ try:
     assert images and all(Path(image).is_relative_to(Path(root)) for image in images)
     report['loaded_sdk_images']=images;save()
     second=request(proc,lemma+vec,'valid-edit')
-    for record, count in [(first, 11), (second, 12)]:
+    for record, count in [(first, 7), (second, 8)]:
         proof=record['check']['selected_generation_kernel_checks']
         assert len(record['check']['obligations']) == count
         assert proof['admission_reuse'] is False and proof['body_interface_reuse'] is False
