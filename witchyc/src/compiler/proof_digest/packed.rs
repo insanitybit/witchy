@@ -10,41 +10,11 @@ pub(super) const DOMAIN: &str = "witchy.scalar.packed-imports.v1";
 const CHUNK: usize = 4 * 1024 * 1024;
 const MAX_WORKERS: usize = 12;
 
-fn leaves(file: &File, size: u64, workers: usize) -> io::Result<Vec<String>> {
-    let count = size.div_ceil(CHUNK as u64) as usize;
-    let range = |first: usize, last: usize| -> io::Result<Vec<String>> {
-        let mut buf = vec![0; CHUNK.min(size as usize)];
-        let mut result = Vec::with_capacity(last - first);
-        for index in first..last {
-            let offset = index as u64 * CHUNK as u64;
-            let part = &mut buf[..(size - offset).min(CHUNK as u64) as usize];
-            file.read_exact_at(part, offset)?;
-            result.push(super::bytes(part)?);
-        }
-        Ok(result)
-    };
-    let slots = count.min(workers);
-    if slots < 2 { return range(0, count); }
-    thread::scope(|scope| {
-        let mut tasks = Vec::new();
-        for i in 0..slots {
-            tasks.push(thread::Builder::new().spawn_scoped(scope, move || {
-                range(i * count / slots, (i + 1) * count / slots)
-            })?);
-        }
-        let mut result = Vec::with_capacity(count);
-        for task in tasks {
-            result.extend(task.join().map_err(|_| io::Error::other("packed identity worker failed"))??);
-        }
-        Ok(result)
-    })
-}
-
 pub(super) fn identity(root: &Path) -> io::Result<String> {
     // This version of the fixed runtime has two directories and flat library
     // files. Refuse unrecognized entries instead of omitting them from the pin.
-    let mut hash = Hash::new()?;
-    hash.update(DOMAIN.as_bytes())?;
+    let mut entries_to_hash = Vec::new();
+    let mut chunks = Vec::new();
     // Packed runtimes can contain a gigabyte of data. Hash more leaves in
     // parallel on larger hosts while keeping read buffers bounded.
     let workers = thread::available_parallelism().map_or(4, |count| count.get()).min(MAX_WORKERS);
@@ -57,14 +27,13 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
             let path = entry.path();
             let name = entry.file_name().into_string().map_err(|_| io::Error::other("invalid runtime path"))?;
             let rel = path.strip_prefix(root).unwrap().to_str().ok_or_else(|| io::Error::other("invalid runtime path"))?;
-            hash.update(&(rel.len() as u64).to_le_bytes())?;
-            hash.update(rel.as_bytes())?;
+            let rel = rel.to_owned();
             let kind = entry.file_type()?;
-            if matches!(rel, "lib" | "lib/lean") && kind.is_dir() {
-                hash.update(b"D")?;
+            if matches!(rel.as_str(), "lib" | "lib/lean") && kind.is_dir() {
+                entries_to_hash.push((rel, None));
                 continue;
             }
-            let allowed = matches!(rel, MARKER | INVENTORY_MARKER | "fixed-header.snap" | "fixed-header.modules")
+            let allowed = matches!(rel.as_str(), MARKER | INVENTORY_MARKER | "fixed-header.snap" | "fixed-header.modules")
                 || (relative == "lib/lean" && name.ends_with(".dylib"));
             if !allowed || !kind.is_file() { return Err(io::Error::other("unexpected packed runtime entry")); }
             let file = File::open(&path)?;
@@ -72,10 +41,49 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
             if rel == INVENTORY_MARKER && size != 0 { return Err(io::Error::other("invalid packed inventory marker")); }
             total = total.checked_add(size).ok_or_else(|| io::Error::other("packed runtime size overflow"))?;
             if size > 1 << 30 || total > 8 << 30 { return Err(io::Error::other("packed runtime size limit")); }
+            let entry = entries_to_hash.len();
+            let first = chunks.len();
+            for index in 0..size.div_ceil(CHUNK as u64) {
+                let offset = index * CHUNK as u64;
+                chunks.push((entry, offset, (size-offset).min(CHUNK as u64) as usize));
+            }
+            entries_to_hash.push((rel, Some((file, size, first..chunks.len()))));
+        }
+    }
+    let slots = chunks.len().min(workers);
+    let leaves = thread::scope(|scope| -> io::Result<Vec<String>> {
+        let mut tasks = Vec::new();
+        for i in 0..slots {
+            let work = &chunks[i * chunks.len()/slots..(i+1)*chunks.len()/slots];
+            let entries = &entries_to_hash;
+            tasks.push(thread::Builder::new().spawn_scoped(scope, move || {
+                let mut buffer = vec![0; CHUNK];
+                work.iter().map(|&(entry, offset, size)| {
+                    let (file, _, _) = entries[entry].1.as_ref().expect("file for chunk");
+                    let data = &mut buffer[..size];
+                    file.read_exact_at(data, offset)?;
+                    super::bytes(data)
+                }).collect::<io::Result<Vec<_>>>()
+            })?);
+        }
+        let mut leaves = Vec::with_capacity(chunks.len());
+        for task in tasks {
+            leaves.extend(task.join().map_err(|_| io::Error::other("packed identity worker failed"))??);
+        }
+        Ok(leaves)
+    })?;
+    let mut hash = Hash::new()?;
+    hash.update(DOMAIN.as_bytes())?;
+    for (rel, data) in entries_to_hash {
+        hash.update(&(rel.len() as u64).to_le_bytes())?;
+        hash.update(rel.as_bytes())?;
+        if let Some((file, size, range)) = data {
             hash.update(b"F")?;
             hash.update(&size.to_le_bytes())?;
-            for leaf in leaves(&file, size, workers)? { hash.update(leaf.as_bytes())?; }
+            for leaf in &leaves[range] { hash.update(leaf.as_bytes())?; }
             if file.metadata()?.len() != size { return Err(io::Error::other("packed runtime length changed")); }
+        } else {
+            hash.update(b"D")?;
         }
     }
     hash.finish()
@@ -84,17 +92,37 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
     #[test]
-    fn parallel_leaves_bind_order_and_the_last_partial_chunk() {
-        let path = std::env::temp_dir().join(format!("witchy-packed-leaves-{}", std::process::id()));
+    fn identity_binds_order_and_the_last_partial_chunk() {
+        let root = std::env::temp_dir().join(format!("witchy-packed-identity-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(root.join("lib/lean")).unwrap();
+        let path = root.join("fixed-header.modules");
         let mut data = vec![0; 2 * CHUNK + 13];
         data[CHUNK] = 1;
-        let f = File::options().create_new(true).read(true).write(true).open(&path).unwrap();
-        fs::remove_file(path).unwrap();
-        f.write_all_at(&data, 0).unwrap();
-        let expected: Vec<_> = data.chunks(CHUNK).map(|p| super::super::bytes(p).unwrap()).collect();
-        assert_eq!(leaves(&f, data.len() as u64, 4).unwrap(), expected);
-        f.write_all_at(b"x", data.len() as u64 - 1).unwrap();
-        assert_ne!(leaves(&f, data.len() as u64, 4).unwrap(), expected);
+        fs::write(&path, &data).unwrap();
+
+        let mut expected = Hash::new().unwrap();
+        expected.update(DOMAIN.as_bytes()).unwrap();
+        let name = "fixed-header.modules";
+        expected.update(&(name.len() as u64).to_le_bytes()).unwrap();
+        expected.update(name.as_bytes()).unwrap();
+        expected.update(b"F").unwrap();
+        expected.update(&(data.len() as u64).to_le_bytes()).unwrap();
+        for chunk in data.chunks(CHUNK) {
+            expected.update(super::super::bytes(chunk).unwrap().as_bytes()).unwrap();
+        }
+        for directory in ["lib", "lib/lean"] {
+            expected.update(&(directory.len() as u64).to_le_bytes()).unwrap();
+            expected.update(directory.as_bytes()).unwrap();
+            expected.update(b"D").unwrap();
+        }
+        let expected = expected.finish().unwrap();
+        assert_eq!(identity(&root).unwrap(), expected);
+        let file = File::options().write(true).open(path).unwrap();
+        file.write_all_at(b"x", data.len() as u64 - 1).unwrap();
+        assert_ne!(identity(&root).unwrap(), expected);
+        fs::remove_dir_all(root).unwrap();
     }
 }
