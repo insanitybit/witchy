@@ -9,8 +9,8 @@ source target as native builds. Resident analysis matches source, module
 boundaries, and target before reuse.
 
 Both backends use the same proof obligations, reachability selection, and
-`nopanic` rules. The trap analysis reads specialized logical bodies. A build can
-use proof facts to discharge traps after proof admission. Native and WebAssembly
+`nopanic` rules. The trap analysis reads specialized logical bodies. Published
+artifacts reflect admitted proof facts. Native and WebAssembly
 choose their own frame and storage layouts, calling conventions, runtime checks,
 and instruction encodings.
 
@@ -20,7 +20,8 @@ memory, task lowering, import indices, module encoding, backtrace labels, and
 layout receipts. Each backend owns artifact publication. The Wasm package test
 driver owns the test-image format and its runtime adapter. Its lowered
 representation is private. A resident Wasm build can overlap proof preparation
-with backend lowering.
+and verification with backend lowering and emission. It keeps the resulting
+bytes private until proof admission succeeds.
 
 ## Deliberate target differences
 
@@ -78,6 +79,11 @@ with the pinned FIPS provider.
 After rebasing over the stable-backtrace change, twelve focused fixtures
 passed on both targets. Four interpolation fixtures also emitted byte-identical
 Wasm modules against local main, including their backtrace labels.
+
+A real-proof resident Wasm session admitted the initial build, reused its
+image on an identical request, and refused a false contract with `W0402` while
+preserving the prior image. It then checked the changed obligation in Lean and
+published an edited image whose execution produced the expected result.
 
 During qualification the split build paths exposed three embedded copies of
 all 81 bundled standard modules. The shared static table restores one embedded
