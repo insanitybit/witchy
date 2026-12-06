@@ -23,13 +23,13 @@ fn named(message: &str, name: &str) -> Diagnostic {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Kind { Record(String), Array(Ty, u32) }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Field { pub name: String, pub ty: Ty }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Aggregate { pub kind: Kind, pub fields: Vec<Field>, pub origin: Option<(usize,Vec<Ty>)>, concrete: bool, properties: Properties,
     /// The fields are still being resolved; and whether the record was named meanwhile.
     building: bool, recursive: bool }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sum { pub arms: Vec<Ty>,
     /// Variant names, in tag order.
     pub names: Vec<String>,
@@ -42,21 +42,21 @@ pub(super) struct Sum { pub arms: Vec<Ty>,
     /// The sum was named while its own variants were being resolved.
     recursive: bool }
 /// The `Ok` and `Err` payload types of a `Result`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ResultSum { pub arms: [Ty; 2] }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct SumDefinition { name: String, parameters: Vec<String>, variants: Vec<(String, TemplateType)> }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 /// Layout of the element reached by an Allocation, Box, or typed pointer.
 pub(super) struct ElementLayout { pub element: Ty, pub direct: bool }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum LayoutEntry {
     Value(Ty),
     Element(u32),
 }
 /// Resolved template syntax is semantic, not a second AST type-definition map.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation(Box<Self>), OwnedBox(Box<Self>), Pointer(PointerKind, Box<Self>),
     Array(Box<Self>, u64), Result(Box<Self>, Box<Self>),
     /// `&mut T` as a value: a unique reference to a storable value.
@@ -72,7 +72,7 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     /// `[T]`: valid only directly behind `&` (docs/design-slices.md).
     Slice(Box<Self>),
     Str }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr> }
 #[derive(Clone, Copy)]
 struct Role { leaves: usize, owners: usize }
@@ -82,7 +82,7 @@ enum SliceType {
     Elements(Ty),
     Utf8,
 }
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub(super) struct Types {
     pointer_width: a::PointerWidth,
     definitions: Vec<Definition>, names: BTreeMap<String, usize>,

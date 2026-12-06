@@ -3,8 +3,22 @@ use super::diagnostics::missing_main;
 use super::*;
 use crate::compiler::logical_body::EntryGrant;
 
+/// Resolved inputs to checking imported bodies. AST metadata and the
+/// declarations of the cached prefix are checked separately.
+#[derive(Clone, PartialEq)]
+struct CheckpointEnvironment {
+    layouts: Types,
+    signatures: BTreeMap<String, Signature>,
+    reach: Reach,
+    implemented: Implemented,
+    blankets: Blankets,
+    trait_arguments: TraitArguments,
+}
+
 #[derive(Clone)]
 struct BodyCheckpoint {
+    environment: Option<CheckpointEnvironment>,
+    index: usize,
     input: a::Program,
     layouts: Types,
     functions: Vec<Function>,
@@ -150,10 +164,36 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
         })).flatten();
+    let mut environment = checkpoint.map(|_| {
+        // These positions only locate failures. The live checker still uses
+        // the original locations when checking the current suffix.
+        let mut signatures = signatures.clone();
+        for (name, signature) in &mut signatures {
+            if name.starts_with("Format#") { signature.at = 0; }
+        }
+        let mut reach = reach.clone();
+        for (name, (_, at)) in &mut reach.homes {
+            if name.starts_with("Format#") { *at = 0; }
+        }
+        for ((_, name), (_, at)) in &mut reach.impls {
+            if name.starts_with("Format#") { *at = 0; }
+        }
+        CheckpointEnvironment {
+            layouts: layouts.clone(), signatures, reach, implemented: implemented.clone(),
+            blankets: blankets.clone(), trait_arguments: trait_arguments.clone(),
+        }
+    });
     let mut start = 0;
     if let Some(index) = checkpoint {
         BODY_CHECKPOINT.with_borrow(|saved| {
-            if let Some(saved) = saved.as_ref().filter(|saved| program.same_except_body(&saved.input, index)) {
+            if let Some(saved) = saved.as_ref().filter(|saved| {
+                program.same_except_body(&saved.input, index)
+                    || (environment.is_some()
+                        && environment == saved.environment
+                        && program.same_checkpoint_metadata(&saved.input)
+                        && program.declarations.get(..index) == saved.input.declarations.get(..index)
+                        && saved.index == index)
+            }) {
                 layouts = saved.layouts.clone();
                 functions = saved.functions.clone();
                 effects = saved.effects.clone();
@@ -167,6 +207,8 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
         if start == 0 && first.is_none() && required.is_empty()
             && checkpoint == Some(slot) && slot > 0 {
             pending = Some(BodyCheckpoint {
+                environment: environment.take(),
+                index: slot,
                 input: program.clone(), layouts: layouts.clone(), functions: functions.clone(),
                 effects: effects.clone(), assertion_sites: assertion_sites.clone(),
             });

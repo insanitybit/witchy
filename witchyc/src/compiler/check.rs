@@ -60,7 +60,7 @@ fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
     };
     (expr.span != (0..0)).then(|| expr.span.clone())
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Signature {
     definition: FunctionId,
     pub(super) generics: Vec<String>,
@@ -101,7 +101,7 @@ pub(super) struct Signature {
 /// a slice as long as a path of its parameter (`result_length`). A path is field names and
 /// `m()`, a method called with no argument: `["length"]`, `["items", "len()"]`, `["len()"]`. None of these trusts the function: the body is
 /// what runs, and an `ensures` is proved where the function is.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Shape {
     pub(super) projection: Option<Vec<String>>,
     pub(super) slice_index: Option<String>,
@@ -194,7 +194,7 @@ impl Shape {
 /// way in: declared in the file that declares the type (or the trait), when that file is of the
 /// using file's own package or of the standard library. Another package's file is in reach only
 /// by importing it, which names its first file: its other files are its own.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Reach {
     /// Per file, the files it imports itself, one bit each (a bundle holds at most 64 files; a
     /// file past that is in no one's reach).

@@ -418,6 +418,28 @@ macro_rules! equal_fields_except {
 }
 
 impl Program {
+    // These metadata affect the checked program outside the imported prefix.
+    // The remaining fields are either checked afresh before restoration or
+    // represented structurally by the body checker's resolved environment.
+    pub(crate) fn same_checkpoint_metadata(&self, other: &Self) -> bool {
+        let Program {
+            declarations: _, implements: _, type_homes: _, type_uses: _,
+            pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
+            coverage_modules, proof_views, derived, private, imports, starts, packages, language,
+            capabilities, grantable, generators, inline_generators, key_roots,
+        } = self;
+        *pointer_width == other.pointer_width && *text_literals == other.text_literals
+            && *test_cases == other.test_cases && *test_reporter == other.test_reporter
+            && *test_members == other.test_members && *test_edges == other.test_edges
+            && *test_adapter == other.test_adapter && *coverage_modules == other.coverage_modules
+            && *proof_views == other.proof_views && *derived == other.derived
+            && *private == other.private && *imports == other.imports && *starts == other.starts
+            && *packages == other.packages && *language == other.language
+            && *capabilities == other.capabilities && *grantable == other.grantable
+            && *generators == other.generators && *inline_generators == other.inline_generators
+            && *key_roots == other.key_roots
+    }
+
     pub(crate) fn same_except_body(&self, other: &Self, index: usize) -> bool {
         if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots)
             || self.declarations.len() != other.declarations.len()
