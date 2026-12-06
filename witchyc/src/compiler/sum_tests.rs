@@ -13,7 +13,7 @@ fn variants_build_values_and_a_match_takes_them_apart(){
     checked("fn pick(big: Bool) -> Shape:\n    if big:\n        return Square(9)\n    return Empty\n").unwrap();
     checked("fn wrap(v: U64) -> Option<U64>:\n    if v == 0:\n        return None\n    return Some(v)\n").unwrap();
     checked("fn both(v: U64) -> Result<Option<Shape>, Shape>:\n    if v == 0:\n        return Err(Empty)\n    return Ok(Some(Circle(v)))\n").unwrap();
-    checked("fn held(data: Buffer<U8>) -> Option<Buffer<U8>>:\n    return Some(move data)\n").unwrap();
+    checked("fn held(data: Box<U8>) -> Option<Box<U8>>:\n    return Some(move data)\n").unwrap();
 }
 #[test]
 fn a_match_has_one_arm_for_every_variant(){
@@ -34,7 +34,7 @@ fn a_variant_is_written_with_exactly_what_it_holds(){
 #[test]
 fn an_owner_inside_a_variant_is_still_owned(){
     // The Buffer in `Some` must go somewhere.
-    let message=refused("fn drop(found: Option<Buffer<U8>>) -> U64:\n    match move found:\n        Some(data):\n            return 1\n        None:\n            return 0\n");
+    let message=refused("fn drop(found: Option<Box<U8>>) -> U64:\n    match move found:\n        Some(data):\n            return 1\n        None:\n            return 0\n");
     assert!(message.contains("discard"),"{message}");
 }
 #[test]
@@ -63,32 +63,32 @@ fn a_sum_is_stored_in_boxed_cells_and_record_fields(){
     assert!(checked("type Peek:\n    Seen(&U64)\n    Gone\n\nfn keep(cell: Box<Peek>) -> Box<Peek>:\n    return move cell\n").is_err());
 }
 #[test]
-fn a_sum_holds_itself_behind_a_buffer(){
-    checked("type Tree:\n    Fork(Buffer<Tree>)\n    Leaf(U64)\n\nfn leaf(value: U64) -> Tree:\n    return Leaf(value)\n").unwrap();
-    // Through a generic record whose field is the Buffer, and through another sum.
-    checked("type Rows<T>:\n    cells: Buffer<T>\n    count: U64\n\ntype Tree:\n    Fork(Rows<Tree>)\n    Leaf(U64)\n\nfn fork(rows: Rows<Tree>) -> Tree:\n    return Fork(move rows)\n").unwrap();
-    checked("type Member:\n    name: U64\n    value: Doc\n\ntype Doc:\n    Object(Buffer<Member>)\n    Words(Option<Buffer<Doc>>)\n    Nothing\n\nfn nothing() -> Doc:\n    return Nothing\n").unwrap();
+fn a_sum_holds_itself_behind_a_pointer_owner(){
+    checked("type Tree:\n    Fork(Box<Tree>)\n    Leaf(U64)\n\nfn leaf(value: U64) -> Tree:\n    return Leaf(value)\n").unwrap();
+    // Through a generic record with its own allocation, and through another sum.
+    checked("type Rows<T>:\n    cells: Allocation<T>\n    count: U64\n\ntype Tree:\n    Fork(Rows<Tree>)\n    Leaf(U64)\n\nfn fork(rows: Rows<Tree>) -> Tree:\n    return Fork(move rows)\n").unwrap();
+    checked("type Member:\n    name: U64\n    value: Doc\n\ntype Doc:\n    Object(Box<Member>)\n    Words(Option<Box<Doc>>)\n    Nothing\n\nfn nothing() -> Doc:\n    return Nothing\n").unwrap();
     // It owns what it holds, whatever its other variants are.
-    let message=refused("type Tree:\n    Fork(Buffer<Tree>)\n    Leaf(U64)\n\nfn lose(tree: Tree) -> U64:\n    return 0\n");
+    let message=refused("type Tree:\n    Fork(Box<Tree>)\n    Leaf(U64)\n\nfn lose(tree: Tree) -> U64:\n    return 0\n");
     assert!(message.contains("discard"),"{message}");
-    assert!(refused("type Tree:\n    Fork(Buffer<Tree>)\n    Seen(&U64)\n").contains("cannot hold a reference"));
+    assert!(refused("type Tree:\n    Fork(Box<Tree>)\n    Seen(&U64)\n").contains("cannot hold a reference"));
 }
 #[test]
-fn a_record_holds_itself_behind_a_buffer(){
-    checked("type Node:\n    value: U64\n    children: Buffer<Node>\n\nfn value(node: &Node) -> U64:\n    return (*node).value\n").unwrap();
-    checked("type Rows<T>:\n    cells: Buffer<T>\n    count: U64\n\ntype Node:\n    value: U64\n    children: Rows<Node>\n\nfn value(node: &Node) -> U64:\n    return (*node).value\n").unwrap();
+fn a_record_holds_itself_behind_a_pointer_owner(){
+    checked("type Node:\n    value: U64\n    children: Box<Node>\n\nfn value(node: &Node) -> U64:\n    return (*node).value\n").unwrap();
+    checked("type Rows<T>:\n    cells: Allocation<T>\n    count: U64\n\ntype Node:\n    value: U64\n    children: Rows<Node>\n\nfn value(node: &Node) -> U64:\n    return (*node).value\n").unwrap();
     assert!(refused("type Both<T>:\n    left: T\n    right: T\n\ntype Node:\n    value: U64\n    children: Both<Node>\n").contains("only inside a Buffer"));
 }
 #[test]
 fn a_rest_arm_takes_the_variants_that_have_no_arm(){
     checked("fn round(s: Shape) -> Bool:\n    match s:\n        Circle(_):\n            return true\n        _:\n            return false\n").unwrap();
     checked("fn round(s: &Shape) -> Bool:\n    match s:\n        Circle(r):\n            return *r > 0\n        _:\n            return false\n").unwrap();
-    checked("fn held(o: &Option<Buffer<U8>>) -> Bool:\n    match o:\n        Some(_):\n            return true\n        _:\n            return false\n").unwrap();
+    checked("fn held(o: &Option<Box<U8>>) -> Bool:\n    match o:\n        Some(_):\n            return true\n        _:\n            return false\n").unwrap();
     checked("fn count(s: Shape) -> U64:\n    var n: U64 = 0\n    match s:\n        Empty:\n            n += 1\n        _:\n            n += 2\n    return n\n").unwrap();
 }
 #[test]
 fn a_rest_arm_is_last_is_taken_and_loses_no_owner(){
-    let rest=|arms:&str|refused(&format!("fn f(o: Option<Buffer<U8>>, s: Shape) -> U64:\n{arms}"));
+    let rest=|arms:&str|refused(&format!("fn f(o: Option<Box<U8>>, s: Shape) -> U64:\n{arms}"));
     assert!(rest("    match s:\n        _:\n            return 1\n        Empty:\n            return 0\n").contains("comes last"));
     assert!(rest("    match s:\n        Circle(a):\n            return a\n        Square(b):\n            return b\n        Empty:\n            return 0\n        _:\n            return 1\n").contains("never taken"));
     assert!(rest("    match s:\n        Empty:\n            return 0\n        _(x):\n            return 1\n").contains("holds no value"));

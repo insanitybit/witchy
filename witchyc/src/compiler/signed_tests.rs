@@ -54,5 +54,5 @@ fn a_clause_names_signed_values_and_keeps_them_apart_from_unsigned_ones() {
     refused("fn f(a: I64) -> I64:\n    requires a < 9223372036854775808\n    ensures result == a\n    proof:\n        auto\n    return a\n", "exceeds the range of I64");
     refused("fn f(a: I64) -> I64:\n    requires a > -9223372036854775809\n    ensures result == a\n    proof:\n        auto\n    return a\n", "exceeds the range of I64");
     // The memory model follows only the operations it was written for.
-    refused("fn f(buffer: &mut Buffer<U64>, a: I64):\n    requires memory.capacity(buffer) > 0\n    requires memory.empty(buffer, 0)\n    ensures memory.cell(buffer, 0, 1)\n    proof:\n        auto\n    let b = a + 1\n    memory.init_unchecked(buffer, 0, 1)\n", "");
+    refused("fn f(buffer: &mut Allocation<U64>, a: I64):\n    requires memory.capacity(buffer) > 0\n    requires memory.empty(buffer, 0)\n    ensures memory.cell(buffer, 0, 1)\n    proof:\n        auto\n    let b = a + 1\n    memory.init_unchecked(buffer, 0, 1)\n", "");
 }

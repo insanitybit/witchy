@@ -57,7 +57,7 @@ fn a_unique_reference_is_not_made_from_a_shared_one(){
 fn a_kept_unique_reference_reaches_inside_a_sealed_type_in_its_own_file_unless_it_has_an_invariant(){
     checked("sealed type Counter:\n    n: U64\n\nfn slot(counter: &mut Counter) -> &mut U64:\n    return &mut (*counter).n\n\nfn main(console: Console<Write>):\n    var pair = Pair(1, 2)\n").unwrap();
     checked("sealed type Counter:\n    pair: Pair\n\nfn slot(counter: &mut Counter) -> &mut U64:\n    return first(&mut (*counter).pair)\n\nfn main(console: Console<Write>):\n    var pair = Pair(1, 2)\n").unwrap();
-    assert_eq!(refused("sealed type Box:\n    data: Buffer<U64>\n    length: U64\n    capacity: U64\n    invariant memory.prefix(data, length, capacity)\n\nfn slot(box: &mut Box) -> &mut U64:\n    return &mut (*box).length\n\nfn main(console: Console<Write>):\n    var pair = Pair(1, 2)\n"),
+    assert_eq!(refused("sealed type Box:\n    data: Allocation<U64>\n    length: U64\n    capacity: U64\n    invariant memory.prefix(data, length, capacity)\n\nfn slot(box: &mut Box) -> &mut U64:\n    return &mut (*box).length\n\nfn main(console: Console<Write>):\n    var pair = Pair(1, 2)\n"),
         // The protected field makes the function's proof required (f9c4e93d), and no proof
         // model covers a returned `&mut` into a record: still refused, in these words.
         "a function with a contract returns a `&mut` reference only when its proof is about a Buffer");

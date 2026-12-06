@@ -96,5 +96,5 @@ fn a_binder_of_a_match_through_a_reference_keeps_the_value_lent(){
     // An owner inside the variant is only borrowed: it cannot be moved out.
     assert!(refused(&format!("{SHAPES}fn steal(shape: &Shape) -> U64:\n    match shape:\n        Circle(radius):\n            return 0\n        Named(shelf):\n            let taken = *shelf\n            return 1\n        Empty:\n            return 0\n")).contains("cannot be copied"));
     // A function with a proof does not read a sum through a reference yet.
-    assert!(refused(&format!("{SHAPES}fn proved(shape: &Shape, data: &Buffer<U64>) -> U64:\n    ensures memory.unchanged(data, old(data))\n    proof:\n        auto\n    match shape:\n        Circle(radius):\n            return 1\n        Named(shelf):\n            return 2\n        Empty:\n            return 3\n")).contains("function contracts require"));
+    assert!(refused(&format!("{SHAPES}fn proved(shape: &Shape, data: &Allocation<U8>) -> U64:\n    ensures memory.unchanged(data, old(data))\n    proof:\n        auto\n    match shape:\n        Circle(radius):\n            return 1\n        Named(shelf):\n            return 2\n        Empty:\n            return 3\n")).contains("function contracts require"));
 }
