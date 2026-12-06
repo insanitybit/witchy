@@ -1,5 +1,5 @@
 # Reviewed source capabilities for the maintainer HTTPS origin.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:1283564d0a3f2a0709b6f64bf14e8e07afcd36dd079f893ddb1547c05590a3b725c740debb5ed75468240abbfe5f9d6e
+<standard>/wasm-vec.wy: Allocator ; digest sha384:46a23e399de634f680323d46c71608e9b18bd414630bb1b1c979e70a9c4b5ed8e852153f2b2167ca960547b32c3b9ef7
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
 <standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb

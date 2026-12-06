@@ -492,13 +492,13 @@ impl<T> Vec<T>:
                 true
         proof:
             auto
-        let made: Result<Vec<T>, U64> = Vec.new(allocator, count)
-        match move made:
-            Ok(empty):
-                let Vec(data, length, capacity) = move empty
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, count)
+        match move allocation:
+            Ok(data):
+                let size = Usize.checked(count)
                 var buffer = move data
                 memory_fill(&mut buffer, count, item)
-                return Ok(Vec(move buffer, capacity, capacity))
+                return Ok(Vec(move buffer, size, size))
             Err(code):
                 return Err(code)
 
