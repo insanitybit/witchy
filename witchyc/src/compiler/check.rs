@@ -474,7 +474,7 @@ pub(super) struct CheckedDeclarations {
     pub(super) layouts: Types,
     pub(super) signatures: BTreeMap<String, Signature>,
     main: Option<FunctionId>,
-    secret_slots: Vec<(String, u8)>,
+    secret_slots: Vec<(String, crate::compiler::host::SlotKind)>,
 }
 impl CheckedDeclarations {
     /// Resolve a free declaration in one specific module, including a name shared by several files.

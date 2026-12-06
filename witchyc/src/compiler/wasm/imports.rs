@@ -1,5 +1,5 @@
 //! WebAssembly host imports and the encoding of authorizer arguments.
-use crate::compiler::{host::{Host, HostOp, Right}, logical_body::EntryGrant};
+use crate::compiler::{host::{Host, HostOp, Right, SlotKind}, logical_body::EntryGrant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Family { Files,
@@ -62,8 +62,7 @@ impl Host {
         match grant {
             EntryGrant::Default => self.code(),
             EntryGrant::TestDirectory(ordinal) => 16 * (ordinal + 1) + self.code(),
-            EntryGrant::FixedSlot(ordinal) => 16 * (ordinal + 1)
-                + u64::from(self.slot_kind().expect("fixed-slot capability")),
+            EntryGrant::FixedSlot { ordinal, kind } => 16 * (ordinal + 1) + u64::from(secret_slot_tag(kind)),
         }
     }
 }
@@ -149,5 +148,16 @@ impl HostOp {
             Self::SqliteRun | Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen | Self::X509P384Verify => 5,
             _ => 2,
         }
+    }
+}
+
+/// Tags used by the Wasm custom section and secret authorizer.
+pub(super) fn secret_slot_tag(kind: SlotKind) -> u8 {
+    match kind {
+        SlotKind::Reveal => 0,
+        SlotKind::Seal => 1,
+        SlotKind::Signer => 2,
+        SlotKind::TlsSigner => 3,
+        SlotKind::Mldsa87Signer => 4,
     }
 }

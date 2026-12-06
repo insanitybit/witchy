@@ -180,7 +180,7 @@ pub(super) struct Program {
     /// Each function's source definition.
     pub definitions: Vec<u32>,
     /// `main`'s secret parameters, by name and right, in slot order (logical_body.rs).
-    pub secret_slots: Vec<(String, u8)>,
+    pub secret_slots: Vec<(String, crate::compiler::host::SlotKind)>,
     /// Per function: its proof shows every unsigned `+ - *` in range, so they are emitted
     /// without checks (scalar_vc.rs). Set only once that proof has been accepted.
     pub proved_arithmetic: Vec<bool>,

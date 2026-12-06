@@ -26,6 +26,16 @@ pub(super) enum Host { Dir(Right), File(Right), Clock, Rand, Env,
     /// its public key; it has no operation that reads the key, and no `Secret` narrows to it.
     Signer, TlsSigner, Mldsa87Signer, Sqlite, LocalService, P384Key }
 
+/// The authority requested by a named, fixed launch parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlotKind {
+    Reveal,
+    Seal,
+    Signer,
+    TlsSigner,
+    Mldsa87Signer,
+}
+
 impl Right {
     pub fn named(name: &str) -> Option<Self> { match name { "Read" => Some(Self::Read), "Write" => Some(Self::Write), _ => None } }
     pub fn reads(self) -> bool { self != Self::Write }
@@ -74,10 +84,16 @@ impl Host {
     /// A fixed secret is a root too (`main(signing: Secret<Seal>)`), with exactly one right:
     /// each such parameter is its own slot, bound by its name (`secret_slot`).
     pub fn root(self) -> bool { matches!(self, Self::Dir(_) | Self::File(Right::Read | Right::Write) | Self::Clock | Self::Rand | Self::Env | Self::Args | Self::Net | Self::Listener | Self::Socket | Self::Exec | Self::SecretStore | Self::Grants | Self::Secret(Right::Read | Right::Write) | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer | Self::Sqlite | Self::LocalService) }
-    /// A fixed slot's kind, for `main`'s parameters bound by name: 0 `Secret<Reveal>`, 1
-    /// `Secret<Seal>`, 2 `Signer`. None: not a slot (a bare `Secret` or a store is never one).
-    pub fn slot_kind(self) -> Option<u8> {
-        match self { Self::Secret(Right::Read) => Some(0), Self::Secret(Right::Write) => Some(1), Self::Signer => Some(2), Self::TlsSigner => Some(3), Self::Mldsa87Signer => Some(4), _ => None }
+    /// The authority of a fixed parameter, excluding secret stores and their results.
+    pub fn slot_kind(self) -> Option<SlotKind> {
+        Some(match self {
+            Self::Secret(Right::Read) => SlotKind::Reveal,
+            Self::Secret(Right::Write) => SlotKind::Seal,
+            Self::Signer => SlotKind::Signer,
+            Self::TlsSigner => SlotKind::TlsSigner,
+            Self::Mldsa87Signer => SlotKind::Mldsa87Signer,
+            _ => return None,
+        })
     }
 }
 

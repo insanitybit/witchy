@@ -90,7 +90,7 @@ pub(super) fn declarations(program: &a::Program, at: &mut Option<std::ops::Range
         let index = signatures.len();
         let a::Declaration::Function(f) = declaration else {
             return Err(error(
-                "scalar Wasm rejects predicates and impls; their obligations are not implemented",
+                "cannot check obligations for this unresolved declaration",
             ));
         };
         // A refusal of this signature with no place of its own is placed at the function.

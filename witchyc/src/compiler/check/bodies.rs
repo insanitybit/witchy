@@ -375,10 +375,10 @@ fn check_bodies(program:&a::Program,at:&mut Option<std::ops::Range<usize>>,requi
                     if { checker.local_names.insert(local.id, name.clone()); checker.scope.insert(name.clone(), local).is_some() } { return Err(error("duplicate main capability name")); }
                     let kind = match ty { Ty::Console => Value::EntryConsole, Ty::Input => Value::EntryInput,
                         Ty::Host(host) => {
-                            let grant = if host.slot_kind().is_some() {
+                            let grant = if let Some(kind) = host.slot_kind() {
                                 let ordinal = slots;
                                 slots += 1;
-                                EntryGrant::FixedSlot(ordinal)
+                                EntryGrant::FixedSlot { ordinal, kind }
                             } else if matches!(host, crate::compiler::host::Host::Dir(_)) && program.test_adapter == Some(f.module) {
                                 let ordinal = dirs;
                                 dirs += 1;

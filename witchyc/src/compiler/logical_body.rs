@@ -47,7 +47,7 @@ impl Ty {
 pub(super) enum EntryGrant {
     Default,
     TestDirectory(u64),
-    FixedSlot(u64),
+    FixedSlot { ordinal: u64, kind: super::host::SlotKind },
 }
 
 #[derive(Clone, Debug)]
@@ -274,7 +274,7 @@ pub(super) struct Program {
     pub implements: Vec<(String, String)>,
     /// `main`'s `Secret<Seal>` and `Secret<Reveal>` parameters in order: each one's name and
     /// right, the module's `witchy.secret-slots` section (`host::secret_slot`).
-    pub secret_slots: Vec<(String, u8)>,
+    pub secret_slots: Vec<(String, crate::compiler::host::SlotKind)>,
     /// How many of `main`'s first locals are its parameters, the grants of a run included
     /// (`caps::main_grant`): what a run of the program can be granted.
     pub main_parameters: usize,

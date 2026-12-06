@@ -1,6 +1,6 @@
 //! `T: Any` type parameters: values that may own, moved exactly once.
 use crate::diagnostic::Diagnostic;
-fn checked(source:&str)->Result<(),Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;super::wasm::lower_for_test(logical)?;Ok(())}
+fn checked(source:&str)->Result<(),Diagnostic>{let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;super::instances::prepare(logical)?;Ok(())}
 fn refused(source:&str)->String{checked(source).expect_err(source).message.to_string()}
 const OBSERVE_ANY:&str="fn inspect<T: Any>(boxed: &Box<T>):\n    let item = memory.box_ref(boxed)\n\n";
 const OBSERVE_COPY:&str="fn inspect<T>(boxed: &Box<T>):\n    let item = memory.box_ref(boxed)\n\n";

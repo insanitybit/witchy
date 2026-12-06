@@ -321,7 +321,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
         let mut slots = Vec::new();
         name(&mut slots, "witchy.secret-slots");
         unsigned(&mut slots, program.secret_slots.len() as u32);
-        for (slot, kind) in &program.secret_slots { slots.push(*kind); name(&mut slots, slot); }
+        for (slot, kind) in &program.secret_slots { slots.push(super::imports::secret_slot_tag(*kind)); name(&mut slots, slot); }
         section(&mut out, 0, slots);
     }
     // The standard `name` section: what a trap's backtrace calls each function. Nothing runs

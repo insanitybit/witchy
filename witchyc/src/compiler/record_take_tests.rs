@@ -79,7 +79,7 @@ fn stack_prepared(source:&str)->Result<Vec<super::proof::Goal>,crate::diagnostic
     let syntax=crate::compiler::parse(source)?;
     let logical=super::check::program(&syntax)?;
     let goals=super::source_vc::prepare(&logical)?;
-    super::wasm::lower_for_test(logical)?;
+    super::instances::prepare(logical)?;
     Ok(goals)
 }
 

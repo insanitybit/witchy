@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 const TYPES:&str="type Shelf:\n    items: Box<U64>\n    count: U64\n\nimpl Shelf:\n    fn at(self: &Shelf, index: U64) -> Result<&U64, U64>:\n        if index < (*self).count:\n            return Ok(memory.box_ref(&(*self).items))\n        return Err(1)\n\n    fn bump(self: &mut Shelf):\n        (*self).count += 1\n        return\n\ntype Plain:\n    value: U64\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
-    let logical=super::check::program(&super::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
+    let logical=super::check::program(&super::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 #[test]
@@ -31,7 +31,7 @@ fn for_needs_a_range_of_u64_or_a_type_with_at(){
 fn break_and_continue_belong_to_a_loop_and_keep_its_ownership(){
     let check=|source:&str|->Result<(),crate::diagnostic::Diagnostic>{
         let source=format!("{source}\nfn main():\n    return\n");
-        let logical=super::check::program(&super::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
+        let logical=super::check::program(&super::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
     };
     let refused=|source:&str|check(source).expect_err(source).message.to_string();
     check("fn run(limit: U64) -> U64:\n    var count: U64 = 0\n    while true:\n        count += 1\n        if count == limit:\n            break\n        if count % 2 == 0:\n            continue\n    return count\n").unwrap();

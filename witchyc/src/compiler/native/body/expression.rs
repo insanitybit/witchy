@@ -657,12 +657,11 @@ impl Body<'_, '_> {
                 value
             }
             #[cfg(witchy_native_aws_lc)]
-            Logical::EntryHost(host @ (crate::compiler::host::Host::Signer | crate::compiler::host::Host::TlsSigner |
-                crate::compiler::host::Host::Secret(crate::compiler::host::Right::Read | crate::compiler::host::Right::Write)),
-                crate::compiler::logical_body::EntryGrant::FixedSlot(ordinal)) => {
-                let kind = host.slot_kind().expect("fixed-slot capability");
+            Logical::EntryHost(crate::compiler::host::Host::Signer | crate::compiler::host::Host::TlsSigner |
+                crate::compiler::host::Host::Secret(crate::compiler::host::Right::Read | crate::compiler::host::Right::Write),
+                crate::compiler::logical_body::EntryGrant::FixedSlot { ordinal, kind }) => {
                 // The native runtime resolves the ordinal and validates the kind on use.
-                self.constant(16 * (*ordinal + 1) + u64::from(kind))
+                self.constant(16 * (*ordinal + 1) + u64::from(super::super::secret_slot_tag(*kind)))
             }
             Logical::EntryHost(host, _) => {
                 let bit = super::super::host_grant(*host)

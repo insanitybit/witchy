@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 const TYPES:&str="trait Area:\n    fn area(self: &Self) -> U64\n\ntrait Same:\n    fn same(self: &Self, other: &Self) -> Bool\n\ntype Square:\n    side: U64\n\ntype Plain:\n    value: U64\n\ntype Holder:\n    data: Box<U8>\n\ntype Pair<T>:\n    first: T\n    second: T\n\nimpl Area for Square:\n    fn area(self: &Square) -> U64:\n        return (*self).side\n\nimpl Area for Holder:\n    fn area(self: &Holder) -> U64:\n        return 1\n\nimpl Same for Square:\n    fn same(self: &Square, other: &Square) -> Bool:\n        return (*self).side == (*other).side\n\nimpl<T: Same> Same for Pair<T>:\n    fn same(self: &Pair<T>, other: &Pair<T>) -> Bool:\n        return (*self).first.same(&(*other).first)\n\nfn twice<T: Area>(shape: &T) -> U64:\n    return shape.area() + shape.area()\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
-    let logical=super::check::program(&super::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
+    let logical=super::check::program(&super::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 #[test]

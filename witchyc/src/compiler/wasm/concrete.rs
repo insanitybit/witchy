@@ -252,7 +252,7 @@ pub(super) fn apply_proofs(program: &mut c::Program, proved: &std::collections::
     program.proved_unreachable = flags(UNREACHABLE_PROVED);
 }
 
-pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,u8)>, executable:bool)->Result<c::Program> {
+pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:usize, secret_slots:Vec<(String,crate::compiler::host::SlotKind)>, executable:bool)->Result<c::Program> {
     let main_params=plan.instances.get(plan.main as usize).map(|i|i.function.locals.iter().take(main_parameters).map(|l|l.ty).collect::<Vec<_>>()).unwrap_or_default();
     // What each emitted function holds, by name: a refusal below says which one imports it.
     let holders=plan.instances.iter().map(|i|(i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string(),

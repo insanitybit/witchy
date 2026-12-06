@@ -867,13 +867,16 @@ impl Types {
     /// can have been accepted before their fields/variants were materialized;
     /// recheck the completed graph before admitting a checked program.
     pub fn validate_reference_storage(&self) -> Result<()> {
-        // A record may hold `&` references; it is then a view and is never stored. So what must
-        // hold of the finished graph is that nothing stored, and nothing a reference points at,
-        // holds a reference.
+        // A named view may hold shared references or nested views. Sums carrying
+        // references live in locals, where matching them preserves loan origins.
         let pointee = |t: &Ty| matches!(t, Ty::Borrow { pointee, .. } if self.lends(pointee.ty()));
+        let invalid_field = |t: &Ty| {
+            pointee(t) || matches!(t, Ty::Borrow { mutable: true, .. })
+                || (matches!(t, Ty::Sum(_)) && self.lends(*t))
+        };
         if self.element_layouts.iter().any(|b| self.lends(b.element))
             || self.aggregates.iter().any(|a| match a.kind {
-                Kind::Record(_) => a.fields.iter().any(|f| pointee(&f.ty) || matches!(f.ty, Ty::Borrow { mutable: true, .. })),
+                Kind::Record(_) => a.fields.iter().any(|f| invalid_field(&f.ty)),
                 _ => a.fields.iter().any(|f| self.lends(f.ty)) })
             || self.sums.iter().any(|s| s.arms.iter().any(pointee)) {
             return Err(error("stored values cannot contain references, including inside nested sums"));

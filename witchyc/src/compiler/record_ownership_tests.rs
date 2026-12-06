@@ -1,7 +1,7 @@
 //! Source controls for allocation ownership; actual kernel/runtime checks belong to Root.
 use super::proof::Goal;
 use crate::diagnostic::Diagnostic;
-fn prepared(text:&str)->Result<Vec<Goal>,Diagnostic>{let syntax=crate::compiler::parse(text)?;let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::wasm::lower_for_test(logical)?;Ok(goals)}
+fn prepared(text:&str)->Result<Vec<Goal>,Diagnostic>{let syntax=crate::compiler::parse(text)?;let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::instances::prepare(logical)?;Ok(goals)}
 fn actual()->String{format!("{}fn main():\n    return\n",include_str!("../../library/wasm-vec.wy"))}
 fn reserve(goals:&[Goal])->&Goal{goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Vec.reserve"&&s.kind=="function_body")).expect("actual reserve body")}
 #[test]
@@ -157,7 +157,7 @@ fn a_fixed_element_type_gets_the_same_ownership_proofs_as_a_generic_one(){
         let syntax = crate::compiler::parse_modules(text, starts)?;
         let logical = super::check::program(&syntax)?;
         let goals = super::source_vc::prepare(&logical)?;
-        super::wasm::lower_for_test(logical)?;
+        super::instances::prepare(logical)?;
         Ok(goals)
     };
 

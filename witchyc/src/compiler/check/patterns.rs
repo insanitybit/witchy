@@ -1,17 +1,15 @@
 use super::*;
 
 impl Checker<'_> {
-    // Conservative target-depth bound: each source scope may introduce two
-    // Wasm labels (while), each short-circuit expression one. Account two per
-    // recursive visit; the emitted profile stays below 128 labels including the
-    // function label. Calls are bounded separately by the engine stack.
+    // Bound the checker's own recursion through blocks, expressions and places.
     pub(super) fn nested<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.nesting >= 120 {
-            return Err(error("scalar target nesting limit"));
+        const MAX_CHECK_DEPTH: usize = 60;
+        if self.nesting >= MAX_CHECK_DEPTH {
+            return Err(error("source checking nesting limit exceeded"));
         }
-        self.nesting += 2;
+        self.nesting += 1;
         let result = work(self);
-        self.nesting -= 2;
+        self.nesting -= 1;
         result
     }
     /// A value that may go unnamed: nothing has to consume it.

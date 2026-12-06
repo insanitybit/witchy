@@ -264,10 +264,22 @@ fn entry_grants(plan: &instances::Plan) -> Result<u64> {
     Ok(grants)
 }
 
+/// Tags used by the native slot table and secret runtime.
+fn secret_slot_tag(kind: super::host::SlotKind) -> u8 {
+    use super::host::SlotKind;
+    match kind {
+        SlotKind::Reveal => 0,
+        SlotKind::Seal => 1,
+        SlotKind::Signer => 2,
+        SlotKind::TlsSigner => 3,
+        SlotKind::Mldsa87Signer => 4,
+    }
+}
+
 fn object(
     plan: instances::Plan,
     grants: u64,
-    secrets: &[(String, u8)],
+    secrets: &[(String, super::host::SlotKind)],
     launch: Option<&LaunchPlan>,
     proved: &BTreeSet<u32>,
     source_leaves: &[bool],
@@ -325,7 +337,7 @@ fn object(
         // followed by the NUL-terminated parameter name.
         let mut bytes = Vec::new();
         for (name, kind) in secrets {
-            bytes.push(kind + 1);
+            bytes.push(secret_slot_tag(*kind) + 1);
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(0);
         }

@@ -3,7 +3,7 @@ use crate::diagnostic::Diagnostic;
 const TYPES:&str="type Shape:\n    Circle(U64)\n    Square(U64)\n    Empty\n\ntype Option<T>:\n    Some(T)\n    None\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
-    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
+    let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 const AREA:&str="fn area(s: Shape) -> U64:\n    match s:\n        Circle(r):\n            return 3 * r * r\n        Square(side):\n            return side * side\n        Empty:\n            return 0\n";

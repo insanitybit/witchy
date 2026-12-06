@@ -60,7 +60,7 @@ mod tests {
         let syntax = crate::compiler::parse(&source).unwrap();
         let logical = super::super::check::program(&syntax).unwrap();
         let prepared = super::super::source_vc::prepare_with_sites(&logical).unwrap();
-        super::super::wasm::lower_for_test(logical).unwrap();
+        super::super::instances::prepare(logical).unwrap();
         prepared
     }
     #[test]

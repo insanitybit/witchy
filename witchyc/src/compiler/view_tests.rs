@@ -6,7 +6,7 @@ const PRELUDE: &str = "type Point:\n    x: U64\n    y: U64\n\ntype Seen:\n    po
 const LENT: &str = "this value is lent";
 fn checked(body: &str) -> Result<(), Diagnostic> {
     let source = format!("{PRELUDE}{body}\nfn main(console: Console<Write>):\n    return\n");
-    let logical = super::check::program(&super::parse(&source)?)?; super::wasm::lower_for_test(logical)?; Ok(())
+    let logical = super::check::program(&super::parse(&source)?)?; super::instances::prepare(logical)?; Ok(())
 }
 fn refused(body: &str, why: &str) { let message = checked(body).expect_err(body).message.to_string(); assert!(message.contains(why), "{body}: {message}"); }
 #[test]
@@ -123,7 +123,8 @@ fn a_reference_in_a_view_is_used_by_name_and_no_proof_reads_a_view() {
     refused(&format!("type Holder:\n    seen: Seen\n    count: U64\n\nfn run(holder: Holder, n: U64) -> U64{C}    let total = sum(holder.seen)\n    return n\n"), PROOF);
     refused(&format!("fn run(found: Result<Seen, U64>, n: U64) -> U64{C}    return n\n"), PROOF);
     refused(&format!("type Either:\n    Left(Seen)\n    Right(U64)\n\nfn run(either: Either, n: U64) -> U64{C}    return n\n"), PROOF);
-    refused(&format!("type Wrap:\n    inner: Result<Seen, U64>\n\nfn run(wrap: Wrap, n: U64) -> U64{C}    return n\n"), PROOF);
+    refused(&format!("type Wrap:\n    inner: Seen\n\nfn run(wrap: Result<Wrap, U64>, n: U64) -> U64{C}    return n\n"), PROOF);
+    refused(&format!("type Wrap:\n    inner: Result<Seen, U64>\n\nfn run(wrap: Wrap, n: U64) -> U64{C}    return n\n"), "stored values cannot contain references");
     refused("fn run(seen: Seen, n: U64) -> Seen:\n    ensures n == n\n    proof:\n        auto\n    return seen\n", PROOF);
     refused("fn run(seen: Seen, n: U64) -> Result<Seen, U64>:\n    ensures n == n\n    proof:\n        auto\n    return Ok(seen)\n", PROOF);
     // Not one that can change what it refers to, and not one whose type states an invariant.

@@ -4,7 +4,9 @@ Witchy source passes through parsing, type and ownership checking, specializatio
 and proof admission. A build selects its target explicitly. The parser uses the
 selection for `static if` and records the pointer width the checker uses for
 `Usize`. The checked logical program describes types, places, ownership transfers,
-calls, effects, and capability requests.
+calls, effects, and capability requests. Native launch review uses the same
+source target as native builds. Resident analysis matches source, module
+boundaries, and target before reuse.
 
 Both backends use the same proof obligations, reachability selection, and
 `nopanic` rules. The trap analysis reads specialized logical bodies. A build can

@@ -12,7 +12,7 @@ fn source(clauses:&str)->String {
 }
 fn prepared(source:&str)->Result<Vec<Goal>,Diagnostic> {
     let syntax=crate::compiler::parse(source)?;let logical=super::check::program(&syntax)?;
-    let goals=super::source_vc::prepare(&logical)?;super::wasm::lower_for_test(logical)?;Ok(goals)
+    let goals=super::source_vc::prepare(&logical)?;super::instances::prepare(logical)?;Ok(goals)
 }
 #[test]
 fn checked_record_fixture_has_one_generic_obligation_and_no_implicit_prefix() {
@@ -170,7 +170,7 @@ fn ordinary_owned_body_proves_actual_unsafe_index_empty_payload_and_return_footp
 #[test]
 fn empty_requires_owned_calls_need_no_invented_history_or_reached_evidence(){
     let helper="fn ordinary<T>(input: Shelf<T>, item: T) -> Result<Shelf<T>, Refusal<T>>:\n    while false:\n        let ignored = input.capacity\n    return append(move input, item)\n";
-    let source=owned_unchecked(helper);let syntax=crate::compiler::parse(&source).unwrap();let logical=super::check::program(&syntax).unwrap();let proof=super::source_vc::prepare_with_sites(&logical).unwrap();super::wasm::lower_for_test(logical).unwrap();
+    let source=owned_unchecked(helper);let syntax=crate::compiler::parse(&source).unwrap();let logical=super::check::program(&syntax).unwrap();let proof=super::source_vc::prepare_with_sites(&logical).unwrap();super::instances::prepare(logical).unwrap();
     assert_eq!(proof.goals.len(),2);let site=&proof.goals[1];assert_eq!(site.statement,"True");assert_eq!(site.source.as_ref().unwrap().site,Some(0));assert_eq!(site.source.as_ref().unwrap().callee.as_deref(),Some("append"));assert!(proof.sites.is_empty());
     let nontrivial=source.replace("    ensures match result:","    requires input.length < memory.capacity(input.data)\n    ensures match result:");let error=prepared(&nontrivial).err().unwrap();assert_eq!(error.code,"W0401");assert!(error.message.contains("loops"));
 }

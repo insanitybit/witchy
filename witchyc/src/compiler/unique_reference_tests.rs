@@ -5,7 +5,7 @@ use crate::diagnostic::Diagnostic;
 const TYPES:&str="type Pair:\n    a: U64\n    b: U64\n\nfn first(pair: &mut Pair) -> &mut U64:\n    return &mut (*pair).a\n\nfn bump(value: &mut U64):\n    *value += 1\n\nfn two(left: &mut U64, right: &mut U64):\n    *left += *right\n\nfn show(value: &U64) -> U64:\n    return *value\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}");
-    let logical=super::check::program(&super::parse(&source)?)?;super::wasm::lower_for_test(logical)?;Ok(())
+    let logical=super::check::program(&super::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
 }
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 #[test]

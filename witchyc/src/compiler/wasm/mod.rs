@@ -31,11 +31,6 @@ mod vacant_store;
 pub use allocator::{Heap, configure as configure_heap};
 pub(super) use allocator::with_heap;
 
-#[cfg(test)]
-pub(super) fn lower_for_test(logical: logical_body::Program) -> Result<(), Diagnostic> {
-    concrete::program(logical).map(|_| ())
-}
-
 pub const PROFILE: &str = "witchy.scalar.v1";
 pub const POINTER_HEAP_PROFILE: &str = "witchy.pointer-heap.v1";
 pub const FRAME_PROFILE: &str = "witchy.frame.v1";
