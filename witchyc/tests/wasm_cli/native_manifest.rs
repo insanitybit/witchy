@@ -107,7 +107,13 @@ const PROJECT: &str = "[launch]\nversion = 1\n[flags]\nproject = { type = \"path
 #[test]
 fn manifest_hello_prints_without_launch_flags() {
     let fixture = Fixture::new();
-    let source = "fn main(out: Console<Write>):\n    out.print_int(42)\n";
+    let source = r#"static if target.os == .MacOS:
+    fn main(out: Console<Write>):
+        out.print_int(42)
+else:
+    fn main(other: Console<Write>):
+        other.print_int(43)
+"#;
     let built = build(&fixture, "hello", source, "[launch]\nversion = 1\n");
     assert!(built.status.success(), "{built:?}");
     let hello = run(&fixture, "hello", &[]);

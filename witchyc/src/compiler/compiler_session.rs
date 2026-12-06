@@ -1,7 +1,7 @@
 //! Operation-scoped compiler. A private Unix socket serves length-prefixed UTF-8 arguments.
 //! The creating process owns stdin. EOF closes the listener and drops all snapshots.
-use super::{Heap, wasm, caps, check, files, logical_body, proof_session, ready};
-use crate::{ast, diagnostic::Diagnostic};
+use super::{Heap, caps, check, files, logical_body, proof_session, ready, wasm};
+use crate::{ast, diagnostic::Diagnostic, parser::Target};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
@@ -49,7 +49,8 @@ impl CheckedSource {
     }
 }
 struct Analysis {
-    image: Option<Arc<Image>>,
+    image: Option<Arc<wasm::Image>>,
+    target: Target,
     source: String,
     starts: Vec<usize>,
     checked: Arc<CheckedSource>,
@@ -86,26 +87,18 @@ pub(super) fn diagnostic(args: fmt::Arguments<'_>) {
 
 /// Paths and authority decisions are not part of this value. Check rules read the parsed
 /// source and module boundaries. All path-based rules use the current request's Part table.
-pub(super) fn analyze(
+pub(super) fn cached_analysis(
     source: &str,
     starts: &[usize],
+    target: Target,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
-    analyze_target(source, starts, crate::parser::Target::Wasm)
-}
-
-pub(super) fn analyze_target(
-    source: &str,
-    starts: &[usize],
-    target: crate::parser::Target,
-) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
-    // The existing shared session caches Wasm analyses.
-    let shared = if target == crate::parser::Target::Wasm && !crate::parser::debug_build() { CACHE.with_borrow(Clone::clone) } else { None };
+    let shared = if crate::parser::debug_build() { None } else { CACHE.with_borrow(Clone::clone) };
     let hit = shared.as_ref().and_then(|shared| {
         let mut cache = shared.lock().unwrap();
         let pos = cache
             .entries
             .iter()
-            .position(|a| a.starts == starts && a.source == source)?;
+            .position(|a| a.target == target && a.starts == starts && a.source == source)?;
         let item = cache.entries.remove(pos)?;
         let value = (item.checked.clone(), 0);
         cache.entries.push_back(item);
@@ -115,6 +108,35 @@ pub(super) fn analyze_target(
     if let Some(value) = hit {
         return Ok(value);
     }
+    let (checked, parse_ns) = analyze_target(source, starts, target)?;
+    if let Some(shared) = shared {
+        let mut cache = shared.lock().unwrap();
+        cache.misses += 1;
+        if !cache
+            .entries
+            .iter()
+            .any(|a| a.target == target && a.starts == starts && a.source == source)
+        {
+            if cache.entries.len() == 12 {
+                cache.entries.pop_front();
+            }
+            cache.entries.push_back(Analysis {
+                image: None,
+                target,
+                source: source.into(),
+                starts: starts.into(),
+                checked: checked.clone(),
+            });
+        }
+    }
+    Ok((checked, parse_ns))
+}
+
+pub(super) fn analyze_target(
+    source: &str,
+    starts: &[usize],
+    target: Target,
+) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let start = Instant::now();
     let syntax = super::methods::lift(crate::parser::parse_target(
         source, starts, &Default::default(), None, None, target,
@@ -126,66 +148,31 @@ pub(super) fn analyze_target(
         logical,
         prepared: Default::default(),
     });
-    if let Some(shared) = shared {
-        let mut cache = shared.lock().unwrap();
-        cache.misses += 1;
-        if !cache
-            .entries
-            .iter()
-            .any(|a| a.starts == starts && a.source == source)
-        {
-            if cache.entries.len() == 12 {
-                cache.entries.pop_front();
-            }
-            cache.entries.push_back(Analysis {
-                image: None,
-                source: source.into(),
-                starts: starts.into(),
-                checked: checked.clone(),
-            });
-        }
-    }
     Ok((checked, parse_ns))
 }
 
-pub(super) struct Image {
-    pub heap: Heap,
-    pub wasm: Vec<u8>,
-    pub prefix: String,
-    pub suffix: String,
-    /// The library functions this image's build did not prove: the same source reaches the same.
-    pub unreached: super::proof_reach::Unreached,
-}
-pub(super) fn receipt(prefix: &str, suffix: &str, obligations: &str, fresh: &str) -> String {
-    format!("{prefix},\"obligations\":[{obligations}],\"proof_admission\":false{fresh}{suffix}")
-}
-impl Image {
-    pub fn report(&self, proof: &super::proof::Checked) -> String {
-        receipt(&self.prefix, &self.suffix, &proof.inventory, &proof.fresh)
-    }
-}
 pub(super) fn active() -> bool {
     CACHE.with_borrow(|c| c.is_some())
 }
-pub(super) fn image(source: &str, starts: &[usize]) -> Option<Arc<Image>> {
+pub(super) fn image(source: &str, starts: &[usize], target: Target, heap: Heap) -> Option<Arc<wasm::Image>> {
     CACHE.with_borrow(|slot| {
         let mut c = slot.as_ref()?.lock().unwrap();
         let image = c
             .entries
             .iter()
             .rev()
-            .find(|a| a.source == source && a.starts == starts)?
+            .find(|a| a.target == target && a.source == source && a.starts == starts)?
             .image
             .as_ref()?
             .clone();
-        if image.heap != wasm::heap() {
+        if image.heap != heap {
             return None;
         }
         c.reused_images += 1;
         Some(image)
     })
 }
-pub(super) fn remember(source: &str, starts: &[usize], image: Image) {
+pub(super) fn remember(source: &str, starts: &[usize], target: Target, image: wasm::Image) {
     CACHE.with_borrow(|slot| {
         if let Some(shared) = slot
             && let Some(a) = shared
@@ -193,7 +180,7 @@ pub(super) fn remember(source: &str, starts: &[usize], image: Image) {
                 .unwrap()
                 .entries
                 .iter_mut()
-                .find(|a| a.source == source && a.starts == starts)
+                .find(|a| a.target == target && a.source == source && a.starts == starts)
         {
             a.image = Some(Arc::new(image));
         }
@@ -317,7 +304,7 @@ impl Session {
                 {
                     return Err("compiler inputs changed before checking grants".into());
                 }
-                let (checked, _) = analyze(&source, &files::starts(&parts))
+                let (checked, _) = wasm::analyze(&source, &files::starts(&parts))
                     .map_err(|e| grant_error(vec![files::render(&source, &parts, &e)]))?;
                 return super::grants_checked(
                     &checked.syntax,
@@ -353,7 +340,7 @@ impl Session {
                 let doc = PathBuf::from(doc);
                 let (source, parts) =
                     files::read_bundle(&input).map_err(|s| grant_error(vec![s]))?;
-                let (checked, _) = analyze(&source, &files::starts(&parts))
+                let (checked, _) = wasm::analyze(&source, &files::starts(&parts))
                     .map_err(|e| grant_error(vec![files::render(&source, &parts, &e)]))?;
                 let grant = super::read_grant_document(&doc).map_err(|e| format!("error: {e}"))?;
                 if let Some(base) = base && base != grant.base {
@@ -758,4 +745,31 @@ pub fn qualification_worker(root: &Path) -> io::Result<()> {
             .map_err(|e| io::Error::other(proof_error(e)))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_analysis_matches_the_source_target() {
+        let source = r#"static if target.backend == .Wasm:
+    fn main(output: Console<Write>):
+        return
+else:
+    fn main():
+        return
+"#;
+        let old = CACHE.with_borrow_mut(|cache| cache.replace(Arc::new(Mutex::new(Cache::default()))));
+        let (wasm, _) = cached_analysis(source, &[], Target::Wasm).unwrap();
+        let (native, _) = cached_analysis(source, &[], Target::MacosArm64).unwrap();
+        let (wasm_hit, _) = cached_analysis(source, &[], Target::Wasm).unwrap();
+        CACHE.with_borrow_mut(|cache| *cache = old);
+
+        assert!(Arc::ptr_eq(&wasm, &wasm_hit));
+        assert_eq!(wasm.syntax.pointer_width, ast::PointerWidth::Bits32);
+        assert_eq!(native.syntax.pointer_width, ast::PointerWidth::Bits64);
+        assert_eq!(wasm.logical.main_parameters, 1);
+        assert_eq!(native.logical.main_parameters, 0);
+    }
 }

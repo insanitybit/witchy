@@ -21,6 +21,16 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    pub(crate) fn native_host() -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            Some(Self::MacosArm64)
+        } else if cfg!(target_os = "linux") {
+            Some(Self::LinuxArm64)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn pointer_width(self) -> crate::ast::PointerWidth {
         use crate::ast::PointerWidth::{Bits32, Bits64};
         match self {

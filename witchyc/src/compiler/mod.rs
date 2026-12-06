@@ -221,9 +221,9 @@ type Gate<'a> = &'a dyn Fn(&crate::ast::Program, &logical_body::Program) -> Resu
 fn compile_backend(source: &str, modules: &[usize], session: Option<&mut proof_session::Session>) -> Result<(Vec<u8>, String, Measurements), Diagnostic> {
     wasm::compile_gated(source, modules, session, None, None)
 }
-fn analyze_gated(source: &str, modules: &[usize], session: Option<&mut proof_session::Session>,
-    gate: Option<Gate>, reviewed: Option<std::sync::Arc<compiler_session::CheckedSource>>,
-    target: crate::parser::Target,
+fn analyze_gated(
+    source: &str, session: Option<&mut proof_session::Session>, gate: Option<Gate>,
+    analyze: impl FnOnce() -> Result<(std::sync::Arc<compiler_session::CheckedSource>, u128), Diagnostic>,
 ) -> Result<(std::sync::Arc<compiler_session::CheckedSource>, Measurements), Diagnostic> {
     if source.len() > MAX_PROGRAM_BYTES {
         return Err(Diagnostic::new(
@@ -241,10 +241,7 @@ fn analyze_gated(source: &str, modules: &[usize], session: Option<&mut proof_ses
         ..Measurements::default()
     };
     let start = Instant::now();
-    let (checked_source, parse_ns) = match reviewed {
-        Some(checked) => (checked, 0),
-        None => compiler_session::analyze_target(source, modules, target)?,
-    };
+    let (checked_source, parse_ns) = analyze()?;
     let (syntax, logical) = (&checked_source.syntax, &checked_source.logical);
     measurements.parse_ns = parse_ns;
     let check_ns = start.elapsed().as_nanos().saturating_sub(parse_ns);
@@ -402,7 +399,7 @@ pub fn grants_file_review(input: &std::path::Path, document: &std::path::Path, p
     expected_base: Option<&std::path::Path>, include_key: bool,
 ) -> Result<(Vec<String>, Vec<String>, Vec<String>, Option<String>), Vec<String>> {
     let (source, parts) = files::read_bundle(input).map_err(|e| vec![e])?;
-    let (checked, _) = compiler_session::analyze(&source, &files::starts(&parts))
+    let (checked, _) = wasm::analyze(&source, &files::starts(&parts))
         .map_err(|e| vec![files::render(&source, &parts, &e)])?;
     let grant = read_grant_document(document).map_err(|e| vec![e])?;
     if let Some(base) = expected_base && base != grant.base {
@@ -489,8 +486,11 @@ pub fn native_plan_file(input: &std::path::Path, manifest: &std::path::Path) -> 
 }
 
 pub fn native_plan_file_with_digest(input: &std::path::Path, manifest: &std::path::Path, expected_manifest: Option<&str>) -> Result<Vec<String>, Vec<String>> {
+    let target = crate::parser::Target::native_host()
+        .ok_or_else(|| vec!["native-plan requires a macOS or Linux target".into()])?;
     let (source, parts) = files::read_bundle(input).map_err(|e| vec![e])?;
-    let (checked, _) = compiler_session::analyze(&source, &files::starts(&parts)).map_err(|e| vec![files::render(&source, &parts, &e)])?;
+    let (checked, _) = compiler_session::analyze_target(&source, &files::starts(&parts), target)
+        .map_err(|e| vec![files::render(&source, &parts, &e)])?;
     let (text, digest) = read_manifest(manifest).map_err(|e| vec![e])?;
     if let Some(expected) = expected_manifest && digest != expected {
         return Err(vec!["launch manifest changed before review".into()]);
@@ -558,7 +558,7 @@ fn checked_for_caps(input: &std::path::Path) -> Result<(logical_body::Program, u
 fn checked_bundle(source: &str, parts: &[files::Part]) -> Result<(logical_body::Program, usize), String> {
     let render = |e: Diagnostic| files::render(&source, &parts, &e);
     // With each file's bounds, as a build parses it: privacy and qualified names depend on them.
-    let (checked, _) = compiler_session::analyze(source, &files::starts(parts)).map_err(render)?;
+    let (checked, _) = wasm::analyze(source, &files::starts(parts)).map_err(render)?;
     let (syntax,mut logical) = checked.into_parts();
     let main_parameters = caps::main_grant(&syntax);
     // A closure is reported by where it is written (`a closure (at main.wy:12:9)`), not by the

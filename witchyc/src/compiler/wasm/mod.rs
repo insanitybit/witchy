@@ -5,8 +5,8 @@ use super::{
     logical_body, parallel, parse_modules, proof, proof_reach, proof_session, scalar, source_vc,
     traps, verify_build,
 };
-use crate::diagnostic::Diagnostic;
-use std::time::Instant;
+use crate::{diagnostic::Diagnostic, parser::Target};
+use std::{sync::Arc, time::Instant};
 
 mod allocator;
 mod allocator_code;
@@ -29,7 +29,7 @@ mod sum;
 mod vacant_store;
 
 pub use allocator::{Heap, configure as configure_heap};
-pub(super) use allocator::{heap, with_heap};
+pub(super) use allocator::with_heap;
 
 #[cfg(test)]
 pub(super) fn lower_for_test(logical: logical_body::Program) -> Result<(), Diagnostic> {
@@ -41,14 +41,39 @@ pub const POINTER_HEAP_PROFILE: &str = "witchy.pointer-heap.v1";
 pub const FRAME_PROFILE: &str = "witchy.frame.v1";
 pub const MAX_MODULE_BYTES: usize = 16 << 20;
 
+const TARGET: Target = Target::Wasm;
+
+pub(super) fn analyze(source: &str, starts: &[usize]) -> Result<(Arc<compiler_session::CheckedSource>, u128), Diagnostic> {
+    compiler_session::cached_analysis(source, starts, TARGET)
+}
+
+pub(super) struct Image {
+    pub heap: Heap,
+    pub wasm: Vec<u8>,
+    pub prefix: String,
+    pub suffix: String,
+    /// The library functions this image's build did not prove: the same source reaches the same.
+    pub unreached: proof_reach::Unreached,
+}
+fn receipt(prefix: &str, suffix: &str, obligations: &str, fresh: &str) -> String {
+    format!("{prefix},\"obligations\":[{obligations}],\"proof_admission\":false{fresh}{suffix}")
+}
+impl Image {
+    pub fn report(&self, proof: &proof::Checked) -> String {
+        receipt(&self.prefix, &self.suffix, &proof.inventory, &proof.fresh)
+    }
+}
 pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option<&mut proof_session::Session>, gate: Option<Gate>, reviewed: Option<std::sync::Arc<compiler_session::CheckedSource>>) -> Result<(Vec<u8>, String, Measurements), Diagnostic> {
-    let (checked_source, mut measurements) = analyze_gated(source, modules, session.as_deref_mut(), gate, reviewed, crate::parser::Target::Wasm)?;
+    let (checked_source, mut measurements) = analyze_gated(source, session.as_deref_mut(), gate, || match reviewed {
+        Some(checked) => Ok((checked, 0)),
+        None => analyze(source, modules),
+    })?;
     let (syntax, logical) = (&checked_source.syntax, &checked_source.logical);
     // The captured code has no proof authority. Recheck the current request's
     // obligations and policy before returning even byte-identical machine code.
     // An audit build is never taken from, or kept as, a session's image of the ordinary build.
-    let cache_image = syntax.test_adapter.is_none() && !vacant_store::audit();
-    if cache_image && let Some(image) = compiler_session::image(source, modules) {
+    let cache_image = syntax.test_adapter.is_none() && !crate::parser::debug_build() && !vacant_store::audit();
+    if cache_image && let Some(image) = compiler_session::image(source, modules, TARGET, allocator::heap()) {
         let start = Instant::now();
         let (goals, left_out) = image.unreached.select(checked_source.prepared()?.clone());
         let proofs = verify_build(syntax, source, goals, session, &left_out)?;
@@ -126,9 +151,9 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
     };
     let suffix = format!(
         "{edge_map}{templates}{frame_profile}{sums}{capabilities}{pointee_layouts}{allocator},\"semantic_body\":{semantic_body},\"function_instances\":{function_instances},\"output_required\":{}}}", checked.output);
-    let report = compiler_session::receipt(&prefix, &suffix, &proofs.inventory, &proofs.fresh);
+    let report = receipt(&prefix, &suffix, &proofs.inventory, &proofs.fresh);
     if cache_image && compiler_session::active() {
-        compiler_session::remember(source, modules, compiler_session::Image {
+        compiler_session::remember(source, modules, TARGET, Image {
             heap: allocator::heap(), wasm: bytes.clone(), prefix, suffix, unreached,
         });
     }
@@ -224,7 +249,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
 pub(super) fn check_package_bundle(source: &str, modules: &[usize], mut session: Option<&mut proof_session::Session>,
     gate: Gate,
 ) -> Result<(), Diagnostic> {
-    let (checked, mut measurements) = analyze_gated(source, modules, session.as_deref_mut(), Some(gate), None, crate::parser::Target::Wasm)?;
+    let (checked, mut measurements) = analyze_gated(source, session.as_deref_mut(), Some(gate), || analyze(source, modules))?;
     check_wasm(source, checked, session, false, &mut measurements, |_| Ok(())).map(|_| ())
 }
 

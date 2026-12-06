@@ -105,10 +105,10 @@ pub(super) fn compile(
     gate: Gate,
     manifest: Option<Manifest>,
 ) -> Result<(NativeObject, Times)> {
-    let (checked, measured) =
-        analyze_gated(source, modules, session.as_deref_mut(), Some(gate), None,
-            if cfg!(target_os = "macos") { crate::parser::Target::MacosArm64 } else { crate::parser::Target::LinuxArm64 },
-        )?;
+    let target = crate::parser::Target::native_host().expect("supported native backend");
+    let (checked, measured) = analyze_gated(source, session.as_deref_mut(), Some(gate), || {
+        super::compiler_session::analyze_target(source, modules, target)
+    })?;
     // The manifest is checked against this exact checked `main`, before any proof work.
     let launch = match manifest {
         None => None,
