@@ -57,3 +57,16 @@ runs. Use a fresh proof cache for the cold run and the same cache for the warm
 run. Check exact output and expected refusals, and include the resident-session
 and cache tests from the Rust suite. Compare clean builds, warm source edits, and
 test turnaround with local main using MBX and the shared benchmark reservation.
+
+The MBX Rust suite exercises mixed-target analysis, proof cache invalidation,
+publication guards, and native manifest selection. The focused fixture pass uses
+a private proof cache and covers `nopanic` admission and refusal, escaping
+borrows, erased brands, the two-buffer proof, directory traversal, and TCP
+cancellation on both targets. A differential check against local main produced
+byte-identical Wasm for directory traversal, bulk file I/O, secret-store file
+descriptors, and TCP cancellation.
+
+On macOS ARM64, 605 Rust tests passed and one was ignored. The fresh-cache Wasm
+qualification passed all 2,106 runnable fixtures and eleven guarded-form
+comparisons. The focused native secret-store lookup-rights test also passed
+with the pinned FIPS provider.

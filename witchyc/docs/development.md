@@ -5,6 +5,8 @@ worktree and owned compiler/runtime target directories; preserve unrelated work,
 active interface owners, proof sources, fixtures and installed SDK/helper assets.
 Reserve the host before builds, real proofs, execution or measurements. Source
 review and passing focused checks are distinct evidence.
+See the [compiler backend boundary](compiler-backends.md) for target ownership
+and the release qualification checks.
 
 ## Fast loop
 
