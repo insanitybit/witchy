@@ -724,7 +724,6 @@ impl NativeLaunch {
         unsafe extern "C" {
             safe fn witchy_exec_granted();
             safe fn witchy_exec_sweep(pid: c_int);
-            safe fn witchy_broker_exec_budget(bytes: u64);
             safe fn witchy_broker_output(parent: c_int, exclusive: bool);
             safe fn close(fd: c_int) -> c_int;
         }
@@ -802,7 +801,7 @@ impl NativeLaunch {
             say(c"native secrets: the writable directory grant holds a secret's object, or could not be walked completely; refused\n", err);
             return 2;
         }
-        let exec_fd = if grants & 262144 != 0 {
+        if grants & 262144 != 0 {
             if let Some(ms) = self.exec_deadline_ms {
                 super::exec_deadline::configure(ms);
             }
@@ -836,13 +835,15 @@ impl NativeLaunch {
                 return 2;
             }
             super::exec_guest::configure_budget(self.exec_budget);
-            witchy_broker_exec_budget(self.exec_budget);
             witchy_exec_granted();
+            let (programs, count) = super::exec_guest::program_names();
+            // SAFETY: program_names returns the table of live launch names.
+            if !unsafe { super::exec_programs::setup_from_table(fd, programs, count, self.exec_budget) } {
+                close(fd);
+                return 2;
+            }
             witchy_exec_sweep(0);
-            fd
-        } else {
-            -1
-        };
+        }
         if grants & super::stderr_grant::GRANT != 0 {
             if !admit_stderr() {
                 // The rejected descriptor is itself the error stream.
@@ -850,13 +851,11 @@ impl NativeLaunch {
             }
             super::sys::enable_stderr();
         }
-        let (programs, program_count) = super::exec_guest::program_names();
         if self.output_fd >= 0 {
             witchy_broker_output(self.output_fd, self.output_exclusive);
         }
         // SAFETY: every path is null or lasts for the life of the process,
-        // the programs are the bound table and its length, and the identity
-        // is null or this launch's own.
+        // and the identity is null or this launch's own.
         unsafe {
             super::witchy_launch_native(
                 grants,
@@ -874,9 +873,6 @@ impl NativeLaunch {
                 } else {
                     self.write_dir_fd
                 },
-                exec_fd,
-                programs,
-                program_count,
                 paths.output,
                 if paths.directory_id_set {
                     &paths.directory_identity
@@ -886,7 +882,6 @@ impl NativeLaunch {
                 self.budget.entries,
                 self.connection.fs_entries,
                 paths.data_only,
-                self.exec_budget,
                 self.budget.input,
                 self.budget.seen & 4 != 0,
                 out,

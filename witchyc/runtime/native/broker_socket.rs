@@ -116,17 +116,11 @@ fn server_outbound(out: &mut [Endpoint; ENDPOINT_CAPACITY]) -> usize {
 
 static OUTPUT_PARENT: Global<c_int> = Global::new(-1);
 static OUTPUT_EXCLUSIVE: Global<bool> = Global::new(false);
-static EXEC_BUDGET: Global<u64> = Global::new(1048576);
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_broker_output(parent: c_int, exclusive: bool) {
     OUTPUT_PARENT.set(parent);
     OUTPUT_EXCLUSIVE.set(exclusive);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_broker_exec_budget(budget: u64) {
-    EXEC_BUDGET.set(budget);
 }
 
 /// Resolves the launch endpoints for the brokers of connections. False, with
@@ -335,9 +329,6 @@ pub(super) unsafe fn witchy_net_start(
     write_dir: *const c_char,
     root_fd: c_int,
     write_root_fd: c_int,
-    exec_fd: c_int,
-    programs: *const *const c_char,
-    program_count: u32,
     output_path: *const c_char,
     directory_id: *const super::file_identity::Identity,
     entries: u64,
@@ -397,22 +388,14 @@ pub(super) unsafe fn witchy_net_start(
             worker
         };
         let output_parent = OUTPUT_PARENT.get();
-        let keep = [worker, root_fd, write_root_fd, exec_fd, output_parent];
+        let mut keep = [-1; 4 + super::exec_programs::MAX_PROGRAMS];
+        keep[..4].copy_from_slice(&[worker, root_fd, write_root_fd, output_parent]);
+        let count = super::exec_programs::witchy_exec_descriptors(&mut keep[4..]);
         if worker < 0
-            || [root_fd, write_root_fd, exec_fd, output_parent]
+            || [root_fd, write_root_fd, output_parent]
                 .iter()
                 .any(|&fd| (0..=2).contains(&fd))
-            || !close_inherited(false, false, &keep)
-            || (exec_fd >= 0
-                // SAFETY: the launcher passes exec_guest's table of `program_count` live names.
-                && !unsafe {
-                    super::exec_programs::setup_from_table(
-                        exec_fd,
-                        programs,
-                        program_count,
-                        EXEC_BUDGET.get(),
-                    )
-                })
+            || !close_inherited(false, false, &keep[..4 + count])
         {
             _exit(2)
         }
@@ -812,9 +795,6 @@ pub(super) unsafe fn launch_broker(
     write_dir: *const c_char,
     root_fd: c_int,
     write_root_fd: c_int,
-    exec_fd: c_int,
-    programs: *const *const c_char,
-    program_count: u32,
     output: *const c_char,
     identity: *const super::file_identity::Identity,
     entries: u64,
@@ -844,9 +824,6 @@ pub(super) unsafe fn launch_broker(
             write_dir,
             root_fd,
             write_root_fd,
-            exec_fd,
-            programs,
-            program_count,
             output,
             identity,
             entries,
@@ -855,9 +832,7 @@ pub(super) unsafe fn launch_broker(
             &mut relay,
         )
     };
-    if exec_fd >= 0 {
-        close(exec_fd);
-    }
+    super::exec_programs::close_program_descriptors();
     if root_fd >= 0 {
         close(root_fd);
     }

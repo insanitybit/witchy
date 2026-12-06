@@ -204,7 +204,7 @@ extern "C" fn witchy_exec_start_runner() -> bool {
         return false;
     }
     WARDEN_FD.set(pidfd);
-    exec_programs::close_broker_descriptors();
+    exec_programs::close_program_descriptors();
     true
 }
 

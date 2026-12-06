@@ -13,7 +13,7 @@ unsafe extern "C" {
 
 const PROGRAM_LIMIT: i64 = 256 << 20;
 const BUDGET_LIMIT: u64 = 256 << 20;
-const MAX_PROGRAMS: usize = 16;
+pub(super) const MAX_PROGRAMS: usize = 16;
 #[cfg(target_os = "macos")]
 const OPEN_FLAGS: c_int = 0x0100_0000 | 0x2000_0000 | 0x4;
 #[cfg(target_os = "linux")]
@@ -72,10 +72,9 @@ pub(super) fn configured() -> bool {
     PROGRAMS.with(|programs| programs.configured)
 }
 
-/// The Linux broker retains executable identities after the runner inherits
-/// the open descriptors, but must not retain the descriptors themselves.
-#[cfg(target_os = "linux")]
-pub(super) fn close_broker_descriptors() {
+/// Drop the open descriptors after handing them to a child. Keep their
+/// identities so this process still protects the executable objects.
+pub(super) fn close_program_descriptors() {
     PROGRAMS.with(|programs| {
         for entry in &mut programs.entries[..programs.count] {
             if entry.fd >= 0 {

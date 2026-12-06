@@ -1290,10 +1290,6 @@ pub(super) unsafe fn launch_connections(
     entries: u64,
     connection_entries: u64,
     data_only: bool,
-    exec_fd: c_int,
-    programs: *const *const core::ffi::c_char,
-    program_count: u32,
-    exec_budget: u64,
     input_budget: u64,
     input_budget_set: bool,
     stdout: *mut core::ffi::c_void,
@@ -1323,12 +1319,14 @@ pub(super) unsafe fn launch_connections(
     {
         return fail(c"native Socket entry reads its input once, before the first connection: it requires --input-bytes of at most 16 MiB covering all of it\n");
     }
-    let keep = [root_fd, write_fd, exec_fd, super::broker_socket::local_service::descriptor()];
+    let mut keep = [-1; 3 + super::exec_programs::MAX_PROGRAMS];
+    keep[..3].copy_from_slice(&[root_fd, write_fd, super::broker_socket::local_service::descriptor()]);
+    let program_count = super::exec_programs::witchy_exec_descriptors(&mut keep[3..]);
     #[cfg(target_os = "linux")]
     use super::linux_sandbox::witchy_close_inherited_keeping;
     #[cfg(target_os = "macos")]
     use super::seatbelt_fds::witchy_close_inherited_keeping;
-    if !witchy_close_inherited_keeping(grants & 1 != 0, false, &keep) {
+    if !witchy_close_inherited_keeping(grants & 1 != 0, false, &keep[..3 + program_count]) {
         return fail(c"native socket server could not close inherited descriptors\n");
     }
     let mut port = 0;
@@ -1400,19 +1398,7 @@ pub(super) unsafe fn launch_connections(
         close(listener);
         return 2;
     }
-    if (grants & 4 != 0 && !witchy_broker_server_endpoints())
-        || (grants & 262144 != 0
-            && (exec_fd < 0
-                // SAFETY: the launcher passes exec_guest's table of `program_count` live names.
-                || !unsafe {
-                    super::exec_programs::setup_from_table(
-                        exec_fd,
-                        programs,
-                        program_count,
-                        exec_budget,
-                    )
-                }))
-    {
+    if grants & 4 != 0 && !witchy_broker_server_endpoints() {
         close(listener);
         return 2;
     }

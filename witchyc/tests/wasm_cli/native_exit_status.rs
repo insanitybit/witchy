@@ -138,7 +138,8 @@ fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
     let bin = fixture.0.join("bin");
     fs::create_dir(&bin).unwrap();
     fs::copy("/usr/bin/true", bin.join("true")).unwrap();
-    fs::write(fixture.0.join("tool.wy"), r#"fn main(exec: Exec, out: Console<Write>):
+    fs::write(fixture.0.join("tool.wy"), r#"fn main(exec: Exec, out: Console<Write>, err: Stderr):
+    err.print_int(9)
     for index in 0..2:
         let deadline: U64 = if index == 0: 2500 else: 4000
         exec.raw_name_byte(U8.truncate(116))
@@ -150,7 +151,7 @@ fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
         out.print_int(run.raw_status())
 "#).unwrap();
     fs::write(fixture.0.join("launch.toml"), format!(
-        "[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n[limits]\nexec-deadline-ms = 3000\n",
+        "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n[limits]\nexec-deadline-ms = 3000\n",
         bin.canonicalize().unwrap().display(),
     )).unwrap();
     let target = if cfg!(target_os = "macos") { "--target=macos-arm64" } else { "--target=linux-arm64" };
@@ -162,7 +163,22 @@ fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
         .output()
         .unwrap();
     assert!(built.status.success(), "{built:?}");
-    let run = Command::new(fixture.0.join("tool")).env_clear().output().unwrap();
+    let tool = fixture.0.join("tool");
+    let diagnostics = fixture.0.join("diagnostics");
+    let run = Command::new(&tool)
+        .env_clear()
+        .stderr(fs::File::create(&diagnostics).unwrap())
+        .output()
+        .unwrap();
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"0\n7\n", "{run:?}");
+    assert_eq!(fs::read(&diagnostics).unwrap(), b"9\n");
+
+    let program = bin.join("true");
+    let before = fs::read(&program).unwrap();
+    let writer = fs::OpenOptions::new().write(true).open(&program).unwrap();
+    let refused = Command::new(&tool).env_clear().stderr(writer).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(fs::read(program).unwrap(), before);
 }

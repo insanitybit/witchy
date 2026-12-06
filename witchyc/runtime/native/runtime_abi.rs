@@ -239,8 +239,7 @@ fn witchy_validate_grants(
 /// Start the admitted native launch mode using live launcher strings and streams.
 ///
 /// Each path and the listener is null or text that lasts for the life of the
-/// process, `programs` is `program_count` such names, and `identity` is null
-/// or readable for the call.
+/// process, and `identity` is null or readable for the call.
 unsafe fn witchy_launch_native(
     grants: u64,
     per_connection: bool,
@@ -253,15 +252,11 @@ unsafe fn witchy_launch_native(
     write_dir: *const core::ffi::c_char,
     root_fd: core::ffi::c_int,
     write_root_fd: core::ffi::c_int,
-    exec_fd: core::ffi::c_int,
-    programs: *const *const core::ffi::c_char,
-    program_count: u32,
     output: *const core::ffi::c_char,
     identity: *const file_identity::Identity,
     entries: u64,
     connection_entries: u64,
     data_only: bool,
-    exec_budget: u64,
     input_budget: u64,
     input_budget_set: bool,
     stdout: sys::Stream,
@@ -284,10 +279,6 @@ unsafe fn witchy_launch_native(
                 entries,
                 connection_entries,
                 data_only,
-                exec_fd,
-                programs,
-                program_count,
-                exec_budget,
                 input_budget,
                 input_budget_set,
                 stdout.as_ptr(),
@@ -307,9 +298,6 @@ unsafe fn witchy_launch_native(
                 write_dir,
                 root_fd,
                 write_root_fd,
-                exec_fd,
-                programs,
-                program_count,
                 output,
                 identity,
                 entries,

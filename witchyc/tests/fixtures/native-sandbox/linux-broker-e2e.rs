@@ -144,9 +144,6 @@ fn broker_reads_only_the_granted_directory() {
             ptr::null(),
             fd,
             -1,
-            -1,
-            ptr::null(),
-            0,
             ptr::null(),
             ptr::null(),
             u64::MAX,
@@ -224,6 +221,7 @@ fn confined_broker_runs_only_the_granted_executable() {
     let name = CString::new(executable.file_name().unwrap().as_bytes()).unwrap();
     let fd = unsafe { open(parent.as_ptr(), 0o40000 | 0o2000000) };
     assert!(fd >= 0);
+    assert!(exec_programs::witchy_exec_setup(fd, &[name.as_c_str()], 1_048_576));
     let mut port = 0;
     let mut relay = -1;
     let channel = unsafe {
@@ -234,9 +232,6 @@ fn confined_broker_runs_only_the_granted_executable() {
             ptr::null(),
             -1,
             -1,
-            fd,
-            [name.as_ptr()].as_ptr(),
-            1,
             ptr::null(),
             ptr::null(),
             u64::MAX,
@@ -246,9 +241,7 @@ fn confined_broker_runs_only_the_granted_executable() {
         )
     };
     assert!(channel >= 0 && relay > 0, "broker failed to start");
-    unsafe {
-        close(fd);
-    }
+    exec_programs::close_program_descriptors();
     let args = b"--exact\0exec_broker::linux_subprocess_helper\0--nocapture\0";
     assert_eq!(
         broker_transport::witchy_broker_exec_args(channel, args),
@@ -324,9 +317,6 @@ fn confined_broker_connects_to_the_granted_endpoint() {
             ptr::null(),
             -1,
             -1,
-            -1,
-            ptr::null(),
-            0,
             ptr::null(),
             ptr::null(),
             u64::MAX,
