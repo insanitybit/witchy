@@ -1,5 +1,5 @@
 # Drafted from what each file uses now: review it, narrow it, keep it beside the program.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:5cc989a141df062684120edb2f8afc1c2d4bc9916db608d8af0a294277a613bf498f947c1667c1dda235f279efe24afd
+<standard>/wasm-vec.wy: Allocator ; digest sha384:1283564d0a3f2a0709b6f64bf14e8e07afcd36dd079f893ddb1547c05590a3b725c740debb5ed75468240abbfe5f9d6e
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
 <standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb
