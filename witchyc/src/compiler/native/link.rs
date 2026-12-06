@@ -128,7 +128,17 @@ pub(in crate::compiler) fn link(
             .arg("-Wl,-dead_strip_dylibs");
     }
     #[cfg(target_os = "linux")]
-    let mut linker = Command::new("cc");
+    let mut linker = {
+        // A scoped launcher can omit PATH. GCC needs to locate its own
+        // installation from the invoked name, even when the OS can find cc.
+        if std::env::var_os("PATH").is_none() {
+            let mut linker = Command::new("/usr/bin/cc");
+            linker.env("PATH", "/usr/bin:/bin");
+            linker
+        } else {
+            Command::new("cc")
+        }
+    };
     #[cfg(target_os = "linux")]
     linker.args(["-pie", "-Wl,-z,now,-z,noexecstack"]);
     linker

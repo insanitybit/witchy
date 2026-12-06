@@ -466,7 +466,6 @@ fn linux_native_build_runs_with_the_checked_grants() {
         Command::new(super::compiler_path())
             .current_dir(&fixture.0)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("WITCHY_WASM_LEAN_ROOT", lean)
             .args(["build", "input.wy", "-o", "program", "--target=linux-arm64"])
             .output()
