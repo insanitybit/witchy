@@ -91,12 +91,39 @@ copy of each module. The release compiler went from 15,264,096 bytes with the
 duplicate data to 13,856,928 bytes. The local-main baseline was 13,839,584 bytes.
 
 Sixteen alternating native scalar runs per workload compared the release
-compiler with local main at `98e2a74`. All executions matched their expected
+compiler with local main at `2db6c4e`. All executions matched their expected
 output. Times are medians in milliseconds, with the sample range in brackets.
 
 | Native scalar workload | Local main | Separated backends |
 | --- | ---: | ---: |
-| Clean build through publication | 127.4 [98.3–150.8] | 125.5 [102.7–151.7] |
-| Warm edit through publication | 131.2 [101.9–145.8] | 123.9 [98.3–225.2] |
-| Clean build through verified output | 176.6 [140.0–213.3] | 175.2 [141.8–205.0] |
-| Warm edit through verified output | 191.1 [144.0–213.1] | 183.9 [150.2–280.5] |
+| Clean build through publication | 66.7 [60.1–92.9] | 66.8 [61.7–88.9] |
+| Warm edit through publication | 69.9 [58.2–88.4] | 71.5 [62.2–91.1] |
+| Clean build through verified output | 104.4 [95.3–136.2] | 103.9 [94.8–138.9] |
+| Warm edit through verified output | 120.7 [102.3–141.0] | 122.6 [100.8–152.5] |
+
+Four alternating runs timed the MBX-built `suite` profile with four Rust test
+threads. Five paired end-to-end runs used six fixtures per target, warm proof
+caches and two workers. Medians and sample ranges are in seconds.
+
+| Test workload | Local main | Separated backends |
+| --- | ---: | ---: |
+| Unit tests | 1.186 [0.870–1.261] | 1.016 [0.903–1.153] |
+| Integration tests | 12.969 [12.237–16.449] | 12.700 [12.166–13.262] |
+| Native end to end | 1.487 [1.431–1.518] | 1.467 [1.346–1.555] |
+| Wasm end to end | 0.290 [0.273–0.365] | 0.281 [0.262–0.337] |
+
+`scripts/bench-native-go.py` compared equivalent scalar programs against Go
+1.27.4, using five builds per mode and a fresh Go dependency cache for each
+clean build. All outputs matched. Build medians and sample ranges are in
+milliseconds. The Go column comes from the run alongside the separated compiler.
+
+| Native scalar build | Local main | Separated backends | Go |
+| --- | ---: | ---: | ---: |
+| Clean build | 95.5 [95.0–124.0] | 89.1 [85.1–113.0] | 2,999.4 [2,731.2–3,109.8] |
+| Warm edit | 78.5 [62.2–93.3] | 82.8 [61.0–92.8] | 193.1 [154.0–224.7] |
+
+Twelve paired edits to `nopanic/proved.wy` measured source edit through native
+publication. Each edit invoked Lean once for the changed obligation. All
+executions matched their edited output. The build median was 325.3 ms
+[304.0–335.2] on local main and 319.6 ms [302.2–336.8] with the separation.
+The median paired difference was −0.2 ms, with six runs faster on each side.
