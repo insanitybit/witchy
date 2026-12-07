@@ -1,0 +1,14 @@
+[launch]
+version = 1
+
+[flags]
+spool = { type = "path", required = true }
+
+[dirs]
+spool = { root = { from = "arg", name = "spool" }, rights = ["Read"], policy = "data-only" }
+
+[limits]
+deadline-ms = 5000
+heap-bytes = 100663296
+fs-bytes = 4752000
+output-bytes = 20971520

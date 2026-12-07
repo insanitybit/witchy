@@ -1,0 +1,270 @@
+// Unified diffs with three lines of context. Bound matching work by the number of source lines.
+import "diff_display.wy"
+import discard
+import span
+import string
+import text
+import vec
+
+let MATCH_LIMIT = 256
+let CONTEXT = 3
+
+type Line derive(Discard):
+    start: U64
+    end: U64
+
+type LineSet:
+    wire: String
+    lines: Vec<Line>
+
+impl LineSet:
+    fn discard(self: LineSet):
+        let LineSet(wire, lines) = move self
+        wire.close()
+        lines.close()
+
+    fn count(self: &LineSet) -> U64:
+        return self.lines.len()
+
+    fn line(self: &LineSet, at: U64) -> Result<Span, U64>:
+        borrows Ok from self
+        let range = self.lines.at(at)?
+        return Ok(self.wire.span().part((*range).start, (*range).end))
+
+type Range derive(Discard):
+    old_start: U64
+    old_end: U64
+    new_start: U64
+    new_end: U64
+
+type Block derive(Discard):
+    old: U64
+    new: U64
+    count: U64
+
+type Search derive(Discard):
+    Pending(Range)
+    Matched(Block)
+
+pub fn source_diff(path: Span, before: Span, after: Span, allocator: &Allocator) -> Result<String, U64>:
+    using var out: String = String.new(allocator)?:
+        if before.same(after):
+            return Ok(move out)
+        if line_count(before) + line_count(after) > MATCH_LIMIT:
+            diff_header(&mut out, path, allocator)?
+            whole(&mut out, "-", before, allocator)?
+            whole(&mut out, "+", after, allocator)?
+        else:
+            using old: LineSet = render(before, allocator)?:
+                using new: LineSet = render(after, allocator)?:
+                    unified(&mut out, path, &old, &new, allocator)?
+        return Ok(move out)
+
+fn line_count(raw: Span) -> U64:
+    var count: U64 = 0
+    for byte in raw.as_bytes():
+        if *byte == 10:
+            count += 1
+            if count > MATCH_LIMIT:
+                return count
+    if !raw.is_empty() && raw.byte_or_end(raw.len() - 1) != 10:
+        return count + 1
+    return count
+
+fn diff_header(out: &mut String, path: Span, allocator: &Allocator) -> Result<(), U64>:
+    out.push_text(allocator, "--- a/")?
+    out.push_utf8_slice(allocator, path.as_bytes())?
+    out.push_text(allocator, "\n+++ b/")?
+    out.push_utf8_slice(allocator, path.as_bytes())?
+    return out.push_text(allocator, "\n")
+
+fn whole(out: &mut String, prefix: Text, raw: Span, allocator: &Allocator) -> Result<(), U64>:
+    var rest = raw
+    while !rest.is_empty():
+        out.push_text(allocator, prefix)?
+        match rest.split(10):
+            Ok(line):
+                display_source_line(out, line.head, true, allocator)?
+                rest = line.tail
+            Err(last):
+                return display_source_line(out, rest, false, allocator)
+    return Ok(())
+
+fn render(raw: Span, allocator: &Allocator) -> Result<LineSet, U64>:
+    using var wire: String = String.with_capacity(allocator, raw.len())?:
+        using var lines: Vec<Line> = Vec.new(allocator, line_count(raw))?:
+            var rest = raw
+            while !rest.is_empty():
+                let start = wire.byte_len()
+                match rest.split(10):
+                    Ok(line):
+                        display_source_line(&mut wire, line.head, true, allocator)?
+                        rest = line.tail
+                    Err(last):
+                        display_source_line(&mut wire, rest, false, allocator)?
+                        rest = rest.part(rest.len(), rest.len())
+                if let Err(item) = lines.push_mut(allocator, Line(start, wire.byte_len())):
+                    return Err(1)
+            return Ok(LineSet(move wire, move lines))
+
+fn unified(out: &mut String, path: Span, old: &LineSet, new: &LineSet, allocator: &Allocator) -> Result<(), U64>:
+    using var edits: Vec<Range> = Vec.new(allocator, 8)?:
+        find_edits(old, new, &mut edits, allocator)?
+        if edits.len() == 0:
+            return Ok(())
+        diff_header(out, path, allocator)?
+        return hunks(out, old, new, &edits, allocator)
+
+fn find_edits(old: &LineSet, new: &LineSet, edits: &mut Vec<Range>, allocator: &Allocator) -> Result<(), U64>:
+    using var popular: Vec<Bool> = Vec.filled(allocator, new.count(), false)?:
+        mark_popular(new, &mut popular)?
+        using var queue: Vec<Search> = Vec.new(allocator, 16)?:
+            if let Err(item) = queue.push_mut(allocator, Pending(Range(0, old.count(), 0, new.count()))):
+                return Err(1)
+            var old_at: U64 = 0
+            var new_at: U64 = 0
+            while queue.len() != 0:
+                match queue.take_last_mut()?:
+                    Pending(range):
+                        queue_matches(old, new, &popular, range, &mut queue, allocator)?
+                    Matched(block):
+                        add_edit(edits, Range(old_at, block.old, new_at, block.new), allocator)?
+                        old_at = block.old + block.count
+                        new_at = block.new + block.count
+            return add_edit(edits, Range(old_at, old.count(), new_at, new.count()), allocator)
+
+fn add_edit(edits: &mut Vec<Range>, range: Range, allocator: &Allocator) -> Result<(), U64>:
+    if range.old_start != range.old_end || range.new_start != range.new_end:
+        if let Err(item) = edits.push_mut(allocator, range):
+            return Err(1)
+    return Ok(())
+
+fn mark_popular(new: &LineSet, popular: &mut Vec<Bool>) -> Result<(), U64>:
+    if new.count() < 200:
+        return Ok(())
+    let threshold = new.count() / 100 + 1
+    for i in 0..new.count():
+        let needle = new.line(i)?
+        var count: U64 = 0
+        for j in 0..new.count():
+            let other = new.line(j)?
+            if needle.same(other):
+                count += 1
+                if count > threshold:
+                    let cell = popular.at_mut(i)?
+                    *cell = true
+                    break
+    return Ok(())
+
+fn queue_matches(old: &LineSet, new: &LineSet, popular: &Vec<Bool>, range: Range, queue: &mut Vec<Search>, allocator: &Allocator) -> Result<(), U64>:
+    let block = longest(old, new, popular, range, allocator)?
+    if block.count == 0:
+        return Ok(())
+    let old_end = block.old + block.count
+    let new_end = block.new + block.count
+    if old_end < range.old_end && new_end < range.new_end:
+        if let Err(item) = queue.push_mut(allocator, Pending(Range(old_end, range.old_end, new_end, range.new_end))):
+            return Err(1)
+    if let Err(item) = queue.push_mut(allocator, Matched(block)):
+        return Err(1)
+    if range.old_start < block.old && range.new_start < block.new:
+        if let Err(item) = queue.push_mut(allocator, Pending(Range(range.old_start, block.old, range.new_start, block.new))):
+            return Err(1)
+    return Ok(())
+
+fn longest(old: &LineSet, new: &LineSet, popular: &Vec<Bool>, range: Range, allocator: &Allocator) -> Result<Block, U64>:
+    using var row: Vec<U64> = Vec.filled(allocator, range.new_end - range.new_start + 1, 0)?:
+        var best = Block(range.old_start, range.new_start, 0)
+        for i in range.old_start..range.old_end:
+            let needle = old.line(i)?
+            var end = range.new_end
+            while end > range.new_start:
+                let j = end - 1
+                let column = end - range.new_start
+                let ignored = popular.at(j)?
+                let other = new.line(j)?
+                let count = if !*ignored && needle.same(other):
+                    let previous = row.at(column - 1)?
+                    *previous + 1
+                else:
+                    0
+                let cell = row.at_mut(column)?
+                *cell = count
+                if count > best.count || (count != 0 && count == best.count && i + 1 - count == best.old && end - count < best.new):
+                    best = Block(i + 1 - count, end - count, count)
+                end = j
+        return extend(old, new, range, best)
+
+fn extend(old: &LineSet, new: &LineSet, range: Range, block: Block) -> Result<Block, U64>:
+    var start_old = block.old
+    var start_new = block.new
+    var length = block.count
+    while start_old > range.old_start && start_new > range.new_start:
+        let a = old.line(start_old - 1)?
+        let b = new.line(start_new - 1)?
+        if !a.same(b):
+            break
+        start_old -= 1
+        start_new -= 1
+        length += 1
+    while start_old + length < range.old_end && start_new + length < range.new_end:
+        let a = old.line(start_old + length)?
+        let b = new.line(start_new + length)?
+        if !a.same(b):
+            break
+        length += 1
+    return Ok(Block(start_old, start_new, length))
+
+fn hunks(out: &mut String, old: &LineSet, new: &LineSet, edits: &Vec<Range>, allocator: &Allocator) -> Result<(), U64>:
+    var first: U64 = 0
+    while first < edits.len():
+        var end = first + 1
+        while end < edits.len():
+            let previous = edits.at(end - 1)?
+            let next = edits.at(end)?
+            if (*next).old_start - (*previous).old_end > 2 * CONTEXT:
+                break
+            end += 1
+        hunk(out, old, new, edits, first, end, allocator)?
+        first = end
+    return Ok(())
+
+fn hunk(out: &mut String, old: &LineSet, new: &LineSet, edits: &Vec<Range>, first: U64, end: U64, allocator: &Allocator) -> Result<(), U64>:
+    let start = edits.at(first)?
+    let last = edits.at(end - 1)?
+    let old_start = (*start).old_start - min((*start).old_start, CONTEXT)
+    let new_start = (*start).new_start - min((*start).new_start, CONTEXT)
+    let old_end = (*last).old_end + min(old.count() - (*last).old_end, CONTEXT)
+    let new_end = (*last).new_end + min(new.count() - (*last).new_end, CONTEXT)
+    out.push_text(allocator, "@@ -")?
+    show_range(out, old_start, old_end, allocator)?
+    out.push_text(allocator, " +")?
+    show_range(out, new_start, new_end, allocator)?
+    out.push_text(allocator, " @@\n")?
+    var old_at = old_start
+    for i in first..end:
+        let edit = edits.at(i)?
+        emit_lines(out, " ", old, old_at, (*edit).old_start, allocator)?
+        emit_lines(out, "-", old, (*edit).old_start, (*edit).old_end, allocator)?
+        emit_lines(out, "+", new, (*edit).new_start, (*edit).new_end, allocator)?
+        old_at = (*edit).old_end
+    return emit_lines(out, " ", old, old_at, old_end, allocator)
+
+fn show_range(out: &mut String, start: U64, end: U64, allocator: &Allocator) -> Result<(), U64>:
+    let count = end - start
+    let base = if count == 0: start else: start + 1
+    out.push_u64(allocator, base)?
+    if count != 1:
+        out.push_text(allocator, ",")?
+        out.push_u64(allocator, count)?
+    return Ok(())
+
+fn emit_lines(out: &mut String, sign: Text, lines: &LineSet, start: U64, end: U64, allocator: &Allocator) -> Result<(), U64>:
+    for i in start..end:
+        let line = lines.line(i)?
+        out.push_text(allocator, sign)?
+        out.push_utf8_slice(allocator, line.as_bytes())?
+    return Ok(())
+
+fn min(a: U64, b: U64) -> U64:
+    return if a < b: a else: b

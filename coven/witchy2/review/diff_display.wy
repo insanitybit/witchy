@@ -1,0 +1,67 @@
+// Render an opaque release source line without allowing controls to impersonate source.
+import "unicode_printable.wy"
+import span
+import string
+import text
+
+pub fn display_source_line(out: &mut String, raw: Span, newline: Bool, allocator: &Allocator) -> Result<(), U64>:
+    var at: U64 = 0
+    var start: U64 = 0
+    while at < raw.len():
+        let byte = raw.byte_or_end(at)
+        if byte == 9 || (byte >= 32 && byte <= 126 && byte != 92):
+            at += 1
+        else:
+            out.push_utf8_slice(allocator, raw.part(start, at).as_bytes())?
+            if byte == 92:
+                out.push_text(allocator, "\\\\")?
+                at += 1
+            else:
+                let source = decode(raw, at, byte)
+                if printable(source.value):
+                    out.push(allocator, source.value)?
+                else:
+                    show_escape(out, source.value, allocator)?
+                at += source.width
+            start = at
+    out.push_utf8_slice(allocator, raw.part(start, at).as_bytes())?
+    out.push_text(allocator, "\n")?
+    if !newline:
+        return out.push_text(allocator, "\\ No newline at end of file\n")
+    return Ok(())
+
+type SourceScalar:
+    value: U64
+    width: U64
+
+fn decode(raw: Span, at: U64, first: U64) -> SourceScalar:
+    if first < 128:
+        return SourceScalar(first, 1)
+    let second = raw.byte_or_end(at + 1)
+    if continuation(second):
+        if first >= 194 && first <= 223:
+            return SourceScalar((first - 192) * 64 + second - 128, 2)
+        let third = raw.byte_or_end(at + 2)
+        if continuation(third):
+            if first >= 224 && first <= 239 && (first != 224 || second >= 160) && (first != 237 || second < 160):
+                return SourceScalar((first - 224) * 4096 + (second - 128) * 64 + third - 128, 3)
+            let fourth = raw.byte_or_end(at + 3)
+            if first >= 240 && first <= 244 && (first != 240 || second >= 144) && (first != 244 || second < 144) && continuation(fourth):
+                return SourceScalar((first - 240) * 262144 + (second - 128) * 4096 + (third - 128) * 64 + fourth - 128, 4)
+    // Surrogate escapes keep every malformed byte distinct from valid Unicode.
+    return SourceScalar(56320 + first, 1)
+
+fn continuation(byte: U64) -> Bool:
+    return byte >= 128 && byte <= 191
+
+fn show_escape(out: &mut String, value: U64, allocator: &Allocator) -> Result<(), U64>:
+    out.push_text(allocator, "\\u{")?
+    var divisor: U64 = 1
+    while value / divisor >= 16:
+        divisor *= 16
+    while divisor != 0:
+        let digit = value / divisor % 16
+        let ascii = if digit < 10: digit + 48 else: digit + 87
+        out.push(allocator, ascii)?
+        divisor /= 16
+    return out.push_text(allocator, "}")

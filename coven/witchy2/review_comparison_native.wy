@@ -1,0 +1,262 @@
+// Render the reviewed candidate and its authenticated published baseline for the browser.
+import "review/cli_io.wy"
+import "review/commit_request.wy"
+import "review/source_diff.wy"
+import "tuf/coordinate.wy"
+import "tuf/package_paths.wy"
+import "tuf/package_record.wy"
+import "tuf/release_trust.wy"
+import console
+import discard
+import fs
+import json_strings
+import json_tree
+import span
+import string
+import text
+import vec
+
+let PAYLOAD_BYTES = 1048576
+let CHECKPOINT_BYTES = 2113728
+
+type SourceFile:
+    path: Span
+    bytes: Span
+
+type ReviewPackage:
+    present: Bool
+    entry_index: U64
+    requires_start: U64
+    requires_end: U64
+    body_start: U64
+    files: Vec<PackageFile>
+
+impl ReviewPackage:
+    fn discard(self: ReviewPackage):
+        let ReviewPackage(present, entry_index, requires_start, requires_end, body_start, files) = move self
+        files.close()
+
+    fn count(self: &ReviewPackage) -> U64:
+        if !self.present:
+            return 0
+        if self.files.len() == 0:
+            return 1
+        return self.files.len()
+
+    fn file(self: &ReviewPackage, raw: Span, index: U64) -> Result<SourceFile, U64>:
+        borrows Ok from raw
+        if self.files.len() == 0:
+            return Ok(SourceFile(Span.of("source.wy".as_str().as_bytes()), raw.part(self.body_start, raw.len())))
+        let record = self.files.at(index)?
+        return Ok(SourceFile(file_name(raw, record), file_content(raw, record)))
+
+fn main(spool: Dir<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let result = render(&spool, &out, &allocator)
+    spool.close()
+    return result
+
+fn render(spool: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using context: String = read_text(spool, "review", 262144, allocator)?:
+        let Ok(line) = context.span().split(10) else Err(reason):
+            return Err(1)
+        if !line.tail.is_empty():
+            return Err(1)
+        using json: String = line.head.to_string(allocator)?:
+            using details: Json = parse_release_json(&json, allocator)?:
+                return compare(spool, &details, out, allocator)
+
+fn compare(spool: &Dir<Read>, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(details, 7):
+        return Err(1)
+    let current = read_bytes(spool, "snapshot", 1327114, allocator)?
+    let result = compare_snapshot(spool, Span.of(current.as_slice()), details, out, allocator)
+    current.close()
+    return result
+
+fn compare_snapshot(spool: &Dir<Read>, raw: Span, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let name = string_field(details, "name")?
+    let version = string_field(details, "version")?
+    let digest = string_field(details, "digest")?
+    let first = next(raw)?
+    if !first.head.equals_text("snapshot"):
+        return Err(1)
+    let second = next(first.tail)?
+    using candidate: ReviewPackage = package(second.tail, name, version.span(), digest.span(), allocator)?:
+        return compare_previous(spool, &candidate, second.tail, name, details, out, allocator)
+
+fn compare_previous(spool: &Dir<Read>, candidate: &ReviewPackage, current: Span, name: &String, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let status = read_text(spool, "baseline-receipt", 256, allocator)?
+    let result = use_baseline(spool, status.span(), candidate, current, name, details, out, allocator)
+    status.close()
+    return result
+
+fn use_baseline(spool: &Dir<Read>, status: Span, candidate: &ReviewPackage, current: Span, name: &String, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let first = next(status)?
+    if first.head.equals_text("unpublished") && first.tail.is_empty():
+        return first_release(candidate, current, details, out, allocator)
+    let length = first.head.parse_u64()?
+    if length == 0 || length > CHECKPOINT_BYTES:
+        return Err(1)
+    let baseline = read_bytes(spool, "baseline", CHECKPOINT_BYTES + PAYLOAD_BYTES, allocator)?
+    let result = compare_baseline(Span.of(baseline.as_slice()), first.tail, length, candidate, current, name, details, out, allocator)
+    baseline.close()
+    return result
+
+fn compare_baseline(bytes: Span, status: Span, length: U64, candidate: &ReviewPackage, current: Span, name: &String, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if length > bytes.len():
+        return Err(1)
+    let payload = bytes.part(length, bytes.len())
+    if status.equals_text("absent\n") && payload.is_empty():
+        return first_release(candidate, current, details, out, allocator)
+    let version = next(status)?
+    let digest = next(version.tail)?
+    if !digest.tail.equals_text("verified\n"):
+        return Err(1)
+    using previous: ReviewPackage = package(payload, name, version.head, digest.head, allocator)?:
+        return response(&previous, payload, candidate, current, details, version.head, digest.head, out, allocator)
+
+fn first_release(candidate: &ReviewPackage, current: Span, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let empty = Span.of("".as_str().as_bytes())
+    let files: Vec<PackageFile> = Vec.new(allocator, 0)?
+    using absent: ReviewPackage = ReviewPackage(false, 0, 0, 0, 0, move files):
+        return response(&absent, empty, candidate, current, details, empty, empty, out, allocator)
+
+fn package(raw: Span, name: &String, version: Span, digest: Span, allocator: &Allocator) -> Result<ReviewPackage, U64>:
+    using actual: String = digest_text(raw.as_bytes(), allocator)?:
+        if !actual.span().same(digest):
+            return Err(1)
+    let Ok(header): PackageHeader = package_header(raw) else Err(reason):
+        return Err(1)
+    if !header.name.same(name.span()) || !header.version.same(version):
+        return Err(1)
+    let requires_end = raw.len() - header.after_requires.len()
+    let requires_start = requires_end - header.requirements.len()
+    if !header.multi:
+        if !header.after_requires.starts_with_text("\n"):
+            return Err(1)
+        let files: Vec<PackageFile> = Vec.new(allocator, 0)?
+        return Ok(ReviewPackage(true, 0, requires_start, requires_end, requires_end + 1, move files))
+    let allocated: Vec<PackageFile> = Vec.new(allocator, 4)?
+    var files = move allocated
+    let Ok(index) = package_files(raw, header.after_requires, &mut files, allocator) else Err(reason):
+        files.close()
+        return Err(1)
+    return Ok(ReviewPackage(true, index, requires_start, requires_end, 0, move files))
+
+fn response(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Span, details: &Json, previous: Span, digest: Span, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var wire: String = String.new(allocator)?:
+        wire.push_text(allocator, "{\"approval\":")?
+        field(&mut wire, details, "approval", allocator)?
+        wire.push_text(allocator, ",\"approved\":")?
+        field(&mut wire, details, "approved", allocator)?
+        wire.push_text(allocator, ",\"comparison\":{\"entry\":")?
+        let entry = new.file(new_raw, new.entry_index)?
+        quoted_span(&mut wire, entry.path, allocator)?
+        wire.push_text(allocator, ",\"files\":[")?
+        changes(old, old_raw, new, new_raw, &mut wire, allocator)?
+        wire.push_text(allocator, "],\"previous\":")?
+        optional(&mut wire, previous, allocator)?
+        wire.push_text(allocator, ",\"previous_digest\":")?
+        optional(&mut wire, digest, allocator)?
+        wire.push_text(allocator, ",\"requires\":{")?
+        requirements(new_raw.part(new.requires_start, new.requires_end), &mut wire, allocator)?
+        wire.push_text(allocator, "}},\"digest\":")?
+        field(&mut wire, details, "digest", allocator)?
+        wire.push_text(allocator, ",\"name\":")?
+        field(&mut wire, details, "name", allocator)?
+        wire.push_text(allocator, ",\"provenance\":")?
+        field(&mut wire, details, "provenance", allocator)?
+        wire.push_text(allocator, ",\"registry\":")?
+        field(&mut wire, details, "registry", allocator)?
+        wire.push_text(allocator, ",\"version\":")?
+        field(&mut wire, details, "version", allocator)?
+        wire.push_text(allocator, "}")?
+        if wire.byte_len() >= 20971520:
+            return Err(2)
+        out.print_byte(0)
+        out.write_string(&wire)
+        return Ok(())
+
+fn changes(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Span, wire: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    let empty = Span.of("".as_str().as_bytes())
+    var left: U64 = 0
+    var right: U64 = 0
+    var comma = false
+    while left < old.count() || right < new.count():
+        let a = if left < old.count(): old.file(old_raw, left)? else: SourceFile(empty, empty)
+        let b = if right < new.count(): new.file(new_raw, right)? else: SourceFile(empty, empty)
+        if a.path.is_empty() || (!b.path.is_empty() && precedes_bytes(b.path, a.path)):
+            change(wire, b.path, empty, b.bytes, "added", comma, allocator)?
+            right += 1
+        else if b.path.is_empty() || precedes_bytes(a.path, b.path):
+            change(wire, a.path, a.bytes, empty, "removed", comma, allocator)?
+            left += 1
+        else:
+            left += 1
+            right += 1
+            if a.bytes.same(b.bytes):
+                continue
+            change(wire, b.path, a.bytes, b.bytes, "changed", comma, allocator)?
+        comma = true
+    return Ok(())
+
+fn change(wire: &mut String, path: Span, before: Span, after: Span, state: Text, comma: Bool, allocator: &Allocator) -> Result<(), U64>:
+    if comma:
+        wire.push_text(allocator, ",")?
+    using diff: String = source_diff(path, before, after, allocator)?:
+        wire.push_text(allocator, "{\"diff\":")?
+        append_json_string(wire, allocator, &diff, JsonAscii)?
+        wire.push_text(allocator, ",\"file\":")?
+        quoted_span(wire, path, allocator)?
+        wire.push_text(allocator, ",\"state\":\"")?
+        wire.push_text(allocator, state)?
+        return wire.push_text(allocator, "\"}")
+
+fn requirements(raw: Span, wire: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    var rest = raw
+    var comma = false
+    while !rest.is_empty():
+        let line = next(rest)?
+        let value = line.head.part(9, line.head.len())
+        let Ok(parts) = value.split(32) else Err(reason):
+            return Err(1)
+        if comma:
+            wire.push_text(allocator, ",")?
+        quoted_span(wire, parts.head, allocator)?
+        wire.push_text(allocator, ":")?
+        quoted_span(wire, parts.tail, allocator)?
+        comma = true
+        rest = line.tail
+    return Ok(())
+
+fn quoted_span(wire: &mut String, value: Span, allocator: &Allocator) -> Result<(), U64>:
+    // Coordinates, paths and digests are already validated ASCII.
+    wire.push_text(allocator, "\"")?
+    wire.push_utf8_slice(allocator, value.as_bytes())?
+    return wire.push_text(allocator, "\"")
+
+fn optional(wire: &mut String, value: Span, allocator: &Allocator) -> Result<(), U64>:
+    if value.is_empty():
+        return wire.push_text(allocator, "null")
+    return quoted_span(wire, value, allocator)
+
+fn field(wire: &mut String, document: &Json, name: Text, allocator: &Allocator) -> Result<(), U64>:
+    let value = document.field(name)?
+    return append_json(wire, value, allocator)
+
+fn next(raw: Span) -> Result<Halves, U64>:
+    borrows Ok from raw
+    let Ok(parts) = raw.split(10) else Err(reason):
+        return Err(1)
+    return Ok(parts)
+
+fn read_bytes(spool: &Dir<Read>, name: Text, limit: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    using var bytes: Vec<U8> = Vec.filled(allocator, limit, 0)?:
+        let Ok(file) = spool.open(name) else Err(reason):
+            return Err(1)
+        let result = file.read_to_end_into(bytes.as_mut_slice())
+        file.close()
+        let Ok(size) = result else Err(reason):
+            return Err(1)
+        bytes.truncate_mut(size)
+        return Ok(move bytes)
