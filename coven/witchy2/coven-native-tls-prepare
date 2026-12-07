@@ -32,8 +32,8 @@ if [ -z "$origin" ] || [ -z "$chain" ] || [ -z "$ca" ] || [ -z "$key" ] || [ -z 
     usage >&2
     exit 2
 fi
-ca=$(/usr/bin/realpath -- "$ca")
-chain=$(/usr/bin/realpath -- "$chain")
+ca=$(PATH=/usr/bin:/bin realpath -- "$ca")
+chain=$(PATH=/usr/bin:/bin realpath -- "$chain")
 case "$key" in /*) ;; *) key=$PWD/$key ;; esac
 key_parent=$(CDPATH='' cd -- "${key%/*}/" && pwd -P)
 key=${key_parent%/}/${key##*/}

@@ -52,7 +52,7 @@ esac
 case "$authority" in *:*) endpoint=$authority ;; *) endpoint=$authority:443 ;; esac
 case "$route" in timestamp|catalog) ;; *) refuse 'route must be timestamp or catalog' ;; esac
 valid_pin "$ca_pin" || refuse 'invalid CA SHA-384 pin'
-ca=$(/usr/bin/realpath -- "$ca") || refuse 'cannot locate the CA file'
+ca=$(PATH=/usr/bin:/bin realpath -- "$ca") || refuse 'cannot locate the CA file'
 bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 worker="$bin/mirror-check-native"
 if [ -n "$worker_pin" ]; then
@@ -85,10 +85,9 @@ trap cleanup EXIT
 trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
+printf '{"ca_pin":"%s","origin":"%s","route":"%s"}\n' "$ca_pin" "$origin" "$route" > "$work/request"
 starting=yes
-/usr/bin/env -i "$worker" --ca-file "$ca" --endpoint "$endpoint" > "$work/reply" <<EOF &
-{"ca_pin":"$ca_pin","origin":"$origin","route":"$route"}
-EOF
+/usr/bin/env -i "$worker" --ca-file "$ca" --endpoint "$endpoint" < "$work/request" > "$work/reply" &
 child=$!
 starting=no
 if [ -n "$cancelled" ]; then exit "$cancelled"; fi

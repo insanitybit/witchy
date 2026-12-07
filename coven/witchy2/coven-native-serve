@@ -57,7 +57,7 @@ case "$key" in /*) ;; *) key=$PWD/$key ;; esac
 key_parent=$(CDPATH='' cd -- "${key%/*}/" && pwd -P) || refuse 'cannot locate the TLS key directory'
 key=${key_parent%/}/${key##*/}
 if [ -n "$ca" ]; then
-    ca=$(/usr/bin/realpath -- "$ca") || refuse 'cannot locate the TLS CA file'
+    ca=$(PATH=/usr/bin:/bin realpath -- "$ca") || refuse 'cannot locate the TLS CA file'
 fi
 identity() {
     /usr/bin/stat -c '%d:%i' -- "$1" 2>/dev/null || /usr/bin/stat -f '%d:%i' -- "$1"
