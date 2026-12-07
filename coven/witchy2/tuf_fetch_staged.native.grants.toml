@@ -9,7 +9,7 @@ checkpoint = { root = { from = "cwd" }, rights = ["Write"] }
 cursor = { link-in-locked-directory = "root.json" }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["tuf_fetch_staged_selector", "tuf_checkpoint_selection"] }
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["tuf_fetch_staged_selector", "tuf_checkpoint_selection", "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor"] }
 
 [input]
 input = { stdin = true }
@@ -21,5 +21,5 @@ exec-bytes = 885792
 heap-bytes = 8388608
 input-bytes = 775170
 output-bytes = 885760
-fs-bytes = 1048576
+fs-bytes = 1536039
 file-bytes = 39

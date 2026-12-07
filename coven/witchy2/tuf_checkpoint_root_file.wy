@@ -1,0 +1,24 @@
+// Store the exact root bytes supplied by the locked fetch coordinator.
+import "tuf/fetch_checkpoint.wy"
+import "tuf/fetch_receipt.wy"
+import "tuf/signing_input.wy"
+import console_bytes
+import discard
+import fs
+import span
+import string
+import vec
+
+fn main(input: Console<Read>, output: Console<Write>, destination: File<Write>, allocator: Allocator):
+    let staged = stage_root(&input, &destination, &allocator)
+    finish_checkpoint(move destination, &output, staged)
+
+fn stage_root(input: &Console<Read>, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
+    let Ok(line): String = input.read_text_frame(allocator, 6) else Err(error):
+        return Err(1)
+    let size = receipt_number(line.span(), 512000)
+    line.close()
+    using root: Vec<U8> = read_signing_bytes(size?, input, allocator)?:
+        if let Err(error) = destination.write_bytes(root.as_slice()):
+            return Err(1)
+        return Ok(true)

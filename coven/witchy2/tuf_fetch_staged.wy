@@ -15,12 +15,14 @@ import vec
 type StagedRequest:
     version: U64
     catalog: Bool
+    rotation: Bool
+    root_size: U64
     header: String
     body: Vec<U8>
 
 impl StagedRequest:
     fn discard(self: StagedRequest):
-        let StagedRequest(version, catalog, header, body) = move self
+        let StagedRequest(version, catalog, rotation, root_size, header, body) = move self
         header.close()
         body.close()
 
@@ -32,13 +34,19 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
         out.line("refused")
         return
     using request: StagedRequest = move parsed:
+        if request.rotation:
+            let result = rotate(&tools, move cache, move checkpoint, move cursor, &request, &allocator)
+            match move result:
+                Ok(receipt):
+                    out.write_string(&receipt)
+                    receipt.close()
+                Err(code):
+                    refuse(&out, code)
+            return
         let Ok(pinned): String = durable_root(&cache, move cursor, request.version, &allocator) else Err(code):
             cache.close()
             checkpoint.close()
-            if code == 2:
-                out.line("refused rollback")
-            else:
-                out.line("refused")
+            refuse(&out, code)
             return
         using root_pin: String = move pinned:
             let result = select(&tools, move cache, &request, &allocator)
@@ -94,14 +102,15 @@ fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<StagedRe
             let root_size = declared_integer(&request, "root_size")?
             let trust_size = declared_integer(&request, "trust_size")?
             let mode = string_field(&request, "mode")?
-            if !mode.equals_text("select") || version == 0 || version >= 9007199254740992:
+            let rotation = mode.equals_text("root")
+            if (!rotation && !mode.equals_text("select")) || version == 0 || version >= 9007199254740992:
                 return Err(1)
             if root_size == 0 || root_size > 512000 || trust_size == 0 || trust_size > 262144:
                 return Err(1)
             let coordinate = request.field("coordinate")?
             let catalog: Bool = if let Null = coordinate: true else: false
             let body = read_signing_bytes(root_size + trust_size, input, allocator)?
-            return Ok(StagedRequest(version, catalog, move header, move body))
+            return Ok(StagedRequest(version, catalog, rotation, root_size, move header, move body))
 
 fn select(tools: &Exec, cache: Dir<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
     let catalog = (*request).catalog
@@ -130,6 +139,117 @@ fn captured(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<Str
     let Ok(text): String = run.read_text(allocator) else Err(reason):
         return Err(1)
     return Ok(move text)
+
+fn refuse(out: &Console<Write>, code: U64):
+    if code == 2:
+        out.line("refused rollback")
+    else:
+        out.line("refused")
+
+fn rotate(tools: &Exec, cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
+    let version = (*request).version
+    let Ok(candidate): String = rotation_candidate(&cache, move cursor, request, allocator) else Err(code):
+        cache.close()
+        checkpoint.close()
+        return Err(code)
+    using root: String = move candidate:
+        let Ok(answer): String = select(tools, move cache, request, allocator) else Err(code):
+            checkpoint.close()
+            return Err(code)
+        using receipt: String = move answer:
+            let authorized = authorizes_rotation(&root, &receipt, allocator)
+            if let Err(code) = authorized:
+                checkpoint.close()
+                return Err(code)
+            let stored = store_root(tools, &checkpoint, version, &root, allocator)
+            if let Err(code) = stored:
+                checkpoint.close()
+                return Err(code)
+            advance_cursor(tools, move checkpoint, version, &receipt, allocator)?
+            return Ok(move receipt)
+
+fn rotation_candidate(cache: &Dir<Read>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(target): String = cursor.read_text_bounded(allocator, 39) else Err(error):
+        return Err(1)
+    let version = (*request).version
+    let initial = Span.of((*request).body.as_slice().part(0, (*request).root_size))
+    using link: String = move target:
+        if link.byte_len() == 0:
+            if version != 1:
+                return Err(1)
+            return initial.to_string(allocator)
+        let recorded = cursor_revision(link.span())?
+        if version <= recorded:
+            return Err(2)
+        if version != recorded + 1:
+            return Err(1)
+        using previous: String = read_root_file(cache, &link, allocator)?:
+            if recorded == 1:
+                if !previous.span().same(initial):
+                    return Err(2)
+            else:
+                using staged: String = read_staged_root(cache, recorded, allocator)?:
+                    if !previous.span().same(staged.span()):
+                        return Err(2)
+        return read_staged_root(cache, version, allocator)
+
+fn read_staged_root(cache: &Dir<Read>, version: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var path: String = String.with_capacity(allocator, 51)?:
+        path.push_text(allocator, "fetch-stage/root_history/")?
+        path.push_u64(allocator, version)?
+        path.push_text(allocator, ".root.json")?
+        return read_root_file(cache, &path, allocator)
+
+fn authorizes_rotation(root: &String, receipt: &String, allocator: &Allocator) -> Result<(), U64>:
+    if receipt.equals_text("refused rollback\n"):
+        return Err(2)
+    let answer = receipt.span()
+    if answer.len() != 109 || !answer.starts_with_text("root\n") || !answer.ends_with_text("\n"):
+        return Err(1)
+    using pin: String = digest_text(root.as_bytes(), allocator)?:
+        if !pin.span().same(answer.part(5, 108)):
+            return Err(1)
+        return Ok(())
+
+fn store_root(tools: &Exec, cache: &Dir<Write>, version: U64, root: &String, allocator: &Allocator) -> Result<(), U64>:
+    using var name: String = String.with_capacity(allocator, 26)?:
+        name.push_u64(allocator, version)?
+        name.push_text(allocator, ".root.json")?
+        if let Err(error) = cache.make_dir("root_history"):
+            let exists: Bool = if let AlreadyExists = error: true else: false
+            if !exists:
+                return Err(1)
+        let Ok(directory): Dir<Write> = cache.dir("root_history") else Err(error):
+            return Err(1)
+        return write_root(tools, move directory, &name, root, allocator)
+
+fn write_root(tools: &Exec, directory: Dir<Write>, name: &String, root: &String, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(prefix): String = decimal_line(root.byte_len(), allocator) else Err(code):
+        directory.close()
+        return Err(code)
+    using header: String = move prefix:
+        let command = tools.command("tuf_checkpoint_root_file").cwd_writable(move directory).arg("--destination").arg_string(name)
+        return saved(command.input(header.as_bytes()).input(root.as_bytes()).deadline_ms(4000).run(), allocator)
+
+fn advance_cursor(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(prefix): String = decimal_line(version, allocator) else Err(code):
+        cache.close()
+        return Err(code)
+    using revision: String = move prefix:
+        let command = tools.command("tuf_checkpoint_root_cursor").cwd_writable(move cache).input(revision.as_bytes())
+        return saved(command.input(receipt.as_bytes()).deadline_ms(4000).run(), allocator)
+
+fn decimal_line(number: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var prefix: String = String.with_capacity(allocator, 17)?:
+        prefix.push_u64(allocator, number)?
+        prefix.push_text(allocator, "\n")?
+        return Ok(move prefix)
+
+fn saved(run: Result<Run, ExecError>, allocator: &Allocator) -> Result<(), U64>:
+    using response: String = captured(move run, allocator)?:
+        if response.equals_text("saved\n"):
+            return Ok(())
+        return Err(1)
 
 fn finish(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, root: &String, out: &Console<Write>, allocator: &Allocator):
     if receipt.equals_text("refused rollback\n"):

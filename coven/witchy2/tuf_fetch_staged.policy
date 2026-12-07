@@ -19,7 +19,7 @@ tuf/base64url.wy: nothing ; no unchecked ; digest sha384:641cdc64eeb5883cb12d949
 tuf/canonical.wy: nothing ; no unchecked ; digest sha384:3be900df2b79d1ef1357f78271e7f2c29512fce8c779e98cf10ccd68715e10bd33cb5a433f02de8a0dc15579861783aa
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:2ec8e6250d54a0dda7289f497bc58719a7f915878f7e43358bb7c80d8682d4175f27f08ccdbdb7b7d57d7aa53b9146fb
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:b764d3de1ff662852625683042a60d03f0f259f4b8ddc464aa7f30276d36252af8319a7155c04a75c086ceb4b864d363
-<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
+<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:0cb27d44b8061331171d13167ec1070f10406880a526dc8fca4291541e3665d9e4a04bfba5b93207ad1ff77f620f4db2
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
@@ -32,4 +32,4 @@ tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ac
 <standard>/wasm-exec.wy: Allocator, Dir<Read>, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:814c1785aae6b49f3e64a0bcf82e337a3ee7cb04f8db2cb2dbb59d6551e2a25fa904fac3f4b0d736cdad439c9dd36c71
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:b1bda4b4388a6ccf0eb41e3979f444c4d7a41a1f24a128ee334b153c0e710736961e1b6aba6c8b975a51e03612e7b926
-tuf_fetch_staged.wy: Allocator, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run ; no unchecked ; digest sha384:a0346273388a4db7d5e286f8f0c194e3ff96299f7e6986574cad2f361f98883407645767090421d9fb5f9c3328c526ec
+tuf_fetch_staged.wy: Allocator, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run ; no unchecked ; digest sha384:3b1e75f1028178aabc4f0c120e8e0fef0ae4001d0b8cd8c6ae27183e7d9b2d7bdfea702621dafada067af80fced582da

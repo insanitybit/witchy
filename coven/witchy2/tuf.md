@@ -468,9 +468,16 @@ checkpoint worker confirms that the matching history is durable.
 In a private cache with an existing `root.json` cursor, the coordinator
 reads the link under the lock and compares the durable root bytes with the
 staged copy. The staged path uses that exact revision. A lower revision is
-rejected as rollback, and advancing the root cursor still requires the
-existing refresh path. Network refresh and native root rotation remain
-necessary for installed fetch.
+rejected as rollback.
+
+To advance the cursor, submit a request with `"mode":"root"`. With an
+empty cache, request revision 1 using the pinned bootstrap root. For
+subsequent revisions, stage the signed successor under `fetch-stage/root_history/`
+and request exactly one revision after the cursor. The selector checks the
+root chain before the coordinator writes the exact verified bytes and
+advances the cursor. Both writes finish before the coordinator returns the
+root receipt or releases the lock. Network refresh still needs to drive
+these requests from the installed fetch command.
 
 ```sh
 python3 coven/witchy2/tests/native_staged_fetch_witness.py \
