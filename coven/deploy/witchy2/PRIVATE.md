@@ -7,6 +7,31 @@ access through your private network. Witchy handles TLS and checks the
 configured authority on each origin. The forwarders operate on encrypted
 TCP streams. [systemd namespace sharing](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#JoinsNamespaceOf=)
 
+## Native CI staging
+
+On the trusted Linux build machine, use `t/bootstrap-native` with the pinned
+native crypto provider, or supply the matching `witchyc` and `witchy-local-relay`
+binaries. Set `WITCHY_WASM_LEAN_ROOT` to the pinned Lean SDK.
+
+```sh
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh ci-native ./ci-release
+```
+
+Provision the archive SHA-384 through an independent channel and verify
+`coven-ci-native.tar` before installing it. The archive contains the CI
+workers and launcher under `opt/coven/libexec`, and the CI service and ingress
+units under `systemd`. Give the deployment account read and execute access to
+the verified files under root ownership. Add the verified archive's
+`pins/ci.env` inventory pin and the independently provisioned
+`COVEN_CI_CONFIG_PIN` to root-owned `/etc/coven/ci/pins.env`. The launcher
+checks the exact worker inventory and every worker before loading the CI
+configuration. Use the [native staging instructions](../../witchy2/ci-staging.md#run-the-native-staging-service)
+to prepare the database, CI identity and TLS files for the service account.
+
+The CI service uses the existing `coven-ci.service` name and CI ingress socket.
+Stop the CI backend and ingress socket before replacing their files and pins.
+The maintainer review service uses its own runtime and ingress unit.
+
 ## Provision accounts and inputs
 
 Build the private runtime archive on the trusted build machine.

@@ -1,0 +1,49 @@
+import "tuf/canonical.wy"
+import "tuf/release_trust.wy"
+import console
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+
+fn main(transaction: File<Read>, out: Console<Write>, allocator: Allocator):
+    let Ok(record) = transaction.read_text_bounded(&allocator, 16400) else Err(reason):
+        out.print_byte(2)
+        return
+    using wire: String = move record:
+        if let Err(status) = reply(wire.span(), &out, &allocator):
+            out.print_byte(U8.truncate(status))
+
+fn reply(wire: Span, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(status) = wire.split(10) else Err(reason):
+        return Err(2)
+    if !status.head.equals_text("committed"):
+        if status.head.starts_with_text("refused"):
+            return Err(1)
+        return Err(2)
+    let Ok(line) = status.tail.split(10) else Err(reason):
+        return Err(2)
+    if line.head.is_empty() || !line.tail.is_empty():
+        return Err(2)
+    using text: String = line.head.to_string(allocator)?:
+        let Ok(payload) = parse_release_json(&text, allocator) else Err(reason):
+            return Err(2)
+        let sent = emit(&payload, out, allocator)
+        payload.discard()
+        return sent
+
+fn emit(receipt: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    match receipt:
+        Object(fields):
+            let Ok(payload) = release_json(receipt, allocator) else Err(reason):
+                return Err(2)
+            using canonical: String = move payload:
+                if canonical.byte_len() > 16383:
+                    return Err(2)
+                out.print_byte(0)
+                out.write_string(&canonical)
+                return Ok(())
+        _:
+            return Err(2)

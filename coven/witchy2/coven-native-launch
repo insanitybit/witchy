@@ -12,6 +12,7 @@ usage() {
         '       coven ci public-key --key SEED' \
         '       coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
         '       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
+        '       coven ci serve --listen ADDRESS --chain FILE --tls-key FILE' \
         '       coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE' \
         '       coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN [--route timestamp|catalog] [--executable-pin PIN]' \
         '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
@@ -39,6 +40,10 @@ fi
 if [ "${1:-}" = release ] && [ "${2:-}" = init ]; then
     shift 2
     exec /bin/sh "$bin/coven-native-staging" "$bin" init "$@"
+fi
+if [ "${1:-}" = ci ] && [ "${2:-}" = serve ]; then
+    shift 2
+    exec /bin/sh "$bin/coven-native-ci-serve" "$bin" "$@"
 fi
 if [ "${1:-}" = ci ] && { [ "${2:-}" = stage ] || [ "${2:-}" = receipt ]; }; then
     shift

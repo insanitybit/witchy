@@ -56,6 +56,32 @@ restart the service through the same provisioning channel. Token headers
 cannot supply issuer keys or direct the service to a URL.
 The CI workers use the separately packaged [Witchy OIDC verifier](../../witchyc/packages/oidc/README.md) with an allocator grant. [GitHub OIDC discovery](https://token.actions.githubusercontent.com/.well-known/openid-configuration)
 
+## Run the native staging service
+
+Use the native Coven installation and initialize the owner-only SQLite store
+as the service account. The service accepts the same pinned enrollment and
+OIDC key sets used by the CI workers. Install these files as single-link,
+service-owned regular files with mode `0400`. Use a separate owner-only
+32-byte nonce key and a private P-384 PKCS#8 DER TLS key. Prepare the leaf-first
+DER chain for the host in the pinned configuration with `coven tls-prepare`.
+
+```sh
+coven release init --staging-dir /var/lib/coven/staging
+export COVEN_CI_CONFIG=/etc/coven/ci/config.json
+export COVEN_CI_CONFIG_PIN=$config_pin
+export COVEN_CI_JWKS=/etc/coven/ci/github-jwks.json
+export COVEN_CI_NONCE_KEY=/var/lib/coven/staging-nonce.key
+export COVEN_CI_STAGING=/var/lib/coven/staging
+coven ci serve --listen 127.0.0.1:8443 \
+  --chain /etc/coven/ci/chain.derlist --tls-key /var/lib/coven/staging-tls.der
+```
+
+The listener gets the TLS signing grant. A bounded private Unix stream carries
+each accepted request to workers with separate challenge and SQLite grants.
+The service binds loopback and reports readiness after it checks the pinned
+configuration and the staging schema. Restart after an approved key,
+configuration, or certificate replacement. [Linux deployment](../deploy/witchy2/PRIVATE.md#native-ci-staging)
+
 ## Run the staging service
 
 `coven ci serve` serves challenge, upload, and receipt routes over Witchy

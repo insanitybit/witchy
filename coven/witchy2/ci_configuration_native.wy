@@ -1,0 +1,78 @@
+import "ci/configuration.wy"
+import "ci/scope.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+import vec
+
+fn main(config: File<Read>, jwks: Console<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let Ok(document) = config.read_text_bounded(&allocator, 262144) else Err(reason):
+        out.line("refused configuration")
+        return Err(1)
+    using checked_file: String = move document:
+        return report(prepare(&checked_file, &jwks, &args, &out, &allocator), &out)
+
+fn report(result: Result<(), U64>, out: &Console<Write>) -> Result<(), U64>:
+    if let Err(reason) = result:
+        if reason == 106:
+            out.line("refused configuration pin")
+        else if reason == 105:
+            out.line("refused key pin")
+        else if reason == 103:
+            out.line("refused enrollment")
+        else:
+            out.line("refused configuration")
+        return Err(1)
+    return Ok(())
+
+fn prepare(config: &String, jwks: &Console<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(selected_pin) = args.get(allocator, 0) else Err(reason):
+        return Err(106)
+    using pin: String = move selected_pin:
+        using actual: String = digest_text(config.as_bytes(), allocator)?:
+            if !pin.eq(&actual):
+                return Err(106)
+    using keys: String = read_keys(jwks, allocator)?:
+        using checked: String = checked_configuration(config, &keys, allocator)?:
+            let settings: Json = parse_release_json(&checked, allocator)?
+            let framed = frame(&settings, &checked, &keys, out, allocator)
+            settings.discard()
+            return framed
+
+fn read_keys(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
+    var bytes: Vec<U8> = Vec.new(allocator, 262144)?
+    var next = input.next_byte()
+    while next != 256:
+        if bytes.len() == 262144:
+            bytes.close()
+            return Err(1)
+        if let Err(byte) = bytes.push_mut(allocator, U8.truncate(next)):
+            bytes.close()
+            return Err(1)
+        next = input.next_byte()
+    match String.from_utf8(move bytes):
+        Ok(keys):
+            return Ok(move keys)
+        Err(invalid):
+            invalid.close()
+            return Err(1)
+
+fn frame(settings: &Json, canonical: &String, keys: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let origin = string_field(settings, "origin")?
+    let registry = string_field(settings, "registry")?
+    using audience: String = build_ci_audience(origin, registry.span(), allocator)?:
+        out.line("valid configuration")
+        out.write_bytes(origin.as_bytes().part(8, origin.byte_len()))
+        out.print_byte(10)
+        out.write_string(&audience)
+        out.print_byte(10)
+        out.write_string(canonical)
+        out.print_byte(10)
+        out.write_string(keys)
+        return Ok(())

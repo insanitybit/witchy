@@ -17,6 +17,11 @@ name = "witchyc"
 path = "src/main.rs"
 test = false
 
+[[bin]]
+name = "witchy-local-relay"
+path = "src/local_relay.rs"
+test = false
+
 [[test]]
 name = "wasm_scalar"
 path = "tests/wasm_scalar.rs"

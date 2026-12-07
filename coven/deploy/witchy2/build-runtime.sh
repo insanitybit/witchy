@@ -12,12 +12,15 @@ elif [[ $# == 2 && ( "$1" == publisher || "$1" == publisher-native ) ]]; then
 elif [[ $# == 2 && ( "$1" == release || "$1" == release-native ) ]]; then
     role=release-native
     output=$2
+elif [[ $# == 2 && "$1" == ci-native ]]; then
+    role=ci-native
+    output=$2
 elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
     role=$1
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
@@ -113,6 +116,23 @@ elif [[ "$role" == mirror ]]; then
         pin "$prefix/libexec/coven-mirror.wasm" COVEN_MIRROR_MODULE_PIN
         pin "$prefix/libexec/coven-mirror-tls-check.wasm" COVEN_MIRROR_TLS_CHECK_PIN
     } > "$tree/pins/mirror.env"
+elif [[ "$role" == ci-native ]]; then
+    compiler=$(realpath -- "$(command -v "$compiler")")
+    relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
+    [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
+    workers="$prefix/libexec/coven-ci"
+    "$src/../../t/build-coven-ci-native" "$compiler" "$relay" "$workers"
+    chmod 0755 "$workers"
+    launchers=(coven-native-ci-serve coven-native-ci-dispatch)
+    entries=(witchy-local-relay ci-serve-native ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native
+             ci-check-schema ci-stage ci-receipt)
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 "${launchers[@]}" &&
+        hash "${entries[@]}" "${launchers[@]}" > WORKERS.sha384)
+    pin "$workers/WORKERS.sha384" COVEN_CI_EXECUTABLES_PIN > "$tree/pins/ci.env"
+    install -m 0755 "$deploy/coven-ci-native-launch" "$prefix/libexec/"
+    install -m 0644 "$deploy/coven-ci-native.service" "$tree/systemd/coven-ci.service"
+    install -m 0644 "$deploy/coven-private-ingress@.service" "$tree/systemd/"
+    install -m 0644 "$deploy/coven-private-ingress@ci.socket" "$tree/systemd/"
 elif [[ "$role" == private ]]; then
     install -m 0644 "$deploy"/coven-{ci.service,review.service,private-ingress@.service,private-ingress@ci.socket,private-ingress@review.socket} "$tree/systemd/"
     mkdir -p "$prefix/libexec/coven/release_web" "$prefix/libexec/coven-private"

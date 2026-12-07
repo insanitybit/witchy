@@ -1,7 +1,7 @@
 """Check the native runner against a disposable Witchy CI HTTPS listener.
 
 Run with BIN_DIRECTORY LISTENER CRYPTO_LIBRARY. Build LISTENER from ci_https.wy
-and tests/native-ci-listener.grants.toml.
+and ci-serve.native.grants.toml.
 """
 
 import base64

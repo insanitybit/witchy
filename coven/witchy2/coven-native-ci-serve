@@ -1,0 +1,111 @@
+#!/bin/sh
+set -eu
+umask 077
+
+bin=$1
+shift
+usage() {
+    printf '%s\n' 'usage: coven ci serve --listen ADDRESS --chain FILE --tls-key FILE' \
+        'Set COVEN_CI_CONFIG, COVEN_CI_CONFIG_PIN, COVEN_CI_JWKS, COVEN_CI_STAGING and COVEN_CI_NONCE_KEY.'
+}
+refuse() {
+    printf 'coven CI: %s\n' "$*" >&2
+    exit 2
+}
+invalid() {
+    usage >&2
+    exit 2
+}
+physical_file() {
+    case "$1" in /*) path=$1 ;; *) path=$PWD/$1 ;; esac
+    parent=$(CDPATH='' cd -- "${path%/*}/" && pwd -P) || return 1
+    printf '%s/%s\n' "${parent%/}" "${path##*/}"
+}
+
+listen= chain= tls_key=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --*=*) flag=${1%%=*}; value=${1#*=}; shift ;;
+        --*) [ "$#" -ge 2 ] || invalid; flag=$1 value=$2; shift 2 ;;
+        *) invalid ;;
+    esac
+    case "$flag" in
+        --listen) listen=$value ;;
+        --chain) chain=$value ;;
+        --tls-key) tls_key=$value ;;
+        *) invalid ;;
+    esac
+done
+[ -n "$listen" ] && [ -n "$chain" ] && [ -n "$tls_key" ] || invalid
+config=${COVEN_CI_CONFIG:?set COVEN_CI_CONFIG}
+pin=${COVEN_CI_CONFIG_PIN:?set COVEN_CI_CONFIG_PIN}
+jwks=${COVEN_CI_JWKS:?set COVEN_CI_JWKS}
+staging=${COVEN_CI_STAGING:?set COVEN_CI_STAGING}
+nonce=${COVEN_CI_NONCE_KEY:?set COVEN_CI_NONCE_KEY}
+config=$(physical_file "$config") || refuse 'cannot locate the configuration directory'
+jwks=$(physical_file "$jwks") || refuse 'cannot locate the OIDC key directory'
+nonce=$(physical_file "$nonce") || refuse 'cannot locate the nonce key directory'
+tls_key=$(physical_file "$tls_key") || refuse 'cannot locate the TLS key directory'
+chain=$(physical_file "$chain") || refuse 'cannot locate the chain directory'
+while [ "${staging%/}" != "$staging" ] && [ "$staging" != / ]; do staging=${staging%/}; done
+[ ! -L "$staging" ] || refuse 'staging directory must not be a symbolic link'
+staging=$(CDPATH='' cd -- "$staging" && pwd -P) || refuse 'initialize the staging database with coven release init'
+database="$staging/coven-staging.sqlite3"
+
+work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-ci-serve.XXXXXX")
+child= starting=no cancelled=
+cleanup() {
+    if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    /bin/rm -rf -- "$work"
+}
+cancel() {
+    if [ "$starting" = yes ]; then
+        cancelled=$1
+    else
+        exit "$1"
+    fi
+}
+trap cleanup EXIT
+trap 'cancel 129' HUP
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+/bin/mkdir -- "$work/identity"
+relay=$bin/witchy-local-relay
+
+"$relay" open --owner-input 6 1 262144 "$config" --owner-input 7 1 262144 "$jwks" -- \
+    "$bin/ci_configuration_native" --config-fd 6 --jwks-fd 7 -- "$pin" > "$work/boot" ||
+    refuse 'the native verifier refused the pinned CI configuration or OIDC keys'
+{
+    IFS= read -r status && [ "$status" = 'valid configuration' ] &&
+        IFS= read -r authority && IFS= read -r audience
+} < "$work/boot" || refuse 'invalid native CI configuration receipt'
+printf '%s\n' "$authority" > "$work/identity/authority"
+"$relay" open --regular-input 6 1 65733 "$chain" -- /bin/sh -c 'exec /usr/bin/head -c 65734 <&6' \
+    > "$work/identity/chain" || refuse 'cannot read the TLS chain'
+[ "$(/usr/bin/wc -c < "$work/identity/chain")" -le 65733 ] || refuse 'TLS chain exceeds its size limit'
+
+# The first three bytes hold the size of the schema check's JSON header.
+if ! printf '\000\000\027%s' '{"mode":"check-schema"}' | \
+    "$relay" open --private-input 7 32 32 "$nonce" -- \
+    "$bin/ci-check-schema" --database "$database" --nonce-key-fd 7 > "$work/schema"; then
+    refuse 'CI staging schema unavailable. Run coven release init'
+fi
+[ "$(/bin/cat -- "$work/schema")" = "$(printf 'committed\nready')" ] ||
+    refuse 'CI staging schema unavailable. Run coven release init'
+
+starting=yes
+"$relay" --private-input 6 1 525000 "$work/boot" --private-input 7 32 32 "$nonce" \
+    1064960 16384 "$bin/ci-serve-native" --binding "$listen" --identity "$work/identity" --key "$tls_key" \
+    -- /bin/sh "$bin/coven-native-ci-dispatch" "$bin" 6 "$audience" "$database" 7 </dev/null &
+child=$!
+starting=no
+if [ -n "$cancelled" ]; then exit "$cancelled"; fi
+code=0
+wait "$child" || code=$?
+child=
+exit "$code"

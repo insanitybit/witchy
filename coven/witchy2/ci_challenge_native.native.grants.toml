@@ -1,0 +1,22 @@
+[launch]
+version = 1
+
+[flags]
+nonce-key-fd = { type = "fd", secret = true, required = true }
+
+[args]
+args = { count = 1, max-bytes = 340 }
+
+[secrets]
+nonce_key = { use = "seal", from = { from = "arg", name = "nonce-key-fd" } }
+
+[rand]
+random = true
+
+[clock]
+clock = true
+
+[limits]
+deadline-ms = 3000
+heap-bytes = 131072
+output-bytes = 134

@@ -1,0 +1,23 @@
+[launch]
+version = 1
+
+[flags]
+config-fd = { type = "fd", required = true }
+jwks-fd = { type = "fd", required = true }
+
+[args]
+args = { count = 1, max-bytes = 103 }
+
+[files]
+config = { from = "arg", name = "config-fd" }
+
+[input]
+jwks = { from = "arg", name = "jwks-fd" }
+
+[limits]
+deadline-ms = 3000
+heap-bytes = 8388608
+file-bytes = 262145
+fs-bytes = 262145
+input-bytes = 262145
+output-bytes = 525000

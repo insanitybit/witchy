@@ -1,0 +1,19 @@
+[launch]
+version = 1
+
+[flags]
+snapshot-fd = { type = "fd", required = true }
+
+[files]
+snapshot = { from = "arg", name = "snapshot-fd" }
+
+[input]
+input = { stdin = true }
+
+[limits]
+deadline-ms = 3000
+heap-bytes = 12582912
+file-bytes = 525001
+fs-bytes = 525001
+input-bytes = 1064964
+output-bytes = 2800003

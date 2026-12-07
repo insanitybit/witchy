@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ "$#" -ne 3 ]; then
+    printf '%s\n' 'usage: t/build-coven-ci-native WITCHYC LOCAL_RELAY NEW_DIRECTORY' >&2
+    exit 2
+fi
+compiler=$1 relay=$2 destination=$3
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+source=$root/coven/witchy2
+mkdir -- "$destination"
+complete=no
+cleanup() {
+    if [ "$complete" = no ]; then /bin/rm -rf -- "$destination"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+for entry in ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native; do
+    "$compiler" build "$source/$entry.wy" -o "$destination/$entry" \
+        --target=native "--manifest=$source/$entry.native.grants.toml"
+done
+"$compiler" wasm-caps --policy "$source/ci_https.policy" "$source/ci_https.wy"
+"$compiler" build "$source/ci_https.wy" -o "$destination/ci-serve-native" \
+    --target=native "--manifest=$source/ci-serve.native.grants.toml"
+"$root/t/build-coven-sqlite-workers" "$compiler" "$destination/sqlite" ci-check-schema ci-stage ci-receipt
+mv -- "$destination/sqlite/ci-check-schema" "$destination/sqlite/ci-stage" "$destination/sqlite/ci-receipt" "$destination/"
+/bin/rm -rf -- "$destination/sqlite"
+cp -- "$relay" "$destination/witchy-local-relay"
+chmod 700 "$destination/witchy-local-relay"
+cp -- "$source/coven-native-ci-serve" "$source/coven-native-ci-dispatch" "$destination/"
+complete=yes

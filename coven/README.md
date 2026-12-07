@@ -81,11 +81,14 @@ Use `coven release init --staging-dir DIR` to provision a private staging
 database. `coven stage BUNDLE --staging-dir DIR` stages a local candidate
 and prints its digest and coordinates. Both commands use native SQLite workers.
 
+The native install also includes `coven ci serve`. Provision its CI
+configuration pin, OIDC keys, staging directory, nonce key, and P-384 TLS
+identity before starting it. See the [native CI service guide](witchy2/ci-staging.md#run-the-native-staging-service).
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
-private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic
-operations, and SQLite access. The Python launchers provision those grants
-and supervise the workers.
+maintainer review entry point uses the Wasmtime host for scoped sockets,
+cryptographic operations, and SQLite access.
 
 ## Local registry
 

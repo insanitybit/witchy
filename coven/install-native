@@ -31,6 +31,13 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 mkdir -- "$stage/bin"
+relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
+if [ ! -x "$relay" ] && [ -z "${WITCHY_LOCAL_RELAY:-}" ]; then
+    CARGO_TARGET_DIR="$stage/relay-target" mbx build --release --locked \
+        --manifest-path "$source/../../witchyc/Cargo.toml" --bin witchy-local-relay >&2
+    relay=$stage/relay-target/release/witchy-local-relay
+fi
+test -x "$relay"
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 for entry in inspect_release_native pack_release_native tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native \
     tuf_delegate_capture_native tuf_delegate_records_native tuf_delegate_prepare tuf_delegate_sign tuf_delegate_finalize_native \
@@ -64,7 +71,10 @@ done
     --target=native "--manifest=$source/ci-sign.native.grants.toml"
 "$compiler" build "$source/ci_post.wy" -o "$stage/bin/ci-post-native" \
     --target=native "--manifest=$source/ci-post.native.grants.toml"
-"$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish staging-schema stage-candidate
+"$source/../../t/build-coven-ci-native" "$compiler" "$relay" "$stage/ci"
+mv -- "$stage/ci/"* "$stage/bin/"
+"$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish \
+    staging-schema stage-candidate
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" \
     "$stage/sqlite/staging-schema" "$stage/sqlite/stage-candidate" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's

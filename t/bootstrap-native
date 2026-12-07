@@ -48,5 +48,5 @@ if [ -n "${WITCHY_NATIVE_AWS_LC_ROOT:-}" ]; then
 fi
 mbx "$@" >&2
 export WITCHY_NATIVE_SQLITE_ARCHIVE="$runtime_target/release/libwitchy_native_sqlite_runtime.a"
-mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc >&2
+mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc --bin witchy-local-relay >&2
 printf '%s\n' "$lean_bin"

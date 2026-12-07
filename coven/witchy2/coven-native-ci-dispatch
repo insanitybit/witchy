@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+umask 077
+
+bin=$1 boot=$2 audience=$3 database=$4 nonce_fd=$5
+work=$(/usr/bin/mktemp -d /tmp/coven-ci-request.XXXXXX)
+trap '/bin/rm -rf -- "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+
+if ! "$bin/ci_frame_native" --snapshot-fd "$boot" > "$work/frame"; then
+    if [ -s "$work/frame" ]; then
+        /usr/bin/head -c 1 "$work/frame"
+    else
+        printf '\002'
+    fi
+    exit 0
+fi
+
+action=$(/usr/bin/head -c 1 "$work/frame")
+case "$action" in
+    C)
+        "$bin/ci_challenge_native" --nonce-key-fd "$nonce_fd" -- "$audience"
+        exit
+        ;;
+    S) worker=ci-stage ;;
+    R) worker=ci-receipt ;;
+    *) printf '\002'; exit 0 ;;
+esac
+
+# SQLite takes a bounded request on an anonymous pipe. The frame worker
+# already checked the exact request body and writes the commit worker's header.
+if ! /usr/bin/tail -c +2 "$work/frame" | "$bin/$worker" --database "$database" --nonce-key-fd "$nonce_fd" > "$work/transaction"; then
+    printf '\002'
+    exit 0
+fi
+"$bin/ci_reply_native" --transaction "$work/transaction"

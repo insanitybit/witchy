@@ -1,0 +1,170 @@
+import "tuf/canonical.wy"
+import "tuf/coordinate.wy"
+import "tuf/release_trust.wy"
+import console
+import console_bytes
+import discard
+import fs
+import json_strings
+import json_tree
+import span
+import string
+import text
+import vec
+
+type Request = .{stage: Bool, token: Span, nonce: Span, package: Span, digest: Span, proof: Span, body: Span}
+
+fn main(snapshot: File<Read>, input: Console<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let Ok(contents) = snapshot.read_text_bounded(&allocator, 525000) else Err(reason):
+        out.print_byte(2)
+        return Err(2)
+    using boot: String = move contents:
+        if let Err(code) = receive(boot.span(), &input, &out, &allocator):
+            out.print_byte(U8.truncate(code))
+            return Err(code)
+        return Ok(())
+
+fn receive(boot: Span, input: &Console<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if input.next_byte() != 0:
+        return Err(1)
+    let Ok(size) = input.read_u24_be() else Err(reason):
+        return Err(1)
+    if size == 0 || size > 1064960:
+        return Err(1)
+    using var raw: Vec<U8> = Vec.filled(allocator, size, 0)?:
+        if let Err(reason) = input.read_exact_to_end(raw.as_mut_slice()):
+            return Err(1)
+        return prepare_request(boot, raw.as_slice(), out, allocator)
+
+fn prepare_request(boot: Span, raw: &[U8], out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let wire = Span.of(raw)
+    if wire.equals_text("C"):
+        out.print_byte('C')
+        return Ok(())
+    let request = parse(wire)?
+    if let Err(reason) = prepare(boot, request, out, allocator):
+        return Err(2)
+    return Ok(())
+
+fn parse(raw: Span) -> Result<Request, U64>:
+    borrows Ok from raw
+    let route = next(raw)?
+    let stage = route.head.equals_text("S")
+    if !stage && !route.head.equals_text("R"):
+        return Err(1)
+    let token = next(route.tail)?
+    let nonce = next(token.tail)?
+    let package = next(nonce.tail)?
+    let digest = next(package.tail)?
+    let proof = next(digest.tail)?
+    if !valid_identity(token.head, nonce.head) || !package_name(package.head) || !valid_digest(digest.head):
+        return Err(1)
+    if proof.head.len() != 6170 || !base64_word(proof.head) || proof.tail.len() > 1048576 || stage == proof.tail.is_empty():
+        return Err(1)
+    return Ok(.{stage: stage, token: token.head, nonce: nonce.head, package: package.head, digest: digest.head, proof: proof.head, body: proof.tail})
+
+fn next(input: Span) -> Result<Halves, U64>:
+    borrows Ok from input
+    let Ok(parts) = input.split(10) else Err(reason):
+        return Err(1)
+    return Ok(parts)
+
+fn valid_identity(token: Span, nonce: Span) -> Bool:
+    if token.len() > 8192:
+        return false
+    let Ok(jwt) = token.split('.') else Err(reason):
+        return false
+    let Ok(signature) = jwt.tail.split('.') else Err(reason):
+        return false
+    let Ok(challenge) = nonce.split('.') else Err(reason):
+        return false
+    let Ok(tag) = challenge.tail.split('.') else Err(reason):
+        return false
+    return base64_word(jwt.head) && base64_word(signature.head) && base64_word(signature.tail) && challenge.head.len() == 43 && base64_word(challenge.head) && expiry_digits(tag.head) && tag.tail.len() == 64 && base64_word(tag.tail)
+
+fn expiry_digits(word: Span) -> Bool:
+    if word.is_empty() || word.len() > 12:
+        return false
+    for byte in word.as_bytes():
+        if *byte < '0' || *byte > '9':
+            return false
+    return true
+
+fn base64_word(word: Span) -> Bool:
+    if word.is_empty():
+        return false
+    for byte in word.as_bytes():
+        if !(*byte >= 'A' && *byte <= 'Z') && !(*byte >= 'a' && *byte <= 'z') && !(*byte >= '0' && *byte <= '9') && *byte != '-' && *byte != '_':
+            return false
+    return true
+
+fn valid_digest(digest: Span) -> Bool:
+    if digest.len() != 103 || !digest.starts_with_text("sha384:"):
+        return false
+    for byte in digest.part(7, 103).as_bytes():
+        if !(*byte >= 'a' && *byte <= 'f') && !(*byte >= '0' && *byte <= '9'):
+            return false
+    return true
+
+fn prepare(boot: Span, request: Request, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let verdict = next(boot)?
+    if !verdict.head.equals_text("valid configuration"):
+        return Err(2)
+    let authority = next(verdict.tail)?
+    let audience = next(authority.tail)?
+    let documents = next(audience.tail)?
+    using canonical: String = documents.head.to_string(allocator)?:
+        using keys: String = documents.tail.to_string(allocator)?:
+            let settings = parse_release_json(&canonical, allocator)?
+            let written = frame(&settings, &keys, request, out, allocator)
+            settings.discard()
+            return written
+
+fn frame(settings: &Json, keys: &String, request: Request, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let packages = settings.field("packages")?
+    let origin = string_field(settings, "origin")?
+    let registry = string_field(settings, "registry")?
+    using enrollment: String = release_json(packages, allocator)?:
+        using var header: String = String.with_capacity(allocator, 16384 + enrollment.byte_len() + keys.byte_len())?:
+            header.push_text(allocator, "{\"body_size\":")?
+            header.push_u64(allocator, request.body.len())?
+            append_field(&mut header, allocator, ",\"digest\":", request.digest)?
+            header.push_text(allocator, ",\"keys\":")?
+            append_json_string(&mut header, allocator, keys, JsonAscii)?
+            append_field(&mut header, allocator, ",\"nonce\":", request.nonce)?
+            header.push_text(allocator, ",\"origin\":")?
+            append_json_string(&mut header, allocator, origin, JsonAscii)?
+            append_field(&mut header, allocator, ",\"package\":", request.package)?
+            header.push_text(allocator, ",\"packages\":")?
+            header.push_part(allocator, &enrollment, 0, enrollment.byte_len())?
+            append_field(&mut header, allocator, ",\"proof\":", request.proof)?
+            header.push_text(allocator, ",\"registry\":")?
+            append_json_string(&mut header, allocator, registry, JsonAscii)?
+            if request.stage:
+                header.push_text(allocator, ",\"route\":\"/v1/ci/stage\"")?
+            else:
+                header.push_text(allocator, ",\"route\":\"/v1/ci/receipt\"")?
+            append_field(&mut header, allocator, ",\"token\":", request.token)?
+            header.push_text(allocator, "}")?
+            return send(&header, request, out)
+
+fn append_field(header: &mut String, allocator: &Allocator, field: Text, value: Span) -> Result<(), U64>:
+    header.push_text(allocator, field)?
+    header.push_text(allocator, "\"")?
+    header.push_utf8_slice(allocator, value.as_bytes())?
+    return header.push_text(allocator, "\"")
+
+fn send(header: &String, request: Request, out: &Console<Write>) -> Result<(), U64>:
+    let size = header.byte_len()
+    if size > 2097152 || size + request.body.len() > 2799999:
+        return Err(2)
+    if request.stage:
+        out.print_byte('S')
+    else:
+        out.print_byte('R')
+    out.print_byte(U8.truncate(size >> 16))
+    out.print_byte(U8.truncate(size >> 8))
+    out.print_byte(U8.truncate(size))
+    out.write_string(header)
+    out.write_bytes(request.body.as_bytes())
+    return Ok(())
