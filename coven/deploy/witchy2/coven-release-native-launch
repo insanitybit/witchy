@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/bin:/bin
+
+usage() {
+    printf '%s\n' 'usage: coven tuf sign-package|seal|authorize|rotate-policy [OPTIONS]'
+}
+refuse() {
+    printf 'coven release: %s\n' "$*" >&2
+    exit 2
+}
+
+if [[ "$#" == 1 && ( "$1" == --help || "$1" == -h ) ]]; then
+    usage
+    exit 0
+fi
+if [[ "${1:-}" != tuf ]]; then
+    usage >&2
+    exit 2
+fi
+case "${2:-}" in
+    sign-package|seal|authorize|rotate-policy) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+runtime=$(cd -- "$(dirname -- "$0")/../libexec/coven-release" && pwd -P)
+expected=${COVEN_RELEASE_EXECUTABLES_PIN:-}
+[[ "$expected" =~ ^sha384:[a-f0-9]{96}$ ]] || refuse 'a SHA-384 pin is required for the release worker inventory'
+inventory="$runtime/WORKERS.sha384"
+digest=$(/usr/bin/sha384sum < "$inventory")
+[[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'release worker inventory pin differs'
+if ! (cd -- "$runtime" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
+    refuse 'a release worker or launcher differs from its pin'
+fi
+export coven_installed_bin="$runtime"
+exec /bin/sh "$runtime/coven-native-launch" "$@"

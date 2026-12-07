@@ -9,19 +9,22 @@ if [[ $# == 2 && ( "$1" == mirror || "$1" == mirror-native ) ]]; then
 elif [[ $# == 2 && ( "$1" == publisher || "$1" == publisher-native ) ]]; then
     role=publisher-native
     output=$2
+elif [[ $# == 2 && ( "$1" == release || "$1" == release-native ) ]]; then
+    role=release-native
+    output=$2
 elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
     role=$1
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 deploy=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(cd -- "$deploy/../../witchy2" && pwd -P)
 compiler=${WITCHYC:-witchyc}
-if [[ "$role" == mirror-native || "$role" == publisher-native ]]; then
+if [[ "$role" == *-native ]]; then
     case $(uname -sm) in
         'Linux aarch64') native_target=linux-arm64 ;;
         'Linux x86_64') native_target=linux-x86-64 ;;
@@ -53,7 +56,7 @@ trap 'rm -rf -- "$stage"' EXIT
 tree="$stage/tree"
 prefix="$tree/opt/coven"
 mkdir -p "$prefix/libexec" "$tree/systemd" "$tree/pins"
-if [[ "$role" != mirror-native && "$role" != publisher-native ]]; then
+if [[ "$role" != *-native ]]; then
     mkdir -p "$prefix/bin" "$prefix/libexec/coven"
     install -m 0755 "$host" "$prefix/bin/witchy-wasmtime-host"
     install -m 0755 "$src/coven" "$prefix/libexec/coven/coven"
@@ -177,6 +180,25 @@ elif [[ "$role" == publisher ]]; then
     mkdir -p "$modules"
     build tuf_prepare_repository "$modules/tuf-prepare-repository.wasm" 256 65536
     pin "$modules/tuf-prepare-repository.wasm" COVEN_TUF_PUBLICATION_PIN > "$tree/pins/publisher.env"
+elif [[ "$role" == release-native ]]; then
+    workers="$prefix/libexec/coven-release"
+    mkdir -p "$prefix/bin" "$workers"
+    install -m 0755 "$deploy/coven-release-native-launch" "$prefix/bin/coven"
+    launchers=(coven-native-launch coven-native-seal coven-native-authorize coven-native-rotate-policy)
+    for entry in "${launchers[@]}"; do
+        install -m 0644 "$src/$entry" "$workers/"
+    done
+    entries=(tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native
+             tuf_delegate_capture_native tuf_delegate_records_native tuf_delegate_prepare tuf_delegate_sign
+             tuf_delegate_finalize_native tuf_rotate_policy tuf_rotate_publish_native)
+    for entry in "${entries[@]}"; do
+        "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
+            "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
+    done
+    "$src/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
+    mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$workers/"
+    (cd -- "$workers" && hash "${launchers[@]}" "${entries[@]}" tuf-seal-snapshot tuf-seal-publish > WORKERS.sha384)
+    pin "$workers/WORKERS.sha384" COVEN_RELEASE_EXECUTABLES_PIN > "$tree/pins/release.env"
 else
     modules="$prefix/libexec/coven-release"
     mkdir -p "$modules"

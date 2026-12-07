@@ -106,37 +106,33 @@ read-only mirror's served tree.
 
 ## Provision the release workers
 
-Build the release archive on the trusted build machine.
+Build the release archive on a trusted Linux build machine of the operator's
+architecture. Use the pinned Lean SDK and a native compiler with the AWS-LC
+provider and SQLite runtime configured.
 
 ```sh
-WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh release \
-  /path/to/linux/witchy-wasmtime-host ./release-workers
+WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh release ./release-workers
 ```
 
-Transfer `coven-release.tar` and verify its independently provisioned
+Transfer `coven-release-native.tar` and verify its independently provisioned
 SHA-384 digest before extracting it into a private directory. The
-archive carries the launcher, Wasmtime host, and the policy-checked
-workers for package signing, approval sealing, delegated authorization,
-and policy rotation. It carries no signing keys or service units.
+archive contains the native workers for package signing, approval sealing,
+delegated authorization, and policy rotation. Before a release operation,
+the launcher checks the inventory pin and the exact bytes of each bundled worker.
 Provision each key only on the machine that uses it for that role.
 
 ```sh
+set -a
 . "$release_bundle/pins/release.env"
+set +a
 runtime="$release_bundle/opt/coven"
-workers="$runtime/libexec/coven-release"
-export WITCHY_WASMTIME_HOST="$runtime/bin/witchy-wasmtime-host"
 "$runtime/bin/coven" tuf sign-package candidate.coven --registry-id "$registry_id" \
-  --module "$workers/publisher-sign.wasm" --module-pin "$COVEN_TUF_PUBLISHER_SIGN_PIN" \
   --key publisher.seed --out publisher.sig
 ```
 
-For [sealing](../../witchy2/tuf.md#sign-and-seal-without-a-compiler), use
-`witness-seal.wasm` with `COVEN_TUF_WITNESS_SEAL_PIN` and
-`seal-snapshot.wasm` with `COVEN_TUF_SEAL_SNAPSHOT_PIN`.
-For [delegation and rotation](../../witchy2/tuf.md#authorize-rotate-and-publish-without-a-compiler),
-use `delegate-prepare.wasm`, `delegate-sign.wasm`, and
-`delegate-finalize.wasm` with the corresponding `COVEN_TUF_DELEGATE_*`
-pins, or `rotate-policy.wasm` with `COVEN_TUF_ROTATE_POLICY_PIN`.
+Use the same pinned launcher for `coven tuf seal`, `coven tuf authorize`,
+and `coven tuf rotate-policy`. Supply the signing keys and trust inputs for
+each operation.
 Use the publisher archive on the machine that installs the signed files
 into the public tree.
 
