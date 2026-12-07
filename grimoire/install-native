@@ -57,6 +57,8 @@ trap 'exit 1' HUP INT TERM
 
 mkdir -- "$stage/bin"
 cp -- "$compiler" "$stage/bin/witchyc"
+# Keep the selected SDK path beside the packaged commands as data.
+printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$stage/bin/grimoire-lean-root"
 # Escape the literal for the embedded TOML plan, then for sed replacement.
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \

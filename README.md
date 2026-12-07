@@ -69,6 +69,7 @@ pinned in `mise.toml` from your PATH, or provisions them with mise.
 It builds the scoped SQLite runtime and `witchyc` and prints the pinned Lean
 SDK's `bin` directory. Set `WITCHY_WASM_LEAN_ROOT` to that directory's parent
 for standalone proof checking and [native Grimoire installation](grimoire/native/README.md).
+The Grimoire installer records the SDK path for subsequent shells.
 This path needs the platform C toolchain. Bootstrap downloads the Lean SDK
 using curl and a tar command with Zstandard support, or uses the pinned
 installation at `WITCHY_LEAN_BIN`. It runs without Python, Wasmtime, or an

@@ -19,8 +19,7 @@ grep -q 'installation prefix already exists' "$work/error"
 mkdir "$work/workspace" "$work/runs"
 cd "$work/workspace"
 grimoire() {
-    env -i PATH=/nonexistent TMPDIR="$work/runs" WITCHY_WASM_LEAN_ROOT="$WITCHY_WASM_LEAN_ROOT" \
-        "$prefix/bin/grimoire" "$@"
+    env -i PATH=/nonexistent TMPDIR="$work/runs" "$prefix/bin/grimoire" "$@"
 }
 grimoire new fixture-library --lib
 test "$(grimoire test fixture-library/witchy.toml)" = 'ok test.wy::doubles'

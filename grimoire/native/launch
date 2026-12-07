@@ -5,6 +5,21 @@ case "$0" in
     *) bin=. ;;
 esac
 case "${1:-}" in
+    build|run|test)
+        if [ "${WITCHY_WASM_LEAN_ROOT+x}" != x ] && [ -f "$bin/grimoire-lean-root" ]; then
+            # Read one path without evaluating it or dropping any trailing line feeds.
+            WITCHY_WASM_LEAN_ROOT=
+            lean_line=
+            while IFS= read -r lean_line; do
+                WITCHY_WASM_LEAN_ROOT="$WITCHY_WASM_LEAN_ROOT$lean_line
+"
+            done < "$bin/grimoire-lean-root"
+            WITCHY_WASM_LEAN_ROOT=$WITCHY_WASM_LEAN_ROOT$lean_line
+            export WITCHY_WASM_LEAN_ROOT
+        fi
+        ;;
+esac
+case "${1:-}" in
     build)
         shift
         if [ -f "$bin/grimoire-build-installed" ]; then
