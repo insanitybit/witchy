@@ -33,6 +33,8 @@ fn dispatch(db: &Sqlite, request: &Json, output: &Console<Write>, allocator: &Al
         let mode = string_field(request, "mode")?
         if mode.equals_text("challenge-policy"):
             return read_challenge_policy(db, output, allocator)
+        if mode.equals_text("provenance-schema"):
+            return provenance_schema(db, output, allocator)
         return Err(1)
     if count_fields(request, 2):
         let mode = string_field(request, "mode")?
@@ -50,6 +52,12 @@ fn dispatch(db: &Sqlite, request: &Json, output: &Console<Write>, allocator: &Al
             return read_snapshot(request, LegacyInspectionSnapshot, db, output, allocator)
         return Err(1)
     return verify_and_commit(db, request, output, allocator)
+
+fn provenance_schema(db: &Sqlite, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var plan: String = String.with_capacity(allocator, 192)?:
+        plan.push_text(allocator, "result\tinvalid provenance schema\tSELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ci_receipts') THEN 'true' ELSE 'false' END AS BLOB)\n")?
+        using bindings: String = String.new(allocator)?:
+            return emit_transaction(db, &plan, &bindings, bindings.as_bytes(), output, 64, allocator)
 
 fn verify_and_commit(db: &Sqlite, request: &Json, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let bindings = approval_bindings(request, allocator)?

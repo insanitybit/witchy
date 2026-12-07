@@ -1162,6 +1162,22 @@ request = { stdin = true }
     }
 
     #[test]
+    fn sqlite_schema_metadata_requires_an_explicit_read_grant() {
+        let manifest = r#"[launch]
+version = 1
+[sqlite]
+db = { file = "/srv/coven/items.db", read = ["sqlite_master"] }
+"#;
+        let entry = [parameter("db", "Sqlite")];
+        let wire = planned(manifest, &entry).unwrap();
+        assert!(wire.contains("sqlite\tliteral\t/srv/coven/items.db\tsqlite_master\t-\t-\t-\t16384\n"));
+        for verb in ["insert", "delete", "create"] {
+            assert!(planned(&manifest.replace("read =", &format!("{verb} =")), &entry).is_err());
+        }
+        assert!(planned(&manifest.replace("sqlite_master", "sqlite_sequence"), &entry).is_err());
+    }
+
+    #[test]
     fn sqlite_publication_pins_a_read_only_snapshot_and_exclusive_output() {
         let manifest = r#"[launch]
 version = 1

@@ -558,7 +558,8 @@ fn sqlite_rights<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>) -> 
         let Value::List(names) = value else { return None };
         let names: Option<Vec<&str>> = names.iter().map(|item| {
             let Value::Text(name) = item else { return None };
-            let plain = name.len() <= 64 && !name.starts_with("sqlite_")
+            let plain = name.len() <= 64
+                && (!name.starts_with("sqlite_") || (right == "read" && name == "sqlite_master"))
                 && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
             plain.then_some(name.as_str())

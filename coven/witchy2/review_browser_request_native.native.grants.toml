@@ -1,0 +1,24 @@
+[launch]
+version = 1
+
+[flags]
+spool = { type = "path", required = true }
+
+[dirs]
+spool = { root = { from = "arg", name = "spool" }, rights = ["Read"], policy = "data-only" }
+
+[args]
+args = { count = 1, max-bytes = 24 }
+
+[input]
+input = { stdin = true }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 2000
+heap-bytes = 8388608
+input-bytes = 65541
+fs-bytes = 1400000
+output-bytes = 262144

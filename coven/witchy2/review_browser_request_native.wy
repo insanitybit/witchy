@@ -1,0 +1,296 @@
+// Frame private requests between the HTTPS relay and the maintainer workers.
+import "review/approval_bindings.wy"
+import "review/cli_io.wy"
+import "review/commit_request.wy"
+import "tuf/canonical.wy"
+import "tuf/origin.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import console_bytes
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+import vec
+
+fn main(spool: Dir<Read>, args: Args, input: Console<Read>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = run(&spool, &args, &input, &out, &err, &allocator)
+    spool.close()
+    return result
+
+fn run(spool: &Dir<Read>, args: &Args, input: &Console<Read>, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(operation) = args.get(allocator, 0) else Err(reason):
+        return Err(1)
+    using mode: String = move operation:
+        if mode.equals_text("frame"):
+            return receive(input, out, allocator)
+        using wire: String = read_text(spool, "action", 65536, allocator)?:
+            let action = parse_release_json(&wire, allocator)?
+            let result = prepare(spool, &mode, &action, out, err, allocator)
+            action.discard()
+            return result
+
+fn receive(input: &Console<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if input.next_byte() != 0:
+        return Err(1)
+    let Ok(size) = input.read_u24_be() else Err(reason):
+        return Err(1)
+    if size < 2 || size > 65537:
+        return Err(1)
+    let route = input.next_byte()
+    if route < 3 || route > 5:
+        return Err(1)
+    using var raw: Vec<U8> = Vec.filled(allocator, size - 1, 0)?:
+        if let Err(reason) = input.read_exact_to_end(raw.as_mut_slice()):
+            return Err(1)
+        using wire: String = Span.of(raw.as_slice()).to_string(allocator)?:
+            let action = parse_release_json(&wire, allocator)?
+            let result = frame(route, &action, out, allocator)
+            action.discard()
+            return result
+
+fn frame(route: U64, action: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    var code: U8 = 'C'
+    if route == 3:
+        let digest = string_field(action, "digest")?
+        if !count_fields(action, 1) || !valid_digest(digest):
+            return Err(1)
+    else:
+        if !count_fields(action, 2):
+            return Err(1)
+        let token = string_field(action, "challenge")?
+        if token.byte_len() != 64:
+            return Err(1)
+        let assertion = action.field("assertion")?
+        let credential = credential_id(assertion)?
+        if credential.byte_len() == 0:
+            return Err(1)
+        code = U8.truncate(if route == 4: 'I' else: 'A')
+    using document: String = release_json(action, allocator)?:
+        if document.byte_len() > 65536:
+            return Err(1)
+        out.print_byte(code)
+        out.print_byte(10)
+        out.write_string(&document)
+        return Ok(())
+
+fn credential_id(assertion: &Json) -> Result<&String, U64>:
+    borrows Ok from assertion
+    let raw = string_field(assertion, "rawId")?
+    let alias = string_field(assertion, "id")?
+    if !raw.eq(alias):
+        return Err(1)
+    return Ok(raw)
+
+fn prepare(spool: &Dir<Read>, mode: &String, action: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    if mode.equals_text("issue-request") || mode.equals_text("challenge-result"):
+        let policy = read_reply(spool, "policy", err, allocator)?
+        let result = challenge(spool, mode, action, &policy, out, err, allocator)
+        policy.discard()
+        return result
+    let token = string_field(action, "challenge")?
+    let assertion = action.field("assertion")?
+    if mode.equals_text("approve-snapshot"):
+        return snapshot_request(token, assertion, "snapshot", out, allocator)
+    if mode.equals_text("inspect-snapshot"):
+        return snapshot_request(token, assertion, "inspection-snapshot", out, allocator)
+    if mode.equals_text("legacy-inspect-snapshot"):
+        return snapshot_request(token, assertion, "legacy-inspection-snapshot", out, allocator)
+    if mode.equals_text("approve-request"):
+        let snapshot = read_reply(spool, "snapshot", err, allocator)?
+        let result = verify_request(token, assertion, &snapshot, true, out, allocator)
+        snapshot.discard()
+        return result
+    if mode.equals_text("inspect-request") || mode.equals_text("inspection-result"):
+        return inspect_snapshot(spool, mode, token, assertion, out, err, allocator)
+    if mode.equals_text("approval-result"):
+        let receipt = read_reply(spool, "transaction", err, allocator)?
+        let result = approval_result(&receipt, out)
+        receipt.discard()
+        return result
+    return Err(1)
+
+fn challenge(spool: &Dir<Read>, mode: &String, action: &Json, policy: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let origin = string_field(policy, "origin")?
+    if !origin.span().starts_with_text("https://"):
+        return Err(1)
+    let host = relying_party(origin.span())?
+    if mode.equals_text("challenge-result"):
+        let issued = read_reply(spool, "transaction", err, allocator)?
+        let result = show_challenge(host, &issued, out)
+        issued.discard()
+        return result
+    let digest = string_field(action, "digest")?
+    using var request: String = String.new(allocator)?:
+        request.push_text(allocator, "{\"digest\":")?
+        quote(&mut request, digest, allocator)?
+        request.push_text(allocator, ",\"operation\":\"inspect\",\"policy\":")?
+        append_json(&mut request, policy, allocator)?
+        request.push_text(allocator, "}")?
+        return send_request(&request, out)
+
+fn show_challenge(host: Span, issued: &Json, out: &Console<Write>) -> Result<(), U64>:
+    if !count_fields(issued, 3):
+        return Err(1)
+    let token = string_field(issued, "token")?
+    if token.byte_len() != 64:
+        return Err(1)
+    out.print_byte(0)
+    out.write("{\"publicKey\":{\"challenge\":\"")
+    out.write_string(token)
+    out.write("\",\"rpId\":\"")
+    out.write_bytes(host.as_bytes())
+    out.write("\",\"timeout\":300000,\"userVerification\":\"required\"}}")
+    return Ok(())
+
+fn snapshot_request(token: &String, assertion: &Json, purpose: Text, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let credential = credential_id(assertion)?
+    using var request: String = String.new(allocator)?:
+        request.push_text(allocator, "{\"credential\":")?
+        quote(&mut request, credential, allocator)?
+        request.push_text(allocator, ",\"mode\":\"")?
+        request.push_text(allocator, purpose)?
+        request.push_text(allocator, "\",\"token\":")?
+        quote(&mut request, token, allocator)?
+        request.push_text(allocator, "}")?
+        return send_request(&request, out)
+
+fn verify_request(token: &String, assertion: &Json, snapshot: &Json, approve: Bool, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let policy = snapshot.field("policy")?
+    let envelope = snapshot.field("envelope")?
+    let previous = snapshot.field("previous")?
+    using var request: String = String.new(allocator)?:
+        request.push_text(allocator, "{\"assertion\":")?
+        append_json(&mut request, assertion, allocator)?
+        if approve:
+            request.push_text(allocator, ",\"browser\":true")?
+        else:
+            request.push_text(allocator, ",\"name\":")?
+            let name = snapshot.field("name")?
+            append_json(&mut request, name, allocator)?
+            request.push_text(allocator, ",\"version\":")?
+            let version = snapshot.field("version")?
+            append_json(&mut request, version, allocator)?
+        request.push_text(allocator, ",\"envelope\":")?
+        append_json(&mut request, envelope, allocator)?
+        request.push_text(allocator, ",\"policy\":")?
+        append_json(&mut request, policy, allocator)?
+        request.push_text(allocator, ",\"previous\":")?
+        append_json(&mut request, previous, allocator)?
+        request.push_text(allocator, ",\"token\":")?
+        quote(&mut request, token, allocator)?
+        request.push_text(allocator, "}")?
+        return send_request(&request, out)
+
+fn inspect_snapshot(spool: &Dir<Read>, mode: &String, token: &String, assertion: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(file) = spool.open_snapshot("snapshot") else Err(reason):
+        return Err(1)
+    let allocated: Result<Vec<U8>, U64> = Vec.filled(allocator, 1327114, 0)
+    let Ok(buffer) = move allocated else Err(code):
+        file.close()
+        return Err(code)
+    using var wire: Vec<U8> = move buffer:
+        let read = file.read_to_end_into(wire.as_mut_slice())
+        file.close()
+        let Ok(length) = read else Err(reason):
+            return Err(1)
+        return inspect_header(Span.of(wire.as_slice().part(0, length)), spool, mode, token, assertion, out, err, allocator)
+
+fn inspect_header(wire: Span, spool: &Dir<Read>, mode: &String, token: &String, assertion: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(first) = wire.split(10) else Err(reason):
+        return Err(1)
+    if !first.head.equals_text("snapshot"):
+        return Err(1)
+    let Ok(second) = first.tail.split(10) else Err(reason):
+        return Err(1)
+    if second.tail.is_empty() || second.head.len() > 278528:
+        return Err(1)
+    using header: String = second.head.to_string(allocator)?:
+        let snapshot = parse_release_json(&header, allocator)?
+        let result = if mode.equals_text("inspect-request"):
+            verify_request(token, assertion, &snapshot, false, out, allocator)
+        else:
+            inspection_result(spool, &snapshot, assertion, out, err, allocator)
+        snapshot.discard()
+        return result
+
+fn inspection_result(spool: &Dir<Read>, snapshot: &Json, assertion: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let response = read_reply(spool, "transaction", err, allocator)?
+    let result = show_inspection(snapshot, assertion, &response, out, allocator)
+    response.discard()
+    return result
+
+fn show_inspection(snapshot: &Json, assertion: &Json, response: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let policy = snapshot.field("policy")?
+    let registry = string_field(policy, "registry")?
+    let origin = string_field(policy, "origin")?
+    let name = string_field(snapshot, "name")?
+    let version = string_field(snapshot, "version")?
+    let provenance = snapshot.field("provenance")?
+    let envelope = snapshot.field("envelope")?
+    let intent = envelope.field("intent")?
+    let digest = string_field(intent, "digest")?
+    let previous = response.field("previous")?
+    using var result: String = String.new(allocator)?:
+        result.push_text(allocator, "{\"approval\":")?
+        let approved = if let Null = previous:
+            let credential = credential_id(assertion)?
+            pending_approval(&mut result, origin, credential, response, allocator)?
+            false
+        else:
+            let recorded = string_field(response, "previous")?
+            result.push_text(allocator, "null")?
+            recorded.eq(digest)
+        result.push_text(allocator, ",\"approved\":")?
+        let status: Text = if approved: "true" else: "false"
+        result.push_text(allocator, status)?
+        result.push_text(allocator, ",\"digest\":")?
+        quote(&mut result, digest, allocator)?
+        result.push_text(allocator, ",\"name\":")?
+        quote(&mut result, name, allocator)?
+        result.push_text(allocator, ",\"provenance\":")?
+        append_json(&mut result, provenance, allocator)?
+        result.push_text(allocator, ",\"registry\":")?
+        quote(&mut result, registry, allocator)?
+        result.push_text(allocator, ",\"version\":")?
+        quote(&mut result, version, allocator)?
+        result.push_text(allocator, "}")?
+        return send_request(&result, out)
+
+fn pending_approval(result: &mut String, origin: &String, credential: &String, response: &Json, allocator: &Allocator) -> Result<(), U64>:
+    let token = string_field(response, "token")?
+    let envelope = response.field("envelope")?
+    let host = relying_party(origin.span())?
+    result.push_text(allocator, "{\"envelope\":")?
+    append_json(result, envelope, allocator)?
+    result.push_text(allocator, ",\"origin\":")?
+    quote(result, origin, allocator)?
+    result.push_text(allocator, ",\"publicKey\":{\"allowCredentials\":[{\"id\":")?
+    quote(result, credential, allocator)?
+    result.push_text(allocator, ",\"type\":\"public-key\"}],\"challenge\":")?
+    quote(result, token, allocator)?
+    result.push_text(allocator, ",\"rpId\":\"")?
+    result.push_utf8_slice(allocator, host.as_bytes())?
+    return result.push_text(allocator, "\",\"timeout\":300000,\"userVerification\":\"required\"}}")
+
+fn approval_result(receipt: &Json, out: &Console<Write>) -> Result<(), U64>:
+    let envelope = receipt.field("envelope")?
+    let intent = envelope.field("intent")?
+    let digest = string_field(intent, "digest")?
+    if !valid_digest(digest):
+        return Err(1)
+    out.print_byte(0)
+    out.write("{\"digest\":\"")
+    out.write_string(digest)
+    out.write("\"}")
+    return Ok(())
+
+fn send_request(request: &String, out: &Console<Write>) -> Result<(), U64>:
+    if request.byte_len() >= 262144:
+        return Err(1)
+    out.write_string(request)
+    out.print_byte(10)
+    return Ok(())

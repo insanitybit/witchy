@@ -37,7 +37,8 @@ impl Rights {
         };
         let mut new = BTreeSet::new();
         for table in names.split(',') {
-            if !name(table) || set.len() + new.len() == 16 || set.contains(table) || !new.insert(table.to_owned()) {
+            let readable_schema = verb == "read" && table == "sqlite_master";
+            if !(name(table) || readable_schema) || set.len() + new.len() == 16 || set.contains(table) || !new.insert(table.to_owned()) {
                 return Err("invalid SQLite table grant");
             }
         }

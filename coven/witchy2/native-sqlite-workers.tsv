@@ -6,7 +6,9 @@ ci-stage|ci_commit|ci_requests,ci_receipts,candidates|ci_requests,ci_receipts,ca
 ci-receipt|ci_commit|ci_requests,ci_receipts|ci_requests|ci_requests|-|16384|2800002|16400|160|ci
 review-commit|review_commit|policy,challenges,candidates,browser_approvals,counters,approvals|counters,approvals|counters,challenges,browser_approvals|-|262145|262144|262155|100|-
 review-snapshot|review_commit|policy,challenges,candidates,counters|-|-|-|1835264|262144|262155|100|-
-review-inspection-snapshot|review_commit|policy,challenges,candidates,counters,ci_receipts|-|-|-|1835264|262144|262155|100|-
+review-inspection-snapshot|review_commit|policy,challenges,candidates,counters,ci_receipts|-|-|-|1835264|262144|1327114|100|-
+review-legacy-inspection-snapshot|review_commit|policy,challenges,candidates,counters|-|-|-|1835264|262144|1327114|100|-
+review-provenance-schema|review_commit|sqlite_master|-|-|-|64|32|64|4|-
 review-challenge-policy|review_commit|policy|-|-|-|65537|262144|262155|100|-
 review-staged-release|review_commit|policy,candidates|-|-|-|1310976|262144|262155|100|-
 review-receipt|review_receipt|candidates,approvals|-|-|-|1310976|262144|262155|100|-

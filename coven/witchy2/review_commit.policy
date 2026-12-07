@@ -45,4 +45,4 @@ review/snapshot.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sh
 sqlite_reply.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:e5b156db030c8e35402a07be407b1cf585bffcf39f2abc19ee286ca84d52a2334a48b3b25d1c2663c94e8c9b8284409b
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:d4443a8ce337390cdb12574dc6efaea3d7146cd6a1d5a39eee1f8b0e9a041933a59a27a833cfe04f2bc3899206b04621
 review/challenge_read.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:1c988eb6765b79b6d74f0c76c64665372336a668e7bbe1db1b19c46e85444be6fda33c50d61a7940351a1f8cb0c2d58c
-review_commit.wy: Allocator, Console<Read>, Console<Write>, Sqlite ; no unchecked ; digest sha384:52f3ac2cd46fb550e0958fcb718080b756318c63b7b72e264c1c76c35b5ef650269efa65e9302b1fd4e9b7add3c41f69
+review_commit.wy: Allocator, Console<Read>, Console<Write>, Sqlite ; no unchecked ; digest sha384:c12c4e019718b12a111c45c4ce854166975c26ba0bad715e4afee970f099eda8f8ecd701ae6c9673bbac3553e77354cb
