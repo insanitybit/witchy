@@ -145,6 +145,14 @@ checked `main`, before proof work:
   on the opened directory before guest entry. The broker retains the lock
   after the guest closes its directory capability. A value of 0 attempts
   to acquire the lock without waiting.
+- `lock-public-ms` takes the same lock on an owner-writable directory.
+  The directory may grant group and public read or search access. For a
+  writable grant, add `policy = "data-only"`. The launcher checks the
+  `metadata` and `targets` trees for ownership, device boundaries, hard
+  links, and access ACLs under the lock. The broker creates public files and
+  directories with modes `0644` and `0755`, and syncs the containing
+  directory before acknowledging publication. Use `lock-ms` for private
+  state and locked-link inputs.
 - Files opened through a writable directory have a per-file write budget of
   1 MiB by default. Set `[limits].directory-write-file-bytes` from 1 to
   2113728 to change it. The run's `fs-bytes` budget still applies.

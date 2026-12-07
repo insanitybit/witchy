@@ -12,7 +12,7 @@ static LOCK: Global<c_int> = Global::new(-1);
 
 pub(in super::super) const MAX_WAIT_MS: u64 = 30_000;
 
-pub(super) fn descriptor() -> c_int {
+pub(in super::super) fn descriptor() -> c_int {
     LOCK.get()
 }
 
@@ -59,11 +59,16 @@ pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
 }
 
 pub(in super::super) fn owner_only(fd: c_int) -> bool {
+    owner_controlled(fd, false)
+}
+
+fn owner_controlled(fd: c_int, public: bool) -> bool {
     unsafe extern "C" {
         safe fn getuid() -> u32;
     }
+    let prohibited = if public { 0o022 } else { 0o077 };
     stat(fd).is_some_and(|info| {
-        info.uid == getuid() && u32::from(info.mode) & 0o170077 == 0o040000
+        info.uid == getuid() && u32::from(info.mode) & (0o170000 | prohibited) == 0o040000
     }) && without_access_acl(fd)
 }
 
@@ -105,7 +110,7 @@ fn acquire(fd: c_int, wait_ms: u64) -> bool {
 
 /// Keep a distinct open description of the admitted directory. Closing the
 /// guest's directory capability does not release this lock.
-pub(in super::super) fn bind(root: c_int, wait_ms: u64) -> bool {
+pub(in super::super) fn bind(root: c_int, wait_ms: u64, public: bool) -> bool {
     if descriptor() >= 0 || wait_ms > MAX_WAIT_MS {
         return false;
     }
@@ -122,7 +127,7 @@ pub(in super::super) fn bind(root: c_int, wait_ms: u64) -> bool {
     if fd < 0 {
         return false;
     }
-    if !owner_only(fd) || !acquire(fd, wait_ms) || !owner_only(fd) {
+    if !owner_controlled(fd, public) || !acquire(fd, wait_ms) || !owner_controlled(fd, public) {
         close(fd);
         return false;
     }

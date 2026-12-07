@@ -470,6 +470,9 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     if output_link {
         code.syscall(abi::SYMLINKAT, &[result(ALLOW)]);
     }
+    if super::broker_directory::public_directory_output() && !sqlite {
+        code.syscall(abi::FCHMOD, &[result(ALLOW)]);
+    }
     if sqlite {
         // SQLite uses the effective owner, POSIX locks and journal setup. Landlock
         // further confines filesystem access to the database directory.

@@ -14,8 +14,36 @@ pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_WRITE_B
 
 static DIRECTORY_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
 static ROOT_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
+static PUBLIC_DIRECTORY_OUTPUT: Global<bool> = Global::new(false);
 static SYNC_ROOT_OUTPUT: Global<bool> = Global::new(false);
 static ROOT_OUTPUT_LINK: Global<bool> = Global::new(false);
+
+pub(super) fn enable_public_directory_output() {
+    PUBLIC_DIRECTORY_OUTPUT.set(true);
+}
+
+pub(super) fn public_directory_output() -> bool {
+    PUBLIC_DIRECTORY_OUTPUT.get()
+}
+
+fn publish_mode(fd: c_int, mode: u16) -> bool {
+    #[cfg(target_os = "macos")]
+    type Mode = u16;
+    #[cfg(target_os = "linux")]
+    type Mode = u32;
+    unsafe extern "C" { safe fn fchmod(fd: c_int, mode: Mode) -> c_int; }
+    fchmod(fd, Mode::from(mode)) == 0
+}
+
+fn sync_descriptor(fd: c_int) -> bool {
+    unsafe extern "C" { safe fn fsync(fd: c_int) -> c_int; }
+    while fsync(fd) != 0 {
+        if super::errno::get() != 4 {
+            return false;
+        }
+    }
+    true
+}
 
 pub(super) fn set_root_output_link() {
     ROOT_OUTPUT_LINK.set(true);
@@ -126,6 +154,10 @@ fn witchy_broker_open_data_path(root: c_int, path: &mut [u8], directory: bool) -
         return -1;
     };
     let mut parent = root;
+    let sync_existing = public_directory_output() && !directory
+        && stat(super::broker_socket::directory_lock::descriptor()).is_some_and(|locked| {
+            locked.device == base.device && locked.inode == base.inode
+        });
     let Some(end) = path.iter().position(|&byte| byte == 0) else {
         super::errno::set(EINVAL);
         return -1;
@@ -151,18 +183,22 @@ fn witchy_broker_open_data_path(root: c_int, path: &mut [u8], directory: bool) -
             }
         };
         let mut error = if fd < 0 { super::errno::get() } else { 0 };
-        if parent != root {
-            close(parent);
-        }
         if fd >= 0 {
             error = match stat(fd) {
                 None => super::errno::get(),
                 Some(info) if info.device != base.device => EXDEV,
+                Some(info) if slash.is_none() && sync_existing && info.mode & 0o170000 == 0o100000 => {
+                    // A replay may reference an existing file that was never synced.
+                    if sync_descriptor(fd) && sync_descriptor(parent) { 0 } else { super::errno::get() }
+                }
                 Some(_) => 0,
             };
             if error != 0 {
                 close(fd);
             }
+        }
+        if parent != root {
+            close(parent);
         }
         if error != 0 {
             super::errno::set(error);
@@ -398,6 +434,64 @@ fn entry_stat(fd: c_int, name: &CStr) -> Result<Stat, c_int> {
     }
     // SAFETY: the call succeeded, so it filled the record.
     Ok(unsafe { info.assume_init() })
+}
+
+/// Verify the mutable areas of a public repository while holding its root lock.
+pub(super) fn check_publication_tree(root: c_int) -> bool {
+    let Some(base) = stat(root) else { return false; };
+    [(c"metadata", 0), (c"targets", 1)].into_iter().all(|(name, depth)| {
+        let fd = open_checked(root, name, DIRECTORY | NO_LINK_READ);
+        if fd < 0 {
+            return super::errno::get() == 2;
+        }
+        check_publication_directory(fd, &base, depth)
+    })
+}
+
+// Consume each directory descriptor as its listing is closed.
+fn check_publication_directory(fd: c_int, base: &Stat, depth: u32) -> bool {
+    let eligible = |info: &Stat| {
+        info.device == base.device && info.uid == base.uid && info.mode & 0o022 == 0
+    };
+    if !stat(fd).is_some_and(|info| eligible(&info))
+        || !super::broker_socket::directory_lock::without_access_acl(fd)
+    {
+        close(fd);
+        return false;
+    }
+    let Some(mut listing) = Entries::open(fd) else {
+        close(fd);
+        return false;
+    };
+    loop {
+        let Some(entry) = listing.next() else { return super::errno::get() == 0; };
+        if matches!(entry.name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let Ok(info) = entry_stat(fd, entry.name) else { return false; };
+        match info.mode & 0o170000 {
+            0o040000 if depth != 0 => {
+                let child = open_checked(fd, entry.name, DIRECTORY | NO_LINK_READ);
+                if child < 0 || !check_publication_directory(child, base, depth - 1) {
+                    return false;
+                }
+            }
+            0o100000 if eligible(&info) && info.links == 1 => {
+                let child = open_checked(fd, entry.name, NO_LINK_READ);
+                if child < 0 {
+                    return false;
+                }
+                let safe = stat(child).is_some_and(|opened| eligible(&opened)
+                    && opened.mode & 0o170000 == 0o100000 && opened.links == 1)
+                    && super::broker_socket::directory_lock::without_access_acl(child);
+                close(child);
+                if !safe {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 // Fail closed if a moved tree contains a secret or granted executable, or if
@@ -816,9 +910,20 @@ fn create_directory(parent: c_int, leaf: &CStr, entries: &mut u64) -> u8 {
             3
         };
     }
-    if super::sys::mkdirat(parent, leaf, 0o777) == 0 {
+    let public = public_directory_output();
+    let initial_mode = if public { 0o700 } else { 0o777 };
+    if super::sys::mkdirat(parent, leaf, initial_mode) == 0 {
         super::entry_budget::spend(entries);
-        0
+        if !public {
+            return 0;
+        }
+        let fd = super::sys::openat(parent, leaf, DIRECTORY | CLOEXEC | NOFOLLOW_ANY);
+        if fd < 0 {
+            return 5;
+        }
+        let ready = publish_mode(fd, 0o755) && sync_descriptor(fd);
+        close(fd);
+        if ready && sync_descriptor(parent) { 0 } else { 5 }
     } else if super::errno::get() == EEXIST {
         6
     } else {
@@ -1146,6 +1251,7 @@ fn commit_output(
     mut receive: impl FnMut(&mut [u8]) -> bool,
     may_publish: impl FnOnce() -> bool,
     staged_name: Option<&CStr>,
+    public: bool,
 ) -> u8 {
     unsafe extern "C" {
         safe fn fsync(fd: c_int) -> c_int;
@@ -1195,6 +1301,9 @@ fn commit_output(
     let Some(temp) = temp.filter(|_| fd >= 0) else {
         return 5;
     };
+    if ok && public {
+        ok = publish_mode(fd, 0o644);
+    }
     if ok {
         loop {
             let synced = fsync(fd);
@@ -1220,7 +1329,7 @@ pub(super) fn commit_reserved_file(parent: c_int, name: &CStr, stage: &CStr, mut
             source = remaining;
             true
         },
-        || std::time::Instant::now() < deadline && live(), Some(stage),
+        || std::time::Instant::now() < deadline && live(), Some(stage), false,
     ) == 0
 }
 
@@ -1650,20 +1759,15 @@ pub(super) fn witchy_broker_output_request(
         };
         commit_output(
             temporary, *parent, name, length, scratch, mode, entries,
-            |chunk| witchy_broker_receive(channel, chunk), || true, None,
+            |chunk| witchy_broker_receive(channel, chunk), || true, None, slot < 16 && public_directory_output(),
         )
     } else {
         0
     };
-    if commit && code == 0 && slot == 16 && SYNC_ROOT_OUTPUT.get() {
-        unsafe extern "C" {
-            safe fn fsync(fd: c_int) -> c_int;
-        }
-        while fsync(*parent) != 0 {
-            if super::errno::get() != 4 {
-                code = 5;
-                break;
-            }
+    if commit && code == 0 {
+        let durable = if slot == 16 { SYNC_ROOT_OUTPUT.get() } else { public_directory_output() };
+        if durable && !sync_descriptor(*parent) {
+            code = 5;
         }
     }
     close(*parent);

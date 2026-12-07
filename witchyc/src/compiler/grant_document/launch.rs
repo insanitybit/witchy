@@ -262,12 +262,17 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         let mut wrong = |what: &str| errors.push(format!("[{section}].{name}: {what}"));
         match (section, value) {
             ("dirs", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity` and `lock-ms`, not `{other}`")); continue; }
-                let lock = match table.get("lock-ms") {
+                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms" | "lock-public-ms")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity`, `lock-ms` and `lock-public-ms`, not `{other}`")); continue; }
+                let public_lock = table.get("lock-public-ms");
+                if public_lock.is_some() && table.contains_key("lock-ms") {
+                    wrong("choose one of `lock-ms` and `lock-public-ms`");
+                    continue;
+                }
+                let lock = match public_lock.or_else(|| table.get("lock-ms")) {
                     None => None,
                     Some(Value::Number(ms)) if *ms <= 30_000 && !locks_directory => Some(*ms),
                     Some(_) if locks_directory => { wrong("a launch can lock only one directory"); continue; }
-                    Some(_) => { wrong("`lock-ms` is a maximum wait from 0 to 30000 milliseconds"); continue; }
+                    Some(_) => { wrong("the directory lock's maximum wait is from 0 to 30000 milliseconds"); continue; }
                 };
                 let (rights, code): (&[&str], &str) = match ty { "Dir<Read>" => (&["Read"], "read"), "Dir<Write>" => (&["Write"], "write"), _ => (&["Read", "Write"], "all") };
                 if let Some(stated) = table.get("rights") {
@@ -281,6 +286,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     Some(Value::Text(p)) if p == "data-only" => "data-only",
                     Some(_) => { wrong("`policy` is \"data-only\" (plain data names, no dot components, protected names kept from writes) or absent"); continue }
                 };
+                if public_lock.is_some() && code != "read" && policy != "data-only" {
+                    wrong("a writable public lock requires `policy = \"data-only\"`");
+                    continue;
+                }
                 let Some(root) = table.get("root") else { wrong("a directory states its `root`"); continue };
                 let root = match resolve(&mut flags, name, root, Want::Path) { Ok(r) => r, Err(why) => { wrong(&why); continue } };
                 let within = match table.get("within") {
@@ -294,9 +303,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let mut record = vec!["dir".into(), code.into(), policy.into(), root.0, root.1, wk, wv];
                 if let Some(ms) = lock {
                     locks_directory = true;
-                    record[0] = "locked-dir".into();
+                    record[0] = if public_lock.is_some() { "locked-public-dir" } else { "locked-dir" }.into();
                     record.push(ms.to_string());
-                    review.push(format!("{name}: exclusive lock on the private directory, waiting up to {ms} ms"));
+                    let access = if public_lock.is_some() { "owner-writable" } else { "private" };
+                    review.push(format!("{name}: exclusive lock on the {access} directory, waiting up to {ms} ms"));
                 }
                 records.push(record);
                 if let Some(value) = table.get("identity") {
@@ -764,7 +774,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if dirs.len() > 1 && records.iter().any(|r| r[0] == "dir" && r[2] == "data-only") {
         errors.push("a data-only directory is the executable's one directory grant".into());
     }
-    if !locks_directory && records.iter().any(|r| r[0] == "locked-link") {
+    if !records.iter().any(|r| r[0] == "locked-dir") && records.iter().any(|r| r[0] == "locked-link") {
         errors.push("link-in-locked-directory requires a directory with lock-ms".into());
     }
     let secrets = kinds.keys().any(|k| matches!(*k, "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "SecretStore"));
@@ -928,6 +938,11 @@ mod tests {
         let entry = [parameter("state", "Dir<Read>")];
         let wire = planned(text, &entry).unwrap();
         assert!(wire.contains("locked-dir\tread\tany\tliteral\t/tmp/state\t-\t-\t30000\n"));
+        let public = text.replace("lock-ms", "lock-public-ms");
+        let wire = planned(&public, &entry).unwrap();
+        assert!(wire.contains("locked-public-dir\tread\tany\tliteral\t/tmp/state\t-\t-\t30000\n"));
+        let ambiguous = text.replace("lock-ms = 30000", "lock-ms = 30000, lock-public-ms = 1");
+        assert!(planned(&ambiguous, &entry).unwrap_err().contains("choose one"));
         assert!(planned(&text.replace("30000", "30001"), &entry).unwrap_err().contains("maximum wait"));
         let two = format!("{text}output = {{ root = \"/tmp/output\", lock-ms = 0 }}\n");
         assert!(planned(&two, &[parameter("state", "Dir<Read>"), parameter("output", "Dir<Write>")])
@@ -940,6 +955,7 @@ mod tests {
         let entry = [parameter("cache", "Dir<Read>"), parameter("cursor", "File<Read>")];
         assert!(planned(text, &entry).unwrap().contains("locked-link\tcursor.json\n"));
         assert!(planned(&text.replace(", lock-ms = 0", ""), &entry).unwrap_err().contains("requires a directory with lock-ms"));
+        assert!(planned(&text.replace("lock-ms", "lock-public-ms"), &entry).unwrap_err().contains("requires a directory with lock-ms"));
         for invalid in ["", "..", "a/b", "/cursor.json"] {
             assert!(planned(&text.replace("cursor.json", invalid), &entry).unwrap_err().contains("plain directory entry"));
         }

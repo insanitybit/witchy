@@ -975,7 +975,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"sqlite" => super::sqlite_grant::GRANT,
         #[cfg(not(feature = "sqlite"))]
         b"sqlite" | b"sqlite-publish" => return None,
-        b"dir" | b"locked-dir" => match record.field(1).map(CStr::to_bytes) {
+        b"dir" | b"locked-dir" | b"locked-public-dir" => match record.field(1).map(CStr::to_bytes) {
             Some(b"read") => 1024,
             Some(b"write") => 4096,
             Some(b"all") => 8192,
@@ -1218,7 +1218,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"dir" | b"locked-dir" => {
+            b"dir" | b"locked-dir" | b"locked-public-dir" => {
                 let Some([kind, value, within_kind, within_value]) = four(&record, 3) else {
                     return fail();
                 };
@@ -1227,13 +1227,14 @@ fn read_manifest(
                     return fail();
                 }
                 last_opened = fd;
-                if tag == b"locked-dir" {
+                if tag != b"dir" {
+                    let public = tag == b"locked-public-dir";
                     use super::broker_socket::directory_lock::MAX_WAIT_MS;
                     let Some(wait) = record.field(7)
                         .and_then(|text| super::budget::parse_limit(text.to_bytes()))
                         .filter(|&wait| wait <= MAX_WAIT_MS)
                     else { return fail(); };
-                    if planned & ENTRY_SOCKET != 0 || state_lock.replace((fd, wait)).is_some() {
+                    if planned & ENTRY_SOCKET != 0 || state_lock.replace((fd, wait, public, grant & (4096 | 8192) != 0)).is_some() {
                         return fail();
                     }
                 }
@@ -1665,10 +1666,25 @@ fn read_manifest(
         close(launch.cwd);
         launch.cwd = -1;
     }
-    if let Some((fd, wait)) = state_lock {
-        if !super::broker_socket::directory_lock::bind(fd, wait) {
-            say(c"launch refused: the private state directory is unsafe or its lock is unavailable\n", err);
+    if let Some((fd, wait, public, writable)) = state_lock {
+        if public && link_name.is_some() {
+            return fail();
+        }
+        if !super::broker_socket::directory_lock::bind(fd, wait, public) {
+            let message = if public {
+                c"launch refused: the public state directory is unsafe or its lock is unavailable\n"
+            } else {
+                c"launch refused: the private state directory is unsafe or its lock is unavailable\n"
+            };
+            say(message, err);
             return Err(2);
+        }
+        if public && writable {
+            if !mac.paths.data_only || !super::broker_directory::check_publication_tree(fd) {
+                say(c"launch refused: the public repository contains an unsafe object\n", err);
+                return Err(2);
+            }
+            super::broker_directory::enable_public_directory_output();
         }
         mac.locked_link = link_name.map(|name| (fd, name));
     } else if link_name.is_some() {
