@@ -34,6 +34,36 @@ grimoire run sample
 grimoire test sample
 ```
 
+## Try a proof
+
+In your workspace, run `grimoire new proof-demo`. Replace
+`proof-demo/main.wy` with this program:
+
+```witchy
+fn answer() -> U64:
+    ensures result == 42
+    proof:
+        auto
+    return 42
+
+fn main(console: Console<Write>):
+    console.print_int(answer())
+```
+
+In `proof-demo/witchy.toml`, set the generated test's `stdout` field to
+`"42\n"`. Build and run the program, then check its output with the test:
+
+```sh
+grimoire build proof-demo
+grimoire run proof-demo
+grimoire test proof-demo
+```
+
+Change `return 42` to `return 41` and build again. The compiler rejects
+the edit because `answer` no longer satisfies its postcondition.
+
+## Project commands
+
 Pass a project directory or its `witchy.toml` to `build`, `run`, `test`, or
 `lock`. Both relative and absolute project paths work.
 

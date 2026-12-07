@@ -3,8 +3,9 @@
 ## Start a project
 
 Install native Grimoire to create, build, run, and test local Witchy projects.
-The installation guide covers the pinned compiler and Lean SDK, all four
-scaffolds, and local checkout dependencies. [Install and use native Grimoire](grimoire/native/README.md)
+The native quickstart works without Python or Wasmtime. It includes a small
+program you can build, run, and test, then edit to see the compiler reject a
+broken proof. [Install and use native Grimoire](grimoire/native/README.md)
 
 ## Editor support
 
