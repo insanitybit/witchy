@@ -1,0 +1,3 @@
+<standard>/: *
+tuf/: Allocator ; no unchecked
+tuf_commit_repository.wy: Allocator, Console<Read>, Console<Write>, Dir, File<Write>, Stderr ; no unchecked

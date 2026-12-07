@@ -1,0 +1,123 @@
+import "tuf/coordinate.wy"
+import "tuf/metadata.wy"
+import "tuf/mirror_commit_paths.wy"
+import args
+import console
+import discard
+import fs
+import sort
+import span
+import string
+import text
+import vec
+
+fn main(spool: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let packed = pack(&spool, &args, &out, &allocator)
+    spool.close()
+    return packed
+
+fn pack(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(pin) = args.get(allocator, 0) else Err(_):
+        return Err(1)
+    using baseline: String = move pin:
+        if !valid_baseline(baseline.span()):
+            return Err(1)
+        using var paths: Vec<String> = Vec.new(allocator, 8)?:
+            collect_spool(spool, &mut paths, allocator)?
+            if paths.len() == 0 || paths.len() > 65535:
+                return Err(1)
+            sort(&mut paths)
+            out.line("coven-publish 1")
+            out.write_string(&baseline)
+            out.print_byte(10)
+            out.write_u64(paths.len())
+            out.print_byte(10)
+            for item in &paths:
+                using name: String = item.span().part(17, item.byte_len()).to_string(allocator)?:
+                    frame(spool, &name, false, out, allocator)?
+            using var timestamp: String = String.with_capacity(allocator, 23)?:
+                timestamp.push_text(allocator, "metadata/timestamp.json")?
+                return frame(spool, &timestamp, true, out, allocator)
+
+fn valid_baseline(value: Span) -> Bool:
+    return value.equals_text("-") || (value.starts_with_text("sha384:") && hex_digest(value.part(7, value.len())))
+
+fn collect_spool(spool: &Dir<Read>, output: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(value) = spool.list(allocator) else Err(_):
+        return Err(1)
+    using top: String = move value:
+        for entry in top.span().lines():
+            if !entry.equals_text("metadata/") && !entry.equals_text("targets/") && !entry.equals_text(".witchy-staging/"):
+                return Err(1)
+    let Ok(metadata) = spool.dir("metadata") else Err(_):
+        return Err(1)
+    let zero: [U8; 1] = [0]
+    let collected = collect_files(&metadata, "metadata/", Span.of(zero.slice().part(0, 0)), output, allocator)
+    metadata.close()
+    collected?
+    let Ok(targets) = spool.dir("targets") else Err(_):
+        return Err(1)
+    let collected_targets = collect_packages(&targets, output, allocator)
+    targets.close()
+    return collected_targets
+
+fn collect_packages(targets: &Dir<Read>, output: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(value) = targets.list(allocator) else Err(_):
+        return Err(1)
+    using names: String = move value:
+        for entry in names.span().lines():
+            if !entry.ends_with_text("/") || !package_name(entry.part(0, entry.len() - 1)):
+                return Err(1)
+            using name: String = entry.part(0, entry.len() - 1).to_string(allocator)?:
+                let Ok(package) = targets.dir_path(&name) else Err(_):
+                    return Err(1)
+                let collected = collect_files(&package, "targets/", entry, output, allocator)
+                package.close()
+                collected?
+        return Ok(())
+
+fn collect_files(directory: &Dir<Read>, prefix: Text, package: Span, output: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(value) = directory.list(allocator) else Err(_):
+        return Err(1)
+    using names: String = move value:
+        for entry in names.span().lines():
+            if package.is_empty() && entry.equals_text("timestamp.json"):
+                continue
+            using var path: String = String.with_capacity(allocator, 256)?:
+                path.push_text(allocator, prefix)?
+                path.push_utf8_slice(allocator, package.as_bytes())?
+                path.push_utf8_slice(allocator, entry.as_bytes())?
+                let order = object_order(path.span())?
+                let key = sorted_name(&path, order, allocator)?
+                if let Err(unused) = output.push_mut(allocator, move key):
+                    unused.close()
+                    return Err(1)
+        return Ok(())
+
+fn sorted_name(path: &String, order: PublicationOrder, allocator: &Allocator) -> Result<String, U64>:
+    using var version: String = String.with_capacity(allocator, 16)?:
+        version.push_u64(allocator, order.root)?
+        using var key: String = String.with_capacity(allocator, 17 + path.byte_len())?:
+            key.push_u64(allocator, order.group)?
+            for _ in version.byte_len()..16:
+                key.push_text(allocator, "0")?
+            key.push_string(allocator, &version)?
+            key.push_string(allocator, path)?
+            return Ok(move key)
+
+fn frame(spool: &Dir<Read>, name: &String, final: Bool, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(file) = spool.open_path(name) else Err(_):
+        return Err(1)
+    let maximum = if final: metadata_limit(Timestamp) else: 2097152
+    let Ok(value) = file.read_text_bounded(allocator, maximum) else Err(_):
+        return Err(1)
+    using body: String = move value:
+        if body.byte_len() == 0:
+            return Err(1)
+        if !final:
+            out.write_string(name)
+            out.print_byte(32)
+        out.write_u64(body.byte_len())
+        out.print_byte(10)
+        out.write_string(&body)
+        return Ok(())

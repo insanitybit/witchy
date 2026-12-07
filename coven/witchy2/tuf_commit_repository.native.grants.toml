@@ -1,0 +1,23 @@
+[launch]
+version = 1
+
+[flags]
+mirror = { type = "path" }
+
+[dirs]
+mirror = { root = { from = "arg", name = "mirror" }, rights = ["Read", "Write"], policy = "data-only", lock-public-ms = 30000 }
+
+[input]
+input = { stdin = true }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 120000
+heap-bytes = 16777216
+input-bytes = 285212672
+output-bytes = 512
+fs-bytes = 536870912
+fs-entries = 65536
+directory-write-file-bytes = 2097152

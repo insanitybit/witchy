@@ -1,0 +1,38 @@
+import "coordinate.wy"
+import span
+
+pub type PublicationOrder:
+    group: U64
+    root: U64
+
+pub fn object_order(path: Span) -> Result<PublicationOrder, U64>:
+    let Ok(parts) = path.split('/') else Err(_):
+        return Err(1)
+    if parts.head.equals_text("targets"):
+        let Ok(target) = parts.tail.split('/') else Err(_):
+            return Err(1)
+        if !package_name(target.head) || target.tail.len() < 97 || target.tail.byte_or_end(96) != '.':
+            return Err(1)
+        if !hex_digest(target.tail.part(0, 96)) || !version_bundle(target.tail.part(97, target.tail.len())):
+            return Err(1)
+        return Ok(PublicationOrder(0, 0))
+    if !parts.head.equals_text("metadata") || !parts.tail.ends_with_text(".json"):
+        return Err(1)
+    let Ok(fields) = parts.tail.part(0, parts.tail.len() - 5).split('.') else Err(_):
+        return Err(1)
+    if !package_name(fields.tail) || fields.tail.equals_text("timestamp") || fields.head.byte_or_end(0) == '0':
+        return Err(1)
+    let version = fields.head.parse_u64()?
+    if version == 0 || version > 9007199254740991:
+        return Err(1)
+    if fields.tail.equals_text("root"):
+        return Ok(PublicationOrder(2, version))
+    return Ok(PublicationOrder(1, 0))
+
+pub fn hex_digest(bytes: Span) -> Bool:
+    if bytes.len() != 96:
+        return false
+    for byte in bytes.as_bytes():
+        if !(*byte >= '0' && *byte <= '9') && !(*byte >= 'a' && *byte <= 'f'):
+            return false
+    return true

@@ -175,6 +175,19 @@ snapshot and sealed release each larger than 1 MiB. It compares the staged
 bytes and confirms that altering the release prevents the worker from staging
 the timestamp.
 
+The native commit workers consume that verified private spool. The packer
+emits targets first, then versioned metadata and roots in numeric order,
+then the timestamp. The commit worker takes the public mirror lock and
+compares the current timestamp with the preparation baseline. It preserves
+immutable objects, syncs the objects and directories, and replaces the
+timestamp only after receiving the complete generation.
+
+To qualify those workers with signed input, run
+`tests/native_prepare_repository_witness.py` with the native preparation
+worker, extractor, and AWS-LC provider. Pass the two native worker paths
+with `--packer` and `--committer` to check the committed mirror bytes and
+permissions as well.
+
 Use independently held roles to sign top-level targets, snapshot, and timestamp
 metadata. The initial root requires a threshold of at least two keys. Supply
 rotations as consecutive `N.root.json` files signed by both the old and new

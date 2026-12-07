@@ -9,7 +9,7 @@ import subprocess
 from native_extract_witness import exercise
 from native_selector_witness import generate
 
-def check_preparation(worker, extractor, library):
+def check_preparation(worker, extractor, library, packer=None, committer=None):
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         exercise(extractor, library, root / 'release')
@@ -51,10 +51,29 @@ def check_preparation(worker, extractor, library):
         assert len(snapshot) > 1 << 20 and len(target) > 1 << 20
         assert (spool / 'metadata' / '2.snapshot.json').read_bytes() == snapshot
         assert (spool / 'metadata' / 'timestamp.json').read_bytes() == (active / 'timestamp.json').read_bytes()
+        if packer and committer:
+            check_commit(packer, committer, root, spool)
         (package / target_name).write_bytes(b'x' * len(target))
         refused, result = run('refused')
         assert result.startswith(b'refused: ') and not (refused / 'metadata' / 'timestamp.json').exists(), result
         print('Native publication staged exact multi-megabyte release metadata and refused a corrupt target before staging the timestamp')
+
+
+def check_commit(packer, committer, root, spool):
+    mirror = root / 'public mirror'
+    mirror.mkdir()
+    mirror.chmod(0o755)
+    packed = subprocess.run([packer, '--spool', spool, '--', '-'], env={}, capture_output=True, timeout=30)
+    assert not packed.returncode and not packed.stderr, packed
+    installed = subprocess.run([committer, '--mirror', mirror], input=packed.stdout, env={},
+                               capture_output=True, timeout=30)
+    assert (installed.returncode, installed.stdout, installed.stderr) == (0, b'committed\n', b''), installed
+    for source in spool.rglob('*'):
+        if source.is_file():
+            destination = mirror / source.relative_to(spool)
+            assert destination.read_bytes() == source.read_bytes(), destination
+            assert destination.stat().st_mode & 0o777 == 0o644
+    print('The native mirror committed the exact signed generation with public file permissions')
 
 
 if __name__ == '__main__':
@@ -62,5 +81,11 @@ if __name__ == '__main__':
     parser.add_argument('worker', type=Path)
     parser.add_argument('extractor', type=Path)
     parser.add_argument('aws_lc_library', type=Path)
+    parser.add_argument('--packer', type=Path)
+    parser.add_argument('--committer', type=Path)
     args = parser.parse_args()
-    check_preparation(args.worker.resolve(), args.extractor.resolve(), args.aws_lc_library.resolve())
+    if (args.packer is None) != (args.committer is None):
+        parser.error('--packer and --committer must be given together')
+    check_preparation(args.worker.resolve(), args.extractor.resolve(), args.aws_lc_library.resolve(),
+                      args.packer.resolve() if args.packer else None,
+                      args.committer.resolve() if args.committer else None)
