@@ -60,6 +60,8 @@ done
     --target=native "--manifest=$source/tls-publish.native.grants.toml"
 "$compiler" build "$source/mirror_check.wy" -o "$stage/bin/mirror-check-native" \
     --target=native "--manifest=$source/mirror-check.native.grants.toml"
+"$compiler" build "$source/ci_sign.wy" -o "$stage/bin/ci-sign-native" \
+    --target=native "--manifest=$source/ci-sign.native.grants.toml"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's

@@ -63,6 +63,10 @@ From a client, check the served timestamp or catalog with
 The command verifies the mirror's TLS identity and reports the selected
 route's status and representation length as JSON.
 
+Use `coven ci public-key --key runner.seed` to print the public key for
+CI enrollment. The native signer opens the runner's private 32-byte seed
+and prints the enrollment key as JSON.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
 private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic

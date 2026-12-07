@@ -7,6 +7,7 @@ usage() {
     printf '%s\n' \
         'Usage: coven inspect RELEASE' \
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
+        '       coven ci public-key --key SEED' \
         '       coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE' \
         '       coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN [--route timestamp|catalog] [--executable-pin PIN]' \
         '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
@@ -26,6 +27,34 @@ fi
 bin=${coven_installed_bin:-}
 if [ -z "$bin" ]; then
     bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = ci ] && [ "${2:-}" = public-key ]; then
+    shift 2
+    public_key_usage() {
+        printf '%s\n' 'usage: coven ci public-key --key SEED'
+    }
+    case "$#:${1:-}" in
+        1:--help|1:-h) public_key_usage; exit 0 ;;
+        1:--key=*) key=${1#--key=} ;;
+        2:--key) key=$2 ;;
+        *) public_key_usage >&2; exit 2 ;;
+    esac
+    if [ -z "$key" ]; then public_key_usage >&2; exit 2; fi
+    case "$key" in /*) ;; *) key=$PWD/$key ;; esac
+    parent=$(CDPATH='' cd -- "${key%/*}/" && pwd -P)
+    key=${parent%/}/${key##*/}
+    if ! public=$(printf '%s\n' '{"mode":"public-key"}' | "$bin/ci-sign-native" --key "$key"); then
+        exit 2
+    fi
+    case "$public" in
+        ''|*[!a-zA-Z0-9_-]*) printf '%s\n' 'coven: CI runner signer refused' >&2; exit 2 ;;
+    esac
+    if [ "${#public}" -ne 3456 ]; then
+        printf '%s\n' 'coven: invalid CI runner public key' >&2
+        exit 2
+    fi
+    printf '{"key":"%s"}\n' "$public"
+    exit 0
 fi
 if [ "${1:-}" = tls-prepare ]; then
     shift
