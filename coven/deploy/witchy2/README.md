@@ -75,34 +75,28 @@ socket. The archive carries no TLS identity, registry trust or stored data.
 
 ## Publish from an operator machine
 
-Build the signerless publisher on the trusted build machine. Provide the
-Linux Wasmtime host for the operator machine's architecture.
+Build the signerless publisher on a trusted Linux build machine of the
+operator machine's architecture, using the pinned native compiler and Lean SDK.
 
 ```sh
-WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh publisher \
-  /path/to/linux/witchy-wasmtime-host ./publisher-release
+WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh publisher ./publisher-release
 ```
 
-Transfer `coven-publisher.tar` and provision its SHA-384 digest through
+Transfer `coven-publisher-native.tar` and provision its SHA-384 digest through
 the trusted release channel. Verify the archive as described under
-[Build and install the runtime](#build-and-install-the-runtime), then
-extract it into a private operator directory. It ships the launcher,
-Wasmtime host, and policy-checked publication worker. The archive carries
-no signing keys or service units. The launcher checks the independently
-pinned module at staging and Wasmtime verifies the same pin at admission.
-The publisher commits the timestamp only after the worker has verified
-and staged the complete update. The launcher needs Python 3.11 or later
-and uses its standard library. Run it as the account that owns the published
+[Install the runtime](#install-the-runtime) and extract it into a private
+operator directory. The launcher checks the executable pins before starting
+the native workers. The publisher commits the timestamp after verifying and
+staging the complete update. Run it as the account that owns the published
 tree, with `publisher_bundle` set to the extracted directory.
 
 ```sh
+set -a
 . "$publisher_bundle/pins/publisher.env"
+set +a
 runtime="$publisher_bundle/opt/coven"
-WITCHY_WASMTIME_HOST="$runtime/bin/witchy-wasmtime-host" \
-  "$runtime/bin/coven" tuf publish --incoming "$incoming" --mirror "$published" \
-  --root "$root_file" --root-pin "$root_pin" --trust "$trust_file" --trust-pin "$trust_pin" \
-  --module "$runtime/libexec/coven-publisher/tuf-prepare-repository.wasm" \
-  --module-pin "$COVEN_TUF_PUBLICATION_PIN"
+"$runtime/bin/coven" tuf publish --incoming "$incoming" --mirror "$published" \
+  --root "$root_file" --root-pin "$root_pin" --trust "$trust_file" --trust-pin "$trust_pin"
 ```
 
 The signed incoming directory and the independently provisioned trust

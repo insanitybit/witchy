@@ -6,23 +6,26 @@ umask 022
 if [[ $# == 2 && ( "$1" == mirror || "$1" == mirror-native ) ]]; then
     role=mirror-native
     output=$2
+elif [[ $# == 2 && ( "$1" == publisher || "$1" == publisher-native ) ]]; then
+    role=publisher-native
+    output=$2
 elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
     role=$1
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 deploy=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(cd -- "$deploy/../../witchy2" && pwd -P)
 compiler=${WITCHYC:-witchyc}
-if [[ "$role" == mirror-native ]]; then
+if [[ "$role" == mirror-native || "$role" == publisher-native ]]; then
     case $(uname -sm) in
         'Linux aarch64') native_target=linux-arm64 ;;
         'Linux x86_64') native_target=linux-x86-64 ;;
-        *) echo "build the native mirror on its Linux target" >&2; exit 2 ;;
+        *) echo "build the native bundle on its Linux target" >&2; exit 2 ;;
     esac
 else
     if [[ ! -f "$host" || ! -x "$host" ]]; then
@@ -50,7 +53,7 @@ trap 'rm -rf -- "$stage"' EXIT
 tree="$stage/tree"
 prefix="$tree/opt/coven"
 mkdir -p "$prefix/libexec" "$tree/systemd" "$tree/pins"
-if [[ "$role" != mirror-native ]]; then
+if [[ "$role" != mirror-native && "$role" != publisher-native ]]; then
     mkdir -p "$prefix/bin" "$prefix/libexec/coven"
     install -m 0755 "$host" "$prefix/bin/witchy-wasmtime-host"
     install -m 0755 "$src/coven" "$prefix/libexec/coven/coven"
@@ -153,6 +156,22 @@ elif [[ "$role" == runner ]]; then
         pin "$modules/ci-sign.wasm" COVEN_CI_SIGNER_PIN
         pin "$modules/ci-post.wasm" COVEN_CI_TRANSPORT_PIN
     } > "$tree/pins/runner.env"
+elif [[ "$role" == publisher-native ]]; then
+    workers="$prefix/libexec/coven-publisher"
+    mkdir -p "$prefix/bin" "$workers"
+    install -m 0755 "$deploy/coven-publisher-native-launch" "$prefix/bin/coven"
+    install -m 0644 "$src/coven-native-publish" "$workers/"
+    for entry in tuf_delegate_capture_native tuf_prepare_repository_native \
+        tuf_pack_repository_commit tuf_commit_repository; do
+        "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
+            "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
+    done
+    {
+        pin "$workers/tuf_delegate_capture_native" COVEN_TUF_CAPTURE_EXECUTABLE_PIN
+        pin "$workers/tuf_prepare_repository_native" COVEN_TUF_PREPARE_EXECUTABLE_PIN
+        pin "$workers/tuf_pack_repository_commit" COVEN_TUF_PACK_EXECUTABLE_PIN
+        pin "$workers/tuf_commit_repository" COVEN_TUF_COMMIT_EXECUTABLE_PIN
+    } > "$tree/pins/publisher.env"
 elif [[ "$role" == publisher ]]; then
     modules="$prefix/libexec/coven-publisher"
     mkdir -p "$modules"
