@@ -444,6 +444,7 @@ unsafe fn start_worker(
 unsafe fn serve_connections(
     listener: c_int,
     grants: u64,
+    ready_stdout: bool,
     limit: u64,
     worker_ms: u64,
     run_ms: u64,
@@ -524,6 +525,13 @@ unsafe fn serve_connections(
     const SETUP_FAILURES_IN_A_ROW: u32 = 3;
     let mut setup_failures = 0;
     let mut accepted = 0;
+    if ready_stdout {
+        let written = sys::write(1, b"READY\n");
+        close(1);
+        if written != 6 {
+            return fail(c"native socket server could not send its readiness marker\n");
+        }
+    }
     while accepted < limit {
         let left = remaining_time();
         if left == 0 {
@@ -1281,6 +1289,7 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
 pub(super) unsafe fn launch_connections(
     endpoint: *const core::ffi::c_char,
     grants: u64,
+    ready_stdout: bool,
     limit: u64,
     worker_ms: u64,
     run_ms: u64,
@@ -1329,7 +1338,7 @@ pub(super) unsafe fn launch_connections(
     use super::linux_sandbox::witchy_close_inherited_keeping;
     #[cfg(target_os = "macos")]
     use super::seatbelt_fds::witchy_close_inherited_keeping;
-    if !witchy_close_inherited_keeping(grants & 1 != 0, false, &keep[..3 + program_count]) {
+    if !witchy_close_inherited_keeping(ready_stdout || grants & 1 != 0, false, &keep[..3 + program_count]) {
         return fail(c"native socket server could not close inherited descriptors\n");
     }
     let mut port = 0;
@@ -1455,6 +1464,7 @@ pub(super) unsafe fn launch_connections(
             serve_connections(
                 listener,
                 grants,
+                ready_stdout,
                 limit,
                 worker_ms,
                 run_ms,

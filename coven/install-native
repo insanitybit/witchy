@@ -50,6 +50,10 @@ for entry in inspect_release_native pack_release_native tuf_publisher_sign_nativ
     if [ "$entry" = coven_fetch_native ]; then output=$stage/bin/coven-fetch-native; fi
     "$compiler" build "$source/$entry.wy" -o "$output" --target=native "--manifest=$manifest"
 done
+"$compiler" build "$source/mirror_https.wy" -o "$stage/bin/mirror-serve" \
+    --target=native "--manifest=$source/mirror-serve.native.grants.toml"
+"$compiler" build "$source/mirror_tls_check.wy" -o "$stage/bin/mirror-serve-check" \
+    --target=native "--manifest=$source/mirror-serve-check.native.grants.toml"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
@@ -67,6 +71,7 @@ cp -- "$source/coven-native-seal" "$stage/bin/coven-native-seal"
 cp -- "$source/coven-native-authorize" "$stage/bin/coven-native-authorize"
 cp -- "$source/coven-native-rotate-policy" "$stage/bin/coven-native-rotate-policy"
 cp -- "$source/coven-native-publish" "$stage/bin/coven-native-publish"
+cp -- "$source/coven-native-serve" "$stage/bin/coven-native-serve"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

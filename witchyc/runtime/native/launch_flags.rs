@@ -69,6 +69,7 @@ struct ConnectionFlags {
     deadline: u64,
     seen: u32,
     enabled: bool,
+    ready_stdout: bool,
     fs_entries: u64,
 }
 
@@ -498,6 +499,7 @@ impl NativeLaunch {
                 deadline: 30_000,
                 seen: 0,
                 enabled: false,
+                ready_stdout: false,
                 fs_entries: u64::MAX,
             },
             exec_dir: null,
@@ -891,6 +893,7 @@ impl NativeLaunch {
             super::witchy_launch_native(
                 grants,
                 self.connection.enabled,
+                self.connection.ready_stdout,
                 self.listener,
                 self.connection.limit,
                 self.connection.deadline,
@@ -968,7 +971,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
             _ => 32768,
         },
         b"store" => 65536,
-        b"socket" | b"socket-loopback-arg" => 131072,
+        b"socket" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" => 131072,
         b"exec" => 262144,
         b"local-service" => super::broker_socket::local_service::GRANT,
         #[cfg(feature = "sqlite")]
@@ -1203,7 +1206,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"listen-loopback-arg" | b"socket-loopback-arg" => {
+            b"listen-loopback-arg" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" => {
                 let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
                     .filter(|flag| flag.kind_endpoint)
                 else { return fail(); };
@@ -1213,7 +1216,11 @@ fn read_manifest(
                     return Err(2);
                 };
                 mac.listener = address.as_ptr();
-                mac.connection.enabled = tag == b"socket-loopback-arg";
+                mac.connection.enabled = tag != b"listen-loopback-arg";
+                mac.connection.ready_stdout = tag == b"socket-loopback-ready-arg";
+                if mac.connection.ready_stdout && required & OUTPUT != 0 {
+                    return fail();
+                }
             }
             b"listen" => mac.listener = record.raw(1),
             b"socket" => {

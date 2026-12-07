@@ -1,0 +1,27 @@
+[launch]
+version = 1
+
+[flags]
+binding = { type = "endpoint", required = true }
+mirror = { type = "path", required = true }
+published-id = { type = "object", required = true }
+tls-key = { type = "path", required = true }
+
+[listen]
+connection = { from = "arg", name = "binding", ready-stdout = true }
+
+[dirs]
+root = { root = { from = "arg", name = "mirror" }, rights = ["Read"], policy = "data-only", identity = { from = "arg", name = "published-id" } }
+
+[rand]
+random = true
+
+[secrets]
+issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "tls-key" }, private_tls_key = true }
+
+[limits]
+waiting-connections = 16
+connection-deadline-ms = 2000
+net-bytes-per-connection = 2260992
+fs-bytes-per-connection = 2163200
+heap-bytes = 589824

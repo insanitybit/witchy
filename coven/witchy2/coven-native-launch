@@ -12,6 +12,7 @@ usage() {
         '       coven tuf authorize [BUNDLE ...] --role ROLE --parent FILE --parent-pin PIN --trust FILE --trust-pin PIN --version N --valid-days N --key FILE [--key FILE ...] --out FILE' \
         '       coven tuf rotate-policy [BUNDLE ...] --trust FILE --trust-pin PIN --policy FILE --out FILE' \
         '       coven tuf publish --incoming DIR --mirror DIR --root FILE --root-pin PIN --trust FILE --trust-pin PIN' \
+        '       coven tuf serve --mirror DIR --tls-key FILE [--listen ADDRESS] [--tls-ca-file FILE] [--tls-ca-pin PIN]' \
         '       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
         '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
@@ -39,6 +40,10 @@ fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = publish ]; then
     shift 2
     exec /bin/sh "$bin/coven-native-publish" "$bin" "$@"
+fi
+if [ "${1:-}" = tuf ] && [ "${2:-}" = serve ]; then
+    shift 2
+    exec /bin/sh "$bin/coven-native-serve" "$bin" "$@"
 fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = sign-package ]; then
     shift 2

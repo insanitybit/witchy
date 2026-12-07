@@ -245,6 +245,7 @@ fn witchy_validate_grants(
 unsafe fn witchy_launch_native(
     grants: u64,
     per_connection: bool,
+    ready_stdout: bool,
     listener: *const core::ffi::c_char,
     connections: u64,
     connection_ms: u64,
@@ -269,6 +270,7 @@ unsafe fn witchy_launch_native(
             connection_queue::launch_connections(
                 listener,
                 grants,
+                ready_stdout,
                 connections,
                 connection_ms,
                 deadline_ms,

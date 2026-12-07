@@ -231,6 +231,8 @@ checked `main`, before proof work:
   `type = "endpoint"` argument with `[listen] NAME = { from = "arg", name = ARG }`.
   The native launcher requires `127.0.0.1:PORT` or `[::1]:PORT`, with a decimal port
   from 1 through 65535 and no leading zeros.
+  On a `Socket` entry with no `Console<Write>`, add `ready-stdout = true` to the
+  grant to receive exactly `READY\n` after the supervisor binds and prepares the listener.
 - `main(connection: Socket, ...)` is `[listen] connection = "HOST:PORT"`: one sandboxed worker
   per connection, with directory grants, `File<Read>`, `Console<Read>`, `Console<Write>`, `Net`,
   `Exec`, Allocator, Clock, Rand, Args, Env and user capabilities beside it. Each worker is

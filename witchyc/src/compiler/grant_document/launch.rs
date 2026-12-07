@@ -591,8 +591,14 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             }
             // `main(connection: Socket)`: the executable listens and runs `main` once for each
             // connection it accepts, in a new sandboxed worker.
-            ("listen", Value::Table(_)) => {
-                let Ok(Source::Arg(argument)) = source(value) else {
+            ("listen", Value::Table(table)) => {
+                let mut address = table.clone();
+                let ready_stdout = match address.remove("ready-stdout") {
+                    None => false,
+                    Some(Value::Bool(true)) if ty == "Socket" && !parameters.iter().any(|p| p.ty == "Console<Write>") => true,
+                    _ => { wrong("`ready-stdout = true` requires a Socket entry without Console<Write>"); continue }
+                };
+                let Ok(Source::Arg(argument)) = source(&Value::Table(address)) else {
                     wrong("an argument-sourced listener is `{ from = \"arg\", name = \"...\" }`");
                     continue;
                 };
@@ -603,9 +609,14 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     continue;
                 };
                 flag.used_by = Some(name.to_owned());
-                let record = if ty == "Socket" { "socket-loopback-arg" } else { "listen-loopback-arg" };
+                let record = match (ty, ready_stdout) {
+                    ("Socket", true) => "socket-loopback-ready-arg",
+                    ("Socket", false) => "socket-loopback-arg",
+                    _ => "listen-loopback-arg",
+                };
                 records.push(vec![record.into(), argument.clone()]);
                 review.push(format!("{name}: {ty}, listening only on 127.0.0.1 or [::1], at the address given as --{argument}"));
+                if ready_stdout { review.push("the launcher writes READY and a newline to standard output when the socket server is ready".into()); }
             }
             ("listen", Value::Text(address)) if ty == "Socket" => match listener(address) {
                 Some((flag, shown)) => { records.push(vec!["socket".into(), flag]); review.push(format!("{name}: Socket, one connection accepted on {shown}; main runs once for each, in a new worker")); }
@@ -1033,6 +1044,12 @@ mod tests {
             let wrong_type = text.replace("type = \"endpoint\"", "type = \"path\"");
             assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
         }
+        let ready = text.replace("name = \"binding\"", "name = \"binding\", ready-stdout = true");
+        let socket = parameter("server", "Socket");
+        assert!(planned(&ready, &[socket]).unwrap().contains("socket-loopback-ready-arg\tbinding\n"));
+        assert!(planned(&ready, &[parameter("server", "Listener")]).unwrap_err().contains("requires a Socket"));
+        assert!(planned(&ready, &[parameter("server", "Socket"), parameter("output", "Console<Write>")])
+            .unwrap_err().contains("without Console<Write>"));
     }
 
     #[test]

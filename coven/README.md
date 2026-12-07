@@ -11,7 +11,7 @@ separate Witchy HTTPS origins.
 
 The native Coven installer includes `coven pack PACKAGE`,
 `coven inspect RELEASE`, `coven tuf sign-package`, `coven tuf seal`,
-`coven tuf authorize`, `coven tuf rotate-policy`, and `coven tuf publish`.
+`coven tuf authorize`, `coven tuf rotate-policy`, `coven tuf publish`, and `coven tuf serve`.
 Pack writes the canonical release bytes to stdout. Inspect reports the
 coordinate, requirements, source manifest for multi-file releases, and
 SHA-384 digest. Both release formats use the same canonical parser as the
@@ -37,9 +37,21 @@ The signer checks the active policy, approval, publisher signature, and release
 digest. Publication rechecks the same evidence under a SQLite write reservation
 and creates the output file exclusively.
 
+```sh
+coven tuf serve --mirror published --tls-key mirror.der --listen 127.0.0.1:8419 \
+  --tls-ca-file trusted-issuers.pem --tls-ca-pin "$mirror_ca_pin"
+```
+
+The native HTTPS mirror serves the published tree on IPv4 or IPv6 loopback.
+Use a private P-384 PKCS#8 DER key and install the public identity in
+`published/tls/authority` and `published/tls/chain`. With a CA file, the
+launcher verifies the chain, hostname, and signing key before it starts the listener.
+With `NOTIFY_SOCKET` set, the launcher reports readiness using `systemd-notify`
+and requires the CA file.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
-service entry points use the Wasmtime host for scoped sockets, cryptographic
+private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic
 operations, and SQLite access. The Python launchers provision those grants
 and supervise the workers.
 
