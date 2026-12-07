@@ -1103,6 +1103,7 @@ fn read_manifest(
     let mut state_lock = None;
     let mut alias_lock = false;
     let mut link_name = None;
+    let mut owner_file = None;
     #[cfg(feature = "sqlite")]
     let mut sqlite = None;
     #[cfg(feature = "sqlite")]
@@ -1307,6 +1308,14 @@ fn read_manifest(
                         return fail();
                     }
                     alias_lock = true;
+                }
+            }
+            b"locked-owner-file" => {
+                let Some(name) = record.field(1).filter(|name|
+                    super::broker_transport::file_limits::locked_link_name(name.to_bytes()))
+                else { return fail(); };
+                if owner_file.replace(name).is_some() {
+                    return fail();
                 }
             }
             b"locked-link" => {
@@ -1738,7 +1747,7 @@ fn read_manifest(
         launch.cwd = -1;
     }
     if let Some((fd, wait, public, writable)) = state_lock {
-        if public && link_name.is_some() {
+        if public && (link_name.is_some() || owner_file.is_some()) || writable && owner_file.is_some() {
             return fail();
         }
         if !super::launch_lock::bind(fd, wait, public) {
@@ -1748,6 +1757,10 @@ fn read_manifest(
                 c"launch refused: the private state directory is unsafe or its lock is unavailable\n"
             };
             say(message, err);
+            return Err(2);
+        }
+        if owner_file.is_some_and(|name| !super::broker_directory::owner_controlled_entry(fd, name)) {
+            say(c"launch refused: the locked state file must be regular and writable only by its owner\n", err);
             return Err(2);
         }
         if alias_lock || public && writable {
@@ -1760,7 +1773,7 @@ fn read_manifest(
             }
         }
         mac.locked_link = link_name.map(|name| (fd, name));
-    } else if link_name.is_some() {
+    } else if link_name.is_some() || owner_file.is_some() {
         return fail();
     }
     Ok((mac, grants))

@@ -436,6 +436,21 @@ fn entry_stat(fd: c_int, name: &CStr) -> Result<Stat, c_int> {
     Ok(unsafe { info.assume_init() })
 }
 
+/// An absent state file is normal on first use. The caller holds the
+/// owner-only directory lock until publication completes.
+pub(super) fn owner_controlled_entry(root: c_int, name: &CStr) -> bool {
+    unsafe extern "C" { safe fn getuid() -> u32; }
+    let fd = open_checked(root, name, NO_LINK_READ);
+    if fd < 0 {
+        return super::errno::get() == 2;
+    }
+    let valid = stat(fd).is_some_and(|info| {
+        info.uid == getuid() && u32::from(info.mode) & 0o170022 == 0o100000 && info.links == 1
+    }) && super::launch_lock::without_access_acl(fd);
+    close(fd);
+    valid
+}
+
 /// Verify the mutable areas of a public repository while holding its root lock.
 pub(super) fn check_publication_tree(root: c_int) -> bool {
     let Some(base) = stat(root) else { return false; };

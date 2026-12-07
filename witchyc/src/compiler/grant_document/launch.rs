@@ -262,7 +262,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         let mut wrong = |what: &str| errors.push(format!("[{section}].{name}: {what}"));
         match (section, value) {
             ("dirs", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms" | "lock-public-ms" | "read-aliases")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity`, `lock-ms` `lock-public-ms` and `read-aliases`, not `{other}`")); continue; }
+                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms" | "lock-public-ms" | "read-aliases" | "owner-controlled-file")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity`, `lock-ms`, `lock-public-ms`, `read-aliases` and `owner-controlled-file`, not `{other}`")); continue; }
                 let public_lock = table.get("lock-public-ms");
                 if public_lock.is_some() && table.contains_key("lock-ms") {
                     wrong("choose one of `lock-ms` and `lock-public-ms`");
@@ -309,6 +309,18 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     review.push(format!("{name}: exclusive lock on the {access} directory, waiting up to {ms} ms"));
                 }
                 records.push(record);
+                if let Some(entry) = table.get("owner-controlled-file") {
+                    let Value::Text(entry) = entry else {
+                        wrong("`owner-controlled-file` names one plain file in a privately locked read directory");
+                        continue;
+                    };
+                    if lock.is_none() || public_lock.is_some() || code != "read" || !file_limits::locked_link_name(entry.as_bytes()) {
+                        wrong("`owner-controlled-file` names one plain file in a privately locked read directory");
+                        continue;
+                    }
+                    review.push(format!("{name}: check existing {entry} has one link and only the owner can write it"));
+                    records.push(vec!["locked-owner-file".into(), entry.clone()]);
+                }
                 if let Some(value) = table.get("identity") {
                     match identity(&mut flags, name, value) { Ok(record) => { review.push(format!("{name}: opened only if it is the object given as --{} (DEVICE:INODE)", record[2])); records.push(record) } Err(why) => wrong(&why) }
                 }
@@ -1077,6 +1089,26 @@ mod tests {
         assert!(planned(text, &writer).unwrap_err().contains("requires a read-only directory"));
         let second_lock = text.replace("root = \"/tmp/staging\"", "root = \"/tmp/staging\", lock-ms = 1");
         assert!(planned(&second_lock, &reader).unwrap_err().contains("unique directory lock"));
+    }
+
+    #[test]
+    fn owner_controlled_file_is_an_optional_entry_in_a_private_locked_directory() {
+        let text = r#"[launch]
+version = 1
+[dirs]
+state = { root = { from = "cwd" }, lock-ms = 30000, owner-controlled-file = "history" }
+"#;
+        let entry = [parameter("state", "Dir<Read>")];
+        let wire = planned(text, &entry).unwrap();
+        assert!(wire.contains("locked-owner-file\thistory\n"));
+        for invalid in [
+            text.replace("lock-ms = 30000, ", ""),
+            text.replace("lock-ms", "lock-public-ms"),
+            text.replace("history", "sub/history"),
+        ] {
+            assert!(planned(&invalid, &entry).unwrap_err().contains("privately locked read directory"));
+        }
+        assert!(planned(text, &[parameter("state", "Dir<Write>")]).unwrap_err().contains("privately locked read directory"));
     }
 
     #[test]
