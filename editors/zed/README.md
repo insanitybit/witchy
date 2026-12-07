@@ -1,7 +1,7 @@
 # Witchy in Zed
 
 The Witchy extension recognizes `.wy` files and starts `witchy-lsp`. The
-server completes scoped variables and parameters, functions, types, exported
+server provides syntax highlighting and completes scoped variables and parameters, functions, types, exported
 symbols from direct imports, and members of many explicitly typed values. It
 also provides declaration hover and go-to-definition. It uses the compiler's
 lexer with a lightweight index so it can work on incomplete buffers without
@@ -21,6 +21,19 @@ If Zed cannot find the server on PATH, set `lsp.witchy-lsp.binary.path` to the
 absolute path to `witchy-lsp` in Zed settings. Set
 `lsp.witchy-lsp.binary.env.WITCHY_LIBRARY` to the checkout's `witchyc/library`
 directory to enable standard-library definition navigation in other projects.
+
+Enable Witchy highlighting in Zed's settings. The extension uses semantic
+tokens supplied by the language server.
+
+```json
+{
+  "languages": {
+    "Witchy": {
+      "semantic_tokens": "full"
+    }
+  }
+}
+```
 
 For Copilot inline suggestions, choose GitHub Copilot as Zed's edit prediction
 provider and sign in using the Copilot icon in the status bar.

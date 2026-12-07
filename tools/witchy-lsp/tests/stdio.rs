@@ -95,6 +95,32 @@ fn session(root: &Path) {
             )
         }})
     );
+    let legend = &initialized["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"];
+    macro_rules! highlights {
+        () => {{
+        let tokens = request!(
+            "textDocument/semanticTokens/full",
+            json!({"textDocument":{"uri":main}})
+        );
+            decode_highlights(legend, &tokens["data"])
+        }};
+    }
+    let tokens = highlights!();
+    for expected in [
+        (0, 0, 6, "keyword"),
+        (0, 7, 3, "namespace"),
+        (2, 3, 4, "function"),
+        (2, 17, 3, "type"),
+        (3, 16, 1, "number"),
+        (9, 12, 4, "string"),
+        (10, 11, 13, "function"),
+        (11, 4, 12, "comment"),
+    ] {
+        assert!(
+            tokens.contains(&expected),
+            "missing {expected:?} in {tokens:?}"
+        );
+    }
     let labels = |items: Value| -> Vec<String> {
         items
             .as_array()
@@ -127,6 +153,17 @@ fn session(root: &Path) {
     );
     assert_eq!(labels(query!("completion", 3, 7)), Vec::<String>::new());
     notify!(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":main,"version":3},
+            "contentChanges":[{"text":"// comment\r\nlet url = \"😀//\" // comment\r\nlet next = \"incomplete"}]
+        })
+    );
+    let updated = highlights!();
+    assert!(updated.contains(&(0, 0, 10, "comment")));
+    assert!(updated.contains(&(1, 10, 6, "string")));
+    assert!(updated.contains(&(1, 17, 10, "comment")));
+    assert!(updated.contains(&(2, 11, 11, "string")));
+    notify!(
         "textDocument/didClose",
         json!({"textDocument": {"uri":main}})
     );
@@ -134,4 +171,25 @@ fn session(root: &Path) {
     request!("shutdown", Value::Null);
     notify!("exit", Value::Null);
     assert!(child.wait().unwrap().success());
+}
+
+fn decode_highlights<'a>(legend: &'a Value, data: &Value) -> Vec<(u64, u64, u64, &'a str)> {
+    let (mut line, mut column) = (0, 0);
+    data.as_array()
+        .unwrap()
+        .chunks_exact(5)
+        .map(|entry| {
+            let delta_line = entry[0].as_u64().unwrap();
+            line += delta_line;
+            if delta_line != 0 {
+                column = 0;
+            }
+            column += entry[1].as_u64().unwrap();
+            let length = entry[2].as_u64().unwrap();
+            let kind = legend[entry[3].as_u64().unwrap() as usize]
+                .as_str()
+                .unwrap();
+            (line, column, length, kind)
+        })
+        .collect()
 }

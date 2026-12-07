@@ -1,3 +1,4 @@
+mod highlight;
 mod index;
 
 use std::{
@@ -18,13 +19,17 @@ const KEYWORDS: &[&str] = &[
     "assert",
     "assume",
     "async",
+    "auto",
     "await",
     "borrows",
+    "brand",
     "break",
+    "const",
     "continue",
     "derive",
     "else",
     "ensures",
+    "false",
     "fn",
     "for",
     "from",
@@ -37,16 +42,21 @@ const KEYWORDS: &[&str] = &[
     "lemma",
     "let",
     "match",
+    "move",
+    "mut",
     "nopanic",
     "nosuspend",
     "predicate",
+    "proof",
     "pub",
     "pure",
     "requires",
     "return",
     "sealed",
     "suspends",
+    "test",
     "trait",
+    "true",
     "type",
     "unsafe",
     "using",
@@ -67,6 +77,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "completionProvider": { "triggerCharacters": ["."] },
         "hoverProvider": true,
         "definitionProvider": true,
+        "semanticTokensProvider": {
+            "legend": { "tokenTypes": highlight::TOKEN_TYPES, "tokenModifiers": [] },
+            "full": true
+        },
         "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } },
     }))?;
     let mut server = Server::new(initialize);
@@ -220,15 +234,30 @@ impl Server {
     }
 
     fn request(&self, request: Request) -> Response {
-        let method = request.method.as_str();
-        if !matches!(
-            method,
-            "textDocument/completion" | "textDocument/hover" | "textDocument/definition"
-        ) {
-            return Response::new_err(request.id, ErrorCode::MethodNotFound as i32, request.method);
-        }
-        let result = self.at_position(method, &request.params);
+        let result = match request.method.as_str() {
+            "textDocument/semanticTokens/full" => {
+                let data = self
+                    .document(&request.params)
+                    .filter(|document| document.text.len() <= MAX_SOURCE as usize)
+                    .map_or_else(Vec::new, |document| highlight::encode(&document.text));
+                json!({ "data": data })
+            }
+            method @ ("textDocument/completion"
+            | "textDocument/hover"
+            | "textDocument/definition") => self.at_position(method, &request.params),
+            _ => {
+                return Response::new_err(
+                    request.id,
+                    ErrorCode::MethodNotFound as i32,
+                    request.method,
+                );
+            }
+        };
         Response::new_ok(request.id, result)
+    }
+
+    fn document(&self, params: &Value) -> Option<&Document> {
+        self.open.get(params["textDocument"]["uri"].as_str()?)
     }
 
     fn at_position(&self, method: &str, params: &Value) -> Value {
