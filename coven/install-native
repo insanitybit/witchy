@@ -32,7 +32,8 @@ trap 'exit 1' HUP INT TERM
 
 mkdir -- "$stage/bin"
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
-for entry in inspect_release_native pack_release_native tuf_publisher_sign_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
+for entry in inspect_release_native pack_release_native tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native \
+    coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
     tuf_checkpoint_root_cursor tuf_get tuf_extract; do
     manifest=$source/$entry.native.grants.toml
@@ -47,6 +48,8 @@ for entry in inspect_release_native pack_release_native tuf_publisher_sign_nativ
     if [ "$entry" = coven_fetch_native ]; then output=$stage/bin/coven-fetch-native; fi
     "$compiler" build "$source/$entry.wy" -o "$output" --target=native "--manifest=$manifest"
 done
+"$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
+mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
 # directory as a shell literal so that copy uses the same pinned tools.
 quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
@@ -58,6 +61,7 @@ quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
 } < "$source/coven-native-launch" > "$stage/bin/coven"
 chmod 700 "$stage/bin/coven"
 cp -- "$source/coven-native-pack" "$stage/bin/coven-native-pack"
+cp -- "$source/coven-native-seal" "$stage/bin/coven-native-seal"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

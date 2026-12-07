@@ -3,7 +3,7 @@
 
 use std::{
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    os::{fd::AsRawFd, unix::net::UnixStream},
     time::{Duration, Instant},
     vec,
 };
@@ -12,14 +12,19 @@ use witchy_sqlite_scope::{Grant, MAX_REPLY_BYTES, request_fits};
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const WORDS: usize = 4;
 const HEADER_BYTES: usize = WORDS * size_of::<u32>();
+pub(super) struct ReservedPublish<'a> {
+    pub(super) expected: &'a [u8],
+    pub(super) commit: &'a dyn Fn(Instant, &dyn Fn() -> bool) -> bool,
+}
 
 /// Serve one request, then close the stream. Trailing frames have no authority.
 /// The header contains the lengths of the plan, bindings, blob, and reply
 /// buffer as big-endian u32s. A reply is its length, then the engine's bytes.
-pub fn serve(
+pub(super) fn serve(
     mut channel: UnixStream,
     grant: &Grant,
     launch_deadline: Option<Instant>,
+    publication: Option<ReservedPublish<'_>>,
 ) -> io::Result<()> {
     let mut header = [0; HEADER_BYTES];
     let mut read = |buffer: &mut [u8], left| {
@@ -52,15 +57,16 @@ pub fn serve(
     transfer(&mut request, deadline, read)?;
     let (plan, rest) = request.split_at(plan);
     let (bindings, blob) = rest.split_at(bindings);
-    let mut reply = grant
-        .execute(
-            plan,
-            bindings,
-            blob,
-            capacity.min(MAX_REPLY_BYTES),
-            deadline,
-        )
-        .unwrap_or_else(|| vec![2]);
+    let capacity = capacity.min(MAX_REPLY_BYTES);
+    let reply = match publication {
+        Some(publication) => grant.publish_if_current(plan, bindings, blob, capacity, deadline,
+            publication.expected, |end| {
+                let live = || waiting_for_reply(&channel);
+                live() && (publication.commit)(end, &live)
+            }),
+        None => grant.execute(plan, bindings, blob, capacity, deadline),
+    };
+    let mut reply = reply.unwrap_or_else(|| vec![2]);
     let mut length = (reply.len() as u32).to_be_bytes();
     let mut write = |buffer: &mut [u8], left| {
         channel.set_write_timeout(Some(left))?;
@@ -68,6 +74,22 @@ pub fn serve(
     };
     transfer(&mut length, deadline, &mut write)?;
     transfer(&mut reply, deadline, write)
+}
+
+fn waiting_for_reply(channel: &UnixStream) -> bool {
+    // A publication request has one frame. A closed peer or more request
+    // bytes cancel publication, even if SQLite acquired its lock meanwhile.
+    use core::ffi::c_int;
+    unsafe extern "C" { fn recv(fd: c_int, buffer: *mut u8, len: usize, flags: c_int) -> isize; }
+    const PEEK: c_int = 2;
+    #[cfg(target_os = "linux")]
+    const NONBLOCKING: c_int = 0x40;
+    #[cfg(target_os = "macos")]
+    const NONBLOCKING: c_int = 0x80;
+    let mut byte = 0u8;
+    // The borrowed socket remains open. The probe cannot consume a byte.
+    let count = unsafe { recv(channel.as_raw_fd(), &mut byte, 1, PEEK | NONBLOCKING) };
+    count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
 }
 
 /// Recompute the remaining time on every system call, including retries after

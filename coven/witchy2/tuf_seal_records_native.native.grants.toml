@@ -1,0 +1,17 @@
+[launch]
+version = 1
+
+[flags]
+stage = { type = "path" }
+
+[dirs]
+staging = { root = { from = "arg", name = "stage" }, rights = ["Read"] }
+
+[args]
+args = { count = 2, max-bytes = 256 }
+
+[limits]
+deadline-ms = 5000
+heap-bytes = 8388608
+fs-bytes = 3670282
+output-bytes = 3670276

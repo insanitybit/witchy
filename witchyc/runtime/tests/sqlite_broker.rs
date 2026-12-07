@@ -88,11 +88,11 @@ fn bounds_single_use_and_rollback() {
 
     let (mut guest, broker) = UnixStream::pair().unwrap();
     guest.write_all(&[0xff; 16]).unwrap();
-    let refused = sqlite_broker::serve(broker, &grant, None).unwrap_err();
+    let refused = sqlite_broker::serve(broker, &grant, None, None).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::InvalidData);
 
     let (mut guest, broker) = UnixStream::pair().unwrap();
-    let expired = sqlite_broker::serve(broker, &grant, Some(Instant::now())).unwrap_err();
+    let expired = sqlite_broker::serve(broker, &grant, Some(Instant::now()), None).unwrap_err();
     assert_eq!(expired.kind(), ErrorKind::TimedOut);
     assert_eq!(guest.read(&mut [0]).unwrap(), 0);
 
@@ -105,7 +105,7 @@ fn bounds_single_use_and_rollback() {
     guest
         .write_all(&frame(allowed, b"expected\tint\t12\n", b"second frame", 64))
         .unwrap();
-    sqlite_broker::serve(broker, &grant, None).unwrap();
+    sqlite_broker::serve(broker, &grant, None, None).unwrap();
     assert_eq!(reply(&mut guest), [2]);
     match guest.read(&mut [0]) {
         Ok(0) => {}
@@ -117,7 +117,7 @@ fn bounds_single_use_and_rollback() {
     guest
         .write_all(&frame(allowed, b"expected\tint\t9\n", b"committed", 64))
         .unwrap();
-    sqlite_broker::serve(broker, &grant, None).unwrap();
+    sqlite_broker::serve(broker, &grant, None, None).unwrap();
     assert_eq!(reply(&mut guest), b"\0committed");
     assert_eq!(guest.read(&mut [0]).unwrap(), 0);
 
@@ -131,4 +131,25 @@ fn bounds_single_use_and_rollback() {
         )
         .unwrap();
     assert_eq!(report, b"\0committed");
+
+    let reader = database.grant(&[("read", "items")]);
+    let request = frame(b"result\tinvalid\tSELECT value FROM items\n", b"", b"", 64);
+    let calls = AtomicUsize::new(0);
+    let commit = |_: Instant, waiting: &dyn Fn() -> bool| {
+        assert!(waiting());
+        calls.fetch_add(1, Ordering::Relaxed);
+        true
+    };
+    let publication = || sqlite_broker::ReservedPublish { expected: b"committed", commit: &commit };
+    let (mut guest, broker) = UnixStream::pair().unwrap();
+    guest.write_all(&request).unwrap();
+    drop(guest);
+    assert!(sqlite_broker::serve(broker, &reader, None, Some(publication())).is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    let (mut guest, broker) = UnixStream::pair().unwrap();
+    guest.write_all(&request).unwrap();
+    sqlite_broker::serve(broker, &reader, None, Some(publication())).unwrap();
+    assert_eq!(reply(&mut guest), b"\0committed");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }

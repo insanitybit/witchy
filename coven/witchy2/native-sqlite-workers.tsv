@@ -21,3 +21,4 @@ review-enrollment-snapshot|review_enroll|policy,challenges|-|-|-|262144|262144|2
 staging-recovery-check|staging_recovery|candidates,policy,challenges,browser_approvals,counters,approvals|-|-|-|16384|1|64|12|-
 staging-recovery-clear|staging_recovery|candidates,policy,challenges,browser_approvals,counters,approvals|-|challenges,browser_approvals|-|16384|1|64|12|-
 tuf-seal-snapshot|tuf_seal_snapshot|candidates,policy,approvals|-|-|-|1573120|256|1573129|100|-
+tuf-seal-publish|tuf_seal_snapshot|candidates,policy,approvals|-|-|-|1573120|256|1573129|100|publication

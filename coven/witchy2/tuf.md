@@ -5,9 +5,11 @@ signer to a standard static repository. Grimoire verifies both the TUF chain
 and the release evidence before any source reaches the compiler. An ordinary
 TUF client downloads the same target and verifies the TUF chain.
 
-Install the pinned Python environment using [the approval setup](approval.md).
 Keep the staging store and release signing machines separate from the public
 mirror. Provision the initial TUF root and release trust file independently.
+Use [the approval setup](approval.md) for commands that still use the
+Python environment. The native Coven installation runs `sign-package` and
+`seal` directly.
 
 ## Approve and seal a candidate
 
@@ -26,8 +28,8 @@ Keys use unpadded base64url of the raw public key bytes. Use independent
 32-byte ML-DSA-87 seed files with owner-only access for the publisher,
 witness, and delegated TUF signer. The format uses SHA-384 for package and
 evidence integrity. The publisher and witness sign in a Witchy guest.
-The host grants each signer only its own message domain through an inherited
-descriptor. The witness checks the active policy, publisher signature, and
+The runtime grants each signer only its own message domain. The witness
+checks the active policy, publisher signature, and
 WebAuthn assertion before signing. A FIPS deployment requires separate
 validation of the module and environment.
 
@@ -42,9 +44,9 @@ The publisher worker reads and validates the packed package and writes a
 detached signature with only the publisher signing grant. A Witchy worker
 with read-only access to the candidate, policy and approval tables selects
 all three in one transaction. The witness worker receives that evidence,
-its own signing grant and a clock. The launcher reserves the database for
-the duration of sealing so policy changes cannot race the publication of
-the signed target. Deploy the matching host for the read-only worker.
+its own signing grant and a clock. Native publication takes a SQLite write
+reservation, checks that the evidence still matches the selected bytes, and
+creates the output exclusively under that same reservation.
 
 Seal while the approval intent is still valid. The witness signs the release
 coordinate, digest, publisher signature, WebAuthn evidence, and observation
@@ -54,7 +56,7 @@ was witnessed after the intent has expired. The verifier compares the receipt
 with the provisioned policy, including registry, credential scope, origin,
 and user verification.
 
-### Sign and seal without a compiler
+### Provision the prebuilt Wasm signing workers
 
 Build and check the workers on the trusted build machine. Provision the
 Wasm artifacts and their independent SHA-384 pins on the machines holding
@@ -616,6 +618,9 @@ checks that a repeat invocation preserves the destination. The extractor
 runs with an empty environment during the test.
 Give the test an optional new directory as its third argument to export the
 signed target, extraction request, expected receipt, and package bytes.
+Pass `--coven /path/to/bin/coven` to also test sealing through an installed
+native Coven, including cancellation while another writer holds the SQLite
+reservation.
 
 ### Discover published versions
 

@@ -10,10 +10,11 @@ separate Witchy HTTPS origins.
 - [Authorize, publish, and fetch TUF releases](witchy2/tuf.md)
 
 The native Coven installer includes `coven pack PACKAGE`,
-`coven inspect RELEASE`, and `coven tuf sign-package`. Pack writes the canonical release
-bytes to stdout. Inspect reports the coordinate, requirements, source
-manifest for multi-file releases, and SHA-384 digest. Both release
-formats use the same canonical parser as the native registry client.
+`coven inspect RELEASE`, `coven tuf sign-package`, and `coven tuf seal`.
+Pack writes the canonical release bytes to stdout. Inspect reports the
+coordinate, requirements, source manifest for multi-file releases, and
+SHA-384 digest. Both release formats use the same canonical parser as the
+native registry client.
 
 ```sh
 coven tuf sign-package release.coven --registry-id example --key publisher.seed --out release.sig
@@ -22,6 +23,18 @@ coven tuf sign-package release.coven --registry-id example --key publisher.seed 
 Use a private 32-byte ML-DSA-87 seed file owned by the invoking user. The
 signature covers the exact release bytes and registry ID. The command creates
 the signature file exclusively.
+
+After maintainer approval, use the full `sha384:` release digest and the
+approval witness's private ML-DSA-87 seed to seal the staged release.
+
+```sh
+coven tuf seal "$release_digest" --staging-dir staging --publisher-signature release.sig \
+  --trust release-trust.json --witness-key witness.seed --out sealed.coven
+```
+
+The signer checks the active policy, approval, publisher signature, and release
+digest. Publication rechecks the same evidence under a SQLite write reservation
+and creates the output file exclusively.
 
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The

@@ -4,27 +4,72 @@
 use super::{
     broker_socket::close_inherited,
     deadline,
-    launch_plan::{Launch, Record, opening::witchy_launch_open},
+    launch_plan::{Launch, Record, opening::{witchy_launch_open, witchy_launch_open_parent}},
+    sqlite_broker::ReservedPublish,
     sqlite_guest,
     sys::Stream,
     witchy_run_guest,
 };
-#[cfg(target_os = "macos")]
-use core::ffi::CStr;
-use core::ffi::c_int;
+use core::ffi::{CStr, c_char, c_int};
 use std::{
+    borrow::ToOwned,
+    ffi::CString,
     fs::File,
+    io::Read,
     os::{
         fd::{AsRawFd, FromRawFd, IntoRawFd},
         unix::net::UnixStream,
     },
     path::PathBuf,
     time::{Duration, Instant},
+    vec::Vec,
 };
-use witchy_sqlite_scope::{Grant, Rights};
+use witchy_sqlite_scope::{Grant, MAX_REPLY_BYTES, Rights};
+
+const MAX_ARTIFACT_BYTES: usize = 2 << 20;
+
+pub(super) struct Publication {
+    pub(super) parent: File,
+    pub(super) name: CString,
+    stage: CString,
+    receipt: Vec<u8>,
+    artifact: usize,
+}
+
+impl Publication {
+    pub(super) fn read(source: File, parent: File, name: CString) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        unsafe extern "C" { safe fn geteuid() -> u32; }
+
+        const HEADER: usize = size_of::<u32>();
+        const LIMIT: usize = HEADER + MAX_REPLY_BYTES - 1 + MAX_ARTIFACT_BYTES;
+        let info = source.metadata().ok()?;
+        if !info.is_file() || info.nlink() != 1 || info.uid() != geteuid() || info.mode() & 0o077 != 0 {
+            return None;
+        }
+        let mut receipt = Vec::new();
+        source.take((LIMIT + 1) as u64).read_to_end(&mut receipt).ok()?;
+        if receipt.len() > LIMIT { return None; }
+        let snapshot = u32::from_be_bytes(receipt.get(..HEADER)?.try_into().ok()?) as usize;
+        if !(1..MAX_REPLY_BYTES).contains(&snapshot) { return None; }
+        let artifact = HEADER + snapshot;
+        let bytes = receipt.get(artifact..)?.len();
+        if !(1..=MAX_ARTIFACT_BYTES).contains(&bytes) { return None; }
+        let stage = super::broker_directory::reserved_file_stage()?;
+        Some(Self { parent, name, stage, receipt, artifact })
+    }
+
+    fn expected(&self) -> &[u8] { &self.receipt[size_of::<u32>()..self.artifact] }
+
+    fn commit(&self, deadline: Instant, live: &dyn Fn() -> bool) -> bool {
+        super::broker_directory::commit_reserved_file(
+            self.parent.as_raw_fd(), &self.name, &self.stage, &self.receipt[self.artifact..], deadline, live,
+        )
+    }
+}
 
 #[cfg(target_os = "linux")]
-fn path(file: &File) -> Option<PathBuf> {
+pub(super) fn path(file: &File) -> Option<PathBuf> {
     std::fs::read_link(std::format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
 }
 
@@ -48,7 +93,7 @@ fn reserve_stdio() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn path(file: &File) -> Option<PathBuf> {
+pub(super) fn path(file: &File) -> Option<PathBuf> {
     use core::ffi::c_char;
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     unsafe extern "C" {
@@ -114,8 +159,27 @@ pub(super) fn bind(launch: &mut Launch, record: &Record) -> Option<Grant> {
         .ok()
 }
 
+pub(super) fn bind_publication(launch: &mut Launch, record: &Record) -> Option<Publication> {
+    let (receipt_kind, receipt_path) = (record.field(1)?, record.field(2)?);
+    if receipt_kind == c"fd" || receipt_kind == c"arg" && launch.flag(receipt_path.to_bytes())?.descriptor {
+        return None;
+    }
+    let receipt = witchy_launch_open(launch, 1, receipt_kind, receipt_path, c"-", c"-");
+    if receipt < 0 { return None; }
+    // The resolver returned its own open descriptor.
+    let receipt = unsafe { File::from_raw_fd(receipt) };
+    let mut name = [0 as c_char; 256];
+    let parent = witchy_launch_open_parent(launch, record.field(3)?, record.field(4)?, c"-", c"-", &mut name);
+    if parent < 0 { return None; }
+    // The resolver returned an owned directory and a terminated leaf.
+    let parent = unsafe { File::from_raw_fd(parent) };
+    let name = unsafe { CStr::from_ptr(name.as_ptr()) }.to_owned();
+    Publication::read(receipt, parent, name)
+}
+
 pub(super) fn run(
     grant: Grant,
+    publication: Option<Publication>,
     grants: u64,
     deadline_ms: u64,
     input_bytes: u64,
@@ -152,14 +216,18 @@ pub(super) fn run(
         -1 => return refuse(),
         0 => {
             drop(guest);
-            if !close_inherited(false, false, &[broker.as_raw_fd()])
+            let output = publication.as_ref().map(|file| (&file.parent, file.name.as_c_str(), file.stage.as_c_str()));
+            let keep = [broker.as_raw_fd(), output.map_or(-1, |(parent, _, _)| parent.as_raw_fd())];
+            if !close_inherited(false, false, &keep)
                 || !reserve_stdio()
-                || !super::sqlite_sandbox::confine(grant.database_path())
+                || !super::sqlite_sandbox::confine(grant.database_path(), output)
             {
                 _exit(2);
             }
+            let commit = |deadline, live: &dyn Fn() -> bool| publication.as_ref().is_some_and(|file| file.commit(deadline, live));
+            let publication = publication.as_ref().map(|file| ReservedPublish { expected: file.expected(), commit: &commit });
             _exit(
-                if super::sqlite_broker::serve(broker, &grant, end).is_ok() {
+                if super::sqlite_broker::serve(broker, &grant, end, publication).is_ok() {
                     0
                 } else {
                     2
@@ -170,6 +238,7 @@ pub(super) fn run(
     }
     drop(broker);
     drop(grant);
+    drop(publication);
     let relay = guest.into_raw_fd();
     sqlite_guest::bind(relay);
     // The runtime closes inherited descriptors during confinement and returns

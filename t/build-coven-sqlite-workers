@@ -63,19 +63,21 @@ for worker in "$@"; do
             print "[launch]\nversion = 1\n[flags]"
             print "database = { type = \"path\", required = true }"
             if ($11 == "ci") print "nonce-key-fd = { type = \"fd\", secret = true, required = true }"
+            if ($11 == "publication") print "receipt = { type = \"path\" }\nout = { type = \"path\" }"
             print "[sqlite]"
             printf "db = { file = { from = \"arg\", name = \"database\" }, reply_bytes = %s", $7
             right("read", $3)
             right("insert", $4)
             right("delete", $5)
             right("create", $6)
+            if ($11 == "publication") printf ", publish = { receipt = { from = \"arg\", name = \"receipt\" }, output = { from = \"arg\", name = \"out\" } }"
             print " }"
             if ($8 > 0) print "[input]\ninput = { stdin = true }"
             if ($11 == "ci") {
                 print "[secrets]"
                 print "nonce_key = { use = \"seal\", from = { from = \"arg\", name = \"nonce-key-fd\" } }"
             }
-            if ($11 != "-") print "[clock]\nclock = true"
+            if ($11 == "ci" || $11 == "random") print "[clock]\nclock = true"
             if ($11 == "random") print "[rand]\nrandom = true"
             print "[limits]\ndeadline-ms = 5000"
             if ($8 > 0) printf "input-bytes = %s\n", $8

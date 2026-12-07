@@ -286,7 +286,7 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
             }
             ("sqlite", Value::Table(table)) => {
                 let Some(Value::Text(file)) = table.get("file") else { wrong("SQLite needs a database file"); continue };
-                let Some(rights) = sqlite_rights(table) else { wrong("SQLite needs read, insert, or delete lists of table names, or a separate create list"); continue };
+                let Some(rights) = sqlite_rights(table.iter()) else { wrong("SQLite needs read, insert, or delete lists of table names, or a separate create list"); continue };
                 if let Some(reply) = table.get("reply_bytes") {
                     let Value::Number(bytes) = reply else { wrong("SQLite reply_bytes must be an integer"); continue };
                     if !(1..=2_097_152).contains(bytes) { wrong("SQLite reply_bytes must be between 1 and 2097152"); continue; }
@@ -550,9 +550,9 @@ fn listener(address: &str) -> Option<(String, String)> {
     Some((address.to_owned(), address.to_owned()))
 }
 
-fn sqlite_rights(table: &BTreeMap<String, Value>) -> Option<Vec<(&str, String)>> {
+fn sqlite_rights<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>) -> Option<Vec<(&'a str, String)>> {
     let mut rights = Vec::new();
-    for (right, value) in table {
+    for (right, value) in entries {
         if matches!(right.as_str(), "file" | "reply_bytes") { continue; }
         if !matches!(right.as_str(), "read" | "insert" | "delete" | "create") { return None; }
         let Value::List(names) = value else { return None };
@@ -567,7 +567,7 @@ fn sqlite_rights(table: &BTreeMap<String, Value>) -> Option<Vec<(&str, String)>>
         if names.is_empty() || names.len() > 16 || names.iter().collect::<std::collections::BTreeSet<_>>().len() != names.len() { return None; }
         rights.push((right.as_str(), names.join(",")));
     }
-    if rights.len() > 1 && table.contains_key("create") { return None; }
+    if rights.len() > 1 && rights.iter().any(|(right, _)| *right == "create") { return None; }
     (!rights.is_empty()).then_some(rights)
 }
 

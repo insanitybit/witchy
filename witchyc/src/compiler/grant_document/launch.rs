@@ -237,6 +237,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut secret_sources: Vec<(String, String, String)> = Vec::new();
     let mut store_names: Vec<String> = Vec::new();
     let mut locks_directory = false;
+    let mut publishes_snapshot = false;
     for parameter in parameters {
         let (name, ty) = (parameter.name.as_str(), parameter.ty.as_str());
         kinds.entry(if parameter.grantable { "grantable" } else { ty }).or_default().push(name);
@@ -452,7 +453,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     wrong("SQLite needs a database file");
                     continue;
                 };
-                let Some(rights) = super::sqlite_rights(table) else {
+                let Some(rights) = super::sqlite_rights(table.iter().filter(|(name, _)| *name != "publish")) else {
                     wrong("SQLite needs read, insert, or delete lists of table names, or a separate create list");
                     continue;
                 };
@@ -474,6 +475,38 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 if kind == "fd" || kind == "arg" && flags.get(&path).is_some_and(|flag| flag.ty == FlagType::Fd) {
                     wrong("SQLite needs a file path for the database and its journals");
                     continue;
+                }
+                if let Some(publish) = table.get("publish") {
+                    let Value::Table(publish) = publish else {
+                        wrong("`publish` needs `receipt` and `output` file paths");
+                        continue;
+                    };
+                    if rights.len() != 1 || rights[0].0 != "read" || publishes_snapshot {
+                        wrong("`publish` needs one read-only SQLite grant");
+                        continue;
+                    }
+                    if publish.len() != 2 {
+                        wrong("`publish` takes exactly `receipt` and `output`");
+                        continue;
+                    }
+                    let sources: Result<Vec<_>, String> = ["receipt", "output"].into_iter().map(|role| {
+                        let source = publish.get(role).ok_or_else(|| format!("`publish` is missing `{role}`"))?;
+                        let (kind, path, shown) = resolve(&mut flags, name, source, Want::Path)?;
+                        if kind == "fd" || kind == "arg" && flags.get(&path).is_some_and(|flag| flag.ty == FlagType::Fd) {
+                            return Err(format!("`publish.{role}` needs a file path"));
+                        }
+                        Ok((kind, path, shown))
+                    }).collect();
+                    let sources = match sources {
+                        Ok(sources) => sources,
+                        Err(reason) => { wrong(&reason); continue; }
+                    };
+                    review.push(format!("{name}: create {} from the receipt at {} only while its snapshot matches the selected row",
+                        sources[1].2, sources[0].2));
+                    let mut publication = vec!["sqlite-publish".into()];
+                    for (kind, path, _) in sources { publication.extend([kind, path]); }
+                    records.push(publication);
+                    publishes_snapshot = true;
                 }
                 review.push(format!("{name}: Sqlite, one transaction on {shown} with {rights:?}, at most {reply} reply bytes"));
                 let mut record = vec!["sqlite".into(), kind, path];
@@ -710,6 +743,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             if provision || !stdin || !bounded || !deadline {
                 errors.push("SQLite request input requires standard input, a finite deadline and an input limit of at most 16777216 bytes. Table creation takes no input.".into());
             }
+        }
+        if publishes_snapshot && (!secret_sources.is_empty()
+            || !records.iter().any(|r| r[0] == "limit" && r[1] == "deadline-ms")) {
+            errors.push("SQLite publication requires a finite deadline and no secrets".into());
         }
     }
     // The native runtime binds one grant of each of these kinds, so two parameters of one kind
@@ -961,6 +998,30 @@ request = { stdin = true }
         let provision = "[launch]\nversion = 1\n[sqlite]\ndb = { file = \"/srv/coven/items.db\", create = [\"items\"] }\n";
         let wire = planned(provision, &entry[..1]).unwrap();
         assert!(wire.contains("sqlite\tliteral\t/srv/coven/items.db\t-\t-\t-\titems\t16384\n"));
+    }
+
+    #[test]
+    fn sqlite_publication_pins_a_read_only_snapshot_and_exclusive_output() {
+        let manifest = r#"[launch]
+version = 1
+[flags]
+db-file = { type = "path" }
+receipt = { type = "path" }
+out = { type = "path" }
+[sqlite]
+db = { file = { from = "arg", name = "db-file" }, read = ["items"], publish = { receipt = { from = "arg", name = "receipt" }, output = { from = "arg", name = "out" } } }
+[limits]
+deadline-ms = 5000
+"#;
+        let entry = [parameter("db", "Sqlite")];
+        let plan = planned(manifest, &entry).unwrap();
+        assert!(plan.contains("sqlite-publish\targ\treceipt\targ\tout\n"));
+        let write = manifest.replace("read = [\"items\"]", "read = [\"items\"], insert = [\"items\"]");
+        assert!(planned(&write, &entry).unwrap_err().contains("read-only SQLite grant"));
+        let no_deadline = manifest.replace("deadline-ms = 5000\n", "");
+        assert!(planned(&no_deadline, &entry).unwrap_err().contains("finite deadline"));
+        let alias = manifest.replace("name = \"out\"", "name = \"receipt\"");
+        assert!(planned(&alias, &entry).unwrap_err().contains("one argument reaches one grant"));
     }
 
     #[test]

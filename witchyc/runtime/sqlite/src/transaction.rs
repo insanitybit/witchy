@@ -102,10 +102,10 @@ fn exec(db: &Db, query: &CStr) -> Option<()> {
     (unsafe { sql::sqlite3_exec(db.0.as_ptr(), query.as_ptr(), None, null_mut(), null_mut()) } == sql::SQLITE_OK).then_some(())
 }
 
-fn connect(grant: &Grant, deadline: Instant) -> Option<Db> {
+fn connect(grant: &Grant, deadline: Instant, reserve_read: bool) -> Option<Db> {
     let path = &grant.path;
     check_files(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())), &grant.secret_objects)?;
-    let readonly = grant.rights.read_only();
+    let readonly = grant.rights.read_only() && !reserve_read;
     let mode = if readonly { sql::SQLITE_OPEN_READONLY } else { sql::SQLITE_OPEN_READWRITE };
     let mut raw = null_mut();
     let status = unsafe { sql::sqlite3_open_v2(path.as_ptr(), &mut raw,
@@ -195,14 +195,21 @@ fn run_steps(db: &Db, steps: &[Step<'_>], values: &BTreeMap<&str, Value<'_>>, bl
     None
 }
 
-pub(super) fn transaction(grant: &Grant, plan: &[u8], bindings: &[u8], blob: &[u8], capacity: usize, mut deadline: Instant) -> Option<Vec<u8>> {
+pub(super) fn transaction(grant: &Grant, plan: &[u8], bindings: &[u8], blob: &[u8], capacity: usize, deadline: Instant) -> Option<Vec<u8>> {
+    evaluate(grant, plan, bindings, blob, capacity, deadline, None::<fn(&[u8], Instant) -> bool>)
+}
+
+pub(super) fn evaluate(
+    grant: &Grant, plan: &[u8], bindings: &[u8], blob: &[u8], capacity: usize, mut deadline: Instant,
+    publish: Option<impl FnOnce(&[u8], Instant) -> bool>,
+) -> Option<Vec<u8>> {
     let capacity = capacity.min(grant.reply_bytes);
     if capacity == 0 { return None; }
     let provision = grant.rights.provision();
     let steps = steps(plan, provision)?;
     if provision && (!bindings.is_empty() || !blob.is_empty() || capacity < 3) { return None; }
     let values = values(bindings)?;
-    let db = connect(grant, deadline)?;
+    let db = connect(grant, deadline, publish.is_some())?;
     let raw = db.0.as_ptr();
     // Both callback contexts outlive this synchronous statement evaluation.
     // A closed connection rolls back an unfinished transaction.
@@ -219,6 +226,11 @@ pub(super) fn transaction(grant: &Grant, plan: &[u8], bindings: &[u8], blob: &[u
         run_steps(&db, &steps, &values, blob, capacity)?
     };
     if result[0] == 0 {
+        if let Some(publish) = publish {
+            // This connection cannot change tables. Closing it releases the
+            // write reservation on success, refusal or loss of the peer.
+            return (Instant::now() < deadline && publish(&result, deadline)).then_some(result);
+        }
         let left = deadline.checked_duration_since(Instant::now())?.as_millis().min(5000) as i32;
         unsafe {
             if sql::sqlite3_get_autocommit(raw) != 0
@@ -295,15 +307,35 @@ pub mod tests {
         let reply = transaction(&grant, big_plan, b"", &big, 20_001, deadline()).unwrap();
         assert_eq!(&reply[1..], big);
 
-        let lease = connect(&grant, deadline()).unwrap();
+        let lease = connect(&grant, deadline(), false).unwrap();
         let mut rights = Rights::default();
         rights.add("read", "visible").unwrap();
         let reader = Grant::new(database.to_str().unwrap(), rights, &[]).unwrap().with_reply_bytes(Some(4)).unwrap();
         let plan = b"result\tinvalid\tSELECT value FROM visible WHERE length(value)=3 AND typeof(value)='blob'\n";
         assert_eq!(transaction(&reader, plan, b"", b"", 64, deadline()).unwrap(), b"\0abc");
-        let db = connect(&reader, deadline()).unwrap();
+        let db = connect(&reader, deadline(), false).unwrap();
         assert_eq!(unsafe { sql::sqlite3_db_readonly(db.0.as_ptr(), c"main".as_ptr()) }, 1);
         drop(lease);
+
+        let mut raw = null_mut();
+        assert_eq!(unsafe { sql::sqlite3_open(path.as_ptr(), &mut raw) }, sql::SQLITE_OK);
+        let writer = Db(NonNull::new(raw).unwrap());
+        for accepted in [true, false] {
+            let response = reader.publish_if_current(plan, b"", b"", 64, deadline(), b"abc", |end| {
+                assert!(Instant::now() < end);
+                assert!(exec(&writer, c"BEGIN IMMEDIATE").is_none());
+                accepted
+            });
+            assert_eq!(response.as_deref(), accepted.then_some(b"\0abc".as_slice()));
+            exec(&writer, c"BEGIN IMMEDIATE").unwrap();
+            exec(&writer, c"ROLLBACK").unwrap();
+        }
+        let write = b"exec\t\tDELETE FROM visible\nresult\tdenied\tSELECT value FROM visible\n";
+        assert!(reader.publish_if_current(write, b"", b"", 64, deadline(), b"abc", |_| unreachable!()).is_none());
+        assert!(grant.publish_if_current(plan, b"", b"", 64, deadline(), b"abc", |_| unreachable!()).is_none());
+        exec(&writer, c"UPDATE visible SET value=X'646566' WHERE value=X'616263'").unwrap();
+        assert!(reader.publish_if_current(plan, b"", b"", 64, deadline(), b"abc", |_| unreachable!()).is_none());
+        assert_eq!(reader.publish_if_current(plan, b"", b"", 64, deadline(), b"def", |_| true).unwrap(), b"\0def");
     }
 
     #[cfg_attr(test, test)]

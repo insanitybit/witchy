@@ -1,13 +1,14 @@
 """Exercise native extraction with a signed release that exceeds 1 MiB."""
 
+from argparse import ArgumentParser
 from base64 import urlsafe_b64encode
 from ctypes import CDLL, POINTER, byref, c_char_p, c_int, c_size_t, c_void_p, create_string_buffer
 from hashlib import sha256, sha384
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import time
 
@@ -60,7 +61,59 @@ class SigningOracle:
             self.finish(context)
 
 
-def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_signer=None):
+def seal_installed(coven, root, claim, payload, policy, approval, trust, publisher, witness_seed):
+    staging = root / "staged releases"
+    staging.mkdir(mode=0o700)
+    with sqlite3.connect(staging / "coven-staging.sqlite3") as db:
+        db.executescript("CREATE TABLE candidates(digest TEXT, name TEXT, version TEXT, payload BLOB);"
+                         "CREATE TABLE policy(singleton INTEGER, document BLOB);"
+                         "CREATE TABLE approvals(digest TEXT, name TEXT, version TEXT, receipt BLOB);")
+        coordinate = (claim["digest"], claim["name"], claim["version"])
+        db.execute("INSERT INTO candidates VALUES (?, ?, ?, ?)", (*coordinate, payload))
+        db.execute("INSERT INTO approvals VALUES (?, ?, ?, ?)", (*coordinate, wire(approval)))
+        db.execute("INSERT INTO policy VALUES (1, ?)", (wire(policy),))
+    trust_file = root / "release trust"
+    trust_file.write_bytes(trust)
+    signature_file = root / "publisher signature"
+    signature_file.write_bytes(publisher)
+    key = root / "seal witness seed"
+    fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(witness_seed)
+    output = root / "sealed release"
+    command = [coven, "tuf", "seal", claim["digest"], "--staging-dir", staging,
+               "--publisher-signature", signature_file, "--trust", trust_file, "--witness-key", key, "--out", output]
+    flags = {"cwd": root, "env": {"PATH": "/nonexistent", "TMPDIR": str(root)}, "capture_output": True, "timeout": 45}
+    accepted = subprocess.run(command, **flags)
+    assert (accepted.returncode, accepted.stdout, accepted.stderr) == (0, b"", b""), accepted
+    artifact = output.read_bytes()
+    occupied = subprocess.run(command, **flags)
+    assert occupied.returncode and output.read_bytes() == artifact, occupied
+
+    cancelled = root / "cancelled release"
+    with sqlite3.connect(staging / "coven-staging.sqlite3") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with subprocess.Popen([*command[:-1], cancelled], cwd=root, env=flags["env"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
+            deadline = time.monotonic() + 15
+            try:
+                while not list(root.glob("coven-seal.*/published")):
+                    assert pending.poll() is None and time.monotonic() < deadline, "seal failed before the publication wait"
+                    time.sleep(0.01)
+                pending.terminate()
+                pending.communicate(timeout=5)
+                assert pending.returncode
+            finally:
+                if pending.poll() is None:
+                    pending.kill()
+                    pending.communicate(timeout=5)
+                writer.rollback()
+    assert not cancelled.exists()
+    assert not list(root.glob("coven-seal.*")), list(root.iterdir())
+    return artifact
+
+
+def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_signer=None, coven=None):
     suite = "coven-target-1-ml-dsa-87"
     openssl = "/usr/bin/openssl"
     with TemporaryDirectory() as directory:
@@ -160,6 +213,8 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_s
             assert signed.returncode == 0 and signed.stdout.startswith(b"{") and not signed.stderr, signed
             assert signed.stdout.endswith(b"}\n"), signed
             sealed = signed.stdout[:-1]
+        if coven is not None:
+            sealed = seal_installed(coven, root, claim, payload, policy, receipt, trust, signed_source, witness_seed)
         accepted = run(sealed, pin(payload))
         expected = f"{pin(payload)}\n{pin(publisher_public)}\nlib/1.0.0\nverified\n".encode()
         assert accepted.returncode == 0 and accepted.stdout == expected and not accepted.stderr, accepted
@@ -176,6 +231,11 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_s
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4):
-        raise SystemExit("usage: native_extract_witness.py EXTRACTOR AWS_LC_LIBRARY [NEW_EXPORT_DIRECTORY]")
-    exercise(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("extractor", type=Path)
+    parser.add_argument("aws_lc_library", type=Path)
+    parser.add_argument("export", type=Path, nargs="?")
+    parser.add_argument("--coven", type=Path, help="also exercise seal through the installed native CLI")
+    args = parser.parse_args()
+    exercise(args.extractor.resolve(), args.aws_lc_library.resolve(),
+             args.export.resolve() if args.export else None, coven=args.coven.resolve() if args.coven else None)

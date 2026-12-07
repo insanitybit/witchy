@@ -1,0 +1,125 @@
+import "tuf/coordinate.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import span
+import string
+import vec
+
+type StagedRelease:
+    name: Span
+    version: Span
+    package_size: U64
+    policy_size: U64
+    approval_size: U64
+    body: Span
+
+fn main(staging: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let written = prepare(&staging, &args, &out, &allocator)
+    staging.close()
+    return written
+
+fn prepare(staging: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(mode): String = args.get(allocator, 0) else Err(_):
+        return Err(1)
+    using selected: String = move mode:
+        using snapshot_file: Vec<U8> = read(staging, "snapshot", 1573129, allocator)?:
+            if selected.span().equals_text("receipt") && args.count() == 1:
+                return write_receipt(staging, Span.of(snapshot_file.as_slice()), out, allocator)
+            if selected.span().equals_text("request") && args.count() == 2:
+                let Ok(expected): String = args.get(allocator, 1) else Err(_):
+                    return Err(1)
+                using digest: String = move expected:
+                    return write_request(staging, Span.of(snapshot_file.as_slice()), &digest, out, allocator)
+            return Err(1)
+
+fn read(staging: &Dir<Read>, name: &str, limit: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let Ok(file): File<Read> = staging.open_snapshot(name) else Err(_):
+        return Err(1)
+    let Ok(buffer): Vec<U8> = Vec.filled(allocator, limit, 0) else Err(code):
+        file.close()
+        return Err(code)
+    var bytes = move buffer
+    let result = file.read_to_end_into(bytes.as_mut_slice())
+    file.close()
+    let Ok(length) = result else Err(_):
+        bytes.close()
+        return Err(1)
+    bytes.truncate_mut(length)
+    return Ok(move bytes)
+
+fn decode(wire: Span) -> Result<StagedRelease, U64>:
+    if !wire.starts_with_text("snapshot\n"):
+        return Err(1)
+    let Ok(name) = wire.part(9, wire.len()).split(0) else Err(_):
+        return Err(1)
+    let Ok(version) = name.tail.split(0) else Err(_):
+        return Err(1)
+    let Ok(package) = version.tail.split(0) else Err(_):
+        return Err(1)
+    let Ok(policy) = package.tail.split(0) else Err(_):
+        return Err(1)
+    let Ok(approval) = policy.tail.split(0) else Err(_):
+        return Err(1)
+    let package_size = checked_size(package.head, 1048576)?
+    let policy_size = checked_size(policy.head, 262144)?
+    let approval_size = checked_size(approval.head, 262144)?
+    if !package_name(name.head) || !release_version(version.head) || approval.tail.len() != package_size + policy_size + approval_size:
+        return Err(1)
+    return Ok(StagedRelease(name.head, version.head, package_size, policy_size, approval_size, approval.tail))
+
+fn checked_size(text: Span, maximum: U64) -> Result<U64, U64>:
+    let count = text.parse_u64()?
+    if count == 0 || count > maximum:
+        return Err(1)
+    return Ok(count)
+
+fn write_request(staging: &Dir<Read>, wire: Span, expected: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let release = decode(wire)?
+    using digest: String = digest_text(release.body.part(0, release.package_size).as_bytes(), allocator)?:
+        if !digest.eq(expected):
+            return Err(1)
+        using trust: Vec<U8> = read(staging, "trust", 262144, allocator)?:
+            using publisher: Vec<U8> = read(staging, "publisher", 4627, allocator)?:
+                if trust.len() == 0 || publisher.len() != 4627:
+                    return Err(1)
+                emit_request(release, &digest, trust.as_slice(), publisher.as_slice(), out)
+                return Ok(())
+
+fn emit_request(release: StagedRelease, digest: &String, trust: &[U8], publisher: &[U8], out: &Console<Write>):
+    out.write("{\"approval_size\":")
+    out.write_u64(release.approval_size)
+    out.write(",\"body_size\":")
+    out.write_u64(release.body.len() + trust.len() + publisher.len())
+    out.write(",\"digest\":\"")
+    out.write_string(digest)
+    out.write("\",\"name\":\"")
+    out.write_bytes(release.name.as_bytes())
+    out.write("\",\"package_size\":")
+    out.write_u64(release.package_size)
+    out.write(",\"policy_size\":")
+    out.write_u64(release.policy_size)
+    out.write(",\"trust_size\":")
+    out.write_u64(trust.len())
+    out.write(",\"version\":\"")
+    out.write_bytes(release.version.as_bytes())
+    out.line("\"}")
+    out.write_bytes(release.body.as_bytes())
+    out.write_bytes(trust)
+    out.write_bytes(publisher)
+
+fn write_receipt(staging: &Dir<Read>, wire: Span, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let _ = decode(wire)?
+    using target: Vec<U8> = read(staging, "target", 2097153, allocator)?:
+        let signed = Span.of(target.as_slice())
+        if !signed.starts_with_text("{") || !signed.ends_with_text("}\n"):
+            return Err(1)
+        let snapshot = wire.part(9, wire.len())
+        let size = snapshot.len()
+        let header = [U8.truncate(size >> 24), U8.truncate(size >> 16), U8.truncate(size >> 8), U8.truncate(size)]
+        out.write_bytes(header.slice())
+        out.write_bytes(snapshot.as_bytes())
+        out.write_bytes(signed.part(0, signed.len() - 1).as_bytes())
+        return Ok(())

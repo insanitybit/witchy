@@ -1071,33 +1071,13 @@ fn publish(
     code
 }
 
-/// Receives one staged write of `length` bytes through `scratch` and
-/// publishes it as `name` under `parent`.
-fn witchy_broker_commit_output(
-    channel: c_int,
-    staging: c_int,
-    parent: c_int,
-    name: &CStr,
-    mut length: usize,
-    scratch: &mut [u8; 16384],
-    mode: u32,
-    entries: &mut u64,
-) -> u8 {
+fn temporary_name(separate_directory: bool) -> Option<[u8; 64]> {
     unsafe extern "C" {
         fn snprintf(out: *mut c_char, len: usize, format: *const c_char, ...) -> c_int;
         safe fn getpid() -> c_int;
         #[cfg(target_os = "macos")]
         safe fn arc4random() -> u32;
-        safe fn fsync(fd: c_int) -> c_int;
     }
-    const EINTR: c_int = 4;
-    // O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW.
-    #[cfg(target_os = "macos")]
-    const FLAGS: c_int = 0x0100_0b00;
-    #[cfg(target_os = "linux")]
-    const FLAGS: c_int = CLOEXEC | NOFOLLOW_ANY | 0o300;
-    // Append replays the staged bytes. Other writes need no read authority.
-    let access = if mode == 2 { 2 } else { 1 }; // O_RDWR or O_WRONLY
     #[cfg(target_os = "macos")]
     let random = || arc4random();
     #[cfg(target_os = "linux")]
@@ -1111,20 +1091,12 @@ fn witchy_broker_commit_output(
     };
     #[cfg(target_os = "macos")]
     let random = || Some(random());
-    let Some(a) = random() else {
-        _exit(2)
-    };
-    let Some(b) = random() else {
-        _exit(2)
-    };
-    let Some(c) = random() else {
-        _exit(2)
-    };
+    let (a, b, c) = (random()?, random()?, random()?);
     let mut temp = [0u8; 64];
     // SAFETY: the output has room for the length passed, and each format
     // reads only the integers that follow it.
     let named = unsafe {
-        if staging != parent {
+        if separate_directory {
             snprintf(
                 temp.as_mut_ptr().cast(),
                 temp.len(),
@@ -1143,20 +1115,55 @@ fn witchy_broker_commit_output(
             )
         }
     };
-    // A name that fit was written with its NUL.
-    let temp = if named > 0 && (named as usize) < temp.len() {
-        text(&temp)
+    (named > 0 && (named as usize) < temp.len()).then_some(temp)
+}
+
+#[cfg(feature = "sqlite")]
+pub(super) fn reserved_file_stage() -> Option<std::ffi::CString> {
+    let name = temporary_name(false)?;
+    Some(std::ffi::CString::from(text(&name)?))
+}
+
+/// Receives one staged write of `length` bytes through `scratch` and
+/// publishes it as `name` under `parent`.
+fn commit_output(
+    staging: c_int,
+    parent: c_int,
+    name: &CStr,
+    mut length: usize,
+    scratch: &mut [u8; 16384],
+    mode: u32,
+    entries: &mut u64,
+    mut receive: impl FnMut(&mut [u8]) -> bool,
+    may_publish: impl FnOnce() -> bool,
+    staged_name: Option<&CStr>,
+) -> u8 {
+    unsafe extern "C" {
+        safe fn fsync(fd: c_int) -> c_int;
+    }
+    const EINTR: c_int = 4;
+    // O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW.
+    #[cfg(target_os = "macos")]
+    const FLAGS: c_int = 0x0100_0b00;
+    #[cfg(target_os = "linux")]
+    const FLAGS: c_int = CLOEXEC | NOFOLLOW_ANY | 0o300;
+    // Append replays the staged bytes. Other writes need no read authority.
+    let access = if mode == 2 { 2 } else { 1 }; // O_RDWR or O_WRONLY
+    let generated;
+    let temp = if staged_name.is_some() {
+        staged_name
     } else {
-        None
+        generated = temporary_name(staging != parent).unwrap_or_else(|| _exit(2));
+        text(&generated)
     };
     if mode == 3 {
-        return publish_relative_link(channel, parent, name, length, scratch, temp, entries);
+        return publish_relative_link(receive, parent, name, length, scratch, temp, entries);
     }
     let fd = temp.map_or(-1, |temp| super::sys::openat_mode(staging, temp, FLAGS | access, 0o600));
     let mut ok = fd >= 0;
     while length != 0 {
         let chunk = length.min(16384);
-        if !super::broker_transport::witchy_broker_receive(channel, &mut scratch[..chunk]) {
+        if !receive(&mut scratch[..chunk]) {
             ok = false;
             break;
         }
@@ -1189,13 +1196,29 @@ fn witchy_broker_commit_output(
             break;
         }
     }
-    publish(staging, temp, parent, name, fd, scratch, mode, entries, ok)
+    publish(staging, temp, parent, name, fd, scratch, mode, entries, ok && may_publish())
+}
+
+#[cfg(feature = "sqlite")]
+pub(super) fn commit_reserved_file(parent: c_int, name: &CStr, stage: &CStr, mut source: &[u8], deadline: std::time::Instant, live: &dyn Fn() -> bool) -> bool {
+    let mut scratch = [0; 16384];
+    let mut entries = 1;
+    commit_output(parent, parent, name, source.len(), &mut scratch, 1, &mut entries,
+        |chunk| {
+            if std::time::Instant::now() >= deadline { return false; }
+            let (bytes, remaining) = source.split_at(chunk.len());
+            chunk.copy_from_slice(bytes);
+            source = remaining;
+            true
+        },
+        || std::time::Instant::now() < deadline && live(), Some(stage),
+    ) == 0
 }
 
 /// Publish one link to an existing data file within the same private directory.
 /// Receive and validate the entire target before creating the staging link.
 fn publish_relative_link(
-    channel: c_int,
+    mut receive: impl FnMut(&mut [u8]) -> bool,
     parent: c_int,
     name: &CStr,
     length: usize,
@@ -1209,14 +1232,14 @@ fn publish_relative_link(
         let mut remaining = length;
         while remaining != 0 {
             let chunk = remaining.min(scratch.len());
-            if !super::broker_transport::witchy_broker_receive(channel, &mut scratch[..chunk]) {
+            if !receive(&mut scratch[..chunk]) {
                 return 5;
             }
             remaining -= chunk;
         }
         return 3;
     }
-    if !super::broker_transport::witchy_broker_receive(channel, &mut scratch[..length]) {
+    if !receive(&mut scratch[..length]) {
         return 5;
     }
     scratch[length] = 0;
@@ -1616,8 +1639,9 @@ pub(super) fn witchy_broker_output_request(
         let Some(name) = name else {
             return false;
         };
-        witchy_broker_commit_output(
-            channel, temporary, *parent, name, length, scratch, mode, entries,
+        commit_output(
+            temporary, *parent, name, length, scratch, mode, entries,
+            |chunk| witchy_broker_receive(channel, chunk), || true, None,
         )
     } else {
         0

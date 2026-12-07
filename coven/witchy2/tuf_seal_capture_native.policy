@@ -1,0 +1,2 @@
+<standard>/: *
+tuf_seal_capture_native.wy: Allocator, Console<Write>, File<Read> ; no unchecked

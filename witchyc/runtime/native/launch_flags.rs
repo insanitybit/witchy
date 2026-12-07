@@ -452,6 +452,8 @@ struct NativeLaunch {
     manifest: bool,
     #[cfg(feature = "sqlite")]
     sqlite: Option<witchy_sqlite_scope::Grant>,
+    #[cfg(feature = "sqlite")]
+    sqlite_publication: Option<super::sqlite_launch::Publication>,
 }
 
 impl NativeLaunch {
@@ -517,6 +519,8 @@ impl NativeLaunch {
             manifest: false,
             #[cfg(feature = "sqlite")]
             sqlite: None,
+            #[cfg(feature = "sqlite")]
+            sqlite_publication: None,
         }
     }
 
@@ -801,7 +805,8 @@ impl NativeLaunch {
         super::configure_linux_crypto();
         #[cfg(feature = "sqlite")]
         if let Some(sqlite) = self.sqlite.take() {
-            return super::sqlite_launch::run(sqlite, grants, self.budget.deadline, self.budget.input, out, err);
+            return super::sqlite_launch::run(sqlite, self.sqlite_publication.take(), grants,
+                self.budget.deadline, self.budget.input, out, err);
         }
         let writable_fd = if self.write_dir_fd >= 0 {
             self.write_dir_fd
@@ -964,7 +969,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         #[cfg(feature = "sqlite")]
         b"sqlite" => super::sqlite_grant::GRANT,
         #[cfg(not(feature = "sqlite"))]
-        b"sqlite" => return None,
+        b"sqlite" | b"sqlite-publish" => return None,
         b"dir" | b"locked-dir" => match record.field(1).map(CStr::to_bytes) {
             Some(b"read") => 1024,
             Some(b"write") => 4096,
@@ -1091,6 +1096,8 @@ fn read_manifest(
     let mut link_name = None;
     #[cfg(feature = "sqlite")]
     let mut sqlite = None;
+    #[cfg(feature = "sqlite")]
+    let mut sqlite_publication = None;
     // The records whose third field names an identity or object already seen.
     let mut objects = [0usize; 64];
     let mut object_count = 0;
@@ -1110,6 +1117,10 @@ fn read_manifest(
                 if sqlite.replace(record).is_some() {
                     return fail();
                 }
+            }
+            #[cfg(feature = "sqlite")]
+            b"sqlite-publish" => {
+                if sqlite_publication.replace(record).is_some() { return fail(); }
             }
             b"env" => {
                 if !record.field(1).is_some_and(witchy_bind_env) {
@@ -1609,6 +1620,7 @@ fn read_manifest(
         const GENERAL: u64 = OUTPUT | INPUT | 2 | 16 | 32 | 64 | 128 | 16384;
         let mut records = launch.records().iter().filter(|r| r.field(0) == Some(c"secret"));
         let secret = records.next();
+        let has_secret = secret.is_some();
         let provision = record.field(6) != Some(c"-");
         if planned & !(super::sqlite_grant::GRANT | GENERAL | 32768) != 0
             || records.next().is_some()
@@ -1625,6 +1637,19 @@ fn read_manifest(
             say(c"launch refused: SQLite needs an existing database in a private, owner-controlled directory\n", err);
             return Err(2);
         }
+        if let Some(publication) = sqlite_publication {
+            if [4, 5, 6].into_iter().any(|index| record.field(index) != Some(c"-"))
+                || has_secret || mac.budget.deadline == 0 {
+                return fail();
+            }
+            mac.sqlite_publication = super::sqlite_launch::bind_publication(launch, &publication);
+            if mac.sqlite_publication.is_none() {
+                say(c"launch refused: SQLite publication needs a private receipt and a valid output path\n", err);
+                return Err(2);
+            }
+        }
+    } else if sqlite_publication.is_some() {
+        return fail();
     }
     if launch.cwd >= 0 {
         close(launch.cwd);

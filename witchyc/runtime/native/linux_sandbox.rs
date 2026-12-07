@@ -582,9 +582,9 @@ unsafe extern "C" fn witchy_confine_broker(
 }
 
 #[cfg(feature = "sqlite")]
-pub(super) fn confine_sqlite(directory: c_int) -> bool {
+pub(super) fn confine_sqlite(directory: c_int, output: c_int) -> bool {
     // SAFETY: a zero port count requires no port list.
-    unsafe { confine_broker(-1, directory, -1, core::ptr::null(), 0, -1, -1, true) }
+    unsafe { confine_broker(-1, directory, output, core::ptr::null(), 0, -1, -1, true) }
 }
 
 unsafe fn confine_broker(

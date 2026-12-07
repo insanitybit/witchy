@@ -1,22 +1,23 @@
-use std::path::Path;
+use std::{ffi::CStr, fs::File, path::Path};
 
 #[cfg(target_os = "linux")]
-pub(super) fn confine(path: &Path) -> bool {
-    use std::{fs::File, os::fd::AsRawFd};
+pub(super) fn confine(path: &Path, output: Option<(&File, &CStr, &CStr)>) -> bool {
+    use std::os::fd::AsRawFd;
 
     path.parent()
         .and_then(|directory| File::open(directory).ok())
-        .is_some_and(|directory| super::linux_sandbox::confine_sqlite(directory.as_raw_fd()))
+        .is_some_and(|directory| super::linux_sandbox::confine_sqlite(directory.as_raw_fd(),
+            output.map_or(-1, |(parent, _, _)| parent.as_raw_fd())))
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn confine(path: &Path) -> bool {
+pub(super) fn confine(path: &Path, output: Option<(&File, &CStr, &CStr)>) -> bool {
     use core::{
         ffi::{c_char, c_int},
         ptr::null,
     };
     use std::{
-        ffi::{CString, OsString},
+        ffi::{CString, OsStr, OsString},
         os::unix::ffi::OsStrExt,
     };
 
@@ -46,7 +47,7 @@ pub(super) fn confine(path: &Path) -> bool {
     let Ok(parent) = CString::new(parent.as_os_str().as_bytes()) else {
         return false;
     };
-    let mut parameters = [null(); 11];
+    let mut parameters = [null(); 15];
     parameters[0] = c"directory".as_ptr();
     parameters[1] = parent.as_ptr();
     let names = [
@@ -67,6 +68,26 @@ pub(super) fn confine(path: &Path) -> bool {
         parameters[2 + index * 2] = name.as_ptr();
         parameters[3 + index * 2] = filename.as_ptr();
     }
+    let publication;
+    let parameters_for_output;
+    let profile = if let Some((parent, leaf, stage)) = output {
+        let Some(directory) = super::sqlite_launch::path(parent) else { return false; };
+        let path = |name: &CStr| CString::new(directory.join(OsStr::from_bytes(name.to_bytes())).as_os_str().as_bytes());
+        let (Ok(stage), Ok(filename)) = (path(stage), path(leaf)) else { return false; };
+        parameters_for_output = (stage, filename);
+        parameters[10] = c"output-stage".as_ptr();
+        parameters[11] = parameters_for_output.0.as_ptr();
+        parameters[12] = c"output-file".as_ptr();
+        parameters[13] = parameters_for_output.1.as_ptr();
+        let mut rules = profile.to_bytes().to_vec();
+        rules.extend_from_slice(br#"
+(allow file-write* (literal (param "output-file")) (literal (param "output-stage")))"#);
+        let Ok(rules) = CString::new(rules) else { return false; };
+        publication = rules;
+        publication.as_c_str()
+    } else {
+        profile
+    };
     let mut error = core::ptr::null_mut();
     // The names, values and profile remain live for the call. The parameter
     // list ends in null. The API owns an error string only when it returns one.

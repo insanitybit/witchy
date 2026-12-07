@@ -1,0 +1,18 @@
+import console
+import discard
+import fs
+import vec
+
+fn main(input: File<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let captured = capture(&input, &out, &allocator)
+    input.close()
+    return captured
+
+fn capture(input: &File<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var bytes: Vec<U8> = Vec.filled(allocator, 262144, 0)?:
+        let Ok(length) = input.read_to_end_into(bytes.as_mut_slice()) else Err(_):
+            return Err(1)
+        if length == 0:
+            return Err(1)
+        out.write_bytes(bytes.as_slice().part(0, length))
+        return Ok(())

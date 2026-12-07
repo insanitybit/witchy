@@ -117,6 +117,20 @@ impl Grant {
         }
         super::transaction::transaction(self, plan, bindings, blob, capacity, deadline)
     }
+
+    /// Publish only if the successful reply still matches a captured snapshot.
+    /// The read-only grant holds a write reservation throughout the trusted
+    /// publication callback. The callback owns its deadline.
+    pub fn publish_if_current(
+        &self, plan: &[u8], bindings: &[u8], blob: &[u8], capacity: usize, deadline: Instant,
+        expected: &[u8], publish: impl FnOnce(Instant) -> bool,
+    ) -> Option<Vec<u8>> {
+        if !self.rights.read_only() || !super::request_fits(plan.len(), bindings.len(), blob.len(), capacity) {
+            return None;
+        }
+        let publish_matching = |reply: &[u8], deadline| reply[1..] == *expected && publish(deadline);
+        super::transaction::evaluate(self, plan, bindings, blob, capacity, deadline, Some(publish_matching))
+    }
 }
 
 fn effective_user() -> u32 {
