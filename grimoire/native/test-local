@@ -5,7 +5,7 @@ umask 077
 bin=$1
 shift
 usage() {
-    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--case-deadline-ms N]'
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
 }
 mode=auto
 case "${1:-}" in
@@ -22,7 +22,7 @@ validate_bindings() {
                 deadline_override=true
                 case "$1" in *=*) shift; continue ;; esac
                 ;;
-            --word|--bytes|--fixture) ;;
+            --word|--bytes|--fixture|--read-dir|--write-dir) ;;
             *) return 2 ;;
         esac
         if [ "$#" -lt 2 ]; then return 2; fi

@@ -285,11 +285,13 @@ pub enum NativeTestInput<'a> {
     Word(&'a str),
     Bytes(&'a str),
     Fixture(&'a str),
+    ReadDir(&'a str),
+    WriteDir(&'a str),
 }
 
-struct DirectoryFixture {
-    name: String,
-    bytes: Vec<u8>,
+enum TestDirectory {
+    Fixture { name: String, bytes: Vec<u8> },
+    Explicit(std::path::PathBuf),
 }
 
 const DEFAULT_CASE_DEADLINE: u32 = 100;
@@ -306,7 +308,7 @@ struct RunCase {
     name: String,
     group: usize,
     input: Option<Vec<u8>>,
-    fixtures: Vec<DirectoryFixture>,
+    directories: Vec<TestDirectory>,
 }
 
 const MAX_FIXTURE_BYTES: usize = 65536;
@@ -479,19 +481,8 @@ fn run_native_case(output: &Path, index: usize, case: &RunCase) -> Result<(), St
     }.map_err(problem)?;
     let image = output.join(format!("suite-{}", case.group));
     let mut command = Command::new(image);
-    let scratch = if case.fixtures.is_empty() {
-        None
-    } else {
-        Some(TestScratch(new_test_directory(&super::beside(output))?))
-    };
-    if let Some(scratch) = &scratch {
-        for (index, fixture) in case.fixtures.iter().enumerate() {
-            let path = scratch.0.join(index.to_string());
-            std::fs::create_dir(&path).map_err(problem)?;
-            std::fs::write(path.join(&fixture.name), &fixture.bytes).map_err(problem)?;
-            command.arg(format!("--fixture-directory-{index}")).arg(path);
-        }
-    }
+    let (_scratch, directories) = case_directories(output, &case.directories).map_err(problem)?;
+    inherit_case_directories(&mut command, &directories);
     let result = command
         .env_clear()
         .stdin(Stdio::from(input))
@@ -501,6 +492,77 @@ fn run_native_case(output: &Path, index: usize, case: &RunCase) -> Result<(), St
     if !result.status.success() { return Err(format!("test {name} failed during execution")); }
     if result.stdout != [0; 8] { return Err(format!("assertion failed in {name}")); }
     Ok(())
+}
+
+fn case_directories(
+    output: &Path,
+    directories: &[TestDirectory],
+) -> std::io::Result<(Option<TestScratch>, Vec<std::fs::File>)> {
+    let scratch = directories.iter().any(|slot| matches!(slot, TestDirectory::Fixture { .. }))
+        .then(|| new_test_directory(&super::beside(output)).map(TestScratch))
+        .transpose().map_err(std::io::Error::other)?;
+    let mut handles = Vec::with_capacity(directories.len());
+    for (index, slot) in directories.iter().enumerate() {
+        let directory = match slot {
+            TestDirectory::Fixture { name, bytes } => {
+                let path = scratch.as_ref().unwrap().0.join(index.to_string());
+                std::fs::create_dir(&path)?;
+                std::fs::write(path.join(name), bytes)?;
+                std::fs::File::open(path)?
+            }
+            TestDirectory::Explicit(path) => open_case_directory(path).map_err(|error| {
+                std::io::Error::new(error.kind(), format!("directory {}: {error}", path.display()))
+            })?,
+        };
+        handles.push(directory);
+    }
+    Ok((scratch, handles))
+}
+
+fn open_case_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut directory = std::fs::File::open("/")?;
+    for component in path.components() {
+        let name = match component {
+            Component::RootDir => continue,
+            Component::Normal(name) => name,
+            _ => return Err(std::io::Error::other("expected a plain absolute path")),
+        };
+        let name = CString::new(name.as_bytes())?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let child = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+        if child < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        directory = unsafe { std::fs::File::from_raw_fd(child) };
+    }
+    Ok(directory)
+}
+
+fn inherit_case_directories(command: &mut std::process::Command, directories: &[std::fs::File]) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    if directories.is_empty() { return; }
+    let descriptors: Vec<_> = directories.iter().map(AsRawFd::as_raw_fd).collect();
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        command.arg(format!("--fixture-directory-{index}")).arg(descriptor.to_string());
+    }
+    // The caller keeps the owned descriptors alive until the child exits.
+    unsafe {
+        command.pre_exec(move || {
+            for &descriptor in &descriptors {
+                if libc::fcntl(descriptor, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
 }
 
 pub fn build_package_tests(
@@ -1302,7 +1364,8 @@ fn native_case_inputs(
     for &binding in run.iter().flat_map(|run| run.bindings) {
         let spec = match binding {
             NativeTestInput::Word(spec) | NativeTestInput::Bytes(spec)
-            | NativeTestInput::Fixture(spec) => spec,
+            | NativeTestInput::Fixture(spec) | NativeTestInput::ReadDir(spec)
+            | NativeTestInput::WriteDir(spec) => spec,
         };
         let (target, value) = spec.split_once('=').ok_or("expected CASE:SLOT=VALUE")?;
         let (case, slot) = target.rsplit_once(':').ok_or("expected CASE:SLOT=VALUE")?;
@@ -1348,7 +1411,14 @@ fn native_case_inputs(
                     {
                         return Err(format!("invalid fixture name for {key}"));
                     }
-                    directories.push(DirectoryFixture { name: name.into(), bytes: fixture_bytes(contents, &key)? });
+                    directories.push(TestDirectory::Fixture { name: name.into(), bytes: fixture_bytes(contents, &key)? });
+                }
+                (Slot::ReadDir, NativeTestInput::ReadDir(_)) | (Slot::WriteDir, NativeTestInput::WriteDir(_)) => {
+                    let path = Path::new(value);
+                    if !path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir) {
+                        return Err(format!("{key} requires a plain absolute directory path"));
+                    }
+                    directories.push(TestDirectory::Explicit(path.to_owned()));
                 }
                 _ => return Err(format!("wrong provider for {key}")),
             }
@@ -1359,7 +1429,7 @@ fn native_case_inputs(
         input.extend(bytes);
         inputs.push(Some(input));
         if let Some(run) = &mut run {
-            run.cases.push(RunCase { fixtures: directories, ..RunCase::default() });
+            run.cases.push(RunCase { directories, ..RunCase::default() });
         }
     }
     if let Some((case, _)) = providers.first_key_value() {
@@ -1394,7 +1464,7 @@ fn build_native_image(
     if !dirs.is_empty() {
         manifest.push_str("[flags]\n");
         for index in 0..dirs.len() {
-            writeln!(manifest, "fixture-directory-{index} = {{ type = \"path\" }}").unwrap();
+            writeln!(manifest, "fixture-directory-{index} = {{ type = \"fd\" }}").unwrap();
         }
         manifest.push_str("[dirs]\n");
         for (index, (object, right)) in dirs.iter().enumerate() {

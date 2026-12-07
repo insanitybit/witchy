@@ -24,6 +24,45 @@ grimoire() {
 }
 grimoire new fixture-library --lib
 test "$(grimoire test fixture-library)" = 'ok test.wy::doubles'
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+mkdir -p "$work/operator/input" "$work/operator/output"
+printf x > "$work/operator/input/marker"
+ln -s "$work/operator" "$work/linked"
+cat > fixture-library/test.wy <<'DIRECTORIES'
+import fs
+import testing
+
+test fn directories(input: &Dir<Read>, output: &Dir<Write>) -> Result<(), Failure>:
+    if !input.exists("marker"):
+        return testing.ok(false)
+    if let Err(_) = output.make_dir("wrote"):
+        return testing.ok(false)
+    return testing.ok(true)
+DIRECTORIES
+test "$(grimoire test fixture-library \
+    --read-dir "test.wy::directories:input=$work/operator/input" \
+    --write-dir "test.wy::directories:output=$work/operator/output")" = 'ok test.wy::directories'
+test -d "$work/operator/output/wrote"
+test ! -e "$work/operator/input/wrote"
+test "$(grimoire test fixture-library \
+    --fixture test.wy::directories:input=marker:78 \
+    --fixture test.wy::directories:output=unused:00)" = 'ok test.wy::directories'
+if grimoire test fixture-library \
+    --write-dir "test.wy::directories:input=$work/operator/input" \
+    --write-dir "test.wy::directories:output=$work/operator/output" > "$work/output" 2> "$work/error"; then
+    echo "package test accepted a directory binding with the wrong right" >&2
+    exit 1
+fi
+grep -q 'wrong provider for test.wy::directories:input' "$work/error"
+if grimoire test fixture-library \
+    --read-dir "test.wy::directories:input=$work/linked/input" \
+    --write-dir "test.wy::directories:output=$work/operator/output" > "$work/output" 2> "$work/error"; then
+    echo "package test accepted a symlink in a directory binding" >&2
+    exit 1
+fi
+test ! -s "$work/output"
+grep -Fq "directory $work/linked/input:" "$work/error"
+test -z "$(ls -A "$work/runs")"
 cat > fixture-library/unchecked.wy <<'BAD_LIBRARY'
 pub fn broken() -> U64:
     return

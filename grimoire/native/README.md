@@ -52,9 +52,19 @@ Supply public inputs with `--word CASE:SLOT=DECIMAL`,
 Each package case uses a 100 ms deadline by default. Set `case-deadline-ms`
 in `[tests]` in `witchy.toml`, or pass `--case-deadline-ms N` after the
 project path to override it. Both take 25 to 4000 milliseconds. A case can
-bind one private directory fixture of each right. Registry-backed suites
-and the full package test command line remain available through the
-existing installer.
+bind one directory of each right. Use `--fixture` for a private temporary
+directory, or supply an existing directory for a named slot:
+
+```sh
+grimoire test sample-lib --read-dir 'test.wy::loads:input=/absolute/input'
+grimoire test sample-lib --write-dir 'test.wy::saves:output=/absolute/output'
+```
+
+The flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
+path component must resolve directly, without a symbolic link. The runner
+opens the selected directory before starting the case and passes its descriptor
+with the declared right. Registry-backed suites and the full package test
+command line remain available through the existing installer.
 
 To build and run the generated HTTP service, use:
 

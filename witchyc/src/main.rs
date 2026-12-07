@@ -18,7 +18,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{NativeTestInput, NativeTestProduction};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE] [--case-deadline-ms N] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE] [--case-deadline-ms N] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -44,6 +44,8 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--word" => inputs.push(NativeTestInput::Word(options.next().ok_or(usage)?)),
             "--bytes" => inputs.push(NativeTestInput::Bytes(options.next().ok_or(usage)?)),
             "--fixture" => inputs.push(NativeTestInput::Fixture(options.next().ok_or(usage)?)),
+            "--read-dir" => inputs.push(NativeTestInput::ReadDir(options.next().ok_or(usage)?)),
+            "--write-dir" => inputs.push(NativeTestInput::WriteDir(options.next().ok_or(usage)?)),
             _ => return Err(usage),
         }
     }
