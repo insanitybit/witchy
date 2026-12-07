@@ -1,0 +1,7 @@
+<standard>/: *
+inspect_release_native.wy: Allocator, Console<Write>, File<Read>, Stderr ; no unchecked
+tuf/coordinate.wy: nothing ; no unchecked
+tuf/package_paths.wy: nothing ; no unchecked
+tuf/package_record.wy: Allocator ; no unchecked
+tuf/package_imports.wy: Allocator ; no unchecked
+tuf/package.wy: Allocator ; no unchecked

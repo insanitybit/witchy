@@ -9,6 +9,11 @@ separate Witchy HTTPS origins.
 - [Deploy private CI staging and maintainer review](deploy/witchy2/PRIVATE.md)
 - [Authorize, publish, and fetch TUF releases](witchy2/tuf.md)
 
+The native Coven installer includes `coven inspect RELEASE`. It reports
+the coordinate, requirements, source manifest for multi-file releases,
+and SHA-384 digest. Both release formats use the same canonical parser
+as the native registry client.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
 service entry points use the Wasmtime host for scoped sockets, cryptographic

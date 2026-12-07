@@ -1,17 +1,34 @@
 #!/bin/sh
-# Bind user-selected paths before handing a fetch to the native client.
+# Bind user-selected paths before starting the native worker.
 set -eu
 umask 077
 
 usage() {
     printf '%s\n' \
-        'Usage: coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
+        'Usage: coven inspect RELEASE' \
+        '       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
         '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
 
 if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
     usage
     exit 0
+fi
+bin=${coven_installed_bin:-}
+if [ -z "$bin" ]; then
+    bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = inspect ]; then
+    shift
+    if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then usage; exit 0; fi
+    if [ "${1:-}" = -- ]; then shift; fi
+    if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi
+    bundle=$(realpath -- "$1")
+    if [ ! -f "$bundle" ]; then
+        printf '%s\n' 'coven: inspect requires a regular release file' >&2
+        exit 1
+    fi
+    exec "$bin/inspect_release_native" --bundle "$bundle"
 fi
 if [ "$#" -lt 2 ] || [ "$1" != tuf ] || { [ "$2" != fetch ] && [ "$2" != catalog ]; }; then
     usage >&2
@@ -71,10 +88,6 @@ fi
 if [ -z "$ca" ]; then
     printf '%s\n' 'coven: supply a PEM CA bundle with --ca-file' >&2
     exit 2
-fi
-bin=${coven_installed_bin:-}
-if [ -z "$bin" ]; then
-    bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 fi
 root=$(realpath -- "$root")
 trust=$(realpath -- "$trust")
