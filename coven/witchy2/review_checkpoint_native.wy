@@ -1,5 +1,6 @@
 // Hold the private history lock while verifying and publishing a comparison baseline.
 import "review/commit_request.wy"
+import "review/history_file.wy"
 import "tuf/canonical.wy"
 import "tuf/coordinate.wy"
 import "tuf/release_trust.wy"
@@ -15,7 +16,6 @@ import string
 import text
 import vec
 
-let HISTORY_BYTES = 2113728
 let PACKAGE_BYTES = 1048576
 
 fn main(state: Dir<Read>, destination: File<Write>, tools: Exec, args: Args, input: Console<Read>, out: Console<Write>, allocator: Allocator):
@@ -48,26 +48,11 @@ fn compare(state: &Dir<Read>, tools: &Exec, args: &Args, input: &Console<Read>, 
     let Ok(mirror) = args.get(allocator, 0) else Err(reason):
         return Err(1)
     using source: String = move mirror:
-        using history: String = read_history(state, allocator)?:
+        using history: String = read_review_history(state, allocator)?:
             let request = read_signing_request(input, allocator)?
             let result = verify(state, tools, input, &source, &history, &request, destination, allocator)
             request.discard()
             return move result
-
-fn read_history(state: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
-    let opened = state.open("history")
-    match move opened:
-        Err(NotFound):
-            return String.new(allocator)
-        Err(_):
-            return Err(1)
-        Ok(file):
-            let Ok(recorded) = file.read_text_bounded(allocator, HISTORY_BYTES) else Err(reason):
-                return Err(1)
-            if recorded.byte_len() == 0:
-                recorded.close()
-                return Err(1)
-            return Ok(move recorded)
 
 fn verify(state: &Dir<Read>, tools: &Exec, input: &Console<Read>, mirror: &String, history: &String, request: &Json, destination: &File<Write>, allocator: &Allocator) -> Result<ReviewAnswer, U64>:
     if !count_fields(request, 7):
@@ -115,7 +100,7 @@ fn save_result(state: &Dir<Read>, receipt: Span, history: &String, destination: 
     let Ok(header) = receipt.split(10) else Err(reason):
         return Err(1)
     let length = header.head.parse_u64()?
-    if length == 0 || length > HISTORY_BYTES:
+    if length == 0 || length > REVIEW_HISTORY_BYTES:
         return Err(1)
     let Ok(file) = state.open("spool/baseline") else Err(reason):
         return Err(1)

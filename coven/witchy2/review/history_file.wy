@@ -1,0 +1,20 @@
+// Strictly framed review history. The launcher holds the private directory lock.
+import fs
+import string
+
+pub let REVIEW_HISTORY_BYTES = 2113728
+
+pub fn read_review_history(state: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
+    let opened = state.open("history")
+    match move opened:
+        Err(NotFound):
+            return String.new(allocator)
+        Err(_):
+            return Err(1)
+        Ok(file):
+            let Ok(recorded) = file.read_text_bounded(allocator, REVIEW_HISTORY_BYTES) else Err(reason):
+                return Err(1)
+            if recorded.byte_len() == 0:
+                recorded.close()
+                return Err(1)
+            return Ok(move recorded)

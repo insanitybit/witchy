@@ -1,0 +1,49 @@
+// Capture the database and its review history while the native launcher holds the history lock.
+import "review/history_file.wy"
+import args
+import console
+import discard
+import exec
+import fs
+import string
+import text
+
+fn main(state: Dir<Read>, destination: File<Write>, tools: Exec, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let result = capture(&state, &destination, &tools, &args, &allocator)
+    state.close()
+    let Ok(present) = result else Err(reason):
+        destination.abandon()
+        return Err(1)
+    if present:
+        if let Err(reason) = destination.finish():
+            return Err(1)
+    else:
+        destination.abandon()
+    out.line("staged")
+    return Ok(())
+
+fn capture(state: &Dir<Read>, destination: &File<Write>, tools: &Exec, args: &Args, allocator: &Allocator) -> Result<Bool, U64>:
+    using history: String = read_review_history(state, allocator)?:
+        backup_database(tools, args, allocator)?
+        if history.byte_len() == 0:
+            return Ok(false)
+        if let Err(reason) = destination.write_bytes(history.as_bytes()):
+            return Err(1)
+        return Ok(true)
+
+fn backup_database(tools: &Exec, args: &Args, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(source) = args.get(allocator, 0) else Err(reason):
+        return Err(1)
+    using input: String = move source:
+        let Ok(destination) = args.get(allocator, 1) else Err(reason):
+            return Err(1)
+        using output: String = move destination:
+            let command = tools.command("witchy-staging-sqlite").arg("snapshot").arg_string(&input).arg_string(&output)
+            let executed = command.output_limit(512).run()
+            let Ok(run) = move executed else Err(reason):
+                return Err(1)
+            if run.code() != 0 || run.raw_err_byte() != 256:
+                return Err(1)
+            if let Ok(byte) = run.next_byte():
+                return Err(1)
+            return Ok(())

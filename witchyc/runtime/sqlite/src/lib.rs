@@ -4,6 +4,8 @@ mod grant;
 mod transaction;
 
 pub use grant::{Grant, Rights};
+#[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+pub use transaction::maintenance::{snapshot_database, verify_database};
 #[cfg(feature = "test-support")]
 pub use transaction::tests as test_support;
 

@@ -81,21 +81,7 @@ impl Grant {
         if !path.is_absolute() || fs::canonicalize(path).ok().as_deref() != Some(path) || rights.empty() {
             return Err(refused());
         }
-        let root = path.parent().ok_or_else(refused)?;
-        let owner = effective_user();
-        let info = fs::symlink_metadata(root).map_err(|_| refused())?;
-        if !info.is_dir() || info.uid() != owner || info.mode() & 0o077 != 0 || extended_acl(root) {
-            return Err(refused());
-        }
-        for ancestor in root.ancestors().skip(1) {
-            let info = fs::symlink_metadata(ancestor).map_err(|_| refused())?;
-            if !info.is_dir() || info.uid() != 0 && info.uid() != owner
-                || info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0
-                || extended_acl(ancestor)
-            {
-                return Err(refused());
-            }
-        }
+        check_parent(path).ok_or_else(refused)?;
         check_files(path, secret_objects).ok_or_else(refused)?;
         Ok(Self { path: CString::new(filename).map_err(|_| refused())?, rights, secret_objects: secret_objects.to_vec(),
             reply_bytes: super::DEFAULT_REPLY_BYTES })
@@ -132,6 +118,25 @@ impl Grant {
         let publish_matching = |reply: &[u8], deadline| reply[1..] == *expected && publish(deadline);
         super::transaction::evaluate(self, plan, bindings, blob, capacity, deadline, Some(publish_matching))
     }
+}
+
+pub(super) fn check_parent(path: &Path) -> Option<()> {
+    let root = path.parent()?;
+    let owner = effective_user();
+    let info = fs::symlink_metadata(root).ok()?;
+    if !info.is_dir() || info.uid() != owner || info.mode() & 0o077 != 0 || extended_acl(root) {
+        return None;
+    }
+    for ancestor in root.ancestors().skip(1) {
+        let info = fs::symlink_metadata(ancestor).ok()?;
+        if !info.is_dir() || info.uid() != 0 && info.uid() != owner
+            || info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0
+            || extended_acl(ancestor)
+        {
+            return None;
+        }
+    }
+    Some(())
 }
 
 fn effective_user() -> u32 {

@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+pub mod maintenance;
 use libsqlite3_sys as sql;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -102,16 +104,21 @@ fn exec(db: &Db, query: &CStr) -> Option<()> {
     (unsafe { sql::sqlite3_exec(db.0.as_ptr(), query.as_ptr(), None, null_mut(), null_mut()) } == sql::SQLITE_OK).then_some(())
 }
 
-fn connect(grant: &Grant, deadline: Instant, reserve_read: bool) -> Option<Db> {
-    let path = &grant.path;
-    check_files(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())), &grant.secret_objects)?;
-    let readonly = grant.rights.read_only() && !reserve_read;
+fn open_connection(path: &CStr, readonly: bool) -> Option<Db> {
     let mode = if readonly { sql::SQLITE_OPEN_READONLY } else { sql::SQLITE_OPEN_READWRITE };
     let mut raw = null_mut();
     let status = unsafe { sql::sqlite3_open_v2(path.as_ptr(), &mut raw,
         mode | sql::SQLITE_OPEN_NOFOLLOW | sql::SQLITE_OPEN_PRIVATECACHE, null_mut()) };
     let db = Db(NonNull::new(raw)?);
-    if status != sql::SQLITE_OK { return None; }
+    (status == sql::SQLITE_OK).then_some(db)
+}
+
+fn connect(grant: &Grant, deadline: Instant, reserve_read: bool) -> Option<Db> {
+    let path = &grant.path;
+    check_files(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())), &grant.secret_objects)?;
+    let readonly = grant.rights.read_only() && !reserve_read;
+    let db = open_connection(path, readonly)?;
+    let raw = db.0.as_ptr();
     let left = deadline.checked_duration_since(Instant::now())?.as_millis().min(5000) as i32;
     unsafe {
         if sql::sqlite3_db_config(raw, sql::SQLITE_DBCONFIG_DEFENSIVE, 1_i32, null_mut::<i32>()) != sql::SQLITE_OK {
