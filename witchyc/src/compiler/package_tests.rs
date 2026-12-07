@@ -427,6 +427,11 @@ impl LocalTestCheckouts {
     }
 }
 
+pub enum NativeTestOutcome {
+    Passed,
+    NoMatches,
+}
+
 /// The installed launcher needs only the checked images and case outcomes.
 /// Its private workspace never becomes a published test artifact.
 pub fn run_private_native_package_tests(
@@ -438,7 +443,7 @@ pub fn run_private_native_package_tests(
     case_deadline: Option<u32>,
     frozen_packages: Option<(&Path, &Path)>,
     selection: NativeTestSelection<'_>,
-) -> Result<(), String> {
+) -> Result<NativeTestOutcome, String> {
     let case_deadline = case_deadline.unwrap_or(DEFAULT_CASE_DEADLINE);
     if !(25..=4000).contains(&case_deadline) {
         return Err("the case deadline is a number of milliseconds from 25 to 4000".into());
@@ -488,9 +493,13 @@ pub fn run_private_native_package_tests(
     if run.selection.list {
         if cancelled.stopped() { return Err("package test listing interrupted".into()); }
         for case in run.listing { println!("{case}"); }
-        return Ok(());
+        return Ok(NativeTestOutcome::Passed);
     }
-    execute_native_cases(&scratch.0, &run.cases, &cancelled)
+    if run.selection.filter.is_some() && !run.cases.iter().any(|case| case.enabled) {
+        if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+        return Ok(NativeTestOutcome::NoMatches);
+    }
+    execute_native_cases(&scratch.0, &run.cases, &cancelled).map(|()| NativeTestOutcome::Passed)
 }
 
 fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {

@@ -1,7 +1,7 @@
 //! Type checking, proof admission, and native and WebAssembly code generation.
 //! The typed program is private to the compiler.
 mod package_tests;
-pub use package_tests::{NativeTestInput, NativeTestProduction, NativeTestSelection, build_package_tests, build_native_package_tests,
+pub use package_tests::{NativeTestInput, NativeTestOutcome, NativeTestProduction, NativeTestSelection, build_package_tests, build_native_package_tests,
     check_test_consumer, native_package_tests, native_package_tests_with_inputs, run_native_package_tests, run_private_native_package_tests};
 mod parallel;
 /// The stack a thread that compiles is given (`witchyc` runs on one). The parser's limits on

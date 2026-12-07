@@ -70,7 +70,8 @@ Use `grimoire test PROJECT --list` for case IDs and their input slots.
 Run one package case with `--case ID` or match full IDs with a case-sensitive
 pattern such as `--filter '*::http_*'`. These modes check production and suite
 proofs and skip the manifest's executable cases. Combine either selector
-with `--list` to preview the matching IDs without opening any case inputs.
+with `--list` to preview the matching IDs without opening any case inputs. A
+filtered run that selects no cases exits with status 2.
 
 To build and run the generated HTTP service, use:
 

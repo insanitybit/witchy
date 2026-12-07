@@ -217,6 +217,7 @@ fn run() -> ExitCode {
         };
     }
     if let [command, entry, out, options @ ..] = args.as_slice() && command == "native-package-tests" {
+        use witchy_two::compiler::NativeTestOutcome;
         let options = match native_test_options(options) {
             Ok(options) => options,
             Err(error) => { eprintln!("{error}"); return ExitCode::FAILURE; }
@@ -232,10 +233,11 @@ fn run() -> ExitCode {
         } else {
             witchy_two::compiler::native_package_tests_with_inputs(
                 entry.as_ref(), out.as_ref(), options.production, options.inputs.as_deref(),
-            ).map(|_| ())
+            ).map(|_| NativeTestOutcome::Passed)
         };
         return match result {
-            Ok(_) => ExitCode::SUCCESS,
+            Ok(NativeTestOutcome::Passed) => ExitCode::SUCCESS,
+            Ok(NativeTestOutcome::NoMatches) => ExitCode::from(2),
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };
     }
