@@ -445,6 +445,7 @@ struct NativeLaunch {
     locked_link: Option<(c_int, &'static CStr)>,
     file_bytes: Option<u64>,
     write_file_bytes: Option<usize>,
+    directory_write_file_bytes: Option<usize>,
     input_fd: c_int,
     exec_fd: c_int,
     output_fd: c_int,
@@ -512,6 +513,7 @@ impl NativeLaunch {
             locked_link: None,
             file_bytes: None,
             write_file_bytes: None,
+            directory_write_file_bytes: None,
             input_fd: -1,
             exec_fd: -1,
             output_fd: -1,
@@ -774,6 +776,9 @@ impl NativeLaunch {
         }
         if let Some(bytes) = self.write_file_bytes {
             super::broker_directory::set_root_output_limit(bytes);
+        }
+        if let Some(bytes) = self.directory_write_file_bytes {
+            super::broker_directory::set_directory_output_limit(bytes);
         }
         let source = match self.locked_link {
             Some((directory, name)) => Source::LockedLink { directory, name },
@@ -1425,11 +1430,16 @@ fn read_manifest(
                     }
                     continue;
                 }
-                if name == b"write-file-bytes" {
+                if matches!(name, b"write-file-bytes" | b"directory-write-file-bytes") {
+                    let (mask, staged) = if name == b"write-file-bytes" {
+                        (2048, &mut mac.write_file_bytes)
+                    } else {
+                        (4096 | 8192, &mut mac.directory_write_file_bytes)
+                    };
                     let Some(bytes) = super::budget::parse_limit(value)
                         .filter(|&bytes| (1..=super::broker_directory::MAX_WRITE_BYTES).contains(&bytes))
                     else { return fail(); };
-                    if required & 2048 == 0 || mac.write_file_bytes.replace(bytes as usize).is_some() {
+                    if required & mask == 0 || staged.replace(bytes as usize).is_some() {
                         return fail();
                     }
                     continue;

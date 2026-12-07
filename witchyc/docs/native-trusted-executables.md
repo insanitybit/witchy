@@ -145,6 +145,9 @@ checked `main`, before proof work:
   on the opened directory before guest entry. The broker retains the lock
   after the guest closes its directory capability. A value of 0 attempts
   to acquire the lock without waiting.
+- Files opened through a writable directory have a per-file write budget of
+  1 MiB by default. Set `[limits].directory-write-file-bytes` from 1 to
+  2113728 to change it. The run's `fs-bytes` budget still applies.
 - `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
   plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
   argument can choose or add a program.

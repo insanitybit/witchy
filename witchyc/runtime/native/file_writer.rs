@@ -10,7 +10,7 @@ use core::{
 };
 
 use super::{
-    broker_directory::{DEFAULT_BYTES, MAX_WRITE_BYTES, root_output_limit},
+    broker_directory::{MAX_WRITE_BYTES, directory_output_limit, root_output_limit},
     broker_transport::{witchy_broker_file_commit, witchy_broker_output_open},
     file_reader::channel,
     io_budget::{witchy_filesystem_charge, witchy_filesystem_remaining},
@@ -18,7 +18,6 @@ use super::{
 
 const SLOTS: usize = 16;
 const ROOT: u64 = 2048;
-const DIRECTORY_CAPACITY: usize = DEFAULT_BYTES as usize;
 const IO: u64 = 5;
 const TOO_LARGE: u64 = 3;
 
@@ -83,7 +82,7 @@ unsafe extern "C" fn witchy_open_directory_output(
         if outputs[slot].handle != 0 {
             continue;
         }
-        let bytes = unsafe { malloc(DIRECTORY_CAPACITY) }.cast::<u8>();
+        let bytes = unsafe { malloc(directory_output_limit()) }.cast::<u8>();
         if bytes.is_null() {
             return IO;
         }
@@ -118,7 +117,7 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
         (SLOTS, ROOT_OUTPUT.get(), root_output_limit())
     } else {
         let slot = handle as usize % SLOTS;
-        (slot, OUTPUTS.get()[slot], DIRECTORY_CAPACITY)
+        (slot, OUTPUTS.get()[slot], directory_output_limit())
     };
     if handle == 0 || output.handle != handle {
         trap();

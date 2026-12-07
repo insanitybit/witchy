@@ -12,6 +12,7 @@ use core::{
 
 pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_WRITE_BYTES};
 
+static DIRECTORY_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
 static ROOT_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
 static SYNC_ROOT_OUTPUT: Global<bool> = Global::new(false);
 static ROOT_OUTPUT_LINK: Global<bool> = Global::new(false);
@@ -31,6 +32,14 @@ pub(super) fn require_root_output_sync() {
 // Set once at launch before either the broker or the guest can start.
 pub(super) fn set_root_output_limit(bytes: usize) {
     ROOT_OUTPUT_LIMIT.set(bytes);
+}
+
+pub(super) fn set_directory_output_limit(bytes: usize) {
+    DIRECTORY_OUTPUT_LIMIT.set(bytes);
+}
+
+pub(super) fn directory_output_limit() -> usize {
+    DIRECTORY_OUTPUT_LIMIT.get()
 }
 
 pub(super) fn root_output_limit() -> usize {
@@ -1621,7 +1630,7 @@ pub(super) fn witchy_broker_output_request(
     } else {
         0
     };
-    let limit = if slot == 16 { root_output_limit() } else { DEFAULT_BYTES as usize };
+    let limit = if slot == 16 { root_output_limit() } else { directory_output_limit() };
     if length > limit {
         return false;
     }
