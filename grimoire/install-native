@@ -34,7 +34,7 @@ if [ "$leaf" = . ] || [ "$leaf" = .. ] || [ "$leaf" = / ]; then
     echo "native installer needs a fresh installation prefix" >&2
     exit 2
 fi
-prefix=$parent/$leaf
+prefix=${parent%/}/$leaf
 if [ -e "$prefix" ] || [ -L "$prefix" ]; then
     echo "installation prefix already exists: $prefix" >&2
     exit 1
@@ -44,7 +44,7 @@ if printf '%s' "$prefix" | LC_ALL=C grep -q '[[:cntrl:]]'; then
     exit 2
 fi
 
-stage=$(mktemp -d "$parent/.witchy-native-install.XXXXXX")
+stage=$(mktemp -d "${parent%/}/.witchy-native-install.XXXXXX")
 created=
 cleanup() {
     rm -rf -- "$stage"
