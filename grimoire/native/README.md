@@ -30,9 +30,22 @@ directory, and forwards its exit status. Pass program arguments after
 `--`. The run plan supports console input, arguments, directories rooted
 in the project, and loopback listeners. `test` runs the executable cases in `[[test]]`
 from `witchy.toml`. It checks exact stdout bytes, accepts optional stdin and
-arguments, and compiles each case project once per suite. Use the existing
-installer for other commands while native `test.wy` package cases and
-registry management are being integrated.
+arguments, and compiles each case project once per suite.
+
+To run a local package suite, use the installed native command:
+
+```sh
+grimoire new sample-lib --lib
+grimoire test --package sample-lib
+```
+
+The command checks the production entry and its proofs, then runs the
+cases in `test.wy` and any executable cases in `[[test]]`.
+Supply public inputs with `--word CASE:SLOT=DECIMAL`,
+`--bytes CASE:SLOT=HEX`, or `--fixture CASE:SLOT=NAME:HEX` after the project path.
+Each case uses a 100 ms deadline and can bind one private directory fixture
+of each right. Registry-backed suites, configurable deadlines and the full
+package test command line remain available through the existing installer.
 
 The installer does not replace existing prefixes. Building an executable
 checks proofs with the pinned Lean SDK. To verify a fresh installation and

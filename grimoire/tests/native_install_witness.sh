@@ -22,6 +22,25 @@ grimoire() {
     env -i PATH=/nonexistent TMPDIR="$work/runs" WITCHY_WASM_LEAN_ROOT="$WITCHY_WASM_LEAN_ROOT" \
         "$prefix/bin/grimoire" "$@"
 }
+grimoire new fixture-library --lib
+test "$(grimoire test --package fixture-library)" = 'ok test.wy::doubles'
+cat > fixture-library/unchecked.wy <<'BAD_LIBRARY'
+pub fn broken() -> U64:
+    return
+BAD_LIBRARY
+cat > fixture-library/witchy.toml <<'LIBRARY'
+[package]
+name = "fixture-library"
+version = "0.1.0"
+source = "unchecked.wy"
+LIBRARY
+if grimoire test --package fixture-library > "$work/output" 2> "$work/error"; then
+    echo "package test accepted an invalid production source" >&2
+    exit 1
+fi
+test ! -s "$work/output"
+grep -q 'unchecked.wy' "$work/error"
+test -z "$(ls -A "$work/runs")"
 grimoire new fixture-app
 test "$(grimoire run fixture-app)" = 'hello from fixture-app'
 cat >> fixture-app/witchy.toml <<'CASE'

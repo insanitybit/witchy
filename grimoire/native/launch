@@ -18,7 +18,9 @@ case "${1:-}" in
         ;;
     test)
         shift
-        exec /bin/sh "$bin/grimoire-test-local" "$bin" "$@"
+        set -- "$bin" "$@"
+        . "$bin/grimoire-test-local"
+        exit "$?"
         ;;
     lock)
         shift
@@ -29,7 +31,7 @@ case "${1:-}" in
         exit 2
         ;;
     --help|-h)
-        printf '%s\n' 'usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire lock [PROJECT] or grimoire build [PROJECT] or grimoire run [PROJECT] [-- ARGS...] or grimoire test [PROJECT]'
+        printf '%s\n' 'usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire lock [PROJECT] or grimoire build [PROJECT] or grimoire run [PROJECT] [-- ARGS...] or grimoire test [PROJECT] or grimoire test --package [PROJECT]'
         ;;
     *)
         exec "$bin/grimoire-scaffold" "$@"

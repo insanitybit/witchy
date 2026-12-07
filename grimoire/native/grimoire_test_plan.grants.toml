@@ -1,6 +1,9 @@
 [launch]
 version = 1
 
+[args]
+args = { count = 1, max-bytes = 7 }
+
 [flags]
 spool = { type = "path" }
 

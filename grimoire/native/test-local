@@ -4,20 +4,49 @@ set -eu
 umask 077
 bin=$1
 shift
-if [ "$#" -gt 1 ]; then
-    printf '%s\n' 'usage: grimoire test [PROJECT]' >&2
-    exit 2
+package=false
+if [ "${1:-}" = --package ]; then
+    package=true
+    shift
 fi
-project=${1:-.}
+validate_bindings() {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --word|--bytes|--fixture) ;;
+            *) return 2 ;;
+        esac
+        if [ "$#" -lt 2 ]; then return 2; fi
+        shift 2
+    done
+}
+project=.
+if [ "$package" = true ]; then
+    case "${1:-}" in
+        ''|-*) ;;
+        *) project=$1; shift ;;
+    esac
+    if ! validate_bindings "$@"; then
+        printf '%s\n' 'usage: grimoire test --package [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX]' >&2
+        exit 2
+    fi
+else
+    if [ "$#" -gt 1 ]; then
+        printf '%s\n' 'usage: grimoire test [PROJECT]' >&2
+        exit 2
+    fi
+    project=${1:-.}
+fi
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
 case "$project" in /*) ;; *) project=./$project ;; esac
 invocation=$PWD
 CDPATH='' cd -- "$project"
-suite=$(pwd -P)
 . "$bin/grimoire-run-child"
 
-/bin/mkdir "$work/cases"
-"$bin/grimoire-test-plan" --spool "$work/cases"
+if [ "$package" = true ]; then
+    "$bin/grimoire-test-plan" --spool "$work" -- package
+else
+    "$bin/grimoire-test-plan" --spool "$work"
+fi
 
 # A sentinel retains trailing line feeds during shell command substitution.
 read_data() {
@@ -67,8 +96,46 @@ run_case() {
     printf 'ok %s\n' "$name"
 }
 
+read_plan_value() {
+    planned_value=
+    line=
+    while IFS= read -r line; do
+        planned_value="$planned_value$line
+"
+    done < "$1"
+    planned_value=$planned_value$line
+}
+
+run_package_cases() {
+    if [ -f "$work/package-executable" ]; then
+        read_plan_value "$work/package-executable"
+        set -- --production "$planned_value" "$@"
+        if [ -f "$work/package-grants" ]; then
+            read_plan_value "$work/package-grants"
+            set -- --production-grants "$planned_value" "$@"
+        fi
+    elif [ -f "$work/package-library" ]; then
+        read_plan_value "$work/package-library"
+        set -- --library "$planned_value" "$@"
+    fi
+    set -- --project-manifest-snapshot "$work/project-manifest-snapshot" "$@"
+    set -- WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-}" "$bin/witchyc" native-package-tests test.wy "$work" --run-private "$@"
+    if [ -n "${WITCHY_WASM_READY_BINDING:-}" ]; then
+        set -- WITCHY_WASM_READY_BINDING="$WITCHY_WASM_READY_BINDING" "$@"
+    fi
+    if [ -n "${WITCHY_PROOF_CACHE:-}" ]; then
+        set -- WITCHY_PROOF_CACHE="$WITCHY_PROOF_CACHE" "$@"
+    fi
+    run_worker /usr/bin/env -i "$@"
+}
+
+if [ "$package" = true ]; then
+    run_package_cases "$@"
+fi
+
 case_index=0
-while [ -d "$work/cases/$case_index" ]; do
-    run_case "$work/cases/$case_index"
+if [ -d "$work/0" ]; then suite=$(pwd -P); fi
+while [ -d "$work/$case_index" ]; do
+    run_case "$work/$case_index"
     case_index=$((case_index + 1))
 done

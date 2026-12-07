@@ -1,17 +1,18 @@
 // Validate the suite and write its data to a private spool before any case runs.
+import args
 import discard
 import fs
 import hashmap
+import option
 import span
 import string
 import text
 import "@toml"
 import "diagnostics.wy"
-import "digest.wy"
 import "project.wy"
 
-fn main(project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
-    let planned = plan(&project_dir, &spool, &allocator)
+fn main(args: Args, project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let planned = plan(&project_dir, &spool, &allocator, args.count() != 0)
     project_dir.close()
     spool.close()
     if let Err(code) = planned:
@@ -21,40 +22,99 @@ fn main(project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allocator: Alloc
             err.line("duplicate test name")
         else if code == 4:
             err.line("test.project must name a directory inside the suite")
+        else if code == 5:
+            err.line("package tests require a prepared dependency graph")
+        else if code == 6:
+            err.line("package test production source and grants must be readable within the project")
+        else if code == 7:
+            err.line("a package test suite starts at test.wy")
+        else if code == 8:
+            err.line("could not stage the package test manifest identity")
         else:
             err.line("could not read or stage the test suite")
     return planned
 
-fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, package_cases: Bool) -> Result<(), U64>:
     let Ok(source): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(_):
         return Err(1)
+    if package_cases:
+        if !project_dir.exists("test.wy"):
+            source.close()
+            return Err(7)
+        if let Err(_) = write(spool, "project-manifest-snapshot", source.as_bytes()):
+            source.close()
+            return Err(8)
     let Ok(parsed): Toml = Toml.parse_1_0(allocator, move source) else Err(_):
         return Err(1)
-    let staged = plan_cases(&parsed, project_dir, spool, allocator)
+    let staged = plan_cases(&parsed, project_dir, spool, allocator, package_cases)
     parsed.close()
     return staged
 
-fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, package_cases: Bool) -> Result<(), U64>:
     brand suite.doc() as doc:
-        return write_cases(&doc, project_dir, spool, allocator)
+        return write_cases(&doc, project_dir, spool, allocator, package_cases)
 
-fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, package_cases: Bool) -> Result<(), U64>:
+    if package_cases:
+        check_package_dependencies(doc, "dependencies")?
+        check_package_dependencies(doc, "test-dependencies")?
+        package_production(doc, project_dir, spool, allocator)?
     let Some(field) = doc.get(doc.root(), "test") else None:
+        if package_cases:
+            return Ok(())
         return Err(2)
     let Some(cases) = doc.array(field) else None:
         return Err(2)
     if doc.array_len(cases) == 0:
         return Err(2)
     using var names: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
-        var cursor = doc.first_element(cases)
-        var number: U64 = 0
-        while let Some(item) = cursor:
-            let Some(case) = doc.table(item) else None:
-                return Err(2)
-            write_case(doc, case, &mut names, number, project_dir, spool, allocator)?
-            number += 1
-            cursor = doc.next(item)
-        return Ok(())
+        using var projects: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
+            var cursor = doc.first_element(cases)
+            var number: U64 = 0
+            while let Some(item) = cursor:
+                let Some(case) = doc.table(item) else None:
+                    return Err(2)
+                write_case(doc, case, &mut names, &mut projects, number, project_dir, spool, allocator)?
+                number += 1
+                cursor = doc.next(item)
+            return Ok(())
+
+fn check_package_dependencies<G: Brand>(doc: &Doc<G>, field: &str) -> Result<(), U64>:
+    if let Some(item) = doc.get(doc.root(), field):
+        let Some(dependencies) = doc.table(item) else None:
+            return Err(2)
+        if doc.table_len(dependencies) != 0:
+            return Err(5)
+    return Ok(())
+
+fn production_path(project_dir: &Dir<Read>, spool: &Dir<Write>, field: &str, name: &String) -> Result<(), U64>:
+    let Ok(file): File<Read> = project_dir.open_snapshot_path(name) else Err(_):
+        return Err(6)
+    file.close()
+    if let Err(_) = write(spool, field, name.as_bytes()):
+        return Err(6)
+    return Ok(())
+
+fn package_production<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if let Some(_) = doc.get(doc.root(), "run"):
+        let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
+            return Err(6)
+        using source: String = move entry:
+            production_path(project_dir, spool, "package-executable", &source)?
+        let Ok(document): Option<String> = project.grant_document(doc, allocator) else Err(_):
+            return Err(6)
+        if let Some(path) = move document:
+            using grants: String = move path:
+                production_path(project_dir, spool, "package-grants", &grants)?
+    else if let Some(section) = doc.get(doc.root(), "package"):
+        let Some(package) = doc.table(section) else None:
+            return Err(6)
+        if let Some(item) = doc.get(package, "source"):
+            let Some(path) = doc.str(item) else None:
+                return Err(6)
+            using source: String = String.from_str(allocator, path)?:
+                production_path(project_dir, spool, "package-library", &source)?
+    return Ok(())
 
 fn field<G: Brand>(doc: &Doc<G>, case: Table<G>, key: &str) -> Result<Item<G>, U64>:
     let Some(item) = doc.get(case, key) else None:
@@ -91,7 +151,7 @@ fn check_project(root: &Dir<Read>, path: Span, allocator: &Allocator) -> Result<
         directory.close()
         return Ok(())
 
-fn write_case<G: Brand>(doc: &Doc<G>, case: Table<G>, names: &mut HashMap<String, U64>, number: U64, root: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn write_case<G: Brand>(doc: &Doc<G>, case: Table<G>, names: &mut HashMap<String, U64>, projects: &mut HashMap<String, U64>, number: U64, root: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
     if !case_shape(doc, case):
         return Err(2)
     let name_item = field(doc, case, "name")?
@@ -111,23 +171,31 @@ fn write_case<G: Brand>(doc: &Doc<G>, case: Table<G>, names: &mut HashMap<String
         return Err(3)
     let path = project_path(Span.of(target.as_bytes()))
     check_project(root, path, allocator)?
+    let Ok(found) = projects.get_or_insert(allocator, &path, number) else Err(failure):
+        match move failure:
+            NoRoom(key, _):
+                key.close()
+            NoKey(_, _):
+                ()
+        return Err(1)
+    let key = *found
     using var slot: String = String.with_capacity(allocator, 24)?:
         slot.push_u64(allocator, number)?
         if let Err(_) = spool.make_dir(slot.as_str()):
             return Err(1)
         let Ok(directory): Dir<Write> = spool.dir(slot.as_str()) else Err(_):
             return Err(1)
-        let result = write_inputs(doc, case, &directory, name, path, expected, allocator)
+        let result = write_inputs(doc, case, &directory, name, path, expected, key, allocator)
         directory.close()
         return result
 
-fn write_inputs<G: Brand>(doc: &Doc<G>, case: Table<G>, directory: &Dir<Write>, name: &str, path: Span, expected: &str, allocator: &Allocator) -> Result<(), U64>:
+fn write_inputs<G: Brand>(doc: &Doc<G>, case: Table<G>, directory: &Dir<Write>, name: &str, path: Span, expected: &str, key: U64, allocator: &Allocator) -> Result<(), U64>:
     write(directory, "name", name.as_bytes())?
     write(directory, "project", path.as_bytes())?
     write(directory, "stdout", expected.as_bytes())?
-    using key: String = digest.sha384_pin(path.as_bytes(), allocator)?:
-        let hash = key.as_bytes()
-        write(directory, "key", hash.part(7, hash.len()))?
+    using var text: String = String.with_capacity(allocator, 24)?:
+        text.push_u64(allocator, key)?
+        write(directory, "key", text.as_bytes())?
     if let Some(item) = doc.get(case, "stdin"):
         let Some(input) = doc.str(item) else None:
             return Err(2)

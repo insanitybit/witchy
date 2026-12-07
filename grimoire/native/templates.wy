@@ -122,7 +122,7 @@ pub fn library_write(index: U64, file: &File<Write>, allocator: &Allocator, name
             return render(file, allocator, name, module, parts.slice())
         2:
             let parts = [
-                "// Native tests: `grimoire test`. A case may take `&Allocator` (a fresh heap), a `U64`,\n",
+                "// Native tests: `grimoire test --package`. A case may take `&Allocator` (a fresh heap), a `U64`,\n",
                 "// `&Console<Read>`, `&Dir<Read>` or `&Dir<Write>`; see docs/package-tests.md.\n",
                 "import \"",
                 "@module@",
@@ -280,7 +280,7 @@ pub fn service_write(index: U64, file: &File<Write>, allocator: &Allocator, name
             return render(file, allocator, name, module, parts.slice())
         5:
             let parts = [
-                "// Native tests: `grimoire test`. The answer is checked as a function of the request's bytes;\n",
+                "// Native tests: `grimoire test --package`. The answer is checked as a function of the request's bytes;\n",
                 "// a case cannot be given a connection (docs/package-tests.md).\n",
                 "import \"reply.wy\"\n",
                 "import span\n",
