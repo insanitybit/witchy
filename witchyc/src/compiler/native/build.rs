@@ -6,9 +6,28 @@ use crate::compiler::{
 };
 use std::path::Path;
 
-pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>) -> Result<(), String> {
+pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>, frozen_packages: bool) -> Result<(), String> {
     let mut session = proof_session::Session::publishing().map_err(|e| display(&e))?;
-    let result = build_native_in(input, output, None, session.as_mut(), true, manifest, expected_manifest);
+    let releases = std::cell::OnceCell::new();
+    let current = |snapshot: &BuildInput| {
+        if !frozen_packages { return Ok(()); }
+        let policy = snapshot.policy.as_deref().ok_or_else(|| {
+            format!("{} is required to build frozen packages", input.with_extension("policy").display())
+        })?;
+        let digests = super::super::files::frozen_release_digests(input)?;
+        if let Some(previous) = releases.get() {
+            if previous != &digests { return Err("frozen packages changed during checking; output preserved".into()); }
+            return Ok(());
+        }
+        let violations = super::super::caps::check_release_digests(&digests, policy)?;
+        if !violations.is_empty() {
+            return Err(format!("{} does not pin every file of the locked packages: {}",
+                input.with_extension("policy").display(), violations.join("; ")));
+        }
+        let _ = releases.set(digests);
+        Ok(())
+    };
+    let result = build_native_snapshot(input, output, None, session.as_mut(), true, manifest, expected_manifest, &current);
     if result.is_err() && let Some(checker) = &mut session { checker.refuse(); }
     let times = result?;
     if measure { println!("{}", times.json()); }

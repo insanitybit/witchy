@@ -88,17 +88,19 @@ fn run() -> ExitCode {
     {
         let mut measure = false;
         let mut digest = None;
+        let mut frozen_packages = false;
         for option in rest {
             match option.as_str() {
                 "--measure" if !measure => measure = true,
+                "--frozen-packages" if !frozen_packages => frozen_packages = true,
                 flag if manifest.is_some() && digest.is_none()
                     && let Some(expected) = flag.strip_prefix("--manifest-digest=") => digest = Some(expected),
                 _ => { eprintln!("{USAGE}"); return ExitCode::FAILURE; }
             }
         }
         if sized { eprintln!("{USAGE}"); return ExitCode::FAILURE; }
-        return match witchy_two::compiler::build_native_with_manifest_digest(input.as_ref(), output.as_ref(),
-            &target["--target=".len()..], measure, manifest, digest) {
+        return match witchy_two::compiler::build_native_with_review(input.as_ref(), output.as_ref(),
+            &target["--target=".len()..], measure, manifest, digest, frozen_packages) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };

@@ -30,8 +30,10 @@ fn build_command(exec: &Exec, allocator: &Allocator, sdk: &str, entry: &str, out
 
 // The caller supplies the admitted manifest's digest and the directory where
 // the compiler should read the build graph and publish its output.
-pub fn native_build(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir<Write>, sdk: &str, entry: &str, output: &str, manifest: &str, digest: &str) -> Result<(), U64>:
+pub fn native_build(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir<Write>, sdk: &str, entry: &str, output: &str, manifest: &str, digest: &str, frozen: Bool) -> Result<(), U64>:
     let Ok(command): Command = build_command(exec, allocator, sdk, entry, output, manifest, digest) else Err(code):
         cwd.close()
         return Err(code)
+    if frozen:
+        return show_result(command.arg("--frozen-packages").cwd_writable(move cwd).run(), err)
     return show_result(command.cwd_writable(move cwd).run(), err)

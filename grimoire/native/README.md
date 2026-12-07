@@ -46,11 +46,15 @@ grimoire/tests/native_install_witness.sh witchyc/target/release/witchyc
 ## Prepared native builds
 
 `build_prepared.wy` is the compiler-invocation worker for a prepared project
-tree. The caller verifies and stages the dependency graph and its policy
-before invoking it. It passes the staged directory through `--project-root`
+tree. The caller authenticates the dependency graph and stages the release
+files and the consumer's policy in a private tree. It passes that directory through `--project-root`
 and an executable file name after `--`. The worker reads the project and
 launch documents from that directory, checks Grimoire's launch restrictions,
 and supplies the captured launch document's SHA-256 to the compiler.
+When `witchy.toml` declares dependencies, the compiler requires a reviewed
+SHA-384 digest for every staged release file. Use the resolver's package
+list and `packages/` directory beside the entry source. The compiler
+checks the full release inventory again before publishing the executable.
 
 Build the worker with the native compiler from the bootstrap. Its launch
 manifest binds `witchyc` in `~/.local/witchy/bin` for the default install.

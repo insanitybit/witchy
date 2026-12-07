@@ -309,6 +309,95 @@ fn package(program: &Path, name: &str) -> Result<(PathBuf, Option<Vec<String>>),
     Err(format!("{} lists no package of that name", list.display()))
 }
 
+/// Walk the private tree populated by the frozen-release resolver. The generated
+/// list identifies even the packages that never enter the consumer's import graph.
+pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, String)>, String> {
+    // The maximum output accepted from the native resolver.
+    const LIST_LIMIT: usize = 64 << 20;
+    let listing = program.with_extension("packages");
+    let read = |e: std::io::Error| format!("{}: {e}", listing.display());
+    let mut text = String::new();
+    File::open(&listing).and_then(|file| file.take(LIST_LIMIT as u64 + 1).read_to_string(&mut text)).map_err(read)?;
+    if text.is_empty() || text.len() > LIST_LIMIT { return Err("invalid frozen package list size".into()); }
+    let parent = listing.parent().unwrap_or_else(|| Path::new("."));
+    let packages = parent.join("packages");
+    require_release_dir(&packages)?;
+    let mut names = std::collections::BTreeSet::new();
+    let mut digests = Vec::new();
+    for line in text.lines() {
+        let Some((head, tail)) = line.split_once(": ") else { return Err("invalid frozen package list row".into()); };
+        let Some((name, version)) = head.split_once(' ') else { return Err("invalid frozen package coordinate".into()); };
+        if name.len() > 64 || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || version.is_empty() || version.contains(char::is_whitespace) || !names.insert(name)
+        {
+            return Err("invalid or repeated frozen package coordinate".into());
+        }
+        let Some((path, _)) = tail.split_once(" ; requires") else { return Err("missing frozen package requirements".into()); };
+        let Some(entry) = path.strip_prefix(&format!("packages/{name}/files/")) else { return Err("invalid frozen package entry".into()); };
+        let entry = Path::new(entry);
+        if entry.as_os_str().is_empty() || entry.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+            return Err("invalid frozen package entry path".into());
+        }
+        let location = packages.join(name);
+        require_release_dir(&location)?;
+        let root = location.join("files");
+        require_release_dir(&root)?;
+        let mut scan = ReleaseScan { root: &root, entry, name, found: false, entries: 0, bytes: 0 };
+        scan.visit(Path::new(""), 0, &mut digests)?;
+        if !scan.found { return Err(format!("@{name} is missing its staged entry")); }
+    }
+    digests.sort_unstable();
+    Ok(digests)
+}
+
+fn require_release_dir(path: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) { return Ok(()); }
+    Err(format!("{} must be a staged directory", path.display()))
+}
+
+struct ReleaseScan<'a> {
+    root: &'a Path, entry: &'a Path, name: &'a str, found: bool, entries: usize, bytes: u64,
+}
+
+impl ReleaseScan<'_> {
+    fn visit(&mut self, relative: &Path, depth: usize, digests: &mut Vec<(String, String)>) -> Result<(), String> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let directory = self.root.join(relative);
+        let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+        for child in fs::read_dir(&directory).map_err(fail)? {
+            let child = child.map_err(fail)?;
+            let path = relative.join(child.file_name());
+            self.entries += 1;
+            if self.entries > 512 || depth >= 8 { return Err("staged release exceeds its path limits".into()); }
+            let kind = child.file_type().map_err(fail)?;
+            if kind.is_dir() {
+                self.visit(&path, depth + 1, digests)?;
+                continue;
+            }
+            let name = path.to_str().filter(|name| name.ends_with(".wy") && !name.contains(['\n', '\r', '\0']))
+                .ok_or_else(|| "invalid staged release source path".to_string())?;
+            if !kind.is_file() { return Err(format!("{} must be a regular file", child.path().display())); }
+            let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(child.path()).map_err(fail)?;
+            let meta = file.metadata().map_err(fail)?;
+            if !meta.is_file() || meta.nlink() != 1 { return Err(format!("{} must be a singly linked release file", child.path().display())); }
+            let mut bytes = Vec::new();
+            file.take((1 << 20) + 1 - self.bytes).read_to_end(&mut bytes).map_err(fail)?;
+            self.bytes += bytes.len() as u64;
+            if self.bytes > 1 << 20 { return Err(format!("@{} exceeds the release size limit", self.name)); }
+            let alias = if path == self.entry {
+                self.found = true;
+                format!("@{}", self.name)
+            } else {
+                format!("@{}/{name}", self.name)
+            };
+            digests.push((alias, super::proof_digest::pin(&bytes).map_err(fail)?));
+        }
+        Ok(())
+    }
+}
+
 /// `seen` holds each file's identity with the package it was included for: a file is one
 /// owner's, so one reached both as a package's and as another owner's is refused.
 /// Where an import is refused: its line of the importing file (or, for the tool that reads

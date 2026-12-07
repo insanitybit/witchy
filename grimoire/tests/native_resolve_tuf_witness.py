@@ -108,9 +108,44 @@ def check(resolver, builder, fixture, work):
             (folder / "main.policy").write_text(policy)
             sdk = {"WITCHY_WASM_LEAN_ROOT": os.environ["WITCHY_WASM_LEAN_ROOT"]}
             if builder is not None:
-                subprocess.run([builder, "--project-root", folder, "--", "program"], env=sdk,
-                               check=True, timeout=125)
-                assert subprocess.check_output([folder / "program"], env={}, timeout=8) == b"42\n"
+                def build():
+                    return subprocess.run([builder, "--project-root", folder, "--", "program"],
+                                          env=sdk, capture_output=True, timeout=125)
+
+                built = build()
+                assert (built.returncode, built.stdout, built.stderr) == (0, b"", b""), built
+                binary = folder / "program"
+                prior = binary.read_bytes()
+                assert subprocess.check_output([binary], env={}, timeout=8) == b"42\n"
+
+                def refuses(message):
+                    refused = build()
+                    assert refused.returncode and message in refused.stderr, refused
+                    assert binary.read_bytes() == prior
+
+                policy_path = folder / "main.policy"
+                policy_path.unlink()
+                refuses(b"is required to build frozen packages")
+                released = {f"@lib/{name}" if name != release.entry else "@lib": pin(body)
+                            for name, body in release.files}
+                root_listing = "".join(f"{name.removeprefix('@lib/')}\0{digest}\n"
+                                       for name, digest in sorted(released.items()))
+                directory_rule = f"@lib/: nothing ; no unchecked ; digest {pin(root_listing.encode())}\n"
+                directory_policy = "<standard>/: *\nmain.wy: Console<Write>\n" + directory_rule
+                policy_path.write_text(directory_policy)
+                built = build()
+                assert built.returncode == 0, built
+                prior = binary.read_bytes()
+                # A later rule of equal specificity governs the same bytes.
+                policy_path.write_text(directory_policy + "@lib/: nothing\n")
+                refuses(b"is held to a line with no digest")
+                policy_path.write_text(policy.replace(released["@lib"], pin(b"stale review"), 1))
+                refuses(b"has changed since its line was reviewed")
+                policy_path.write_text(policy)
+                orphan = folder / "packages/lib/files/extra.wy"
+                orphan.write_text("// Outside the consumer's import graph.\n")
+                refuses(b"@lib/extra.wy is in no line of the policy")
+                orphan.unlink()
 
             for label, records, version in (
                 ("publisher", [dict(row, publisher=pin(b"wrong publisher"))], 1),

@@ -12,10 +12,11 @@ type BuildPlan:
     entry: String
     manifest: String
     launch: LaunchPlan
+    frozen: Bool
 
 impl BuildPlan:
     fn close(plan: BuildPlan):
-        let BuildPlan(entry, manifest, launch) = move plan
+        let BuildPlan(entry, manifest, launch, frozen) = move plan
         entry.close()
         manifest.close()
         launch.digest.close()
@@ -39,14 +40,15 @@ fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
     return Err(1)
 
 fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool, run: Bool) -> Result<BuildPlan, U64>:
-    if local:
-        if let Some(section) = doc.get(doc.root(), "dependencies"):
-            let Some(dependencies) = doc.table(section) else None:
-                err.line("invalid [dependencies] in witchy.toml")
-                return Err(1)
-            if doc.table_len(dependencies) != 0:
-                err.line("build requires a prepared dependency graph for this project")
-                return Err(1)
+    var frozen = false
+    if let Some(section) = doc.get(doc.root(), "dependencies"):
+        let Some(dependencies) = doc.table(section) else None:
+            err.line("invalid [dependencies] in witchy.toml")
+            return Err(1)
+        frozen = doc.table_len(dependencies) != 0
+    if local && frozen:
+        err.line("build requires a prepared dependency graph for this project")
+        return Err(1)
     let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
         err.line("witchy.toml requires [run].entry")
         return Err(1)
@@ -60,7 +62,7 @@ fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: 
         using manifest: String = move path:
             let Ok(launch): LaunchPlan = project.admit_native_plan(dir, allocator, manifest.as_str(), run) else Err(error):
                 return reject_plan(error, err)
-            return Ok(BuildPlan(move source, move manifest, move launch))
+            return Ok(BuildPlan(move source, move manifest, move launch, frozen))
 
 fn read_plan(tree: &Toml, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool, run: Bool) -> Result<BuildPlan, U64>:
     brand tree.doc() as doc:
@@ -83,7 +85,7 @@ pub fn build_prepared(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir
     let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, false, false) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str())
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str(), plan.frozen)
     plan.close()
     return result
 
@@ -96,7 +98,7 @@ pub fn build_local(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir, s
         cwd.close()
         plan.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.launch.digest.as_str())
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.launch.digest.as_str(), false)
     plan.close()
     return result
 
@@ -118,7 +120,7 @@ pub fn build_for_run(exec: &Exec, err: &Stderr, out: &Console<Write>, allocator:
     let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, true, true) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str())
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str(), false)
     let arguments = plan.launch.arguments
     let input = plan.launch.input
     plan.close()

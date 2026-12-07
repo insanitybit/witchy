@@ -263,11 +263,17 @@ pub fn build_native(input: &std::path::Path, output: &std::path::Path, target: &
 pub fn build_native_with_manifest_digest(input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool,
     manifest: Option<&std::path::Path>, expected_manifest: Option<&str>,
 ) -> Result<(), String> {
+    build_native_with_review(input, output, target, measure, manifest, expected_manifest, false)
+}
+
+pub fn build_native_with_review(input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool,
+    manifest: Option<&std::path::Path>, expected_manifest: Option<&str>, frozen_packages: bool,
+) -> Result<(), String> {
     #[cfg(witchy_native_host)]
     if native::matches_target(target) {
-        return native::build::build_native(input, output, measure, manifest, expected_manifest);
+        return native::build::build_native(input, output, measure, manifest, expected_manifest, frozen_packages);
     }
-    let _ = (input, output, measure, manifest, expected_manifest);
+    let _ = (input, output, measure, manifest, expected_manifest, frozen_packages);
     Err(format!("W0401: {target} requires witchyc built for that host"))
 }
 

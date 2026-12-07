@@ -290,6 +290,31 @@ pub(super) fn check_digests(files: &[(String, String)], policy: &str) -> Result<
     Ok(violations)
 }
 
+/// Every file in a frozen release must be covered by a reviewed digest, including
+/// files in packages the consumer does not import.
+pub(super) fn check_release_digests(files: &[(String, String)], policy: &str) -> Result<Vec<String>, String> {
+    let rules = rules(policy)?;
+    let mut violations = Vec::new();
+    let mut governed = BTreeMap::<&str, (&str, Vec<(String, String)>)>::new();
+    for (name, digest) in files {
+        match rule_for(&rules, name) {
+            None => violations.push(format!("{name} is in no line of the policy")),
+            Some(rule) => match &rule.digest {
+                None => violations.push(format!("{name} is held to a line with no digest ({})", rule.prefix)),
+                Some(expected) => governed.entry(&rule.prefix).or_insert_with(|| (expected, Vec::new()))
+                    .1.push((name.clone(), digest.clone())),
+            },
+        }
+    }
+    for (prefix, (expected, covered)) in governed {
+        let actual = covered_digest(prefix, &covered);
+        if actual != expected {
+            violations.push(format!("{prefix} has changed since its line was reviewed: its digest is now {actual}"));
+        }
+    }
+    Ok(violations)
+}
+
 /// The same as JSON: `{"functions": {"name": ["Capability", ...]}, "pure": n, "total": [...]}`.
 pub(super) fn json(program: &Program, main_parameters: usize) -> String {
     let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
