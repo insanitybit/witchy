@@ -85,6 +85,7 @@ mod contract_sites;
 mod record_state;
 mod record_model;
 mod record_memory;
+mod source_site;
 mod source_vc;
 pub(crate) mod proof_advice;
 mod scalar_vc;

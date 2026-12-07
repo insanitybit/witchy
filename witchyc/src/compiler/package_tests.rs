@@ -1,5 +1,6 @@
 //! Build package test images and adapters from one resolved source snapshot.
 mod case_glob;
+mod native_assertions;
 mod origin;
 mod rejection;
 pub use rejection::NativeTestRejection;
@@ -320,6 +321,7 @@ struct NativeRun<'a> {
     selection: NativeTestSelection<'a>,
     listing: Vec<String>,
     proofs: Option<SelectedProofs<'a>>,
+    assertions: native_assertions::AssertionSource,
 }
 
 #[derive(Default)]
@@ -376,10 +378,11 @@ pub fn native_package_tests_with_inputs(
     let mut run = NativeRun {
         bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE,
         releases: None, selection: NativeTestSelection::default(), listing: Vec::new(), proofs: None,
+        assertions: Default::default(),
     };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
-    execute_native_cases(&output, &run.cases, &cancelled)?;
+    execute_native_cases(&output, &run, &cancelled)?;
     Ok(catalog)
 }
 
@@ -484,7 +487,7 @@ pub fn run_private_native_package_tests(
     let proofs = selection.proof.map(|declaration| SelectedProofs { declaration, rows: Vec::new() });
     let mut run = NativeRun {
         bindings, cases: Vec::new(), transient: true, case_deadline,
-        releases, selection, listing: Vec::new(), proofs,
+        releases, selection, listing: Vec::new(), proofs, assertions: Default::default(),
     };
     let report = if let Some(request) = &run.selection.rejection {
         let checkouts = checkouts.as_ref().ok_or("a rejection needs a reviewed project manifest")?;
@@ -518,7 +521,7 @@ pub fn run_private_native_package_tests(
             format!("{{\"declaration\":{declaration},\"statement_sha256\":\"{digest}\",\"outcome\":\"{outcome}\"}}")
         }).collect::<Vec<_>>().join(",");
         println!("{{\"proofs\":[{rows}],\"guest_invocations\":0}}");
-        return Ok(true);
+        return Ok(NativeTestOutcome::Passed);
     }
     if run.selection.list {
         if cancelled.stopped() { return Err("package test listing interrupted".into()); }
@@ -529,7 +532,7 @@ pub fn run_private_native_package_tests(
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         return Ok(NativeTestOutcome::NoMatches);
     }
-    execute_native_cases(&scratch.0, &run.cases, &cancelled).map(|()| NativeTestOutcome::Passed)
+    execute_native_cases(&scratch.0, &run, &cancelled).map(|()| NativeTestOutcome::Passed)
 }
 
 fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
@@ -542,13 +545,13 @@ fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
 
 fn execute_native_cases(
     output: &Path,
-    cases: &[RunCase],
+    run: &NativeRun<'_>,
     cancelled: &super::build_signal::Signals,
 ) -> Result<(), String> {
     if cancelled.stopped() { return Err("package test execution interrupted".into()); }
-    for (index, case) in cases.iter().enumerate() {
+    for (index, case) in run.cases.iter().enumerate() {
         if !case.enabled { continue; }
-        let result = run_native_case(output, index, case);
+        let result = run_native_case(output, index, case, &run.assertions);
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         result?;
         println!("ok {}", case.name);
@@ -566,7 +569,7 @@ fn private_case_input(output: &Path, bytes: &[u8]) -> std::io::Result<std::fs::F
     std::fs::File::open(path)
 }
 
-fn run_native_case(output: &Path, index: usize, case: &RunCase) -> Result<(), String> {
+fn run_native_case(output: &Path, index: usize, case: &RunCase, assertions: &native_assertions::AssertionSource) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
     let name = &case.name;
@@ -586,7 +589,12 @@ fn run_native_case(output: &Path, index: usize, case: &RunCase) -> Result<(), St
         .output()
         .map_err(problem)?;
     if !result.status.success() { return Err(format!("test {name} failed during execution")); }
-    if result.stdout != [0; 8] { return Err(format!("assertion failed in {name}")); }
+    if result.stdout != [0; 8] {
+        let sensitive = case.directories.iter().any(|dir| matches!(dir, TestDirectory::Explicit(_)));
+        let detail = assertions.explain(&result.stdout, sensitive)
+            .ok_or_else(|| format!("invalid assertion result in {name}"))?;
+        return Err(format!("assertion failed in {name} at {detail}"));
+    }
     Ok(())
 }
 
@@ -1367,6 +1375,11 @@ fn build_snapshot(
                 .max().unwrap_or(1);
             let deadline = run.as_ref().map_or(DEFAULT_CASE_DEADLINE, |run| run.case_deadline);
             let inspect = run.as_ref().is_some_and(|run| run.selection.list || run.proofs.is_some());
+            if !inspect && let Some(run) = run.as_deref_mut() {
+                run.assertions.record(checked.logical.assertion_sites.iter()
+                    .filter(|(_, (module, _, _))| (*module as usize) < parts.len())
+                    .map(|(&span, _)| span));
+            }
             let proof_selection = run.as_deref_mut().and_then(|run| run.proofs.as_mut());
             build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, input_limit, deadline, releases, proof_selection)?;
             if inspect { continue; }
@@ -1425,6 +1438,9 @@ fn build_snapshot(
             || match &ordinary { Some(ordinary) => !ordinary.unchanged(root, production_checkouts.map(|(_, packages)| packages))?, None => false })
     {
         return Err("test inputs changed during checking; test images were not published".into());
+    }
+    if let Some(run) = run && !run.selection.list && run.proofs.is_none() {
+        run.assertions.bind(snapshot.source, names, starts);
     }
     let Some(graph) = graph else { return Ok(String::new()); };
     let sites = sites
@@ -1681,7 +1697,7 @@ fn site_catalog(
         if !keys.insert(key.clone()) {
             return Err(format!("duplicate assertion site {key}"));
         }
-        let ordinal = ((start as u64) << 21) + end as u64 + 1;
+        let ordinal = super::source_site::encode(start, end);
         let raw_start = part
             .raw
             .split_inclusive('\n')

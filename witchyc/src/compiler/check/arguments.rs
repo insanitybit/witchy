@@ -41,7 +41,7 @@ impl Checker<'_> {
                 let short = defaulted(&defaults);
                 let site = |label: &str, sites: &mut BTreeMap<_,_>| {
                     sites.insert((at.start,at.end),(self.module,enclosing.to_string(),label.to_string()));
-                    a::Expression::Integer(((at.start as u64)<<21) + at.end as u64 + 1)
+                    a::Expression::Integer(crate::compiler::source_site::encode(at.start, at.end))
                 };
                 for (position,arg) in args.iter_mut().enumerate() {
                     let (index,arg) = match &mut arg.kind {

@@ -66,8 +66,10 @@ grimoire test sample-lib --write-dir 'test.wy::saves:output=/absolute/output'
 The flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
 path component must resolve directly, without a symbolic link. The runner
 opens the selected directory before starting the case and passes its descriptor
-with the declared right. The full package test command line remains
-available through the existing installer.
+with the declared right. Assertion failures include a source location and the
+comparison. Cases using operator directories report only the line, column,
+and reason for the failed comparison. The full package test command line
+remains available through the existing installer.
 
 Use `grimoire test PROJECT --list` for case IDs and their input slots.
 Run one package case with `--case ID` or match full IDs with a case-sensitive
