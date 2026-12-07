@@ -344,6 +344,9 @@ pub fn tool_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &
         1:
             let parts = [
                 "# Everything a run may reach, bound to main's parameters by name.\n",
+                "[launch]\n",
+                "version = 1\n",
+                "\n",
                 "[args]\n",
                 "# main(args: Args): the words after `--`, at most one of at most 256 bytes.\n",
                 "args = { count = 1, max-bytes = 256 }\n",

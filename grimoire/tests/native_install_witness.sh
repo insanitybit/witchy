@@ -167,19 +167,6 @@ cmp target/main "$work/previous"
 cd ..
 grimoire new fixture-tool --tool
 cd fixture-tool
-cat > main.grants.toml <<'PLAN'
-[launch]
-version = 1
-
-[args]
-args = { count = 1, max-bytes = 256 }
-
-[input]
-input = { stdin = true }
-
-[limits]
-input-bytes = 4096
-PLAN
 test "$(printf 'hello\n' | grimoire run -- '--word with spaces ')" = '--word with spaces hello'
 test -z "$(ls -A "$work/runs")"
 
