@@ -6,6 +6,40 @@ pub type HistoryPins:
     timestamp: Span
     snapshot: Span
 
+pub type SelectedTarget:
+    snapshot: Span
+    target: Span
+    length: U64
+    route: Span
+    version: U64
+
+pub fn selected_target(wire: Span) -> Result<SelectedTarget, U64>:
+    var at: U64 = 0
+    if !receipt_line(wire, &mut at)?.equals_text("verified"):
+        return Err(1)
+    let snapshot = receipt_pin(receipt_line(wire, &mut at)?)?
+    let target = target_fields(snapshot, wire, &mut at)?
+    let timestamp = receipt_pin(receipt_line(wire, &mut at)?)?
+    finish_history(timestamp, snapshot, wire, &mut at)?
+    return Ok(target)
+
+pub type ExtractedTarget:
+    digest: Span
+    publisher: Span
+
+pub fn extracted_target(wire: Span, name: Span, version: Span) -> Result<ExtractedTarget, U64>:
+    var at: U64 = 0
+    let digest = receipt_pin(receipt_line(wire, &mut at)?)?
+    let publisher = receipt_pin(receipt_line(wire, &mut at)?)?
+    let coordinate = receipt_line(wire, &mut at)?
+    let Ok(parts): Halves = coordinate.split('/') else Err(rest):
+        return Err(1)
+    if !parts.head.same(name) || !parts.tail.same(version):
+        return Err(1)
+    if !receipt_line(wire, &mut at)?.equals_text("verified") || at != wire.len():
+        return Err(1)
+    return Ok(ExtractedTarget(digest, publisher))
+
 pub type RequestedObject:
     role: Span
     version: U64
@@ -93,7 +127,7 @@ pub fn receipt_number(word: Span, limit: U64) -> Result<U64, U64>:
         return Err(1)
     return Ok(digits)
 
-fn receipt_pin(word: Span) -> Result<Span, U64>:
+pub fn receipt_pin(word: Span) -> Result<Span, U64>:
     if word.len() != 103 || !word.starts_with_text("sha384:"):
         return Err(1)
     for byte in word.part(7, 103).as_bytes():
@@ -165,9 +199,14 @@ fn history_snapshot(kind: Span, wire: Span, cursor: &mut U64) -> Result<Span, U6
         return Ok(snapshot)
     if !kind.equals_text("verified"):
         return Err(1)
+    target_fields(snapshot, wire, cursor)?
+    return Ok(snapshot)
+
+fn target_fields(snapshot: Span, wire: Span, cursor: &mut U64) -> Result<SelectedTarget, U64>:
     let target = receipt_pin(receipt_line(wire, cursor)?)?
     let size = receipt_number(receipt_line(wire, cursor)?, 2097152)?
-    if !target_route(receipt_line(wire, cursor)?, target):
+    let route = receipt_line(wire, cursor)?
+    if !target_route(route, target):
         return Err(1)
     let version = receipt_number(receipt_line(wire, cursor)?, 9007199254740991)?
-    return Ok(snapshot)
+    return Ok(SelectedTarget(snapshot, target, size, route, version))

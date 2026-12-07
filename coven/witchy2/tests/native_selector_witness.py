@@ -19,7 +19,7 @@ CATALOG_BYTES = 4096 * 216 + 1024
 FS_LIMIT = 1 << 40
 
 
-def generate(directory, library):
+def generate(directory, library, signed_release=None):
     oracle = SigningOracle(library)
     handles = []
 
@@ -60,8 +60,16 @@ def generate(directory, library):
         trust = {"format": "coven-target-1-ml-dsa-87", "publishers": {}, "witness": b64(witness),
                  "policy": {"registry": "test", "revision": 1, "origin": "https://release.example.test",
                             "credentials": {}}}
-        (directory / "trust").write_bytes(wire(trust))
         target = b"sealed target selected by authenticated metadata"
+        if signed_release is None:
+            (directory / "trust").write_bytes(wire(trust))
+        else:
+            target = (signed_release / "target").read_bytes()
+            request, _, trust_bytes = (signed_release / "request").read_bytes().partition(b"\n")
+            assert pin(trust_bytes).encode() in request and pin(target).encode() in request
+            (directory / "trust").write_bytes(trust_bytes)
+            (directory / "payload").write_bytes((signed_release / "payload").read_bytes())
+            (directory / "extraction-expected").write_bytes((signed_release / "expected").read_bytes())
         (directory / "target").write_bytes(target)
         root_next = signed("root", 2, roles["root"]["keyids"], **root_fields)
         delegations = {"keys": {delegated: keys[delegated][1]}, "roles": [
@@ -163,13 +171,15 @@ def exercise(executable, fixture, scratch):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] not in ("generate", "check"):
-        raise SystemExit("usage: native_selector_witness.py generate AWS_LC_LIBRARY NEW_FIXTURE | check SELECTOR FIXTURE")
+    if len(sys.argv) not in (4, 5) or sys.argv[1] not in ("generate", "check"):
+        raise SystemExit("usage: native_selector_witness.py generate AWS_LC_LIBRARY NEW_FIXTURE [SIGNED_RELEASE] | check SELECTOR FIXTURE")
     mode, *values = sys.argv[1:]
-    left, right = (Path(value).resolve() for value in values)
+    left, right, *optional = (Path(value).resolve() for value in values)
     if mode == "generate":
         right.mkdir()
-        generate(right, left)
+        generate(right, left, *optional)
     else:
+        if optional:
+            raise SystemExit("check takes a selector and one fixture")
         with TemporaryDirectory(prefix="coven-native-selector-") as temporary:
             exercise(left, right, Path(temporary).resolve())

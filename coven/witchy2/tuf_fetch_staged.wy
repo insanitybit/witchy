@@ -1,5 +1,6 @@
 import "tuf/fetch_receipt.wy"
 import "tuf/metadata_download.wy"
+import "tuf/package_fetch.wy"
 import "tuf/release_trust.wy"
 import "tuf/root_download.wy"
 import "tuf/signing_input.wy"
@@ -48,6 +49,18 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
                     refuse(&out, code)
             return
         if request.refresh != (args.count() != 0):
+            cache.close()
+            checkpoint.close()
+            cursor.close()
+            out.line("refused")
+            return
+        if request.refresh && args.count() != 2 && args.count() != 3 && args.count() != 7:
+            cache.close()
+            checkpoint.close()
+            cursor.close()
+            out.line("refused")
+            return
+        if request.catalog && args.count() == 7:
             cache.close()
             checkpoint.close()
             cursor.close()
@@ -178,6 +191,15 @@ fn refresh(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, 
             return
         using receipt: String = move answer:
             let version = (*request).version
+            if args.count() == 7 && receipt.span().starts_with_text("verified\n"):
+                let package = finish_package(tools, args, move checkpoint, request, &receipt, root, allocator)
+                match move package:
+                    Ok(result):
+                        out.write_string(&result)
+                        result.close()
+                    Err(code):
+                        refuse(out, code)
+                return
             if is_selection(receipt.span()) || receipt.equals_text("refused rollback\n"):
                 finish(tools, move checkpoint, version, &receipt, root, out, allocator)
                 return
@@ -191,6 +213,32 @@ fn refresh(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, 
                 refuse(out, code)
             else:
                 out.line("staged")
+
+fn finish_package(tools: &Exec, args: &Args, cache: Dir<Write>, request: &StagedRequest, receipt: &String, root: &String, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(pins): HistoryPins = selected_history(receipt.span()) else Err(code):
+        cache.close()
+        return Err(code)
+    if !pins.root.same(root.span()):
+        cache.close()
+        return Err(2)
+    let Ok(selected): SelectedTarget = selected_target(receipt.span()) else Err(code):
+        cache.close()
+        return Err(code)
+    let Ok(destination): PackageOutput = package_output(args, allocator) else Err(code):
+        cache.close()
+        return Err(code)
+    using output: PackageOutput = move destination:
+        if !target_pins_match(selected, &output):
+            persist(tools, move cache, (*request).version, receipt, allocator)?
+            return Err(1)
+        let Ok(stage): TargetStage = target_stage(&cache) else Err(code):
+            cache.close()
+            return Err(code)
+        if let Err(code) = persist(tools, move cache, (*request).version, receipt, allocator):
+            stage.discard()
+            return Err(code)
+        let body = (*request).body.as_slice()
+        return fetch_target(tools, args, move stage, selected, &output, &(*request).header, body.part((*request).root_size, body.len()), allocator)
 
 fn read_timestamp(cache: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
     let opened = cache.open("fetch-stage/timestamp.json")

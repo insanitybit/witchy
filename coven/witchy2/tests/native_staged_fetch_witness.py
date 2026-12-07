@@ -236,7 +236,8 @@ def check_https_refresh(coordinator, fixture, work, request, expected, expected_
                         part = tls.recv(256)
                         assert part and len(head) + len(part) < 4096
                         head.extend(part)
-                    request_head = f"GET /metadata/{path} HTTP/1.1\r\nHost: {authority}\r\n"
+                    route = path if path.startswith("/") else f"/metadata/{path}"
+                    request_head = f"GET {route} HTTP/1.1\r\nHost: {authority}\r\n"
                     assert head.startswith(request_head.encode()), head
                     response = f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n"
                     tls.sendall(response.encode() + body)
@@ -296,6 +297,43 @@ def check_https_refresh(coordinator, fixture, work, request, expected, expected_
         (stage.parent / "lib.json").unlink()
         step("2.lib.json", delegated)
         run(2, expected, mode="refresh")
+        if (fixture / "payload").is_file():
+            package = (fixture / "payload").read_bytes()
+            sealed = (fixture / "target").read_bytes()
+            digest, publisher, _, _ = (fixture / "extraction-expected").read_text().splitlines()
+            assert pin(package) == digest
+            route = f"/targets/lib/{pin(sealed)[7:]}.1.0.0.coven"
+            output = work / "published-package"
+
+            def fetch(wanted, *, source=digest, target=pin(sealed), expected_snapshot=pin(snapshot)):
+                result = subprocess.run([coordinator, "--", origin, ca, ca_pin, output, expected_snapshot,
+                                         target, source], cwd=cache, input=request(mode="refresh"),
+                                        env={}, capture_output=True, timeout=30)
+                assert (result.returncode, result.stdout, result.stderr) == (0, wanted, b""), result
+                assert not (stage.parent / "selected-target.coven").exists()
+
+            fetch(b"refused\n", expected_snapshot=pin(b"another snapshot"))
+            fetch(b"refused\n", target=pin(b"another target"))
+            assert not output.exists()
+            peer = worker.submit(reply, route, sealed, "200 OK")
+            fetch(b"refused\n", source=pin(b"another package"))
+            peer.result(timeout=6)
+            peer = worker.submit(reply, route, b"!" + sealed[1:], "200 OK")
+            fetch(b"refused\n")
+            peer.result(timeout=6)
+            assert not output.exists()
+            packed = {"ca_pin": ca_pin, "digest": digest, "publisher": publisher, "snapshot": pin(snapshot),
+                      "snapshot_version": 2, "target": pin(sealed)}
+            peer = worker.submit(reply, route, sealed, "200 OK")
+            fetch(wire(packed) + b"\n")
+            peer.result(timeout=6)
+            assert output.read_bytes() == package
+            original = output.stat().st_ino
+            peer = worker.submit(reply, route, sealed, "200 OK")
+            fetch(b"refused\n")
+            peer.result(timeout=6)
+            assert output.read_bytes() == package and output.stat().st_ino == original
+            print("Native HTTPS fetch published the exact signed package and preserved prior output on refusal")
         (stage.parent / "timestamp.json").unlink()
         step("timestamp.json", (fixture / "cache-1/timestamp.json").read_bytes())
         run(2, b"refused rollback\n", mode="refresh")
@@ -314,7 +352,7 @@ if __name__ == "__main__":
         coven = Path(__file__).resolve().parents[1]
         for name in ("tuf_fetch_staged_selector", "tuf_checkpoint_selection",
                      "tuf_checkpoint_timestamp", "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor",
-                     "tuf_get"):
+                     "tuf_get", "tuf_extract"):
             build(compiler, coven / f"{name}.wy", tools / name, coven / f"{name}.native.grants.toml")
         manifest = work / "coordinator.toml"
         plan = (coven / "tuf_fetch_staged.native.grants.toml").read_text()

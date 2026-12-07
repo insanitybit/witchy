@@ -49,6 +49,8 @@ impl Download:
         request.close()
 
 pub fn download_root(tools: &Exec, args: &Args, cache: &Dir<Write>, version: U64, allocator: &Allocator) -> Result<Bool, U64>:
+    if args.count() != 2 && args.count() != 3:
+        return Err(1)
     using name: String = root_filename(version, allocator)?:
         using download: Download = prepare_download(args, name.span(), 512000, false, allocator)?:
             if version == 1:
@@ -62,7 +64,7 @@ pub fn download_root(tools: &Exec, args: &Args, cache: &Dir<Write>, version: U64
 
 pub fn prepare_download(args: &Args, route: Span, limit: U64, exact: Bool, allocator: &Allocator) -> Result<Download, U64>:
     let count = args.count()
-    if count != 2 && count != 3:
+    if count != 2 && count != 3 && count != 7:
         return Err(1)
     let Ok(value): String = args.get(allocator, 0) else Err(error):
         return Err(1)
@@ -84,6 +86,8 @@ fn ca_pin(args: &Args, count: U64, allocator: &Allocator) -> Result<String, U64>
         return Err(1)
     using pin: String = move value:
         let bytes = pin.span()
+        if count == 7 && bytes.is_empty():
+            return Ok(move pin)
         if bytes.len() != 103 || !bytes.starts_with_text("sha384:"):
             return Err(1)
         for byte in bytes.part(7, 103).as_bytes():
@@ -110,7 +114,9 @@ fn download_frame(origin: &String, route: Span, pin: &String, limit: U64, exact:
     using var request: String = String.with_capacity(allocator, 512)?:
         request.push_text(allocator, "{\"origin\":\"")?
         request.push_part(allocator, origin, 0, origin.byte_len())?
-        request.push_text(allocator, "\",\"path\":\"/metadata/")?
+        request.push_text(allocator, "\",\"path\":\"")?
+        if !route.starts_with_text("/targets/"):
+            request.push_text(allocator, "/metadata/")?
         request.push_utf8_slice(allocator, route.as_bytes())?
         let key: &str = if exact: "\",\"length\":" else: "\",\"max_length\":"
         request.push_text(allocator, key)?

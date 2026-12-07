@@ -497,13 +497,33 @@ may stage several roles. The coordinator commits the authenticated
 timestamp floor before downloading a snapshot and commits the matching
 history before downloading top-level targets. A final `verified`,
 `absent`, or `catalog` reply carries the same data as staged selection.
-The installed fetch command still needs to drive these requests and
-extract the selected package.
+
+To fetch a package, supply the package coordinate in the same refresh
+request and pass these positional arguments after `--`.
+
+```text
+HTTPS_ORIGIN ABSOLUTE_CA_FILE CA_PIN ABSOLUTE_OUTPUT SNAPSHOT_PIN TARGET_PIN SOURCE_PIN
+```
+
+Use an empty argument for each omitted pin. When the selector confirms
+the requested release, the coordinator checks the snapshot and sealed
+target pins, downloads the exact signed target, and invokes
+`tuf_extract`. The extractor checks the release evidence and source pin
+before creating the output exclusively. A completed fetch returns the
+same JSON receipt as `coven tuf fetch`. The installed command still
+needs to drive the root and metadata refresh steps.
 
 ```sh
 python3 coven/witchy2/tests/native_staged_fetch_witness.py \
   "$(command -v witchyc)" "$selector_fixture"
 ```
+
+To cover package extraction in that witness, generate the selector
+fixture with a signed release directory exported by
+`native_extract_witness.py` as the final argument to
+`native_selector_witness.py generate`. The witness then checks exact
+package bytes and receipt fields, including refusal for incorrect lock
+pins, a tampered download, and an existing output.
 
 ### Qualify native root cursor publication
 
