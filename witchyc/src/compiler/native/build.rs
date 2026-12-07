@@ -6,10 +6,14 @@ use crate::compiler::{
 };
 use std::path::Path;
 
-pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>, frozen_packages: bool) -> Result<(), String> {
+pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>, frozen_packages: bool, checkouts: Option<&super::super::files::CheckoutReview>) -> Result<(), String> {
     let mut session = proof_session::Session::publishing().map_err(|e| display(&e))?;
     let releases = std::cell::OnceCell::new();
     let current = |snapshot: &BuildInput| {
+        if let Some(review) = checkouts {
+            review.check_policy_snapshot(snapshot)?;
+            review.check_current(input)?;
+        }
         if !frozen_packages { return Ok(()); }
         let policy = snapshot.policy.as_deref().ok_or_else(|| {
             format!("{} is required to build frozen packages", input.with_extension("policy").display())

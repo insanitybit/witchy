@@ -269,7 +269,7 @@ pub fn build_native_with_manifest_digest(input: &std::path::Path, output: &std::
 }
 
 /// Derive the identity of the already reviewed launch bytes delivered by a local launcher.
-pub fn native_manifest_review_digest(mut reviewed: impl std::io::Read) -> Result<String, String> {
+fn native_manifest_review_digest(mut reviewed: impl std::io::Read) -> Result<String, String> {
     use std::io::Read;
 
     let limit = grant_document::MAX_MANIFEST_BYTES;
@@ -286,9 +286,27 @@ pub fn build_native_with_review(input: &std::path::Path, output: &std::path::Pat
 ) -> Result<(), String> {
     #[cfg(witchy_native_host)]
     if native::matches_target(target) {
-        return native::build::build_native(input, output, measure, manifest, expected_manifest, frozen_packages);
+        return native::build::build_native(input, output, measure, manifest, expected_manifest, frozen_packages, None);
     }
     let _ = (input, output, measure, manifest, expected_manifest, frozen_packages);
+    Err(format!("W0401: {target} requires witchyc built for that host"))
+}
+
+/// Build a project admitted by the installed launcher. A local checkout must
+/// appear in the consumer's policy even when its code is outside the call graph.
+pub fn build_native_reviewed_project(
+    input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool,
+    manifest: &std::path::Path, reviewed: impl std::io::Read, frozen_packages: bool,
+) -> Result<(), String> {
+    let digest = native_manifest_review_digest(reviewed)?;
+    #[cfg(witchy_native_host)]
+    if native::matches_target(target) {
+        let checkouts = if frozen_packages { None } else { Some(files::CheckoutReview::read(input)?) };
+        return native::build::build_native(
+            input, output, measure, Some(manifest), Some(&digest), frozen_packages, checkouts.as_ref(),
+        );
+    }
+    let _ = (input, output, measure, manifest, digest, frozen_packages);
     Err(format!("W0401: {target} requires witchyc built for that host"))
 }
 

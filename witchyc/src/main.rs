@@ -142,16 +142,18 @@ fn run() -> ExitCode {
             }
         }
         if sized { eprintln!("{USAGE}"); return ExitCode::FAILURE; }
-        let reviewed = if reviewed_stdin {
-            match witchy_two::compiler::native_manifest_review_digest(std::io::stdin().lock()) {
-                Ok(digest) => Some(digest),
-                Err(error) => { eprintln!("{error}"); return ExitCode::FAILURE; }
-            }
+        let target = &target["--target=".len()..];
+        let result = if reviewed_stdin {
+            witchy_two::compiler::build_native_reviewed_project(
+                input.as_ref(), output.as_ref(), target, measure, manifest.unwrap(),
+                std::io::stdin().lock(), frozen_packages,
+            )
         } else {
-            None
+            witchy_two::compiler::build_native_with_review(
+                input.as_ref(), output.as_ref(), target, measure, manifest, digest, frozen_packages,
+            )
         };
-        return match witchy_two::compiler::build_native_with_review(input.as_ref(), output.as_ref(),
-            &target["--target=".len()..], measure, manifest, reviewed.as_deref().or(digest), frozen_packages) {
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };

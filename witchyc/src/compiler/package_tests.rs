@@ -380,12 +380,25 @@ pub fn run_private_native_package_tests(
         Ok::<(), String>(())
     };
     check_manifest()?;
+    let mut checkouts = Vec::new();
+    if manifest_snapshot.is_some() {
+        checkouts.push((input, files::CheckoutReview::read(input)?));
+        if let Some(production) = production {
+            let entry = match production {
+                NativeTestProduction::Library(entry) | NativeTestProduction::Executable { entry, .. } => entry,
+            };
+            checkouts.push((entry, files::CheckoutReview::read(entry)?));
+        }
+    }
     let parent = private_test_parent(workspace)?;
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
     let mut run = NativeRun { bindings, cases: Vec::new(), transient: true };
     build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run))?;
     check_manifest()?;
+    for (entry, review) in checkouts {
+        review.check_current(entry)?;
+    }
     execute_native_cases(&scratch.0, &run.cases, &cancelled)
 }
 

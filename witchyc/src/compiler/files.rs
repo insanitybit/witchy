@@ -315,6 +315,56 @@ fn package(program: &Path, name: &str) -> Result<(PathBuf, Option<Vec<String>>),
     Err(format!("{} lists no package of that name", list.display()))
 }
 
+/// The operator reviews each listed checkout, including packages the source
+/// does not use yet. Keep the listing and its policy bound through the build.
+#[derive(PartialEq, Eq)]
+pub(super) struct CheckoutReview {
+    listing: Option<String>,
+    policy: Option<String>,
+}
+
+impl CheckoutReview {
+    pub(super) fn read(entry: &Path) -> Result<Self, String> {
+        const LIMIT: usize = 32 << 20;
+        let read = |path: &Path| {
+            match fs::metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(format!("{}: {error}", path.display())),
+                Ok(_) => {
+                    let bytes = super::read_control_bytes(path, LIMIT, "a checkout control file", false)?;
+                    String::from_utf8(bytes).map(Some).map_err(|error| format!("{}: {error}", path.display()))
+                }
+            }
+        };
+        let listing = read(&entry.with_extension("packages"))?;
+        let Some(text) = &listing else { return Ok(Self { listing, policy: None }); };
+        let path = entry.with_extension("policy");
+        let policy = read(&path)?.ok_or_else(|| format!(
+            "{} is required to review local checkout dependencies", path.display(),
+        ))?;
+        let names = text.lines().filter_map(|line| {
+            let (head, _) = line.split('#').next()?.split_once(':')?;
+            head.split_whitespace().next()
+        });
+        super::caps::check_checkout_coverage(&policy, names).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self { listing, policy: Some(policy) })
+    }
+
+    pub(super) fn check_current(&self, entry: &Path) -> Result<(), String> {
+        if Self::read(entry)? != *self {
+            return Err("checkout package listing or policy changed during checking".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_policy_snapshot(&self, snapshot: &BuildInput) -> Result<(), String> {
+        if self.listing.is_some() && self.policy != snapshot.policy {
+            return Err("checkout policy changed during checking".into());
+        }
+        Ok(())
+    }
+}
+
 /// Walk the private tree populated by the frozen-release resolver. The generated
 /// list identifies even the packages that never enter the consumer's import graph.
 pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, String)>, String> {
