@@ -1,0 +1,104 @@
+#!/bin/sh
+set -eu
+umask 077
+
+bin=$1 action=$2
+shift 2
+usage() {
+    printf '%s\n' \
+        'usage: coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
+        '       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]'
+}
+invalid() {
+    usage >&2
+    exit 2
+}
+refuse() {
+    printf 'coven CI: %s\n' "$*" >&2
+    exit 2
+}
+physical_file() {
+    case "$1" in /*) path=$1 ;; *) path=$PWD/$1 ;; esac
+    parent=$(CDPATH='' cd -- "${path%/*}/" && pwd -P) || return 1
+    printf '%s/%s\n' "${parent%/}" "${path##*/}"
+}
+
+origin= key= ca= pin= first= second= positional=no count=0
+while [ "$#" -gt 0 ]; do
+    flag=
+    if [ "$positional" = no ]; then
+        case "$1" in
+            --help|-h) usage; exit 0 ;;
+            --) positional=yes; shift; continue ;;
+            --*=*) flag=${1%%=*}; value=${1#*=}; shift ;;
+            --*) [ "$#" -ge 2 ] || invalid; flag=$1 value=$2; shift 2 ;;
+            -*) invalid ;;
+        esac
+    fi
+    case "$flag" in
+        --origin) origin=$value ;;
+        --key) key=$value ;;
+        --ca-file) ca=$value ;;
+        --ca-pin) pin=$value ;;
+        '')
+            case "$count" in 0) first=$1 ;; 1) second=$1 ;; *) invalid ;; esac
+            count=$((count + 1))
+            shift
+            ;;
+        *) invalid ;;
+    esac
+done
+[ -n "$origin" ] && [ -n "$key" ] || invalid
+case "$action:$count" in stage:1|receipt:2) ;; *) invalid ;; esac
+key=$(physical_file "$key") || refuse 'cannot locate the runner key directory'
+if [ -z "$ca" ]; then
+    for candidate in "${SSL_CERT_FILE:-}" /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do
+        if [ -n "$candidate" ] && [ -f "$candidate" ]; then ca=$candidate; break; fi
+    done
+fi
+[ -n "$ca" ] || refuse 'supply a PEM CA bundle with --ca-file'
+ca=$(PATH=/usr/bin:/bin realpath -- "$ca") || refuse 'cannot locate the CA file'
+if [ -z "$pin" ]; then
+    pin=$("$bin/ci_ca_native" --ca-file "$ca") || refuse 'cannot read the CA bundle'
+fi
+
+if [ "$action" = stage ]; then
+    bundle=$(physical_file "$first") || refuse 'cannot locate the release directory'
+    exec "$bin/coven_ci_native" --bundle "$bundle" -- "$action" "$origin" "$ca" "$pin" "$key" '' ''
+fi
+
+# A receipt carries no release bytes. Give the same manifest a private empty
+# file and keep stdin bound to the caller's token while supervising the worker.
+work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-ci.XXXXXX")
+child= starting=no cancelled=
+cleanup() {
+    if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    /bin/rm -rf -- "$work"
+}
+cancel() {
+    if [ "$starting" = yes ]; then
+        cancelled=$1
+    else
+        exit "$1"
+    fi
+}
+trap cleanup EXIT
+trap 'cancel 129' HUP
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+: > "$work/empty"
+exec 3<&0
+starting=yes
+"$bin/coven_ci_native" --bundle "$work/empty" -- "$action" "$origin" "$ca" "$pin" "$key" "$first" "$second" <&3 3<&- &
+child=$!
+starting=no
+if [ -n "$cancelled" ]; then exit "$cancelled"; fi
+exec 3<&-
+code=0
+wait "$child" || code=$?
+child=
+exit "$code"

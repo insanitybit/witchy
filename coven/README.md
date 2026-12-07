@@ -67,6 +67,16 @@ Use `coven ci public-key --key runner.seed` to print the public key for
 CI enrollment. The native signer opens the runner's private 32-byte seed
 and prints the enrollment key as JSON.
 
+```sh
+coven ci stage candidate.coven --origin "$ci_origin" --key runner.seed \
+  --ca-file ci-roots.pem --ca-pin "$ci_ca_pin" < oidc-token
+coven ci receipt example "$candidate_digest" --origin "$ci_origin" --key runner.seed \
+  --ca-file ci-roots.pem --ca-pin "$ci_ca_pin" < fresh-oidc-token
+```
+
+Each command reads a CI identity token from standard input and writes the
+verified receipt as JSON. The signer and HTTPS worker use separate grants.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
 private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic

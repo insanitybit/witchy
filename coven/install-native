@@ -37,11 +37,11 @@ for entry in inspect_release_native pack_release_native tuf_publisher_sign_nativ
     tuf_prepare_repository_native tuf_pack_repository_commit tuf_commit_repository \
     tuf_rotate_policy tuf_rotate_publish_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
-    tuf_checkpoint_root_cursor tuf_get tuf_extract; do
+    tuf_checkpoint_root_cursor tuf_get tuf_extract ci_ca_native coven_ci_native; do
     manifest=$source/$entry.native.grants.toml
     output=$stage/bin/$entry
     case "$entry" in
-        tuf_fetch_staged|coven_fetch_native)
+        tuf_fetch_staged|coven_fetch_native|coven_ci_native)
             sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
                 "$manifest" > "$stage/$entry.toml"
             manifest=$stage/$entry.toml
@@ -62,6 +62,8 @@ done
     --target=native "--manifest=$source/mirror-check.native.grants.toml"
 "$compiler" build "$source/ci_sign.wy" -o "$stage/bin/ci-sign-native" \
     --target=native "--manifest=$source/ci-sign.native.grants.toml"
+"$compiler" build "$source/ci_post.wy" -o "$stage/bin/ci-post-native" \
+    --target=native "--manifest=$source/ci-post.native.grants.toml"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
@@ -82,6 +84,7 @@ cp -- "$source/coven-native-publish" "$stage/bin/coven-native-publish"
 cp -- "$source/coven-native-serve" "$stage/bin/coven-native-serve"
 cp -- "$source/coven-native-tls-prepare" "$stage/bin/coven-native-tls-prepare"
 cp -- "$source/coven-native-mirror-check" "$stage/bin/coven-native-mirror-check"
+cp -- "$source/coven-native-ci" "$stage/bin/coven-native-ci"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

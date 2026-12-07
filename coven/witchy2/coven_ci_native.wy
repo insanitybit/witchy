@@ -1,0 +1,263 @@
+// Keep the seed and the network in separate workers. Request data travels on
+// stdin, including the OIDC token, signature and exact staged release bytes.
+import "tuf/base64url.wy"
+import "tuf/canonical.wy"
+import "tuf/coordinate.wy"
+import "tuf/package.wy"
+import "tuf/package_record.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import exec
+import fs
+import json_tree
+import span
+import string
+import text
+import url
+import vec
+
+fn main(bundle: File<Read>, input: Console<Read>, tools: Exec, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = run(&bundle, &input, &tools, &args, &allocator)
+    bundle.close()
+    let Ok(receipt) = move result else Err(code):
+        report(&err, code, &allocator)
+        return Err(1)
+    out.write_string(&receipt)
+    receipt.close()
+    out.print_byte(10)
+    return Ok(())
+
+fn report(err: &Stderr, code: U64, allocator: &Allocator):
+    if code >= 400 && code <= 599:
+        if let Ok(text) = http_error(code, allocator):
+            write_error(err, text.span())
+            text.close()
+            return
+    let message: Text = match code:
+        2:
+            "coven: CI HTTPS transport failed\n"
+        3:
+            "coven: invalid CI HTTPS response framing\n"
+        4:
+            "coven: CI HTTPS server authentication or handshake failed\n"
+        5:
+            "coven: invalid CI HTTPS CA bundle\n"
+        6:
+            "coven: invalid private CI challenge response\n"
+        7:
+            "coven: private CI receipt differs from the request\n"
+        8:
+            "coven: CI HTTPS CA bundle does not match its pin\n"
+        _:
+            "coven: native CI request refused\n"
+    for byte in message.as_str().as_bytes():
+        err.print_byte(*byte)
+
+fn write_error(err: &Stderr, text: Span):
+    for byte in text.as_bytes():
+        err.print_byte(*byte)
+
+fn http_error(code: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var message: String = String.with_capacity(allocator, 64)?:
+        message.push_text(allocator, "coven: private CI service returned HTTP ")?
+        message.push_u64(allocator, code)?
+        message.push_text(allocator, "\n")?
+        return Ok(move message)
+
+fn run(bundle: &File<Read>, input: &Console<Read>, tools: &Exec, args: &Args, allocator: &Allocator) -> Result<String, U64>:
+    if args.count() != 7:
+        return Err(1)
+    using mode: String = argument(args, 0, allocator)?:
+        let stage = mode.equals_text("stage")
+        if !stage && !mode.equals_text("receipt"):
+            return Err(1)
+        using token: String = read_token(input, allocator)?:
+            let capacity: U64 = if stage: 1048576 else: 0
+            using var bytes: Vec<U8> = Vec.filled(allocator, capacity, 0)?:
+                let Ok(length) = bundle.read_to_end_into(bytes.as_mut_slice()) else Err(reason):
+                    return Err(1)
+                return with_bundle(tools, args, &token, stage, bytes.as_slice().part(0, length), allocator)
+
+fn with_bundle(tools: &Exec, args: &Args, token: &String, stage: Bool, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    if stage:
+        return stage_bundle(tools, args, token, body, allocator)
+    using name: String = argument(args, 5, allocator)?:
+        using digest: String = argument(args, 6, allocator)?:
+            if !package_name(name.span()) || !valid_pin(digest.span()):
+                return Err(1)
+            return exchange(tools, args, token, name.span(), &digest, "/v1/ci/receipt", body, allocator)
+
+fn argument(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(value): String = args.get(allocator, index) else Err(reason):
+        return Err(1)
+    return Ok(move value)
+
+fn read_token(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
+    using var bytes: Vec<U8> = Vec.filled(allocator, 8194, 0)?:
+        return capture_token(input, bytes.as_mut_slice(), allocator)
+
+fn capture_token(input: &Console<Read>, bytes: &mut [U8], allocator: &Allocator) -> Result<String, U64>:
+    var length: U64 = 0
+    var next = input.next_byte()
+    while next <= 255:
+        if length == 8194:
+            return Err(1)
+        bytes[length] = U8.truncate(next)
+        length += 1
+        next = input.next_byte()
+    while length > 0:
+        if bytes[length - 1] != 10 && bytes[length - 1] != 13:
+            break
+        length -= 1
+    if length == 0 || length > 8192:
+        return Err(1)
+    let token = Span.of(bytes.part(0, length))
+    let Ok(first) = token.split('.') else Err(reason):
+        return Err(1)
+    let Ok(last) = first.tail.split('.') else Err(reason):
+        return Err(1)
+    if !base64_token(first.head) || !base64_token(last.head) || !base64_token(last.tail):
+        return Err(1)
+    return token.to_string(allocator)
+
+fn base64_token(value: Span) -> Bool:
+    if value.is_empty():
+        return false
+    for byte in value.as_bytes():
+        if !base64_byte(*byte):
+            return false
+    return true
+
+fn base64_byte(value: U8) -> Bool:
+    return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9') || value == '-' || value == '_'
+
+fn valid_pin(value: Span) -> Bool:
+    if value.len() != 103 || !value.starts_with_text("sha384:"):
+        return false
+    for byte in value.part(7, value.len()).as_bytes():
+        if !(*byte >= '0' && *byte <= '9') && !(*byte >= 'a' && *byte <= 'f'):
+            return false
+    return true
+
+fn stage_bundle(tools: &Exec, args: &Args, token: &String, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    let payload = Span.of(body)
+    let Ok(header) = package_header(payload) else Err(reason):
+        return Err(1)
+    if let Err(reason) = validate_package_contents(payload, header, allocator):
+        return Err(1)
+    using digest: String = digest_text(body, allocator)?:
+        return exchange(tools, args, token, header.name, &digest, "/v1/ci/stage", body, allocator)
+
+type Server:
+    origin: &String
+    endpoint: &String
+    ca: &String
+    pin: &String
+
+fn exchange(tools: &Exec, args: &Args, token: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    using origin: String = argument(args, 1, allocator)?:
+        let Ok(parsed): HttpOrigin = parse_origin(origin.span()) else Err(reason):
+            return Err(1)
+        if !parsed.is_https():
+            return Err(1)
+        using var endpoint: String = String.with_capacity(allocator, 259)?:
+            endpoint.push_utf8_slice(allocator, parsed.hostname().as_bytes())?
+            endpoint.push_text(allocator, ":")?
+            endpoint.push_u64(allocator, parsed.port())?
+            using ca: String = argument(args, 2, allocator)?:
+                using pin: String = argument(args, 3, allocator)?:
+                    if !valid_pin(pin.span()):
+                        return Err(1)
+                    using key: String = argument(args, 4, allocator)?:
+                        return request_to(tools, &origin, &endpoint, &ca, &pin, &key, token, name, digest, route, body, allocator)
+
+fn request_to(tools: &Exec, origin: &String, endpoint: &String, ca: &String, pin: &String, key: &String, token: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    let server = Server(origin, endpoint, ca, pin)
+    return request(tools, &server, key, token, name, digest, route, body, allocator)
+
+fn request(tools: &Exec, server: &Server, key: &String, token: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    using var challenge: String = request_prefix(server, "/v1/ci/challenge", 0, allocator)?:
+        challenge.push_text(allocator, "}\n")?
+        using response: String = post(tools, server, &challenge, body.part(0, 0), allocator)?:
+            let parsed = parse_release_json(&response, allocator)?
+            let found = nonce_from(&parsed, allocator)
+            parsed.discard()
+            let Ok(nonce): String = move found else Err(reason):
+                return Err(reason)
+            using captured: String = move nonce:
+                return signed_request(tools, server, key, token, &captured, name, digest, route, body, allocator)
+
+fn nonce_from(reply: &Json, allocator: &Allocator) -> Result<String, U64>:
+    let nonce = string_field(reply, "nonce")?
+    if !nonce.span().is_empty() && nonce.byte_len() <= 128:
+        for byte in nonce.as_bytes():
+            if *byte != '.' && !base64_byte(*byte):
+                return Err(1)
+        return nonce.span().to_string(allocator)
+    return Err(1)
+
+fn request_prefix(server: &Server, route: Text, size: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var header: String = String.with_capacity(allocator, 512)?:
+        header.push_text(allocator, "{\"ca_pin\":\"")?
+        header.push_string(allocator, server.pin)?
+        header.push_text(allocator, "\",\"origin\":\"")?
+        header.push_string(allocator, server.origin)?
+        header.push_text(allocator, "\",\"route\":\"")?
+        header.push_text(allocator, route)?
+        header.push_text(allocator, "\",\"body_size\":")?
+        header.push_u64(allocator, size)?
+        return Ok(move header)
+
+fn signed_request(tools: &Exec, server: &Server, key: &String, token: &String, nonce: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    using var header: String = request_prefix(server, route, body.len(), allocator)?:
+        header.push_text(allocator, ",\"token\":\"")?
+        header.push_string(allocator, token)?
+        header.push_text(allocator, "\",\"nonce\":\"")?
+        header.push_string(allocator, nonce)?
+        header.push_text(allocator, "\",\"package\":\"")?
+        header.push_utf8_slice(allocator, name.as_bytes())?
+        header.push_text(allocator, "\",\"digest\":\"")?
+        header.push_string(allocator, digest)?
+        header.push_text(allocator, "\"")?
+        let sign = tools.command("ci-sign-native").arg("--key").arg_string(key).deadline_ms(4000)
+        using signature: String = read_worker(sign.input(header.as_bytes()).input_text(",\"mode\":\"sign\"}\n").input(body).run(), allocator)?:
+            if signature.byte_len() != 6171 || !signature.span().ends_with_text("\n"):
+                return Err(1)
+            let proof = signature.span().part(0, signature.byte_len() - 1)
+            using decoded: Vec<U8> = unpadded_base64url(proof.as_bytes(), allocator, 4627)?:
+                if decoded.len() != 4627:
+                    return Err(1)
+            header.push_text(allocator, ",\"proof\":\"")?
+            header.push_utf8_slice(allocator, proof.as_bytes())?
+            header.push_text(allocator, "\"}\n")?
+            using reply: String = post(tools, server, &header, body, allocator)?:
+                let parsed = parse_release_json(&reply, allocator)?
+                let result = release_json(&parsed, allocator)
+                parsed.discard()
+                return move result
+
+fn post(tools: &Exec, server: &Server, request: &String, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    let transport = tools.command("ci-post-native").arg("--ca-file").arg_string(server.ca)
+    let command = transport.arg("--endpoint").arg_string(server.endpoint).deadline_ms(12000)
+    using wire: String = read_worker(command.input(request.as_bytes()).input(body).run(), allocator)?:
+        return verified_reply(wire.span(), server.pin.span(), allocator)
+
+fn verified_reply(wire: Span, pin: Span, allocator: &Allocator) -> Result<String, U64>:
+    if wire.starts_with_text("refused ") && wire.ends_with_text("\n") && wire.len() >= 10 && wire.len() <= 12:
+        return Err(wire.part(8, wire.len() - 1).parse_u64()?)
+    let Ok(frame) = wire.split(10) else Err(reason):
+        return Err(1)
+    if !frame.head.starts_with_text("verified ") || !frame.head.part(9, frame.head.len()).same(pin) || frame.tail.len() > 16384:
+        return Err(1)
+    return frame.tail.to_string(allocator)
+
+fn read_worker(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(run): Run = move result else Err(reason):
+        return Err(1)
+    if run.code() != 0 || run.raw_err_byte() != 256:
+        return Err(1)
+    let Ok(reply): String = run.read_text(allocator) else Err(reason):
+        return Err(1)
+    return Ok(move reply)

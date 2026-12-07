@@ -1,0 +1,12 @@
+import "tuf/release_trust.wy"
+import console
+import fs
+import string
+import tls_trust_pem
+
+fn main(roots: File<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    using pem: String = read_trust_pem(move roots, &allocator)?:
+        using pin: String = digest_text(pem.as_bytes(), &allocator)?:
+            out.write_string(&pin)
+            out.print_byte(10)
+            return Ok(())

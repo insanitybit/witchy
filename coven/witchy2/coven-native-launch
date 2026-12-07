@@ -8,6 +8,8 @@ usage() {
         'Usage: coven inspect RELEASE' \
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
         '       coven ci public-key --key SEED' \
+        '       coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
+        '       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
         '       coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE' \
         '       coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN [--route timestamp|catalog] [--executable-pin PIN]' \
         '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
@@ -27,6 +29,10 @@ fi
 bin=${coven_installed_bin:-}
 if [ -z "$bin" ]; then
     bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = ci ] && { [ "${2:-}" = stage ] || [ "${2:-}" = receipt ]; }; then
+    shift
+    exec /bin/sh "$bin/coven-native-ci" "$bin" "$@"
 fi
 if [ "${1:-}" = ci ] && [ "${2:-}" = public-key ]; then
     shift 2
