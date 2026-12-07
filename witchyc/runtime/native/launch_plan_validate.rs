@@ -33,7 +33,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
         b"dir" => 7,
         b"file" | b"input" | b"secret" | b"private-seed" | b"private-tls-key" | b"sqlite-publish" | b"read-alias" => 5,
         b"exec" | b"local-service" | b"limit-arg" => 4,
-        b"write-file" | b"write-file-sync" => 6,
+        b"write-file" | b"write-file-sync" | b"private-tls-key-id" => 6,
         b"sqlite" | b"locked-dir" | b"locked-public-dir" => 8,
         _ => return None,
     })

@@ -204,7 +204,9 @@ checked `main`, before proof work:
   TLS server CertificateVerify transcripts. Its launch also excludes
   writable files and directories. Set `private_tls_key = true` to bind the
   key to a launch path argument. The private-file checks below also apply
-  to that key, with a size limit of 4096 bytes.
+  to that key, with a size limit of 4096 bytes. A private TLS key can also
+  specify `identity = { from = "arg", name = ID }` to require the opened key's
+  `DEVICE:INODE` to match an object argument.
   An `Mldsa87Signer` loads a 32-byte seed from a descriptor and exposes
   signing and the public key. Its `use` fixes either an application domain
   (`sign/ml-dsa-87/DOMAIN`, with spaces escaped as `%20`) or TUF targets

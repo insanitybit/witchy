@@ -63,12 +63,14 @@ identity() {
     /usr/bin/stat -c '%d:%i' -- "$1" 2>/dev/null || /usr/bin/stat -f '%d:%i' -- "$1"
 }
 mirror_id=$(identity "$mirror") || refuse 'cannot identify the mirror directory'
+key_id=$(identity "$key") || refuse 'cannot identify the TLS key'
 root_id=$(identity /)
 [ "$mirror_id" != "$root_id" ] || refuse 'the mirror directory cannot be the filesystem root'
 
+set -- "$bin/mirror-serve" --mirror "$mirror" --published-id "$mirror_id" \
+    --binding "$listen" --tls-key "$key" --tls-key-id "$key_id"
 if [ -z "$ca" ]; then
-    exec /usr/bin/env -i "$bin/mirror-serve" --mirror "$mirror" --published-id "$mirror_id" \
-        --binding "$listen" --tls-key "$key" </dev/null >/dev/null
+    exec /usr/bin/env -i "$@" </dev/null >/dev/null
 fi
 
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-serve.XXXXXX")
@@ -101,7 +103,7 @@ start() {
 }
 
 start "$bin/mirror-serve-check" --mirror "$mirror" --published-id "$mirror_id" \
-    --ca-file "$ca" --tls-key "$key" > "$work/identity"
+    --ca-file "$ca" --tls-key "$key" --tls-key-id "$key_id" > "$work/identity"
 code=0
 wait "$child" || code=$?
 child=
@@ -117,12 +119,10 @@ esac
 if [ -z "$notify" ]; then
     cleanup
     trap - EXIT
-    exec /usr/bin/env -i "$bin/mirror-serve" --mirror "$mirror" --published-id "$mirror_id" \
-        --binding "$listen" --tls-key "$key" </dev/null >/dev/null
+    exec /usr/bin/env -i "$@" </dev/null >/dev/null
 fi
 
-start "$bin/mirror-serve" --mirror "$mirror" --published-id "$mirror_id" \
-    --binding "$listen" --tls-key "$key" > "$work/readiness"
+start "$@" > "$work/readiness"
 attempt=0
 while [ "$attempt" -lt 200 ] && kill -0 "$child" 2>/dev/null; do
     if IFS= read -r marker < "$work/readiness"; then

@@ -6,6 +6,7 @@ mirror = { type = "path", required = true }
 published-id = { type = "object", required = true }
 ca-file = { type = "path", required = true }
 tls-key = { type = "path", required = true }
+tls-key-id = { type = "object", required = true }
 
 [dirs]
 root = { root = { from = "arg", name = "mirror" }, rights = ["Read"], policy = "data-only", identity = { from = "arg", name = "published-id" } }
@@ -17,7 +18,7 @@ ca = { from = "arg", name = "ca-file" }
 clock = true
 
 [secrets]
-signer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "tls-key" }, private_tls_key = true }
+signer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "tls-key" }, private_tls_key = true, identity = { from = "arg", name = "tls-key-id" } }
 
 [limits]
 deadline-ms = 4000
