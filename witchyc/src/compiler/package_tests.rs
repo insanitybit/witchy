@@ -1,4 +1,5 @@
 //! Build package test images and adapters from one resolved source snapshot.
+mod case_glob;
 mod origin;
 
 use crate::compiler::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
@@ -303,6 +304,7 @@ const DEFAULT_CASE_DEADLINE: u32 = 100;
 pub struct NativeTestSelection<'a> {
     pub list: bool,
     pub case: Option<&'a str>,
+    pub filter: Option<&'a str>,
 }
 
 struct NativeRun<'a> {
@@ -1418,6 +1420,13 @@ fn native_case_inputs(
     mut run: Option<&mut NativeRun<'_>>,
 ) -> Result<Vec<Option<Vec<u8>>>, String> {
     let selected = run.as_ref().and_then(|run| run.selection.case);
+    let filter = run.as_ref().and_then(|run| run.selection.filter)
+        .filter(|pattern| !pattern.is_empty())
+        .map(case_glob::CaseGlob::parse);
+    let includes = |id: &str| {
+        selected.is_none_or(|case| case == id)
+            && filter.as_ref().is_none_or(|pattern| pattern.matches(id))
+    };
     if let Some(id) = selected && !cases.iter().any(|case| case_id(case) == id) {
         return Err(format!("unknown selected case {id}"));
     }
@@ -1425,7 +1434,7 @@ fn native_case_inputs(
         let mut listed: Vec<_> = cases.iter().map(|case| (case_id(case), case)).collect();
         listed.sort_by(|(left, _), (right, _)| left.cmp(right));
         for (id, case) in listed {
-            if selected.is_some_and(|selected| selected != id) { continue; }
+            if !includes(&id) { continue; }
             let slots = case.slots.iter().map(|(name, kind)| format!("{name}: {}", kind.label()))
                 .collect::<Vec<_>>().join(", ");
             run.listing.push(format!("{id} {slots}"));
@@ -1458,7 +1467,7 @@ fn native_case_inputs(
         }
         let id = case_id(case);
         let mut provided = providers.remove(id.as_str()).unwrap_or_default();
-        if selected.is_some_and(|selected| selected != id) {
+        if !includes(&id) {
             inputs.push(None);
             if let Some(run) = &mut run { run.cases.push(RunCase::default()); }
             continue;

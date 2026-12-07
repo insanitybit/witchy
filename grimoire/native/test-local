@@ -5,7 +5,7 @@ umask 077
 bin=$1
 shift
 usage() {
-    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list] [--case ID] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
 }
 mode=auto
 case "${1:-}" in
@@ -25,7 +25,7 @@ validate_bindings() {
                 ;;
             --word|--bytes|--fixture|--read-dir|--write-dir) ;;
             --list) selected=true; shift; continue ;;
-            --case) selected=true ;;
+            --case|--filter) selected=true ;;
             *) return 2 ;;
         esac
         if [ "$#" -lt 2 ]; then return 2; fi
@@ -33,8 +33,8 @@ validate_bindings() {
     done
 }
 leading_list=false
-leading_case_set=false
-leading_case=
+leading_selector=
+leading_pattern=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --list)
@@ -42,10 +42,10 @@ while [ "$#" -gt 0 ]; do
             leading_list=true
             shift
             ;;
-        --case)
-            if [ "$leading_case_set" = true ] || [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
-            leading_case_set=true
-            leading_case=$2
+        --case|--filter)
+            if [ -n "$leading_selector" ] || [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
+            leading_selector=$1
+            leading_pattern=$2
             shift 2
             ;;
         *) break ;;
@@ -82,7 +82,7 @@ case "$mode" in
         ;;
 esac
 if [ "$leading_list" = true ]; then set -- --list "$@"; fi
-if [ "$leading_case_set" = true ]; then set -- --case "$leading_case" "$@"; fi
+if [ -n "$leading_selector" ]; then set -- "$leading_selector" "$leading_pattern" "$@"; fi
 if [ "$mode" != --projects ]; then
     if ! validate_bindings "$@"; then usage >&2; exit 2; fi
     if [ "$selected" = true ]; then package=true; fi

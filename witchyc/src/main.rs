@@ -20,7 +20,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{NativeTestInput, NativeTestProduction, NativeTestSelection};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list] [--case ID] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -35,7 +35,12 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--run" if !run => run = true,
             "--run-private" if !run => { run = true; private = true; }
             "--list" if !selection.list => selection.list = true,
-            "--case" if selection.case.is_none() => selection.case = Some(options.next().ok_or(usage)?),
+            "--case" if selection.case.is_none() && selection.filter.is_none() => {
+                selection.case = Some(options.next().ok_or(usage)?);
+            }
+            "--filter" if selection.filter.is_none() && selection.case.is_none() => {
+                selection.filter = Some(options.next().ok_or(usage)?);
+            }
             "--project-manifest-snapshot" if manifest_snapshot.is_none() => manifest_snapshot = Some(Path::new(options.next().ok_or(usage)?)),
             "--frozen-packages" if frozen_packages.is_none() => {
                 let author = Path::new(options.next().ok_or(usage)?);
@@ -61,7 +66,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
         }
     }
     if (!run && !inputs.is_empty()) || (!private && (
-        manifest_snapshot.is_some() || case_deadline.is_some() || selection.list || selection.case.is_some()
+        manifest_snapshot.is_some() || case_deadline.is_some() || selection.list || selection.case.is_some() || selection.filter.is_some()
     )) { return Err(usage); }
     if frozen_packages.is_some() && manifest_snapshot.is_none() { return Err(usage); }
     let production = if let Some(entry) = entry {

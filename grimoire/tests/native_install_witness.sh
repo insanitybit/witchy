@@ -73,6 +73,15 @@ test "$(grimoire test --list fixture-library)" = 'test.wy::directories input: &D
 test.wy::selected '
 test "$(grimoire test fixture-library --case test.wy::selected)" = 'ok test.wy::selected'
 test "$(grimoire test --case test.wy::selected fixture-library --list)" = 'test.wy::selected '
+test "$(grimoire test --filter '*::[rs]electe?' fixture-library)" = 'ok test.wy::selected'
+test "$(grimoire test fixture-library --list --filter '*::[!s]*')" = 'test.wy::directories input: &Dir<Read>, output: &Dir<Write>'
+unmatched=$(grimoire test fixture-library --filter 'unmatched/*')
+test -z "$unmatched"
+if grimoire test fixture-library --case test.wy::selected --filter '*' > "$work/output" 2> "$work/error"; then
+    echo "package test accepted two selection modes" >&2
+    exit 1
+fi
+test ! -s "$work/output"
 if grimoire test fixture-library --case test.wy::missing > "$work/output" 2> "$work/error"; then
     echo "package test accepted an unknown case" >&2
     exit 1
