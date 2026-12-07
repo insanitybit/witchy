@@ -12,13 +12,15 @@ import time
 LISTENER = """
 import os, pathlib, socket, sys
 root = pathlib.Path(sys.argv[1])
-for secret in (6, 7):
+def identity(info):
+    return (info.st_dev, info.st_ino)
+private = {identity((root / name).stat()) for name in ('boot', 'private key')}
+for descriptor in range(256):
     try:
-        os.fstat(secret)
+        opened = os.fstat(descriptor)
     except OSError:
-        pass
-    else:
-        raise AssertionError('listener received a worker input')
+        continue
+    assert identity(opened) not in private, 'listener received a worker input'
 root.joinpath('listener.pid').write_text(str(os.getpid()))
 with socket.socket(fileno=9) as connection, connection.makefile('rb') as reader:
     print('READY', flush=True)
@@ -81,7 +83,13 @@ def exercise(relay, action):
             with subprocess.Popen(command, env={"NOTIFY_SOCKET": str(readiness)},
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
-                    assert notified.recv(16) == b"READY=1"
+                    try:
+                        assert notified.recv(16) == b"READY=1"
+                    except TimeoutError as error:
+                        if process.poll() is None:
+                            process.kill()
+                        output, diagnostics = process.communicate(timeout=2)
+                        raise AssertionError((process.returncode, output, diagnostics)) from error
                     until = time.monotonic() + 4
                     gate = "refused" if action == "replace" else "handler.pid"
                     while not (root / gate).exists():
