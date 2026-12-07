@@ -1,0 +1,38 @@
+[launch]
+version = 1
+
+[flags]
+state = { type = "path", required = true }
+guard = { type = "path", required = true }
+root = { type = "path", required = true }
+trust = { type = "path", required = true }
+
+[dirs]
+state = { root = { from = "arg", name = "state" }, rights = ["Write"] }
+guard = { root = { from = "arg", name = "guard" }, rights = ["Read"], lock-ms = 30000 }
+
+[files]
+roots = { from = "arg", name = "root" }
+
+[input]
+trust = { from = "arg", name = "trust" }
+
+[exec]
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["tuf_fetch_staged", "tuf_prepare_cache"] }
+
+[args]
+args = { count = 12, max-bytes = 10240 }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 4800000
+exec-deadline-ms = 77000
+exec-processes = 270
+exec-bytes = 65536
+heap-bytes = 8388608
+file-bytes = 512000
+input-bytes = 262145
+fs-bytes = 524288
+output-bytes = 1024

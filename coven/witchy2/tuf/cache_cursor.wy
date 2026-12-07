@@ -1,0 +1,13 @@
+import span
+
+pub fn cursor_revision(path: Span) -> Result<U64, U64>:
+    if path.len() < 24 || path.len() > 39 || !path.starts_with_text("root_history/") || !path.ends_with_text(".root.json"):
+        return Err(1)
+    let digits = path.part(13, path.len() - 10)
+    let first = digits.byte_or_end(0)
+    if first < '1' || first > '9':
+        return Err(1)
+    let revision = digits.parse_u64()?
+    if revision >= 9007199254740992:
+        return Err(1)
+    return Ok(revision)

@@ -455,6 +455,29 @@ python3 coven/witchy2/tests/native_selection_checkpoint_witness.py \
   "$work/selector" "$work/selection-checkpoint" "$selector_fixture"
 ```
 
+### Install the native HTTPS fetch client
+
+Run this from the repository root with a native `witchyc` built with the
+pinned AWS-LC FIPS provider and the pinned Lean SDK configured in
+`WITCHY_WASM_LEAN_ROOT`.
+
+```sh
+prefix="$HOME/.local/coven-native"
+coven/install-native "$prefix" witchyc/target/release/witchyc
+"$prefix/bin/coven" tuf fetch lib 1.0.0 \
+  --registry "$https_origin" --id "$registry_id" \
+  --root root.json --root-pin "$root_pin" \
+  --trust trust.json --trust-pin "$trust_pin" --out lib.coven
+```
+
+Use `--ca-file` and `--ca-pin` for a separately provisioned mirror CA,
+and `--expect-snapshot`, `--expect-target`, and `--expect` for lockfile
+pins. Installation claims a fresh prefix. The client reads and updates the
+existing Coven TUF cache under `XDG_STATE_HOME` or `~/.local/state`.
+Each fetch refreshes its working metadata from the mirror and leaves the
+durable rollback state available for the next command. This native
+installer provides `coven tuf fetch` for HTTPS origins.
+
 ### Qualify locked selection from staged metadata
 
 `tuf_fetch_staged` acquires the cache lock in its working directory. It runs
@@ -510,8 +533,8 @@ the requested release, the coordinator checks the snapshot and sealed
 target pins, downloads the exact signed target, and invokes
 `tuf_extract`. The extractor checks the release evidence and source pin
 before creating the output exclusively. A completed fetch returns the
-same JSON receipt as `coven tuf fetch`. The installed command still
-needs to drive the root and metadata refresh steps.
+same JSON receipt as `coven tuf fetch`. The native command drives this
+protocol through the root and metadata refresh steps.
 
 ```sh
 python3 coven/witchy2/tests/native_staged_fetch_witness.py \

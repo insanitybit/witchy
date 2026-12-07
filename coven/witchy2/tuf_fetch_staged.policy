@@ -36,4 +36,5 @@ tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:0baf7642b2d7d2344b7
 tuf/root_download.wy: Allocator, Args, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:814b347b62047095d35d5ea01995aa070fa223bdcf7e6fef17c8e61a6d0f9d0d5a17ae88d33eea141bd0fac472adaaf1
 tuf/metadata_download.wy: Allocator, Args, Dir<Write>, Exec ; no unchecked ; digest sha384:10898782fe958cea6dbc39b978ea94b1d1313489ebd63f358babef029fdfd2774f3894d3839a4e60197d7778cf0c6a86
 tuf/package_fetch.wy: Allocator, Args, Dir<Write>, Exec ; no unchecked ; digest sha384:ae4efcffbd7aa3538333235a80de401862a0265e572b377a12281948ac3225c893ec3c5cefddff36859b5bb6a3265a19
-tuf_fetch_staged.wy: Allocator, Args, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run ; no unchecked ; digest sha384:4e195f57d98738d856fb1d91ecec8e8773788ecb745532a5125e61a7be42eb8db2f36c62f82fd0f06873bbdf05bae1f7
+tuf/cache_cursor.wy: nothing ; no unchecked ; digest sha384:bda93d682886f586a7fe0cb5983cf7f8245ba3df1f5200eb729a2bc886dfc4a9011e873fe76044b920d9cf825634444a
+tuf_fetch_staged.wy: Allocator, Args, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run ; no unchecked ; digest sha384:9aae54165684f0dc68984819d974c8f1728415eacd205fd041e27100d3ca7641c75b73a65937bb71a0bc1e4a6626c691

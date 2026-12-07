@@ -1,0 +1,210 @@
+import "tuf/coordinate.wy"
+import "tuf/fetch_receipt.wy"
+import "tuf/release_trust.wy"
+import "tuf/signing_input.wy"
+import args
+import console
+import crypto
+import discard
+import encoding
+import exec
+import fs
+import json_strings
+import span
+import string
+import text
+import url
+import vec
+
+fn main(state: Dir<Write>, guard: Dir<Read>, roots: File<Read>, trust: Console<Read>, tools: Exec, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    guard.close()
+    let result = fetch(&state, move roots, &trust, &tools, &args, &allocator)
+    state.close()
+    if let Ok(receipt) = move result:
+        out.write_string(&receipt)
+        receipt.close()
+        return Ok(())
+    let message: Text = "coven: native TUF fetch refused\n"
+    for index in 0..message.byte_len():
+        if let Ok(byte) = message.byte_at(index):
+            err.print_byte(byte)
+    return Err(1)
+
+fn fetch(state: &Dir<Write>, roots: File<Read>, trust: &Console<Read>, tools: &Exec, args: &Args, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(initial): String = roots.read_text_bounded(allocator, 512000) else Err(error):
+        return Err(1)
+    using root: String = move initial:
+        if args.count() != 12 || root.byte_len() == 0:
+            return Err(1)
+        using size: String = argument(args, 11, allocator)?:
+            let count = receipt_number(size.span(), 262144)?
+            using policy: Vec<U8> = read_signing_bytes(count, trust, allocator)?:
+                using key: String = cache_name(args, &root, policy.as_slice(), allocator)?:
+                    if let Err(error) = state.make_dir(key.as_str()):
+                        let exists: Bool = if let AlreadyExists = error: true else: false
+                        if !exists:
+                            return Err(1)
+                    return refresh(state, tools, args, &key, &root, policy.as_slice(), allocator)
+
+fn argument(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(value): String = args.get(allocator, index) else Err(error):
+        return Err(1)
+    return Ok(move value)
+
+fn cache_name(args: &Args, root: &String, trust: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    using origin: String = argument(args, 0, allocator)?:
+        validate_origin(&origin)?
+        using root_pin: String = argument(args, 2, allocator)?:
+            require_pin(&root_pin, root.as_bytes(), allocator)?
+            using trust_pin: String = argument(args, 3, allocator)?:
+                require_pin(&trust_pin, trust, allocator)?
+                return cache_digest(&origin, &root_pin, allocator)
+
+fn validate_origin(origin: &String) -> Result<(), U64>:
+    let Ok(parsed): HttpOrigin = parse_origin(origin.span()) else Err(error):
+        return Err(1)
+    if !parsed.is_https():
+        return Err(1)
+    return Ok(())
+
+fn require_pin(pin: &String, bytes: &[U8], allocator: &Allocator) -> Result<(), U64>:
+    using actual: String = digest_text(bytes, allocator)?:
+        if !actual.eq(pin):
+            return Err(1)
+        return Ok(())
+
+fn cache_digest(origin: &String, root_pin: &String, allocator: &Allocator) -> Result<String, U64>:
+    using var key: String = String.with_capacity(allocator, 400)?:
+        key.push_text(allocator, "[")?
+        append_json_string(&mut key, allocator, origin, JsonAscii)?
+        key.push_text(allocator, ",")?
+        append_json_string(&mut key, allocator, root_pin, JsonAscii)?
+        key.push_text(allocator, "]")?
+        var hash: [U8; 32] = [0; 32]
+        if let Err(error) = crypto.sha256(key.as_bytes(), hash.slice_mut()):
+            return Err(1)
+        using var name: String = String.with_capacity(allocator, 64)?:
+            push_hex(&mut name, allocator, hash.slice())?
+            return Ok(move name)
+
+fn refresh(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String, root: &String, trust: &[U8], allocator: &Allocator) -> Result<String, U64>:
+    var version = prepare_cache(state, tools, key, allocator)?
+    if version == 0:
+        using first: String = step(state, tools, args, key, root, trust, true, 1, allocator)?:
+            if !root_reply(&first):
+                return Err(1)
+            version = 1
+    for _ in 0..256:
+        if version == 9007199254740991:
+            break
+        using reply: String = step(state, tools, args, key, root, trust, true, version + 1, allocator)?:
+            if reply.equals_text("root end\n"):
+                break
+            if !root_reply(&reply):
+                return Err(1)
+        version += 1
+    for _ in 0..5:
+        using reply: String = step(state, tools, args, key, root, trust, false, version, allocator)?:
+            if reply.span().starts_with_text("{") && reply.span().ends_with_text("}\n"):
+                return Ok(move reply)
+            if !reply.equals_text("staged\n"):
+                return Err(1)
+    return Err(1)
+
+fn root_reply(receipt: &String) -> Bool:
+    let wire = receipt.span()
+    return wire.len() == 109 && wire.starts_with_text("root\nsha384:") && wire.ends_with_text("\n")
+
+fn prepare_cache(state: &Dir<Write>, tools: &Exec, key: &String, allocator: &Allocator) -> Result<U64, U64>:
+    let Ok(cache): Dir<Write> = state.dir(key.as_str()) else Err(error):
+        return Err(1)
+    let command = tools.command("tuf_prepare_cache").cwd_writable(move cache).deadline_ms(77000)
+    using answer: String = response(command.run(), allocator)?:
+        if answer.equals_text("0\n"):
+            return Ok(0)
+        if answer.byte_len() < 2 || !answer.span().ends_with_text("\n"):
+            return Err(1)
+        return receipt_number(answer.span().part(0, answer.byte_len() - 1), 9007199254740991)
+
+type Transport:
+    origin: String
+    ca: String
+    pin: String
+    path: String
+    snapshot: String
+    target: String
+    source: String
+
+impl Transport:
+    fn discard(self: Transport):
+        let Transport(origin, ca, pin, path, snapshot, target, source) = move self
+        origin.close()
+        ca.close()
+        pin.close()
+        path.close()
+        snapshot.close()
+        target.close()
+        source.close()
+
+fn transport_args(args: &Args, allocator: &Allocator) -> Result<Transport, U64>:
+    using origin: String = argument(args, 0, allocator)?:
+        using ca: String = argument(args, 5, allocator)?:
+            using pin: String = argument(args, 6, allocator)?:
+                using path: String = argument(args, 7, allocator)?:
+                    using snapshot: String = argument(args, 8, allocator)?:
+                        using target: String = argument(args, 9, allocator)?:
+                            let source = argument(args, 10, allocator)?
+                            return Ok(Transport(move origin, move ca, move pin, move path, move snapshot, move target, move source))
+
+fn step(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String, root: &String, trust: &[U8], rotating: Bool, version: U64, allocator: &Allocator) -> Result<String, U64>:
+    let mode: Text = if rotating: "root" else: "refresh"
+    using header: String = selector_header(args, mode, version, root.byte_len(), trust.len(), allocator)?:
+        using config: Transport = transport_args(args, allocator)?:
+            let Ok(cache): Dir<Write> = state.dir(key.as_str()) else Err(error):
+                return Err(1)
+            let started = tools.command("tuf_fetch_staged").cwd_writable(move cache).arg("--").deadline_ms(77000)
+            let console = started.input(header.as_bytes()).input(root.as_bytes()).input(trust)
+            let command = console.arg_string(&config.origin).arg_string(&config.ca)
+            if rotating && config.pin.byte_len() == 0:
+                return response(command.run(), allocator)
+            let pinned = command.arg_string(&config.pin)
+            if rotating:
+                return response(pinned.run(), allocator)
+            let output = pinned.arg_string(&config.path).arg_string(&config.snapshot).arg_string(&config.target).arg_string(&config.source)
+            return response(output.run(), allocator)
+
+fn response(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(run): Run = move result else Err(error):
+        return Err(1)
+    if run.code() != 0 || run.raw_err_byte() != 256:
+        return Err(1)
+    let Ok(receipt): String = run.read_text(allocator) else Err(error):
+        return Err(1)
+    return Ok(move receipt)
+
+fn selector_header(args: &Args, mode: Text, version: U64, root_size: U64, trust_size: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var header: String = String.with_capacity(allocator, 512)?:
+        header.push_text(allocator, "{\"registry\":")?
+        append_argument(&mut header, args, 1, allocator)?
+        header.push_text(allocator, ",\"root\":")?
+        append_argument(&mut header, args, 2, allocator)?
+        header.push_text(allocator, ",\"trust\":")?
+        append_argument(&mut header, args, 3, allocator)?
+        header.push_text(allocator, ",\"coordinate\":")?
+        append_argument(&mut header, args, 4, allocator)?
+        header.push_text(allocator, ",\"mode\":\"")?
+        header.push_text(allocator, mode)?
+        header.push_text(allocator, "\",\"root_version\":")?
+        header.push_u64(allocator, version)?
+        header.push_text(allocator, ",\"root_size\":")?
+        header.push_u64(allocator, root_size)?
+        header.push_text(allocator, ",\"trust_size\":")?
+        header.push_u64(allocator, trust_size)?
+        header.push_text(allocator, "}\n")?
+        if header.byte_len() > 1025:
+            return Err(1)
+        return Ok(move header)
+
+fn append_argument(header: &mut String, args: &Args, index: U64, allocator: &Allocator) -> Result<(), U64>:
+    using value: String = argument(args, index, allocator)?:
+        return append_json_string(header, allocator, &value, JsonAscii)

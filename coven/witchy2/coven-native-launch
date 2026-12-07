@@ -1,0 +1,84 @@
+#!/bin/sh
+# Bind user-selected paths before handing a fetch to the native client.
+set -eu
+umask 077
+
+usage() {
+    printf '%s\n' 'Usage: coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]'
+}
+
+if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
+    usage
+    exit 0
+fi
+if [ "$#" -lt 2 ] || [ "$1" != tuf ] || [ "$2" != fetch ]; then
+    usage >&2
+    exit 2
+fi
+shift 2
+if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
+    usage
+    exit 0
+fi
+if [ "$#" -lt 2 ]; then
+    usage >&2
+    exit 2
+fi
+name=$1
+version=$2
+shift 2
+registry= id= root= root_pin= trust= trust_pin= output= ca= ca_pin= snapshot= target= source=
+while [ "$#" -gt 0 ]; do
+    flag=$1
+    case "$flag" in
+        --*=*) value=${flag#*=}; flag=${flag%%=*}; shift ;;
+        *)
+            if [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
+            value=$2
+            shift 2
+            ;;
+    esac
+    case "$flag" in
+        --registry) registry=$value ;;
+        --id) id=$value ;;
+        --root) root=$value ;;
+        --root-pin) root_pin=$value ;;
+        --trust) trust=$value ;;
+        --trust-pin) trust_pin=$value ;;
+        --out) output=$value ;;
+        --ca-file) ca=$value ;;
+        --ca-pin) ca_pin=$value ;;
+        --expect-snapshot) snapshot=$value ;;
+        --expect-target) target=$value ;;
+        --expect) source=$value ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+
+if [ -z "$registry" ] || [ -z "$id" ] || [ -z "$root" ] || [ -z "$root_pin" ] ||
+   [ -z "$trust" ] || [ -z "$trust_pin" ] || [ -z "$output" ]; then
+    usage >&2
+    exit 2
+fi
+if [ -z "$ca" ]; then
+    for candidate in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do
+        if [ -f "$candidate" ]; then ca=$candidate; break; fi
+    done
+fi
+if [ -z "$ca" ]; then
+    printf '%s\n' 'coven: supply a PEM CA bundle with --ca-file' >&2
+    exit 2
+fi
+bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+root=$(realpath -- "$root")
+trust=$(realpath -- "$trust")
+ca=$(realpath -- "$ca")
+output_dir=$(CDPATH='' cd -- "$(dirname -- "$output")" && pwd -P)
+output=$output_dir/$(basename -- "$output")
+trust_bytes=$(wc -c < "$trust" | tr -d '[:space:]')
+state=${XDG_STATE_HOME:-${HOME:?}/.local/state}/coven/tuf
+mkdir -p -- "$state/.native-client-lock"
+state=$(CDPATH='' cd -- "$state" && pwd -P)
+exec "$bin/coven-fetch-native" --state "$state" --guard "$state/.native-client-lock" --root "$root" --trust "$trust" -- \
+    "$registry" "$id" "$root_pin" "$trust_pin" "$name/$version.coven" \
+    "$ca" "$ca_pin" "$output" "$snapshot" "$target" "$source" "$trust_bytes"

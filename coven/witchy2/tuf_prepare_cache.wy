@@ -1,0 +1,83 @@
+import "tuf/cache_cursor.wy"
+import "tuf/root_download.wy"
+import console
+import discard
+import fs
+import span
+import string
+import text
+
+fn main(cache: Dir<Read>, stage: Dir<Write>, cursor: File<Read>, out: Console<Write>, allocator: Allocator):
+    let result = prepare(&cache, &stage, move cursor, &allocator)
+    cache.close()
+    stage.close()
+    match result:
+        Ok(version):
+            out.write_u64(version)
+            out.print_byte(10)
+        Err(code):
+            out.line("refused")
+
+fn prepare(cache: &Dir<Read>, stage: &Dir<Write>, cursor: File<Read>, allocator: &Allocator) -> Result<U64, U64>:
+    let Ok(entry): String = cursor.read_text_bounded(allocator, 39) else Err(error):
+        return Err(1)
+    using link: String = move entry:
+        let version = if link.byte_len() == 0: 0 else: cursor_revision(link.span())?
+        ensure_directory(stage, "fetch-stage")?
+        ensure_directory(stage, "fetch-stage/root_history")?
+        clear_metadata(cache, stage, allocator)?
+        copy_history(cache, stage, version, allocator)?
+        return Ok(version)
+
+fn clear_metadata(cache: &Dir<Read>, stage: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(read): Dir<Read> = cache.dir("fetch-stage") else Err(error):
+        return Err(1)
+    let names = read.list(allocator)
+    read.close()
+    let Ok(files): String = move names else Err(error):
+        return Err(1)
+    using listing: String = move files:
+        let Ok(write): Dir<Write> = stage.dir("fetch-stage") else Err(error):
+            return Err(1)
+        let cleared = clear_files(&write, listing.span(), allocator)
+        write.close()
+        return cleared
+
+fn clear_files(stage: &Dir<Write>, files: Span, allocator: &Allocator) -> Result<(), U64>:
+    var remaining = files
+    while !remaining.is_empty():
+        let Ok(row): Halves = remaining.split(10) else Err(rest):
+            return Err(1)
+        if !row.head.equals_text("root_history/"):
+            if !row.head.ends_with_text(".json") && !row.head.equals_text("selected-target.coven"):
+                return Err(1)
+            using name: String = row.head.to_string(allocator)?:
+                if let Err(error) = stage.remove_path(&name):
+                    return Err(1)
+        remaining = row.tail
+    return Ok(())
+
+fn copy_history(cache: &Dir<Read>, stage: &Dir<Write>, version: U64, allocator: &Allocator) -> Result<(), U64>:
+    if version < 2:
+        return Ok(())
+    let Ok(history): Dir<Read> = cache.dir("root_history") else Err(error):
+        return Err(1)
+    let Ok(work): Dir<Write> = stage.dir("fetch-stage/root_history") else Err(error):
+        history.close()
+        return Err(1)
+    let copied = copy_roots(&history, &work, version, allocator)
+    history.close()
+    work.close()
+    return copied
+
+fn copy_roots(history: &Dir<Read>, work: &Dir<Write>, version: U64, allocator: &Allocator) -> Result<(), U64>:
+    for revision in 2..version + 1:
+        using name: String = root_filename(revision, allocator)?:
+            let Ok(file): File<Read> = history.open_path(&name) else Err(error):
+                return Err(1)
+            let Ok(blob): String = file.read_text_bounded(allocator, 512000) else Err(error):
+                return Err(1)
+            using root: String = move blob:
+                if let Err(error) = work.write_text_path(&name, &root):
+                    return Err(1)
+    return Ok(())

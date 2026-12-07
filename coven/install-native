@@ -1,0 +1,56 @@
+#!/bin/sh
+# Install the native Coven fetch client into a fresh prefix.
+set -eu
+umask 077
+
+if [ "$#" -ne 2 ]; then
+    echo 'usage: coven/install-native PREFIX WITCHYC' >&2
+    exit 2
+fi
+: "${WITCHY_WASM_LEAN_ROOT:?set WITCHY_WASM_LEAN_ROOT to the pinned Lean SDK}"
+source=$(CDPATH='' cd -- "$(dirname -- "$0")/witchy2" && pwd -P)
+compiler=$(realpath -- "$2")
+test -x "$compiler"
+parent=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)
+prefix=$parent/$(basename -- "$1")
+if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+    printf 'coven: installation prefix already exists: %s\n' "$prefix" >&2
+    exit 1
+fi
+if printf '%s' "$prefix" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    echo 'coven: installation prefix contains a control character' >&2
+    exit 2
+fi
+stage=$(mktemp -d "$parent/.coven-native-install.XXXXXX")
+claimed=
+cleanup() {
+    rm -rf -- "$stage"
+    if [ -n "$claimed" ]; then rmdir -- "$prefix" 2>/dev/null || :; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+mkdir -- "$stage/bin"
+tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
+for entry in coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
+    tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
+    tuf_checkpoint_root_cursor tuf_get tuf_extract; do
+    manifest=$source/$entry.native.grants.toml
+    output=$stage/bin/$entry
+    case "$entry" in
+        tuf_fetch_staged|coven_fetch_native)
+            sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
+                "$manifest" > "$stage/$entry.toml"
+            manifest=$stage/$entry.toml
+            ;;
+    esac
+    if [ "$entry" = coven_fetch_native ]; then output=$stage/bin/coven-fetch-native; fi
+    "$compiler" build "$source/$entry.wy" -o "$output" --target=native "--manifest=$manifest"
+done
+cp -- "$source/coven-native-launch" "$stage/bin/coven"
+chmod 700 "$stage/bin/coven"
+mkdir -- "$prefix"
+claimed=yes
+mv -- "$stage/bin" "$prefix/bin"
+claimed=
+printf '%s\n' "$prefix/bin/coven"
