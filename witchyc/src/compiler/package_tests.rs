@@ -294,7 +294,16 @@ struct DirectoryFixture {
 
 struct NativeRun<'a> {
     bindings: &'a [NativeTestInput<'a>],
-    fixtures: Vec<Vec<DirectoryFixture>>,
+    cases: Vec<RunCase>,
+    transient: bool,
+}
+
+#[derive(Default)]
+struct RunCase {
+    name: String,
+    group: usize,
+    input: Option<Vec<u8>>,
+    fixtures: Vec<DirectoryFixture>,
 }
 
 const MAX_FIXTURE_BYTES: usize = 65536;
@@ -337,40 +346,100 @@ pub fn native_package_tests_with_inputs(
     let Some(bindings) = bindings else {
         return publish_package_tests(input, output, false, production, SuiteTarget::Native, None);
     };
-    let parent = super::beside(output).canonicalize().map_err(|error| error.to_string())?;
-    if !super::proof_cache::trusted_output_directory(&parent) {
-        return Err("native package tests need an output directory writable only by the invoking user".into());
-    }
+    let parent = private_test_parent(&super::beside(output))?;
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    let mut run = NativeRun { bindings, fixtures: Vec::new() };
+    let mut run = NativeRun { bindings, cases: Vec::new(), transient: false };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
-    for (index, fixtures) in run.fixtures.iter().enumerate() {
-        let case = output.join(format!("case-{index}"));
-        if cancelled.stopped() { return Err("package test execution interrupted".into()); }
-        let result = run_native_case(&output, &case, fixtures);
-        if cancelled.stopped() { return Err("package test execution interrupted".into()); }
-        println!("ok {}", result?);
-    }
+    execute_native_cases(&output, &run.cases, &cancelled)?;
     Ok(catalog)
 }
 
-fn run_native_case(output: &Path, case: &Path, fixtures: &[DirectoryFixture]) -> Result<String, String> {
+/// The installed launcher needs only the checked images and case outcomes.
+/// Its private workspace never becomes a published test artifact.
+pub fn run_private_native_package_tests(
+    input: &Path,
+    workspace: &Path,
+    production: Option<NativeTestProduction<'_>>,
+    bindings: &[NativeTestInput<'_>],
+    manifest_snapshot: Option<&Path>,
+) -> Result<(), String> {
+    const PROJECT_MANIFEST_LIMIT: usize = 32 * 1024 * 1024;
+    let expected = manifest_snapshot.map(|path| {
+        super::read_control_bytes(path, PROJECT_MANIFEST_LIMIT, "a project manifest snapshot", true)
+    }).transpose()?;
+    let check_manifest = || {
+        if let Some(expected) = &expected {
+            let bytes = super::read_control_bytes(
+                &super::beside(input).join("witchy.toml"), PROJECT_MANIFEST_LIMIT, "a project manifest", true,
+            )?;
+            if &bytes != expected {
+                return Err("project manifest changed after test planning".into());
+            }
+        }
+        Ok::<(), String>(())
+    };
+    check_manifest()?;
+    let parent = private_test_parent(workspace)?;
+    let cancelled = super::build_signal::Signals::install()?;
+    let scratch = TestScratch(new_test_directory(&parent)?);
+    let mut run = NativeRun { bindings, cases: Vec::new(), transient: true };
+    build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run))?;
+    check_manifest()?;
+    execute_native_cases(&scratch.0, &run.cases, &cancelled)
+}
+
+fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
+    let parent = path.canonicalize().map_err(|error| error.to_string())?;
+    if !super::proof_cache::trusted_output_directory(&parent) {
+        return Err("native package tests need an output directory writable only by the invoking user".into());
+    }
+    Ok(parent)
+}
+
+fn execute_native_cases(
+    output: &Path,
+    cases: &[RunCase],
+    cancelled: &super::build_signal::Signals,
+) -> Result<(), String> {
+    if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+    for (index, case) in cases.iter().enumerate() {
+        let result = run_native_case(output, index, case);
+        if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+        result?;
+        println!("ok {}", case.name);
+    }
+    Ok(())
+}
+
+fn private_case_input(output: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = output.join("stdin");
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+        .open(&path)?.write_all(bytes)?;
+    std::fs::File::open(path)
+}
+
+fn run_native_case(output: &Path, index: usize, case: &RunCase) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
-    let problem = |error: std::io::Error| format!("{}: {error}", case.display());
-    let group = std::fs::read_to_string(case.join("group")).map_err(problem)?;
-    let name = std::fs::read_to_string(case.join("name")).map_err(problem)?;
-    let input = std::fs::File::open(case.join("input")).map_err(problem)?;
-    let image = output.join(format!("suite-{group}"));
+    let name = &case.name;
+    let problem = |error: std::io::Error| format!("{name}: {error}");
+    let input = match &case.input {
+        Some(bytes) => private_case_input(output, bytes),
+        None => std::fs::File::open(output.join(format!("case-{index}/input"))),
+    }.map_err(problem)?;
+    let image = output.join(format!("suite-{}", case.group));
     let mut command = Command::new(image);
-    let scratch = if fixtures.is_empty() {
+    let scratch = if case.fixtures.is_empty() {
         None
     } else {
-        Some(FixtureScratch(new_test_directory(&super::beside(output))?))
+        Some(TestScratch(new_test_directory(&super::beside(output))?))
     };
     if let Some(scratch) = &scratch {
-        for (index, fixture) in fixtures.iter().enumerate() {
+        for (index, fixture) in case.fixtures.iter().enumerate() {
             let path = scratch.0.join(index.to_string());
             std::fs::create_dir(&path).map_err(problem)?;
             std::fs::write(path.join(&fixture.name), &fixture.bytes).map_err(problem)?;
@@ -385,7 +454,7 @@ fn run_native_case(output: &Path, case: &Path, fixtures: &[DirectoryFixture]) ->
         .map_err(problem)?;
     if !result.status.success() { return Err(format!("test {name} failed during execution")); }
     if result.stdout != [0; 8] { return Err(format!("assertion failed in {name}")); }
-    Ok(name)
+    Ok(())
 }
 
 pub fn build_package_tests(
@@ -397,8 +466,8 @@ pub fn build_package_tests(
     publish_package_tests(input, output, coverage, production.map(Production::Wasm), SuiteTarget::Wasm, None)
 }
 
-struct FixtureScratch(std::path::PathBuf);
-impl Drop for FixtureScratch {
+struct TestScratch(std::path::PathBuf);
+impl Drop for TestScratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -543,7 +612,7 @@ fn build_snapshot(
     coverage: bool,
     production: Option<Production<'_>>,
     target: SuiteTarget,
-    run: Option<&mut NativeRun<'_>>,
+    mut run: Option<&mut NativeRun<'_>>,
 ) -> Result<String, String> {
     let input = source_identity(input)?;
     if input.file_name().and_then(|n| n.to_str()) != Some("test.wy") {
@@ -558,19 +627,24 @@ fn build_snapshot(
         .map(|i| i as u32);
     let starts = files::starts(parts);
     let names = files::names(parts, root);
-    let mut graph_bytes = Vec::new();
-    for (name, part) in names.iter().zip(parts) {
-        for field in [name.as_bytes(), part.raw.as_bytes()] {
-            graph_bytes.extend((field.len() as u64).to_be_bytes());
-            graph_bytes.extend(field);
+    let transient = run.as_ref().is_some_and(|run| run.transient);
+    let graph = if transient {
+        None
+    } else {
+        let mut graph_bytes = Vec::new();
+        for (name, part) in names.iter().zip(parts) {
+            for field in [name.as_bytes(), part.raw.as_bytes()] {
+                graph_bytes.extend((field.len() as u64).to_be_bytes());
+                graph_bytes.extend(field);
+            }
+            for (alias, home) in &part.edges {
+                graph_bytes.extend(alias.bytes());
+                graph_bytes.extend(home.to_be_bytes());
+            }
         }
-        for (alias, home) in &part.edges {
-            graph_bytes.extend(alias.bytes());
-            graph_bytes.extend(home.to_be_bytes());
-        }
-    }
-    graph_bytes.extend(snapshot.policy.as_deref().unwrap_or("").bytes());
-    let graph = proof_digest::bytes(&graph_bytes).map_err(|e| e.to_string())?;
+        graph_bytes.extend(snapshot.policy.as_deref().unwrap_or("").bytes());
+        Some(proof_digest::bytes(&graph_bytes).map_err(|e| e.to_string())?)
+    };
     let direct_path = input.with_extension("direct");
     let direct = crate::compiler::compiler_session::optional_text(&direct_path)?;
     for p in parts.iter().filter(|p| p.local()) {
@@ -881,8 +955,8 @@ fn build_snapshot(
     if groups.is_empty() {
         groups.insert(vec![], vec![]);
     }
-    let native_inputs = if target == SuiteTarget::Native {
-        native_case_inputs(&cases, run)?
+    let mut native_inputs = if target == SuiteTarget::Native {
+        native_case_inputs(&cases, run.as_deref_mut())?
     } else {
         Vec::new()
     };
@@ -1030,11 +1104,11 @@ fn build_snapshot(
                 return Err(violations.join("\n"));
             }
         }
-        if sites.is_empty() {
+        if sites.is_empty() && !transient {
             sites = site_catalog(&checked.logical.assertion_sites, &snapshot, &names, &cases)?;
         }
         let mut group_catalog = Vec::new();
-        for &index in selected {
+        for &index in selected.iter().filter(|_| !transient) {
             let c = &cases[index];
             let id = quoted(&format!("{}::{}", c.member, c.name));
             let slots = c
@@ -1065,10 +1139,19 @@ fn build_snapshot(
             build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit)?;
             for &index in selected {
                 let case = &cases[index];
+                let name = format!("{}::{}", case.member, case.name);
+                if let Some(run) = &mut run {
+                    let prepared = &mut run.cases[index];
+                    prepared.name.clone_from(&name);
+                    prepared.group = group;
+                    if transient {
+                        prepared.input = native_inputs[index].take();
+                        continue;
+                    }
+                }
                 let prefix = output.join(format!("case-{}", case.number));
                 std::fs::create_dir(&prefix).map_err(|error| error.to_string())?;
-                std::fs::write(prefix.join("name"), format!("{}::{}", case.member, case.name))
-                    .map_err(|error| error.to_string())?;
+                std::fs::write(prefix.join("name"), name).map_err(|error| error.to_string())?;
                 std::fs::write(prefix.join("group"), group.to_string()).map_err(|error| error.to_string())?;
                 if let Some(bytes) = &native_inputs[index] {
                     std::fs::write(prefix.join("input"), bytes).map_err(|error| error.to_string())?;
@@ -1110,6 +1193,7 @@ fn build_snapshot(
     {
         return Err("test inputs changed during checking; test images were not published".into());
     }
+    let Some(graph) = graph else { return Ok(String::new()); };
     let sites = sites
         .into_iter()
         .map(|(n, site)| format!("\"{n}\":{site}"))
@@ -1208,7 +1292,7 @@ fn native_case_inputs(
         input.extend(bytes);
         inputs.push(Some(input));
         if let Some(run) = &mut run {
-            run.fixtures.push(directories);
+            run.cases.push(RunCase { fixtures: directories, ..RunCase::default() });
         }
     }
     if let Some((case, _)) = providers.first_key_value() {
