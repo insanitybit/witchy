@@ -11,32 +11,22 @@ if [ "$#" -gt 1 ]; then
     exit 2
 fi
 
+if [ "${1:-}" = "--native" ]; then
+    if t/bootstrap-native --check-toolchain; then
+        exec t/bootstrap-native
+    fi
+    command -v mise >/dev/null || {
+        echo "Install the pinned Rust, Cargo and MBX from mise.toml, or install mise first." >&2
+        exit 1
+    }
+    mise install rust mr-boxington
+    exec mise exec rust mr-boxington -- t/bootstrap-native
+fi
+
 command -v mise >/dev/null || {
     echo "Install mise first: https://mise.jdx.dev/installing-mise.html" >&2
     exit 1
 }
-if [ "${1:-}" = "--native" ]; then
-    mise install rust mr-boxington
-    exec mise exec rust mr-boxington -- sh -s <<'NATIVE_BOOTSTRAP'
-set -eu
-lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
-case "$(uname -sm)" in
-    'Darwin arm64'|'Linux aarch64'|'Linux x86_64')
-        runtime_target=${CARGO_TARGET_DIR:-"$PWD/witchyc/target"}/native-runtime
-        case "$runtime_target" in /*) ;; *) runtime_target="$PWD/$runtime_target" ;; esac
-        set -- rustc --release --locked --manifest-path witchyc/runtime/Cargo.toml \
-            --package witchy-native-sqlite-runtime --target-dir "$runtime_target"
-        if [ -n "${WITCHY_NATIVE_AWS_LC_ROOT:-}" ]; then
-            set -- "$@" -- --cfg witchy_native_aws_lc
-        fi
-        mbx "$@" >&2
-        export WITCHY_NATIVE_SQLITE_ARCHIVE="$runtime_target/release/libwitchy_native_sqlite_runtime.a"
-        ;;
-esac
-mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc >&2
-printf '%s\n' "$lean_bin"
-NATIVE_BOOTSTRAP
-fi
 mise install
 mise exec -- sh -s -- "$@" <<'BOOTSTRAP'
 set -eu

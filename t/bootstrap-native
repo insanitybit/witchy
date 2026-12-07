@@ -1,0 +1,52 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+# The repository toolchain pins govern both the direct and mise entry points.
+rust=$(sed -n 's/^rust = "\([^"]*\)"$/\1/p' mise.toml)
+mbx_version=$(sed -n 's/^mr-boxington = "\([^"]*\)"$/\1/p' mise.toml)
+matches() {
+    version=$("$1" --version 2>/dev/null) || return 1
+    case "$version" in
+        "$1 $2"|"$1 $2 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+check_toolchain() {
+    [ -n "$rust" ] && [ -n "$mbx_version" ] &&
+        matches rustc "$rust" && matches cargo "$rust" && matches mbx "$mbx_version"
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = "--check-toolchain" ]; then
+    check_toolchain
+    exit
+fi
+if [ "$#" -ne 0 ]; then
+    echo "Usage: t/bootstrap --native" >&2
+    exit 2
+fi
+if ! check_toolchain; then
+    echo "Native bootstrap requires rustc and Cargo $rust, and MBX $mbx_version." >&2
+    exit 1
+fi
+
+case "$(uname -sm)" in
+    'Darwin arm64'|'Linux aarch64'|'Linux x86_64') ;;
+    *)
+        echo "Native bootstrap requires macOS arm64, Linux arm64 or Linux x86-64." >&2
+        exit 1
+        ;;
+esac
+
+lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
+runtime_target=${CARGO_TARGET_DIR:-"$PWD/witchyc/target"}/native-runtime
+case "$runtime_target" in /*) ;; *) runtime_target="$PWD/$runtime_target" ;; esac
+set -- rustc --release --locked --manifest-path witchyc/runtime/Cargo.toml \
+    --package witchy-native-sqlite-runtime --target-dir "$runtime_target"
+if [ -n "${WITCHY_NATIVE_AWS_LC_ROOT:-}" ]; then
+    set -- "$@" -- --cfg witchy_native_aws_lc
+fi
+mbx "$@" >&2
+export WITCHY_NATIVE_SQLITE_ARCHIVE="$runtime_target/release/libwitchy_native_sqlite_runtime.a"
+mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc >&2
+printf '%s\n' "$lean_bin"
