@@ -2,6 +2,7 @@
 # Build a Coven service archive on the trusted build machine.
 set -euo pipefail
 umask 022
+archive_name=
 
 if [[ $# == 2 && ( "$1" == mirror || "$1" == mirror-native ) ]]; then
     role=mirror-native
@@ -12,19 +13,26 @@ elif [[ $# == 2 && ( "$1" == publisher || "$1" == publisher-native ) ]]; then
 elif [[ $# == 2 && ( "$1" == release || "$1" == release-native ) ]]; then
     role=release-native
     output=$2
+elif [[ ( $# == 2 || $# == 3 ) && "$1" == private ]]; then
+    role=private-native
+    archive_name=coven-private.tar
+    output=${!#}
+elif [[ $# == 2 && "$1" == private-native ]]; then
+    role=$1
+    output=$2
 elif [[ $# == 2 && ( "$1" == ci-native || "$1" == review-native || "$1" == recovery-native ) ]]; then
     role=$1
     output=$2
 elif [[ $# == 2 && ( "$1" == runner || "$1" == runner-native ) ]]; then
     role=runner-native
     output=$2
-elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
+elif [[ $# == 3 && ( "$1" == mirror || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
     role=$1
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|review-native|recovery-native|runner NEW_OUTPUT_DIRECTORY" >&2
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|review-native|recovery-native|private|private-native|runner NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 deploy=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -84,45 +92,15 @@ pin() {
     printf '%s=sha384:%s\n' "$2" "${checksum%% *}"
 }
 
-if [[ "$role" == mirror-native ]]; then
-    install -m 0644 "$deploy/coven-mirror-native.service" "$tree/systemd/coven-mirror.service"
-    install -m 0644 "$deploy"/coven-public.{service,socket} "$tree/systemd/"
-    install -m 0755 "$deploy/coven-mirror-native-launch" "$prefix/libexec/"
-    install -m 0755 "$deploy/coven-tls-prepare" "$prefix/libexec/"
-    "$compiler" build "$src/mirror_https.wy" -o "$prefix/libexec/coven-mirror" \
-        "--target=$native_target" "--manifest=$src/mirror-https.native.grants.toml"
-    "$compiler" build "$src/mirror_tls_check.wy" -o "$prefix/libexec/coven-mirror-tls-check" \
-        "--target=$native_target" "--manifest=$src/mirror-tls-check.native.grants.toml"
-    "$compiler" build "$src/tls_prepare_native.wy" -o "$prefix/libexec/coven-tls-verify" \
-        "--target=$native_target" "--manifest=$src/tls-prepare.native.grants.toml"
-    "$compiler" build "$src/tls_publish_native.wy" -o "$prefix/libexec/coven-tls-publish" \
-        "--target=$native_target" "--manifest=$src/tls-publish.native.grants.toml"
-    "$compiler" build "$src/mirror_check.wy" -o "$prefix/libexec/mirror-check-native" \
-        "--target=$native_target" "--manifest=$src/mirror-check.native.grants.toml"
-    install -m 0755 "$src/coven-native-mirror-check" "$prefix/libexec/coven-mirror-check"
-    pin "$prefix/libexec/mirror-check-native" COVEN_MIRROR_CHECK_EXECUTABLE_PIN > "$tree/pins/probe.env"
-    {
-        pin "$prefix/libexec/coven-mirror" COVEN_MIRROR_EXECUTABLE_PIN
-        pin "$prefix/libexec/coven-mirror-tls-check" COVEN_MIRROR_TLS_CHECK_PIN
-    } > "$tree/pins/mirror.env"
-    {
-        pin "$prefix/libexec/coven-tls-verify" COVEN_TLS_VERIFY_PIN
-        pin "$prefix/libexec/coven-tls-publish" COVEN_TLS_PUBLISH_PIN
-    } > "$tree/pins/tls.env"
-elif [[ "$role" == mirror ]]; then
-    install -m 0644 "$deploy"/coven-{mirror.service,public.service,public.socket} "$tree/systemd/"
-    build mirror_https "$prefix/libexec/coven-mirror.wasm" 9 16384
-    build mirror_tls_check "$prefix/libexec/coven-mirror-tls-check.wasm" 48 65536
-    build mirror_check "$prefix/libexec/coven-mirror-check.wasm" 48 65536
-    pin "$prefix/libexec/coven-mirror-check.wasm" COVEN_MIRROR_CHECK_PIN > "$tree/pins/probe.env"
-    {
-        pin "$prefix/libexec/coven-mirror.wasm" COVEN_MIRROR_MODULE_PIN
-        pin "$prefix/libexec/coven-mirror-tls-check.wasm" COVEN_MIRROR_TLS_CHECK_PIN
-    } > "$tree/pins/mirror.env"
-elif [[ "$role" == ci-native ]]; then
+select_private_compiler() {
     compiler=$(realpath -- "$(command -v "$compiler")")
     relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
     [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
+}
+
+build_private_ci() {
+    local workers
+    local -a launchers entries
     workers="$prefix/libexec/coven-ci"
     "$src/../../t/build-coven-ci-native" "$compiler" "$relay" "$workers"
     chmod 0755 "$workers"
@@ -136,10 +114,11 @@ elif [[ "$role" == ci-native ]]; then
     install -m 0644 "$deploy/coven-ci-native.service" "$tree/systemd/coven-ci.service"
     install -m 0644 "$deploy/coven-private-ingress@.service" "$tree/systemd/"
     install -m 0644 "$deploy/coven-private-ingress@ci.socket" "$tree/systemd/"
-elif [[ "$role" == review-native ]]; then
-    compiler=$(realpath -- "$(command -v "$compiler")")
-    relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
-    [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
+}
+
+build_private_review() {
+    local workers
+    local -a launchers entries assets
     workers="$prefix/libexec/coven-review"
     "$src/../../t/build-coven-review-native" "$compiler" "$relay" "$workers" /opt/coven/libexec/coven-review
     launchers=(coven-native-review-serve coven-native-review-dispatch)
@@ -155,10 +134,11 @@ elif [[ "$role" == review-native ]]; then
     install -m 0644 "$deploy/coven-review-native.service" "$tree/systemd/coven-review.service"
     install -m 0644 "$deploy/coven-private-ingress@.service" "$tree/systemd/"
     install -m 0644 "$deploy/coven-private-ingress@review.socket" "$tree/systemd/"
-elif [[ "$role" == recovery-native ]]; then
-    compiler=$(realpath -- "$(command -v "$compiler")")
-    relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
-    [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
+}
+
+build_private_recovery() {
+    local workers
+    local -a entries
     workers="$prefix/libexec/coven-recovery"
     "$src/../../t/build-coven-recovery-native" "$compiler" "$relay" "$workers" /opt/coven/libexec/coven-recovery
     entries=(witchy-local-relay witchy-staging-sqlite staging_backup_archive_native staging_backup_capture_native
@@ -168,43 +148,88 @@ elif [[ "$role" == recovery-native ]]; then
         hash "${entries[@]}" coven-native-staging-recovery > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_RECOVERY_EXECUTABLES_PIN > "$tree/pins/recovery.env"
     install -m 0755 "$deploy/coven-recovery-native-launch" "$prefix/libexec/"
-elif [[ "$role" == private ]]; then
-    install -m 0644 "$deploy"/coven-{ci.service,review.service,private-ingress@.service,private-ingress@ci.socket,private-ingress@review.socket} "$tree/systemd/"
-    mkdir -p "$prefix/libexec/coven/release_web" "$prefix/libexec/coven-private"
-    install -m 0644 "$src"/release_web/*.{mjs,css} "$prefix/libexec/coven/release_web/"
-    modules="$prefix/libexec/coven-private"
-    build ci_https "$modules/ci-https.wasm" 32 65536
-    build ci_identity "$modules/ci-identity.wasm" 128 65536
-    build ci_commit "$modules/ci-commit.wasm" 128 65536
-    build review_https "$modules/review.wasm" 352 65536
-    build review_read_challenge "$modules/review-challenge.wasm" 128 65536
-    build review_inspect "$modules/review-inspect.wasm" 64 65536
-    build review_commit "$modules/review-commit.wasm" 64 65536
-    build tuf_review_baseline "$modules/review-baseline.wasm" 448 65536
-    build staging_schema "$modules/staging-schema.wasm" 4 32768
-    build review_set_policy "$modules/review-set-policy.wasm" 128 65536
-    build staging_backup_manifest "$modules/staging-backup-manifest.wasm" 16 32768
-    build staging_recovery "$modules/staging-recovery.wasm" 4 32768
+}
+
+build_private_staging() {
+    local workers="$prefix/libexec/coven-staging" entry
+    local -a launchers=(coven-native-staging coven-native-review)
+    local -a entries=(witchy-local-relay staging_install_native staging_frame_native review_policy_frame_native
+                     review_cli_native enrollment_cli_native review-snapshot review-commit)
+    local -a sqlite_workers=(staging-schema stage-candidate review-policy-snapshot review-policy-install
+                              review-staged-release review-issue-challenge review-receipt review-enrollment-policy
+                              review-enrollment-snapshot review-enroll)
+
+    mkdir -p "$prefix/bin" "$workers"
+    install -m 0755 "$deploy/coven-private-native-launch" "$prefix/bin/coven"
+    install -m 0755 "$relay" "$workers/witchy-local-relay"
+    cp -- "$prefix/libexec/coven-review/"{review-snapshot,review-commit} "$workers/"
+    for entry in "${launchers[@]}"; do
+        install -m 0644 "$src/$entry" "$workers/"
+    done
+    for entry in staging_install_native staging_frame_native review_policy_frame_native review_cli_native enrollment_cli_native; do
+        "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
+            "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
+    done
+    "$src/../../t/build-coven-sqlite-workers" "$compiler" "$stage/staging-sqlite" "${sqlite_workers[@]}"
+    for entry in "${sqlite_workers[@]}"; do mv -- "$stage/staging-sqlite/$entry" "$workers/"; done
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" "${sqlite_workers[@]}" &&
+        hash "${entries[@]}" "${sqlite_workers[@]}" "${launchers[@]}" > WORKERS.sha384)
+    pin "$workers/WORKERS.sha384" COVEN_STAGING_EXECUTABLES_PIN > "$tree/pins/provision.env"
+}
+
+install_native_tls() {
+    install -m 0755 "$deploy/coven-tls-prepare" "$prefix/libexec/"
+    "$compiler" build "$src/tls_prepare_native.wy" -o "$prefix/libexec/coven-tls-verify" \
+        "--target=$native_target" "--manifest=$src/tls-prepare.native.grants.toml"
+    "$compiler" build "$src/tls_publish_native.wy" -o "$prefix/libexec/coven-tls-publish" \
+        "--target=$native_target" "--manifest=$src/tls-publish.native.grants.toml"
     {
-        pin "$modules/ci-https.wasm" COVEN_CI_LISTENER_PIN
-        pin "$modules/ci-identity.wasm" COVEN_CI_IDENTITY_PIN
-        pin "$modules/ci-commit.wasm" COVEN_CI_STORAGE_PIN
-    } > "$tree/pins/ci.env"
+        pin "$prefix/libexec/coven-tls-verify" COVEN_TLS_VERIFY_PIN
+        pin "$prefix/libexec/coven-tls-publish" COVEN_TLS_PUBLISH_PIN
+    } > "$tree/pins/tls.env"
+}
+
+if [[ "$role" == mirror-native ]]; then
+    install -m 0644 "$deploy/coven-mirror-native.service" "$tree/systemd/coven-mirror.service"
+    install -m 0644 "$deploy"/coven-public.{service,socket} "$tree/systemd/"
+    install -m 0755 "$deploy/coven-mirror-native-launch" "$prefix/libexec/"
+    "$compiler" build "$src/mirror_https.wy" -o "$prefix/libexec/coven-mirror" \
+        "--target=$native_target" "--manifest=$src/mirror-https.native.grants.toml"
+    "$compiler" build "$src/mirror_tls_check.wy" -o "$prefix/libexec/coven-mirror-tls-check" \
+        "--target=$native_target" "--manifest=$src/mirror-tls-check.native.grants.toml"
+    "$compiler" build "$src/mirror_check.wy" -o "$prefix/libexec/mirror-check-native" \
+        "--target=$native_target" "--manifest=$src/mirror-check.native.grants.toml"
+    install -m 0755 "$src/coven-native-mirror-check" "$prefix/libexec/coven-mirror-check"
+    pin "$prefix/libexec/mirror-check-native" COVEN_MIRROR_CHECK_EXECUTABLE_PIN > "$tree/pins/probe.env"
     {
-        pin "$modules/review.wasm" COVEN_REVIEW_LISTENER_PIN
-        pin "$modules/review-challenge.wasm" COVEN_REVIEW_CHALLENGE_PIN
-        pin "$modules/review-inspect.wasm" COVEN_REVIEW_INSPECT_PIN
-        pin "$modules/review-commit.wasm" COVEN_REVIEW_COMMIT_PIN
-        pin "$modules/review-baseline.wasm" COVEN_REVIEW_BASELINE_PIN
-    } > "$tree/pins/review.env"
+        pin "$prefix/libexec/coven-mirror" COVEN_MIRROR_EXECUTABLE_PIN
+        pin "$prefix/libexec/coven-mirror-tls-check" COVEN_MIRROR_TLS_CHECK_PIN
+    } > "$tree/pins/mirror.env"
+    install_native_tls
+elif [[ "$role" == mirror ]]; then
+    install -m 0644 "$deploy"/coven-{mirror.service,public.service,public.socket} "$tree/systemd/"
+    build mirror_https "$prefix/libexec/coven-mirror.wasm" 9 16384
+    build mirror_tls_check "$prefix/libexec/coven-mirror-tls-check.wasm" 48 65536
+    build mirror_check "$prefix/libexec/coven-mirror-check.wasm" 48 65536
+    pin "$prefix/libexec/coven-mirror-check.wasm" COVEN_MIRROR_CHECK_PIN > "$tree/pins/probe.env"
     {
-        pin "$modules/staging-schema.wasm" COVEN_STAGING_SCHEMA_PIN
-        pin "$modules/review-set-policy.wasm" COVEN_REVIEW_POLICY_MODULE_PIN
-    } > "$tree/pins/provision.env"
-    {
-        pin "$modules/staging-backup-manifest.wasm" COVEN_STAGING_BACKUP_MANIFEST_PIN
-        pin "$modules/staging-recovery.wasm" COVEN_STAGING_RECOVERY_PIN
-    } > "$tree/pins/recovery.env"
+        pin "$prefix/libexec/coven-mirror.wasm" COVEN_MIRROR_MODULE_PIN
+        pin "$prefix/libexec/coven-mirror-tls-check.wasm" COVEN_MIRROR_TLS_CHECK_PIN
+    } > "$tree/pins/mirror.env"
+elif [[ "$role" == ci-native || "$role" == review-native || "$role" == recovery-native || "$role" == private-native ]]; then
+    select_private_compiler
+    case "$role" in
+        ci-native) build_private_ci ;;
+        review-native) build_private_review ;;
+        recovery-native) build_private_recovery ;;
+        private-native)
+            build_private_ci
+            build_private_review
+            build_private_recovery
+            build_private_staging
+            install_native_tls
+            ;;
+    esac
 elif [[ "$role" == runner-native ]]; then
     workers="$prefix/libexec/coven-runner"
     mkdir -p "$prefix/bin" "$workers"
@@ -299,12 +324,12 @@ else
     } > "$tree/pins/release.env"
 fi
 
-if [[ "$role" == mirror || "$role" == private ]]; then
+if [[ "$role" == mirror ]]; then
     build tls_prepare "$prefix/libexec/coven-tls-prepare.wasm" 48 65536
     pin "$prefix/libexec/coven-tls-prepare.wasm" COVEN_TLS_PREPARE_PIN > "$tree/pins/tls.env"
 fi
 
-archive="coven-$role.tar"
+archive=${archive_name:-coven-$role.tar}
 COPYFILE_DISABLE=1 tar --format=ustar -cf "$stage/$archive" -C "$tree" opt systemd pins
 (cd -- "$stage" && hash "$archive" > SHA384SUMS)
 mv -- "$stage/$archive" "$stage/SHA384SUMS" "$output/"

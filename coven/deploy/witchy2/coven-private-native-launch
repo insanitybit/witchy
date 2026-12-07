@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/bin:/bin
+
+usage() {
+    printf '%s\n' 'usage: coven stage BUNDLE --staging-dir DIR' \
+        '       coven release init|set-policy|review-url|challenge|approve|receipt|enroll-start|enroll-finish' \
+        '       coven release backup|restore|review-serve' \
+        '       coven ci serve'
+}
+refuse() {
+    printf 'coven private: %s\n' "$*" >&2
+    exit 2
+}
+
+runtime=$(cd -- "$(dirname -- "$0")/../libexec" && pwd -P)
+case "${1:-}:${2:-}" in
+    --help:|-h:) usage; exit 0 ;;
+    ci:serve) shift 2; exec "$runtime/coven-ci-native-launch" "$@" ;;
+    release:review-serve) shift 2; exec "$runtime/coven-review-native-launch" "$@" ;;
+    release:backup|release:restore) shift; exec "$runtime/coven-recovery-native-launch" "$@" ;;
+    stage:*) helper=coven-native-staging ;;
+    release:init) shift; helper=coven-native-staging ;;
+    release:set-policy|release:review-url|release:challenge|release:approve|release:receipt|release:enroll-start|release:enroll-finish)
+        shift
+        helper=coven-native-review
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+workers="$runtime/coven-staging"
+expected=${COVEN_STAGING_EXECUTABLES_PIN:-}
+[[ "$expected" =~ ^sha384:[a-f0-9]{96}$ ]] || refuse 'a SHA-384 pin is required for the staging worker inventory'
+digest=$(/usr/bin/sha384sum < "$workers/WORKERS.sha384")
+[[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'staging worker inventory pin differs'
+if ! (cd -- "$workers" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
+    refuse 'a staging worker or launcher differs from its pin'
+fi
+exec /bin/sh "$workers/$helper" "$workers" "$@"

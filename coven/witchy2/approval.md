@@ -75,7 +75,7 @@ read-only Witchy worker to check the candidate bytes and their coordinates
 against the archived receipt. The receipt is also available for TUF sealing.
 Restart the review service when changing its baseline trust file. For Linux
 deployments, install the verified native worker set and its inventory pin
-together. See the [private deployment instructions](../deploy/witchy2/PRIVATE.md#native-maintainer-review).
+together. See the [private deployment instructions](../deploy/witchy2/PRIVATE.md#build-and-install-the-private-runtime).
 Use the length-prefixed DER chain and owner-private P-384 PKCS#8 key format
 described in [CI staging](ci-staging.md). The Witchy listener serves public
 assets, renders the review and enrollment pages, verifies HTTP origin and framing, and sends a single action request
@@ -185,6 +185,15 @@ Use [TUF policy rotation](tuf.md#rotate-the-maintainer-policy) to provision
 the updated release trust and preserve selected historical bundles.
 
 ### Operate without a compiler
+
+The [native private deployment archive](../deploy/witchy2/PRIVATE.md#build-and-install-the-private-runtime)
+includes the local staging and approval workers. Load the verified
+`COVEN_STAGING_EXECUTABLES_PIN` from its `pins/provision.env` for each local
+operator command. It selects the worker inventory for `coven stage` and
+`coven release` commands such as policy changes, challenge issuance, approval,
+receipt retrieval, and enrollment.
+
+### Operate with Wasm workers
 
 Build and check the workers on a trusted build machine. Install the Wasm
 files on the operator machine and provision their SHA-384 pins independently.

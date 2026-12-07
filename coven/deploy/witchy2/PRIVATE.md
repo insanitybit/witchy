@@ -7,11 +7,25 @@ access through your private network. Witchy handles TLS and checks the
 configured authority on each origin. The forwarders operate on encrypted
 TCP streams. [systemd namespace sharing](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#JoinsNamespaceOf=)
 
-## Native CI staging
+## Build and install the private runtime
 
 On the trusted Linux build machine, use `t/bootstrap-native` with the pinned
 native crypto provider, or supply the matching `witchyc` and `witchy-local-relay`
 binaries. Set `WITCHY_WASM_LEAN_ROOT` to the pinned Lean SDK.
+
+```sh
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh private ./private-release
+```
+
+Verify `coven-private.tar` against its SHA-384 digest provisioned through an
+independent channel. The archive supplies both services, their ingress units,
+local staging and maintainer commands, recovery workers, and TLS preparation.
+Install the verified runtime under root ownership at `/opt/coven` and install
+its units under `/etc/systemd/system`. Stop both services and ingress sockets
+before replacing their files and pins. Keep the existing staging directory,
+including `.review-baseline/history`.
+
+## Upgrade CI staging independently
 
 ```sh
 WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh ci-native ./ci-release
@@ -32,7 +46,7 @@ The CI service uses the existing `coven-ci.service` name and CI ingress socket.
 Stop the CI backend and ingress socket before replacing their files and pins.
 The maintainer review service uses its own runtime and ingress unit.
 
-## Native maintainer review
+## Upgrade maintainer review independently
 
 Use the same pinned compiler, relay, Lean SDK, and native crypto provider
 used for CI staging to build the review runtime.
@@ -77,26 +91,43 @@ independent pins in the root-owned environment file.
 
 Both TLS keys are owner-only P-384 PKCS#8 DER files owned by
 `coven-staging`. The CI nonce is the independent owner-only 32-byte
-key from the CI instructions. Use the [same pinned TLS preparation worker](README.md#prepare-or-renew-the-tls-identity)
-for each origin, passing its own key, full chain and exact origin. Install
-the resulting chains as `chain.derlist`. Stop the affected private service
-and socket before replacing the pair.
+key from the CI instructions. Run the bundled
+[`coven-tls-prepare` worker](README.md#prepare-or-renew-the-tls-identity)
+as the owner of each key. Set `origin` to the exact HTTPS origin, including
+any nondefault port. Give it that origin's trusted issuers, full chain,
+and private key. Use a new output file for each run.
+
+```sh
+set -a
+. "$bundle/pins/tls.env"
+set +a
+/opt/coven/libexec/coven-tls-prepare "$origin" "$trusted_issuers" "$full_chain" \
+  "$verified_chain" 3<"$tls_key"
+```
+
+Install the resulting chains as `chain.derlist`. Stop the affected private
+service and socket before replacing the chain and key.
 Keep publisher, witness, and TUF signing keys outside both services.
 
-Install each verified archive's `pins/ci.env` or `pins/review.env` as
-the corresponding root-owned `pins.env`. Add the independently
+Install the verified `pins/ci.env` and `pins/review.env` as
+the corresponding root-owned `pins.env` files. Add the independently
 provisioned `COVEN_CI_CONFIG_PIN` to the CI pin file and
 `COVEN_RELEASE_TRUST_PIN` and `COVEN_RELEASE_ROOT_PIN` to the review pin
 file. Use SHA-384 pins in the `VAR=sha384:<digest>` form.
 
 Initialize or upgrade the staging store and install the review policy as
-`coven-staging` before starting the listeners. Set `coven` to the installed
-native Coven executable and `review_policy` to the approved policy JSON
-file, readable by the staging account.
+`coven-staging` before starting the listeners. Copy verified
+`pins/provision.env` to a root-owned `/etc/coven/provision.env` and load
+the pin for local staging and review commands. Set `review_policy` to
+the approved policy JSON file, readable by the staging account.
 
 ```sh
-sudo -u coven-staging "$coven" release init --staging-dir /var/lib/coven-private/staging
-sudo -u coven-staging "$coven" release set-policy   "$review_policy" --staging-dir /var/lib/coven-private/staging
+. /etc/coven/provision.env
+coven=/opt/coven/bin/coven
+sudo -u coven-staging env COVEN_STAGING_EXECUTABLES_PIN="$COVEN_STAGING_EXECUTABLES_PIN" \
+  "$coven" release init --staging-dir /var/lib/coven-private/staging
+sudo -u coven-staging env COVEN_STAGING_EXECUTABLES_PIN="$COVEN_STAGING_EXECUTABLES_PIN" \
+  "$coven" release set-policy "$review_policy" --staging-dir /var/lib/coven-private/staging
 ```
 
 The local challenge issuer has a different scope from the browser challenge
@@ -164,8 +195,9 @@ done
 
 ## Back up and recover private staging
 
-Run the recovery commands as the `coven-staging` account. Build the native
-recovery archive with the same pinned Linux toolchain used for review.
+Run the recovery commands as the `coven-staging` account. The private archive
+includes the recovery workers. For an independent upgrade, build the recovery
+archive with the same pinned Linux toolchain used for review.
 
 ```sh
 WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh recovery-native ./recovery-release

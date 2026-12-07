@@ -80,7 +80,9 @@ The listener gets the TLS signing grant. A bounded private Unix stream carries
 each accepted request to workers with separate challenge and SQLite grants.
 The service binds loopback and reports readiness after it checks the pinned
 configuration and the staging schema. Restart after an approved key,
-configuration, or certificate replacement. [Linux deployment](../deploy/witchy2/PRIVATE.md#native-ci-staging)
+configuration, or certificate replacement. For the Linux deployment archive,
+configure the systemd unit and load the archive pins for local administration.
+[Linux deployment](../deploy/witchy2/PRIVATE.md#build-and-install-the-private-runtime)
 
 ## Run the staging service
 
