@@ -2,7 +2,7 @@
 version = 1
 
 [args]
-args = { count = 2, max-bytes = 32 }
+args = { count = 3, max-bytes = 32 }
 
 [flags]
 spool = { type = "path" }

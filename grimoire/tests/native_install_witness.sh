@@ -63,6 +63,23 @@ fi
 test ! -s "$work/output"
 grep -Fq "directory $work/linked/input:" "$work/error"
 test -z "$(ls -A "$work/runs")"
+cat >> fixture-library/test.wy <<'SELECTED'
+
+test fn selected() -> Result<(), Failure>:
+    return testing.ok(true)
+SELECTED
+printf '\n[[test]]\nname = 7\n' >> fixture-library/witchy.toml
+test "$(grimoire test --list fixture-library)" = 'test.wy::directories input: &Dir<Read>, output: &Dir<Write>
+test.wy::selected '
+test "$(grimoire test fixture-library --case test.wy::selected)" = 'ok test.wy::selected'
+test "$(grimoire test --case test.wy::selected fixture-library --list)" = 'test.wy::selected '
+if grimoire test fixture-library --case test.wy::missing > "$work/output" 2> "$work/error"; then
+    echo "package test accepted an unknown case" >&2
+    exit 1
+fi
+test ! -s "$work/output"
+grep -q 'unknown selected case' "$work/error"
+test -z "$(ls -A "$work/runs")"
 cat > fixture-library/unchecked.wy <<'BAD_LIBRARY'
 pub fn broken() -> U64:
     return

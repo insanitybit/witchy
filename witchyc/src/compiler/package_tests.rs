@@ -298,12 +298,21 @@ enum TestDirectory {
 
 const DEFAULT_CASE_DEADLINE: u32 = 100;
 
+/// Listing admits the suite and its production proofs without launching cases.
+#[derive(Default)]
+pub struct NativeTestSelection<'a> {
+    pub list: bool,
+    pub case: Option<&'a str>,
+}
+
 struct NativeRun<'a> {
     bindings: &'a [NativeTestInput<'a>],
     cases: Vec<RunCase>,
     transient: bool,
     case_deadline: u32,
     releases: Option<&'a [(String, String)]>,
+    selection: NativeTestSelection<'a>,
+    listing: Vec<String>,
 }
 
 #[derive(Default)]
@@ -312,6 +321,7 @@ struct RunCase {
     group: usize,
     input: Option<Vec<u8>>,
     directories: Vec<TestDirectory>,
+    enabled: bool,
 }
 
 const MAX_FIXTURE_BYTES: usize = 65536;
@@ -356,7 +366,10 @@ pub fn native_package_tests_with_inputs(
     };
     let parent = private_test_parent(&super::beside(output))?;
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    let mut run = NativeRun { bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE, releases: None };
+    let mut run = NativeRun {
+        bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE,
+        releases: None, selection: NativeTestSelection::default(), listing: Vec::new(),
+    };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
     execute_native_cases(&output, &run.cases, &cancelled)?;
@@ -422,6 +435,7 @@ pub fn run_private_native_package_tests(
     manifest_snapshot: Option<&Path>,
     case_deadline: Option<u32>,
     frozen_packages: Option<(&Path, &Path)>,
+    selection: NativeTestSelection<'_>,
 ) -> Result<(), String> {
     let case_deadline = case_deadline.unwrap_or(DEFAULT_CASE_DEADLINE);
     if !(25..=4000).contains(&case_deadline) {
@@ -454,7 +468,10 @@ pub fn run_private_native_package_tests(
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
     let releases = frozen.as_ref().map(|(digests, _)| digests.as_slice());
-    let mut run = NativeRun { bindings, cases: Vec::new(), transient: true, case_deadline, releases };
+    let mut run = NativeRun {
+        bindings, cases: Vec::new(), transient: true, case_deadline,
+        releases, selection, listing: Vec::new(),
+    };
     build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run), checkouts.as_ref())?;
     check_manifest()?;
     if let Some(checkouts) = &checkouts && LocalTestCheckouts::read(input, production)? != *checkouts {
@@ -465,6 +482,11 @@ pub fn run_private_native_package_tests(
             return Err("frozen packages changed during checking; test cases did not run".into());
         }
         author.check_current(production)?;
+    }
+    if run.selection.list {
+        if cancelled.stopped() { return Err("package test listing interrupted".into()); }
+        for case in run.listing { println!("{case}"); }
+        return Ok(());
     }
     execute_native_cases(&scratch.0, &run.cases, &cancelled)
 }
@@ -484,6 +506,7 @@ fn execute_native_cases(
 ) -> Result<(), String> {
     if cancelled.stopped() { return Err("package test execution interrupted".into()); }
     for (index, case) in cases.iter().enumerate() {
+        if !case.enabled { continue; }
         let result = run_native_case(output, index, case);
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         result?;
@@ -1299,6 +1322,7 @@ fn build_snapshot(
                 .max().unwrap_or(1);
             let deadline = run.as_ref().map_or(DEFAULT_CASE_DEADLINE, |run| run.case_deadline);
             build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit, deadline, releases)?;
+            if run.as_ref().is_some_and(|run| run.selection.list) { continue; }
             for &index in selected {
                 let case = &cases[index];
                 let name = format!("{}::{}", case.member, case.name);
@@ -1393,6 +1417,21 @@ fn native_case_inputs(
     cases: &[Case],
     mut run: Option<&mut NativeRun<'_>>,
 ) -> Result<Vec<Option<Vec<u8>>>, String> {
+    let selected = run.as_ref().and_then(|run| run.selection.case);
+    if let Some(id) = selected && !cases.iter().any(|case| case_id(case) == id) {
+        return Err(format!("unknown selected case {id}"));
+    }
+    if let Some(run) = &mut run && run.selection.list {
+        let mut listed: Vec<_> = cases.iter().map(|case| (case_id(case), case)).collect();
+        listed.sort_by(|(left, _), (right, _)| left.cmp(right));
+        for (id, case) in listed {
+            if selected.is_some_and(|selected| selected != id) { continue; }
+            let slots = case.slots.iter().map(|(name, kind)| format!("{name}: {}", kind.label()))
+                .collect::<Vec<_>>().join(", ");
+            run.listing.push(format!("{id} {slots}"));
+        }
+        return Ok(vec![None; cases.len()]);
+    }
     let mut providers: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
     for &binding in run.iter().flat_map(|run| run.bindings) {
         let spec = match binding {
@@ -1417,8 +1456,13 @@ fn native_case_inputs(
             inputs.push(None);
             continue;
         }
-        let id = format!("{}::{}", case.member, case.name);
+        let id = case_id(case);
         let mut provided = providers.remove(id.as_str()).unwrap_or_default();
+        if selected.is_some_and(|selected| selected != id) {
+            inputs.push(None);
+            if let Some(run) = &mut run { run.cases.push(RunCase::default()); }
+            continue;
+        }
         let mut input = vec![case.number as u8];
         let mut bytes = Vec::new();
         let mut directories = Vec::new();
@@ -1462,13 +1506,17 @@ fn native_case_inputs(
         input.extend(bytes);
         inputs.push(Some(input));
         if let Some(run) = &mut run {
-            run.cases.push(RunCase { directories, ..RunCase::default() });
+            run.cases.push(RunCase { directories, enabled: true, ..RunCase::default() });
         }
     }
     if let Some((case, _)) = providers.first_key_value() {
         return Err(format!("provider names unknown case {case}"));
     }
     Ok(inputs)
+}
+
+fn case_id(case: &Case) -> String {
+    format!("{}::{}", case.member, case.name)
 }
 
 #[cfg(witchy_native_host)]

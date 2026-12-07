@@ -11,8 +11,30 @@ import "@toml"
 import "diagnostics.wy"
 import "project.wy"
 
+type PlanMode:
+    package: Bool
+    override_deadline: Bool
+    selected: Bool
+
+fn read_mode(args: &Args, allocator: &Allocator) -> Result<PlanMode, U64>:
+    var mode = PlanMode(false, false, false)
+    for index in 0..args.count():
+        let Ok(word): String = args.get(allocator, index) else Err(_):
+            return Err(1)
+        using flag: String = move word:
+            let text = flag.span()
+            if index == 0 && text.equals_text("package"):
+                mode.package = true
+            else if mode.package && !mode.override_deadline && text.equals_text("override"):
+                mode.override_deadline = true
+            else if mode.package && !mode.selected && text.equals_text("selected"):
+                mode.selected = true
+            else:
+                return Err(1)
+    return Ok(mode)
+
 fn main(args: Args, project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
-    let planned = plan(&project_dir, &spool, &allocator, args.count())
+    let planned = plan(&project_dir, &spool, &allocator, &args)
     project_dir.close()
     spool.close()
     if let Err(code) = planned:
@@ -38,10 +60,11 @@ fn main(args: Args, project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allo
             err.line("could not read or stage the test suite")
     return planned
 
-fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
+fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, args: &Args) -> Result<(), U64>:
+    let mode = read_mode(args, allocator)?
     let Ok(source): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(_):
         return Err(1)
-    if mode != 0:
+    if mode.package:
         if !project_dir.exists("test.wy"):
             source.close()
             return Err(7)
@@ -54,19 +77,21 @@ fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode
     parsed.close()
     return staged
 
-fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
+fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: PlanMode) -> Result<(), U64>:
     brand suite.doc() as doc:
         return write_cases(&doc, project_dir, spool, allocator, mode)
 
-fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
-    if mode != 0:
+fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: PlanMode) -> Result<(), U64>:
+    if mode.package:
         record_registry_dependencies(doc, spool, allocator)?
         check_package_dependencies(doc, "test-dependencies")?
         package_production(doc, project_dir, spool, allocator)?
-        if mode == 1:
+        if !mode.override_deadline:
             package_deadline(doc, spool, allocator)?
+        if mode.selected:
+            return Ok(())
     let Some(field) = doc.get(doc.root(), "test") else None:
-        if mode != 0:
+        if mode.package:
             return Ok(())
         return Err(2)
     let Some(cases) = doc.array(field) else None:

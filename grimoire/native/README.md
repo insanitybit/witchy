@@ -66,6 +66,11 @@ opens the selected directory before starting the case and passes its descriptor
 with the declared right. The full package test command line remains
 available through the existing installer.
 
+Use `grimoire test PROJECT --list` for case IDs and their input slots,
+or pass `--case ID` to run one package case. Both check production and
+suite proofs and skip the manifest's executable cases. Listing opens
+no case inputs.
+
 To build and run the generated HTTP service, use:
 
 ```sh

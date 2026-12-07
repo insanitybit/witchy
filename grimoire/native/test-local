@@ -5,7 +5,7 @@ umask 077
 bin=$1
 shift
 usage() {
-    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list] [--case ID] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
 }
 mode=auto
 case "${1:-}" in
@@ -14,6 +14,7 @@ case "${1:-}" in
 esac
 
 deadline_override=false
+selected=false
 validate_bindings() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -23,12 +24,33 @@ validate_bindings() {
                 case "$1" in *=*) shift; continue ;; esac
                 ;;
             --word|--bytes|--fixture|--read-dir|--write-dir) ;;
+            --list) selected=true; shift; continue ;;
+            --case) selected=true ;;
             *) return 2 ;;
         esac
         if [ "$#" -lt 2 ]; then return 2; fi
         shift 2
     done
 }
+leading_list=false
+leading_case_set=false
+leading_case=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --list)
+            if [ "$leading_list" = true ]; then usage >&2; exit 2; fi
+            leading_list=true
+            shift
+            ;;
+        --case)
+            if [ "$leading_case_set" = true ] || [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
+            leading_case_set=true
+            leading_case=$2
+            shift 2
+            ;;
+        *) break ;;
+    esac
+done
 project=.
 case "${1:-}" in
     --)
@@ -59,21 +81,27 @@ case "$mode" in
         if [ -e test.wy ] || [ -L test.wy ]; then package=true; fi
         ;;
 esac
-if [ "$package" = true ]; then
+if [ "$leading_list" = true ]; then set -- --list "$@"; fi
+if [ "$leading_case_set" = true ]; then set -- --case "$leading_case" "$@"; fi
+if [ "$mode" != --projects ]; then
     if ! validate_bindings "$@"; then usage >&2; exit 2; fi
+    if [ "$selected" = true ]; then package=true; fi
+    if [ "$package" = false ] && [ "$#" -ne 0 ]; then usage >&2; exit 2; fi
 elif [ "$#" -ne 0 ]; then
     usage >&2
     exit 2
 fi
 . "$bin/grimoire-run-child"
 
-if [ "$deadline_override" = true ]; then
-    "$bin/grimoire-test-plan" --spool "$work" -- package override
-elif [ "$package" = true ]; then
-    "$bin/grimoire-test-plan" --spool "$work" -- package
-else
-    "$bin/grimoire-test-plan" --spool "$work"
-fi
+plan_suite() {
+    if [ "$package" = true ]; then
+        set -- -- package
+        if [ "$deadline_override" = true ]; then set -- "$@" override; fi
+        if [ "$selected" = true ]; then set -- "$@" selected; fi
+    fi
+    "$bin/grimoire-test-plan" --spool "$work" "$@"
+}
+plan_suite
 
 # A sentinel retains trailing line feeds during shell command substitution.
 read_data() {
