@@ -9,6 +9,9 @@ stage-root = { type = "path", required = true }
 source = { root = { from = "arg", name = "project-root" }, rights = ["Read"] }
 stage = { root = { from = "arg", name = "stage-root" }, rights = ["Write"] }
 
+[args]
+args = { count = 3, max-bytes = 4096 }
+
 [stderr]
 err = true
 

@@ -432,6 +432,34 @@ assets = { root = { from = "cwd", path = "data" }, rights = ["Read"] }
     assert requests.count("/metadata/timestamp.json") == before + 1
     assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
 
+    package_test = project / "test.wy"
+    package_test.write_text('''import "@lib"
+import "src/packages/helper.wy"
+import testing
+
+test fn answer() -> Result<(), Failure>:
+    return testing.eq_u64(lib.answer() + helper.extra(), 42)
+''')
+    test_policy = project / "test.policy"
+    test_policy.write_text(policy.replace("main.wy: Console<Write>", "test.wy: nothing")
+                           + "src/packages/helper.wy: nothing\n")
+    before = requests.count("/metadata/timestamp.json")
+    result = invoke("test", "--package", project.name)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0, b"ok test.wy::answer\nok first\nok second\n", b"",
+    ), result
+    assert requests.count("/metadata/timestamp.json") == before + 2
+    assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
+    test_policy.write_text("".join(
+        line for line in test_policy.read_text().splitlines(keepends=True)
+        if not line.startswith("@lib")
+    ))
+    result = invoke("test", project.name)
+    assert result.returncode and not result.stdout and b"@lib is in no line of the policy" in result.stderr, result
+    assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
+    package_test.unlink()
+    test_policy.unlink()
+
     grant_path.write_text(grants.replace('from = "cwd"', 'from = "home"'))
     count = len(requests)
     for verb in ("run", "test"):

@@ -1,4 +1,6 @@
 //! Build package test images and adapters from one resolved source snapshot.
+mod origin;
+
 use crate::compiler::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
 use crate::ast::{Declaration, Expression, Statement};
 use std::{
@@ -301,6 +303,7 @@ struct NativeRun<'a> {
     cases: Vec<RunCase>,
     transient: bool,
     case_deadline: u32,
+    releases: Option<&'a [(String, String)]>,
 }
 
 #[derive(Default)]
@@ -353,7 +356,7 @@ pub fn native_package_tests_with_inputs(
     };
     let parent = private_test_parent(&super::beside(output))?;
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    let mut run = NativeRun { bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE };
+    let mut run = NativeRun { bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE, releases: None };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
     execute_native_cases(&output, &run.cases, &cancelled)?;
@@ -392,6 +395,21 @@ impl LocalTestCheckouts {
         combined.merge(review.packages(&tests)?, root)?;
         Ok(Self { production, tests: review, combined })
     }
+
+    fn check_frozen(&self, tests: &Path, production: Option<NativeTestProduction<'_>>) -> Result<Vec<(String, String)>, String> {
+        let digests = files::frozen_release_digests(tests)?;
+        self.tests.check_release_inventory(tests, &digests)?;
+        if let (Some((review, packages)), Some(entry)) = (&self.production, production) {
+            if *packages != self.tests.packages(tests)? {
+                return Err("the frozen production and test package lists must describe the same graph".into());
+            }
+            let entry = match entry {
+                NativeTestProduction::Library(entry) | NativeTestProduction::Executable { entry, .. } => entry,
+            };
+            review.check_release_inventory(entry, &digests)?;
+        }
+        Ok(digests)
+    }
 }
 
 /// The installed launcher needs only the checked images and case outcomes.
@@ -403,6 +421,7 @@ pub fn run_private_native_package_tests(
     bindings: &[NativeTestInput<'_>],
     manifest_snapshot: Option<&Path>,
     case_deadline: Option<u32>,
+    frozen_packages: Option<(&Path, &Path)>,
 ) -> Result<(), String> {
     let case_deadline = case_deadline.unwrap_or(DEFAULT_CASE_DEADLINE);
     if !(25..=4000).contains(&case_deadline) {
@@ -425,14 +444,27 @@ pub fn run_private_native_package_tests(
     };
     check_manifest()?;
     let checkouts = manifest_snapshot.map(|_| LocalTestCheckouts::read(input, production)).transpose()?;
+    let frozen = frozen_packages.map(|(author, listing)| {
+        let digests = checkouts.as_ref().ok_or("a frozen suite needs a reviewed project manifest")?.check_frozen(input, production)?;
+        let author = origin::AuthorSnapshot::read(author, listing, input)?;
+        author.check_current(production)?;
+        Ok::<_, String>((digests, author))
+    }).transpose()?;
     let parent = private_test_parent(workspace)?;
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
-    let mut run = NativeRun { bindings, cases: Vec::new(), transient: true, case_deadline };
+    let releases = frozen.as_ref().map(|(digests, _)| digests.as_slice());
+    let mut run = NativeRun { bindings, cases: Vec::new(), transient: true, case_deadline, releases };
     build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run), checkouts.as_ref())?;
     check_manifest()?;
     if let Some(checkouts) = &checkouts && LocalTestCheckouts::read(input, production)? != *checkouts {
         return Err("checkout package listing or policy changed during checking".into());
+    }
+    if let Some((digests, author)) = &frozen {
+        if files::frozen_release_digests(input)?.as_slice() != digests.as_slice() {
+            return Err("frozen packages changed during checking; test cases did not run".into());
+        }
+        author.check_current(production)?;
     }
     execute_native_cases(&scratch.0, &run.cases, &cancelled)
 }
@@ -635,6 +667,7 @@ fn check_ordinary(
     root: &Path,
     tests: &Path,
     checkout: Option<&(files::CheckoutReview, files::CheckoutPackages)>,
+    releases: Option<&[(String, String)]>,
 ) -> Result<Ordinary, String> {
     let (entry, grants) = match production {
         Production::Wasm(path) | Production::Native(NativeTestProduction::Library(path)) => (path, None),
@@ -687,7 +720,7 @@ fn check_ordinary(
             }
             let library = matches!(production, NativeTestProduction::Library(_));
             let grant = launch.as_ref().map(|(_, text, digest)| (text.as_str(), digest.as_str()));
-            check_native_production(&path, &source, library, grant)?;
+            check_native_production(&path, &source, library, grant, releases)?;
             ("{\"checked\":true}".into(), direct)
         }
     };
@@ -700,13 +733,14 @@ fn check_ordinary(
 #[cfg(witchy_native_host)]
 fn check_native_production(
     entry: &Path, source: &files::BuildInput, library: bool, grants: Option<(&str, &str)>,
+    releases: Option<&[(String, String)]>,
 ) -> Result<(), String> {
-    super::native::build::check_test_production(entry, source, library, grants)
+    super::native::build::check_test_production(entry, source, library, grants, releases)
 }
 
 #[cfg(not(witchy_native_host))]
 fn check_native_production(
-    _: &Path, _: &files::BuildInput, _: bool, _: Option<(&str, &str)>,
+    _: &Path, _: &files::BuildInput, _: bool, _: Option<(&str, &str)>, _: Option<&[(String, String)]>,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }
@@ -750,7 +784,8 @@ fn build_snapshot(
     }
     let parts = &snapshot.parts;
     let production_checkouts = checkouts.and_then(|checkouts| checkouts.production.as_ref());
-    let ordinary = production.map(|entry| check_ordinary(entry, output, root, &input, production_checkouts)).transpose()?;
+    let releases = run.as_ref().and_then(|run| run.releases);
+    let ordinary = production.map(|entry| check_ordinary(entry, output, root, &input, production_checkouts, releases)).transpose()?;
     let production_module = ordinary.as_ref()
         .and_then(|ordinary| parts.iter().position(|part| part.identity == ordinary.path))
         .map(|i| i as u32);
@@ -1224,10 +1259,8 @@ fn build_snapshot(
                     .filter(|(n, _)| allowed.contains(n)),
             );
             let mut violations = crate::compiler::caps::check_policy(&target_uses, rules)?;
-            violations.extend(crate::compiler::caps::check_digests(
-                &pins.into_iter().collect::<Vec<_>>(),
-                rules,
-            )?);
+            let pins = files::merge_release_digests(pins.into_iter().collect(), releases)?;
+            violations.extend(crate::compiler::caps::check_digests(&pins, rules)?);
             if !violations.is_empty() {
                 return Err(violations.join("\n"));
             }
@@ -1265,7 +1298,7 @@ fn build_snapshot(
                 .map(|&index| native_case_input_limit(&cases[index]))
                 .max().unwrap_or(1);
             let deadline = run.as_ref().map_or(DEFAULT_CASE_DEADLINE, |run| run.case_deadline);
-            build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit, deadline)?;
+            build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit, deadline, releases)?;
             for &index in selected {
                 let case = &cases[index];
                 let name = format!("{}::{}", case.member, case.name);
@@ -1449,6 +1482,7 @@ fn build_native_image(
     slots: &[Slot],
     input_limit: usize,
     case_deadline: u32,
+    releases: Option<&[(String, String)]>,
 ) -> Result<(), String> {
     // Each invocation starts with a case selector and may carry bound fixture data.
     // It has no ambient I/O and receives a fresh native heap when needed.
@@ -1472,14 +1506,14 @@ fn build_native_image(
         }
     }
     super::native::build::build_test_image(
-        input, &output.join(format!("suite-{group}")), source, snapshot, checked, &manifest,
+        input, &output.join(format!("suite-{group}")), source, snapshot, checked, &manifest, releases,
     )
 }
 
 #[cfg(not(witchy_native_host))]
 fn build_native_image(
     _: &Path, _: &Path, _: usize, _: &files::BuildInput, _: &str,
-    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize, _: u32,
+    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize, _: u32, _: Option<&[(String, String)]>,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }

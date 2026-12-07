@@ -63,8 +63,8 @@ grimoire test sample-lib --write-dir 'test.wy::saves:output=/absolute/output'
 The flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
 path component must resolve directly, without a symbolic link. The runner
 opens the selected directory before starting the case and passes its descriptor
-with the declared right. Registry-backed suites and the full package test
-command line remain available through the existing installer.
+with the declared right. The full package test command line remains
+available through the existing installer.
 
 To build and run the generated HTTP service, use:
 
@@ -127,6 +127,12 @@ over HTTPS. `build` publishes `target/main` after checking the policy and
 proofs. `run` and executable test cases launch privately built executables
 from their original project directories under the checked launch manifests.
 Registry cache state uses `XDG_STATE_HOME` or `$HOME/.local/state`.
+
+When the project has a `test.wy`, `grimoire test` stages the suite and its
+production entry against the same frozen lock. Review every release file
+in `test.policy` and in the policy beside the production entry. Grimoire
+compares the captured source and control files with the project again
+before starting any package test case.
 
 ## Prepared native builds
 

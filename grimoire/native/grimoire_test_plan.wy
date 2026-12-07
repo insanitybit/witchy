@@ -60,7 +60,7 @@ fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocat
 
 fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
     if mode != 0:
-        check_package_dependencies(doc, "dependencies")?
+        record_registry_dependencies(doc, spool, allocator)?
         check_package_dependencies(doc, "test-dependencies")?
         package_production(doc, project_dir, spool, allocator)?
         if mode == 1:
@@ -111,6 +111,21 @@ fn check_package_dependencies<G: Brand>(doc: &Doc<G>, field: &str) -> Result<(),
         if doc.table_len(dependencies) != 0:
             return Err(5)
     return Ok(())
+
+fn record_registry_dependencies<G: Brand>(doc: &Doc<G>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Some(item) = doc.get(doc.root(), "dependencies") else None:
+        return Ok(())
+    let Some(dependencies) = doc.table(item) else None:
+        return Err(2)
+    if doc.table_len(dependencies) == 0:
+        return Ok(())
+    using var roots: String = String.new(allocator)?:
+        var next = doc.first(dependencies)
+        while let Some(dependency) = next:
+            roots.push_utf8_slice(allocator, doc.key(dependency).as_bytes())?
+            roots.push_text(allocator, "\n")?
+            next = doc.next(dependency)
+        return write(spool, "package-registry-roots", roots.as_bytes())
 
 fn production_path(project_dir: &Dir<Read>, spool: &Dir<Write>, field: &str, name: &String) -> Result<(), U64>:
     let Ok(file): File<Read> = project_dir.open_snapshot_path(name) else Err(_):

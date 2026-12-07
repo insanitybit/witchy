@@ -1,7 +1,7 @@
 //! Load, authorize, and publish a native executable from a checked source snapshot.
 
 use crate::compiler::{
-    files::{BuildInput, display, policy_gate, render_build_refusal, starts},
+    files::{BuildInput, display, policy_gate, policy_gate_with_releases, render_build_refusal, starts},
     proof_digest, proof_session, read_manifest, read_manifest_bytes,
 };
 use std::path::Path;
@@ -122,9 +122,10 @@ pub(in crate::compiler) fn build_test_image(
     snapshot: &BuildInput,
     reviewed: std::sync::Arc<crate::compiler::compiler_session::CheckedSource>,
     manifest: &str,
+    releases: Option<&[(String, String)]>,
 ) -> Result<(), String> {
     let digest = proof_digest::bytes(manifest.as_bytes()).map_err(|error| error.to_string())?;
-    let gate = policy_gate(input, snapshot);
+    let gate = policy_gate_with_releases(input, snapshot, releases);
     let mut session = proof_session::Session::publishing().map_err(|error| display(&error))?;
     let result = (|| {
         let (checked, measured) =
@@ -158,6 +159,7 @@ pub(in crate::compiler) fn check_test_production(
     snapshot: &BuildInput,
     library: bool,
     launch: Option<(&str, &str)>,
+    releases: Option<&[(String, String)]>,
 ) -> Result<(), String> {
     let mut offsets = starts(&snapshot.parts);
     let mut synthetic = String::new();
@@ -173,7 +175,7 @@ pub(in crate::compiler) fn check_test_production(
         &snapshot.source
     };
     let target = crate::parser::Target::native_host().expect("supported native backend");
-    let gate = policy_gate(input, snapshot);
+    let gate = policy_gate_with_releases(input, snapshot, releases);
     let mut session = proof_session::Session::publishing().map_err(|error| display(&error))?;
     let result = (|| {
         let (checked, measured) = super::super::analyze_gated(source, session.as_mut(), Some(&gate), || {

@@ -134,20 +134,43 @@ read_plan_value() {
 }
 
 run_package_cases() {
+    production_entry=
+    production_grants=
     if [ -f "$work/case-deadline-ms" ]; then
         read_plan_value "$work/case-deadline-ms"
         set -- --case-deadline-ms "$planned_value" "$@"
     fi
     if [ -f "$work/package-executable" ]; then
         read_plan_value "$work/package-executable"
+        production_entry=$planned_value
         set -- --production "$planned_value" "$@"
         if [ -f "$work/package-grants" ]; then
             read_plan_value "$work/package-grants"
+            production_grants=$planned_value
             set -- --production-grants "$planned_value" "$@"
         fi
     elif [ -f "$work/package-library" ]; then
         read_plan_value "$work/package-library"
+        production_entry=$planned_value
         set -- --library "$planned_value" "$@"
+    fi
+    if [ -f "$work/package-registry-roots" ]; then
+        if [ ! -f "$bin/grimoire-build-frozen" ]; then
+            printf '%s\n' 'registry package tests require Grimoire installed with native Coven' >&2
+            return 2
+        fi
+        . "$bin/grimoire-build-frozen"
+        author=$(pwd -P)
+        stage=$work/suite
+        if [ -n "$production_grants" ]; then
+            prepare_frozen_suite "$production_entry" "$production_grants"
+        elif [ -n "$production_entry" ]; then
+            prepare_frozen_suite "$production_entry"
+        else
+            prepare_frozen_suite
+        fi
+        CDPATH='' cd -- "$stage"
+        set -- --frozen-packages "$author" "$work/package-source-files" "$@"
     fi
     set -- --project-manifest-snapshot "$work/project-manifest-snapshot" "$@"
     set -- WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-}" "$bin/witchyc" native-package-tests test.wy "$work" --run-private "$@"
@@ -158,6 +181,7 @@ run_package_cases() {
         set -- WITCHY_PROOF_CACHE="$WITCHY_PROOF_CACHE" "$@"
     fi
     run_worker /usr/bin/env -i "$@"
+    if [ -f "$work/package-registry-roots" ]; then CDPATH='' cd -- "$author"; fi
 }
 
 if [ "$package" = true ]; then

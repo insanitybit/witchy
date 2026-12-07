@@ -12,18 +12,20 @@ struct NativeTestOptions<'a> {
     private: bool,
     manifest_snapshot: Option<&'a std::path::Path>,
     case_deadline: Option<u32>,
+    frozen_packages: Option<(&'a std::path::Path, &'a std::path::Path)>,
 }
 
 fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'static str> {
     use std::path::Path;
     use witchy_two::compiler::{NativeTestInput, NativeTestProduction};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE] [--case-deadline-ms N] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
     let mut manifest_snapshot = None;
     let mut case_deadline = None;
+    let mut frozen_packages = None;
     let mut inputs = Vec::new();
     let mut options = options.iter().map(String::as_str);
     while let Some(option) = options.next() {
@@ -31,6 +33,11 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--run" if !run => run = true,
             "--run-private" if !run => { run = true; private = true; }
             "--project-manifest-snapshot" if manifest_snapshot.is_none() => manifest_snapshot = Some(Path::new(options.next().ok_or(usage)?)),
+            "--frozen-packages" if frozen_packages.is_none() => {
+                let author = Path::new(options.next().ok_or(usage)?);
+                let sources = Path::new(options.next().ok_or(usage)?);
+                frozen_packages = Some((author, sources));
+            }
             "--production" if entry.is_none() && library.is_none() => entry = Some(Path::new(options.next().ok_or(usage)?)),
             "--library" if entry.is_none() && library.is_none() => library = Some(Path::new(options.next().ok_or(usage)?)),
             "--production-grants" if grants.is_none() => grants = Some(Path::new(options.next().ok_or(usage)?)),
@@ -50,13 +57,14 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
         }
     }
     if (!run && !inputs.is_empty()) || (!private && (manifest_snapshot.is_some() || case_deadline.is_some())) { return Err(usage); }
+    if frozen_packages.is_some() && manifest_snapshot.is_none() { return Err(usage); }
     let production = if let Some(entry) = entry {
         Some(NativeTestProduction::Executable { entry, grants })
     } else {
         if grants.is_some() { return Err(usage); }
         library.map(NativeTestProduction::Library)
     };
-    Ok(NativeTestOptions { production, inputs: run.then_some(inputs), private, manifest_snapshot, case_deadline })
+    Ok(NativeTestOptions { production, inputs: run.then_some(inputs), private, manifest_snapshot, case_deadline, frozen_packages })
 }
 
 fn main() -> ExitCode {
@@ -207,6 +215,7 @@ fn run() -> ExitCode {
                 entry.as_ref(), out.as_ref(), options.production, options.inputs.as_deref().unwrap_or_default(),
                 options.manifest_snapshot,
                 options.case_deadline,
+                options.frozen_packages,
             )
         } else {
             witchy_two::compiler::native_package_tests_with_inputs(

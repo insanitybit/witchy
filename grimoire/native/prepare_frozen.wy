@@ -1,4 +1,5 @@
 import "@toml"
+import args
 import console
 import discard
 import fs
@@ -93,7 +94,7 @@ fn check_checkout(source: &Dir<Read>, path: &str) -> Result<(), U64>:
         Err(_):
             return Err(3)
 
-fn controls(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, grants: &String, allocator: &Allocator) -> Result<(), U64>:
+fn source_policy(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, allocator: &Allocator) -> Result<(), U64>:
     using var sidecar: String = String.new(allocator)?:
         let path = entry.span()
         let stem = path.part(0, path.len() - 3)
@@ -105,10 +106,14 @@ fn controls(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, grants: &Str
         sidecar.push_text(allocator, ".policy")?
         if let Err(_) = copy_text(source, stage, sidecar.as_str(), allocator):
             return Err(4)
-        copy_text(source, stage, "witchy.lock", allocator)?
-        if !grants.span().ends_with_text(".wy"):
-            copy_text(source, stage, grants.as_str(), allocator)?
         return Ok(())
+
+fn copy_grants(source: &Dir<Read>, stage: &Dir<Write>, grants: &String, allocator: &Allocator) -> Result<(), U64>:
+    if !safe_path(grants.span()):
+        return Err(2)
+    if !grants.span().ends_with_text(".wy"):
+        return copy_text(source, stage, grants.as_str(), allocator)
+    return Ok(())
 
 fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using entry: String = project.run_entry(doc, allocator)?:
@@ -119,12 +124,41 @@ fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, out: 
             if !entry.span().ends_with_text(".wy") || !safe_path(entry.span()) || !safe_path(grants.span()):
                 return Err(2)
             copy_sources(source, stage, 0, source.exists("test.wy"), allocator)?
-            controls(source, stage, &entry, &grants, allocator)?
+            source_policy(source, stage, &entry, allocator)?
+            copy_grants(source, stage, &grants, allocator)?
+            copy_text(source, stage, "witchy.lock", allocator)?
             out.write_string(&entry)
             out.line("")
             return Ok(())
 
-fn snapshot(source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(mode): String = args.get(allocator, 0) else Err(_):
+        return Err(2)
+    using option: String = move mode:
+        if !option.span().equals_text("package"):
+            return Err(2)
+    if !source.exists("test.wy"):
+        return Err(5)
+    check_checkout(source, "test.packages")?
+    copy_sources(source, stage, 0, false, allocator)?
+    if args.count() >= 2:
+        let Ok(entry): String = args.get(allocator, 1) else Err(_):
+            return Err(2)
+        using name: String = move entry:
+            let path = name.span()
+            if !path.ends_with_text(".wy") || !safe_path(path) || path.equals_text("test.wy") || path.starts_with_text("tests/"):
+                return Err(2)
+            source_policy(source, stage, &name, allocator)?
+    if args.count() == 3:
+        let Ok(grants): String = args.get(allocator, 2) else Err(_):
+            return Err(2)
+        using path: String = move grants:
+            copy_grants(source, stage, &path, allocator)?
+    if let Err(_) = copy_text(source, stage, "test.policy", allocator):
+        return Err(5)
+    return copy_text(source, stage, "witchy.lock", allocator)
+
+fn snapshot(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(saved): String = project.read_control(source, allocator, "witchy.toml") else Err(_):
         return Err(1)
     if let Err(code) = save_text(stage, "witchy.toml", &saved):
@@ -132,22 +166,30 @@ fn snapshot(source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, alloca
         return Err(code)
     let Ok(tree): Toml = Toml.parse_1_0(allocator, move saved) else Err(_):
         return Err(2)
+    if args.count() != 0:
+        tree.close()
+        return prepare_suite(args, source, stage, allocator)
     brand tree.doc() as doc:
         let result = prepare(&doc, source, stage, out, allocator)
         tree.close()
         return result
 
-fn main(source: Dir<Read>, stage: Dir<Write>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
-    let result = snapshot(&source, &stage, &out, &allocator)
+fn main(args: Args, source: Dir<Read>, stage: Dir<Write>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = snapshot(&args, &source, &stage, &out, &allocator)
     source.close()
     stage.close()
     if let Err(code) = result:
         if code == 2:
-            err.line("frozen builds require a local source entry and launch document in witchy.toml")
+            if args.count() == 0:
+                err.line("frozen builds require a local source entry and launch document in witchy.toml")
+            else:
+                err.line("frozen package tests require local source and grant paths")
         else if code == 3:
             err.line("a frozen build cannot also list local packages")
         else if code == 4:
             err.line("a frozen build requires a readable policy beside the entry")
+        else if code == 5:
+            err.line("a frozen package test requires test.wy and a readable test.policy")
         else:
             err.line("could not snapshot the frozen project")
     return result

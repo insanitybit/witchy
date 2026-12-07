@@ -450,6 +450,16 @@ impl CheckoutReview {
         }
         Ok(())
     }
+
+    pub(super) fn check_release_inventory(&self, entry: &Path, digests: &[(String, String)]) -> Result<(), String> {
+        let path = entry.with_extension("policy");
+        let policy = self.policy.as_deref().ok_or_else(|| format!("{} must review the frozen releases", path.display()))?;
+        let violations = super::caps::check_release_digests(digests, policy)?;
+        if !violations.is_empty() {
+            return Err(format!("{}: {}", path.display(), violations.join("; ")));
+        }
+        Ok(())
+    }
 }
 
 fn package_test_member(entry: &Path) -> bool {
@@ -757,6 +767,23 @@ pub(super) fn digests(parts: &[Part], base: &Path) -> Result<Vec<(String, String
     }).collect()
 }
 
+pub(super) fn merge_release_digests(
+    mut bundled: Vec<(String, String)>,
+    releases: Option<&[(String, String)]>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(releases) = releases else { return Ok(bundled); };
+    for (name, digest) in bundled.iter().filter(|(name, _)| name.starts_with('@')) {
+        let index = releases.binary_search_by(|(listed, _)| listed.cmp(name))
+            .map_err(|_| format!("{name} is outside the frozen release inventory"))?;
+        if &releases[index].1 != digest {
+            return Err(format!("{name} changed after the frozen release inventory was checked"));
+        }
+    }
+    bundled.retain(|(name, _)| !name.starts_with('@'));
+    bundled.extend_from_slice(releases);
+    Ok(bundled)
+}
+
 /// `digests` as they were before the witchy-2 profile: each file's SHA-256, bare hex. Only for
 /// checking an old pin before `--repin` replaces it (caps.rs `repin`).
 pub(super) fn legacy_digests(parts: &[Part], base: &Path) -> Result<Vec<(String, String)>, String> {
@@ -898,6 +925,12 @@ pub(super) fn render_build_refusal(source: &str, parts: &[Part], error: &crate::
 pub(super) fn policy_gate(input: &Path, snapshot: &BuildInput)
     -> impl Fn(&crate::ast::Program, &super::logical_body::Program) -> Result<(), String>
 {
+    policy_gate_with_releases(input, snapshot, None)
+}
+
+pub(super) fn policy_gate_with_releases(input: &Path, snapshot: &BuildInput, releases: Option<&[(String, String)]>)
+    -> impl Fn(&crate::ast::Program, &super::logical_body::Program) -> Result<(), String>
+{
     let BuildInput {parts, policy:rules, ..} = snapshot;
     // A policy kept beside the program (`app.policy` for `app.wy`) holds every build to it,
     // before anything is proved: a package that reaches further, or changed since its line was
@@ -951,7 +984,8 @@ pub(super) fn policy_gate(input: &Path, snapshot: &BuildInput)
         let Some(rules) = rules else { return Ok(()) };
         let uses = super::caps::file_uses(logical, super::caps::main_grant(syntax), &names(&parts, &base));
         let mut violations = super::caps::check_policy(&uses, rules)?;
-        violations.extend(super::caps::check_digests(&digests(&parts, &base)?, rules)?);
+        let pins = merge_release_digests(digests(&parts, &base)?, releases)?;
+        violations.extend(super::caps::check_digests(&pins, rules)?);
         if violations.is_empty() { return Ok(()); }
         Err(format!("{}: the program does not fit its policy: {}", policy.display(), violations.join("; ")))
     }
