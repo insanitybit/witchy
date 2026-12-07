@@ -44,47 +44,44 @@ if printf '%s' "$prefix" | LC_ALL=C grep -q '[[:cntrl:]]'; then
     exit 2
 fi
 
-stage=$(mktemp -d "${parent%/}/.witchy-native-install.XXXXXX")
-created=
-cleanup() {
-    rm -rf -- "$stage"
-    if [ -n "$created" ]; then
-        rmdir -- "$prefix" 2>/dev/null || :
-    fi
-}
-trap cleanup EXIT
+if ! parent_id=$(/usr/bin/stat -c '%d:%i' -- "$parent" 2>/dev/null); then
+    parent_id=$(/usr/bin/stat -f '%d:%i' -- "$parent")
+fi
+stage=$(mktemp -d "${parent%/}/.witchy-client.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 
-mkdir -- "$stage/bin"
-cp -- "$compiler" "$stage/bin/witchyc"
+bin="$stage/prefix/bin"
+mkdir -p -- "$bin"
+cp -- "$compiler" "$bin/witchyc"
 # Keep the selected SDK path beside the packaged commands as data.
-printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$stage/bin/grimoire-lean-root"
+printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$bin/grimoire-lean-root"
 # Escape the literal for the embedded TOML plan, then for sed replacement.
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
     "$source/grimoire_build.grants.toml" > "$stage/launch.toml"
-"$stage/bin/witchyc" build "$source/grimoire.wy" -o "$stage/bin/grimoire-scaffold" \
+"$bin/witchyc" build "$source/grimoire.wy" -o "$bin/grimoire-scaffold" \
     --target=native "--manifest=$source/grimoire.grants.toml"
-"$stage/bin/witchyc" build "$source/grimoire_build.wy" -o "$stage/bin/grimoire-build" \
+"$bin/witchyc" build "$source/grimoire_build.wy" -o "$bin/grimoire-build" \
     --target=native "--manifest=$stage/launch.toml"
-"$stage/bin/witchyc" build "$source/grimoire_test_plan.wy" -o "$stage/bin/grimoire-test-plan" \
+"$bin/witchyc" build "$source/grimoire_test_plan.wy" -o "$bin/grimoire-test-plan" \
     --target=native "--manifest=$source/grimoire_test_plan.grants.toml"
-cp -- "$source/launch" "$stage/bin/grimoire"
-chmod 700 "$stage/bin/grimoire"
-cp -- "$source/run-local" "$stage/bin/grimoire-run-local"
-cp -- "$source/run-child" "$stage/bin/grimoire-run-child"
-cp -- "$source/workers" "$stage/bin/grimoire-workers"
-cp -- "$source/test-local" "$stage/bin/grimoire-test-local"
-cp -- "$source/project-directory" "$stage/bin/grimoire-project-directory"
+cp -- "$source/launch" "$bin/grimoire"
+chmod 700 "$bin/grimoire"
+cp -- "$source/run-local" "$bin/grimoire-run-local"
+cp -- "$source/run-child" "$bin/grimoire-run-child"
+cp -- "$source/workers" "$bin/grimoire-workers"
+cp -- "$source/test-local" "$bin/grimoire-test-local"
+cp -- "$source/project-directory" "$bin/grimoire-project-directory"
 
 if [ -n "$coven" ]; then
-    cp -- "$coven" "$stage/bin/coven"
+    cp -- "$coven" "$bin/coven"
     build_worker() {
         worker=$1
         output=$2
         sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
             "$source/$worker.grants.toml" > "$stage/$worker.toml"
-        "$stage/bin/witchyc" build "$source/$worker.wy" -o "$stage/bin/$output" \
+        "$bin/witchyc" build "$source/$worker.wy" -o "$bin/$output" \
             --target=native "--manifest=$stage/$worker.toml"
     }
     build_worker prepare_frozen grimoire-prepare-frozen
@@ -95,14 +92,20 @@ if [ -n "$coven" ]; then
     build_worker create_tuf_lock grimoire-create-tuf-lock
     build_worker publish_tuf_lock grimoire-publish-tuf-lock
     build_worker commit_tuf_lock grimoire-commit-tuf-lock
-    cp -- "$source/build-installed" "$stage/bin/grimoire-build-installed"
-    cp -- "$source/build-frozen" "$stage/bin/grimoire-build-frozen"
-    cp -- "$source/lock-installed" "$stage/bin/grimoire-lock-installed"
+    cp -- "$source/build-installed" "$bin/grimoire-build-installed"
+    cp -- "$source/build-frozen" "$bin/grimoire-build-frozen"
+    cp -- "$source/lock-installed" "$bin/grimoire-lock-installed"
 fi
 
-# Claim the prefix exclusively before publishing the complete bin directory.
-mkdir -- "$prefix"
-created=yes
-mv -- "$stage/bin" "$prefix/bin"
-created=
+# Move the complete prefix into place with an exclusive directory rename.
+"$bin/witchyc" build "$source/client/publish.wy" -o "$stage/publish" \
+    --target=native "--manifest=$source/client/publish.grants.toml"
+if ! "$stage/publish" --parent "$parent" --parent-id "$parent_id" -- "${stage##*/}" "$leaf"; then
+    if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+        echo "installation prefix already exists: $prefix" >&2
+    else
+        echo "could not publish installation prefix: $prefix" >&2
+    fi
+    exit 1
+fi
 printf '%s\n' "$prefix/bin/grimoire"

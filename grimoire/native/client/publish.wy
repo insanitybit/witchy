@@ -1,0 +1,50 @@
+import args
+import discard
+import fs
+import span
+import string
+import text
+
+fn main(parent: Dir<Write>, args: Args, allocator: Allocator) -> Result<(), U64>:
+    let result = publish(&parent, &args, &allocator)
+    parent.close()
+    return result
+
+fn publish(parent: &Dir<Write>, args: &Args, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(stage) = args.get(allocator, 0) else Err(_):
+        return Err(1)
+    using var source: String = move stage:
+        if !stage_name(source.span()):
+            return Err(1)
+        source.push_text(allocator, "/prefix")?
+        let Ok(leaf) = args.get(allocator, 1) else Err(_):
+            return Err(1)
+        using destination: String = move leaf:
+            if !prefix_name(destination.span()):
+                return Err(1)
+            send(parent, source.span())
+            parent.raw_rename_from()
+            send(parent, destination.span())
+            if parent.raw_rename_new() != 0:
+                return Err(1)
+            return Ok(())
+
+fn stage_name(path: Span) -> Bool:
+    if path.len() != 23 || !path.starts_with_text(".witchy-client."):
+        return false
+    for byte in path.part(15, 23).as_bytes():
+        if !((*byte >= 'a' && *byte <= 'z') || (*byte >= 'A' && *byte <= 'Z') || (*byte >= '0' && *byte <= '9')):
+            return false
+    return true
+
+fn prefix_name(path: Span) -> Bool:
+    if path.len() == 0 || path.len() > 255 || path.equals_text(".") || path.equals_text(".."):
+        return false
+    for byte in path.as_bytes():
+        if *byte == '/' || *byte < 32 || *byte == 127:
+            return false
+    return true
+
+fn send(parent: &Dir<Write>, path: Span):
+    for byte in path.as_bytes():
+        parent.raw_path_byte(*byte)

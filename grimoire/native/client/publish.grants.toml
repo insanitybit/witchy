@@ -1,0 +1,17 @@
+[launch]
+version = 1
+
+[flags]
+parent = { type = "path", required = true }
+parent-id = { type = "object", required = true }
+
+[dirs]
+parent = { root = { from = "arg", name = "parent" }, rights = ["Write"], identity = { from = "arg", name = "parent-id" } }
+
+[args]
+args = { count = 2, max-bytes = 278 }
+
+[limits]
+deadline-ms = 3000
+heap-bytes = 1048576
+fs-entries = 1
