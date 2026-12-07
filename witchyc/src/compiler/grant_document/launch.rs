@@ -591,6 +591,22 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             }
             // `main(connection: Socket)`: the executable listens and runs `main` once for each
             // connection it accepts, in a new sandboxed worker.
+            ("listen", Value::Table(_)) => {
+                let Ok(Source::Arg(argument)) = source(value) else {
+                    wrong("an argument-sourced listener is `{ from = \"arg\", name = \"...\" }`");
+                    continue;
+                };
+                let Some(flag) = flags.get_mut(&argument)
+                    .filter(|flag| flag.ty == FlagType::Endpoint && flag.used_by.is_none())
+                else {
+                    wrong(&format!("--{argument} must be an unused argument of `type = \"endpoint\"`"));
+                    continue;
+                };
+                flag.used_by = Some(name.to_owned());
+                let record = if ty == "Socket" { "socket-loopback-arg" } else { "listen-loopback-arg" };
+                records.push(vec![record.into(), argument.clone()]);
+                review.push(format!("{name}: {ty}, listening only on 127.0.0.1 or [::1], at the address given as --{argument}"));
+            }
             ("listen", Value::Text(address)) if ty == "Socket" => match listener(address) {
                 Some((flag, shown)) => { records.push(vec!["socket".into(), flag]); review.push(format!("{name}: Socket, one connection accepted on {shown}; main runs once for each, in a new worker")); }
                 None => wrong("a connection is accepted on `\"HOST:PORT\"`, an IPv6 address in brackets (`\"[::1]:8080\"`)"),
@@ -995,6 +1011,18 @@ mod tests {
         let two = format!("{text}output = {{ root = \"/tmp/output\", lock-ms = 0 }}\n");
         assert!(planned(&two, &[parameter("state", "Dir<Read>"), parameter("output", "Dir<Write>")])
             .unwrap_err().contains("lock only one directory"));
+    }
+
+    #[test]
+    fn listener_arguments_emit_numeric_loopback_records() {
+        let text = "[launch]\nversion = 1\n[flags]\nbinding = { type = \"endpoint\" }\n[listen]\nserver = { from = \"arg\", name = \"binding\" }\n";
+        for (ty, tag) in [("Socket", "socket-loopback-arg"), ("Listener", "listen-loopback-arg")] {
+            let entry = [parameter("server", ty)];
+            let wire = planned(text, &entry).unwrap();
+            assert!(wire.contains(&format!("{tag}\tbinding\n")));
+            let wrong_type = text.replace("type = \"endpoint\"", "type = \"path\"");
+            assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
+        }
     }
 
     #[test]

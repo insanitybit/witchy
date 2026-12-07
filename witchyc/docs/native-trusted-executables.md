@@ -225,6 +225,10 @@ checked `main`, before proof work:
 - An optional argument is `required = false` with `default = SOURCE` (a fixed absolute path,
   home or cwd source); when it is absent, its grant is resolved from that source under the same
   `within`. Only path arguments have defaults: a missing descriptor refuses the launch.
+- A `Socket` or `Listener` grant can take its loopback address from a declared
+  `type = "endpoint"` argument with `[listen] NAME = { from = "arg", name = ARG }`.
+  The native launcher requires `127.0.0.1:PORT` or `[::1]:PORT`, with a decimal port
+  from 1 through 65535 and no leading zeros.
 - `main(connection: Socket, ...)` is `[listen] connection = "HOST:PORT"`: one sandboxed worker
   per connection, with directory grants, `File<Read>`, `Console<Read>`, `Console<Write>`, `Net`,
   `Exec`, Allocator, Clock, Rand, Args, Env and user capabilities beside it. Each worker is

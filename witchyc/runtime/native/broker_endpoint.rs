@@ -68,6 +68,17 @@ pub(super) fn valid_endpoint(text: &CStr) -> bool {
             || dns_endpoint(text.to_bytes()).is_some())
 }
 
+/// Launch-time bind arguments admit only the two numeric loopback hosts.
+pub(super) fn valid_loopback_listener(address: &CStr) -> bool {
+    let bytes = address.to_bytes();
+    let Some(port) = bytes.strip_prefix(b"127.0.0.1:").or_else(|| bytes.strip_prefix(b"[::1]:")) else {
+        return false;
+    };
+    (1..=5).contains(&port.len())
+        && port[0] != b'0'
+        && witchy_broker_endpoint_address(address, &mut [0; 28], false) != 0
+}
+
 // sockaddr_storage is 128 bytes with eight-byte alignment on both targets.
 #[derive(Clone, Copy)]
 #[repr(C, align(8))]
@@ -280,6 +291,25 @@ mod tests {
                 assert!(len == 16 || len == 28);
                 assert_eq!(&address.0[2..4], &443u16.to_be_bytes());
             }
+        }
+    }
+
+    #[test]
+    fn listener_arguments_accept_only_the_two_numeric_loopback_hosts() {
+        for address in [c"127.0.0.1:1", c"[::1]:65535"] {
+            assert!(valid_loopback_listener(address));
+        }
+        for address in [
+            c"0.0.0.0:443",
+            c"127.0.0.2:443",
+            c"localhost:443",
+            c"[::]:443",
+            c"[::ffff:127.0.0.1]:443",
+            c"127.0.0.1:0",
+            c"127.0.0.1:0443",
+            c"127.0.0.1:65536",
+        ] {
+            assert!(!valid_loopback_listener(address), "{address:?}");
         }
     }
 

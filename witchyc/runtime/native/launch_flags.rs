@@ -960,7 +960,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"args" | b"cli-args" => 64,
         b"env" => 128,
         b"file" | b"locked-link" => 256,
-        b"listen" => 512,
+        b"listen" | b"listen-loopback-arg" => 512,
         b"write-file" | b"write-file-sync" => 2048,
         b"grant" => 16384,
         b"secret" | b"private-seed" => match record.field(2).map(CStr::to_bytes) {
@@ -968,7 +968,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
             _ => 32768,
         },
         b"store" => 65536,
-        b"socket" => 131072,
+        b"socket" | b"socket-loopback-arg" => 131072,
         b"exec" => 262144,
         b"local-service" => super::broker_socket::local_service::GRANT,
         #[cfg(feature = "sqlite")]
@@ -1202,6 +1202,18 @@ fn read_manifest(
                 if !unsafe { super::broker_socket::append_launch_endpoint(endpoint.as_ptr()) } {
                     return fail();
                 }
+            }
+            b"listen-loopback-arg" | b"socket-loopback-arg" => {
+                let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
+                    .filter(|flag| flag.kind_endpoint)
+                else { return fail(); };
+                let Some(address) = flag.value().filter(|text| super::broker_endpoint::valid_loopback_listener(text))
+                else {
+                    say(c"launch refused: a listener argument requires 127.0.0.1:PORT or [::1]:PORT\n", err);
+                    return Err(2);
+                };
+                mac.listener = address.as_ptr();
+                mac.connection.enabled = tag == b"socket-loopback-arg";
             }
             b"listen" => mac.listener = record.raw(1),
             b"socket" => {
