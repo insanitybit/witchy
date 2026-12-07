@@ -25,7 +25,7 @@ pub(super) fn release_launcher_copy() {
 }
 
 #[cfg(target_os = "macos")]
-fn without_access_acl(fd: c_int) -> bool {
+pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
     use core::ffi::c_void;
     unsafe extern "C" {
         safe fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
@@ -42,7 +42,7 @@ fn without_access_acl(fd: c_int) -> bool {
 
 #[cfg(target_os = "linux")]
 #[inline(never)]
-fn without_access_acl(fd: c_int) -> bool {
+pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
     use core::ffi::c_char;
     unsafe extern "C" {
         fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;

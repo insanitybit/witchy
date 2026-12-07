@@ -44,7 +44,8 @@ impl Publication {
         const HEADER: usize = size_of::<u32>();
         const LIMIT: usize = HEADER + MAX_REPLY_BYTES - 1 + MAX_ARTIFACT_BYTES;
         let info = source.metadata().ok()?;
-        if !info.is_file() || info.nlink() != 1 || info.uid() != geteuid() || info.mode() & 0o077 != 0 {
+        if !info.is_file() || info.nlink() != 1 || info.uid() != geteuid() || info.mode() & 0o077 != 0
+            || !super::broker_socket::directory_lock::without_access_acl(source.as_raw_fd()) {
             return None;
         }
         let mut receipt = Vec::new();
