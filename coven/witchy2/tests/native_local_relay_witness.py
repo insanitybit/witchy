@@ -29,6 +29,9 @@ with socket.socket(fileno=9) as connection, connection.makefile('rb') as reader:
         return reader.read(int.from_bytes(reader.read(4), 'big'))
     data = bytes(range(256)) * 4096
     assert exchange(data) == data
+    if sys.argv[2] == 'large':
+        assert exchange(b'maximum response') == b'x' * (20 << 20)
+        assert exchange(b'excess response') == b'\\x02'
     assert exchange(b'long response') == b'\\x02'
     if sys.argv[2] == 'replace':
         root.joinpath('replacement').replace(root / 'private key')
@@ -48,7 +51,11 @@ data = sys.stdin.buffer.read()
 assert len(data) - 4 == int.from_bytes(data[:4], 'big')
 request = data[4:]
 if request == b'long response':
-    sys.stdout.buffer.write(b'x' * 1048577)
+    sys.stdout.buffer.write(b'x' * ((20 << 20) + 1 if sys.argv[2] == 'large' else 1048577))
+elif request == b'maximum response':
+    sys.stdout.buffer.write(b'x' * (20 << 20))
+elif request == b'excess response':
+    sys.stdout.buffer.write(b'x' * ((20 << 20) + 1))
 elif request == b'hold':
     pathlib.Path(sys.argv[1]).joinpath('handler.pid').write_text(str(os.getpid()))
     time.sleep(30)
@@ -67,9 +74,15 @@ def exercise(relay, action):
         for file, bytes_ in ((boot, b"boot"), (seed, b"K" * 32), (replacement, b"Q" * 32)):
             file.write_bytes(bytes_)
             file.chmod(0o600)
-        command = [relay, "--private-input", "6", "1", "100", boot,
-                   "--private-input", "7", "32", "32", seed, "1064960", "1048576",
-                   sys.executable, listener, root, action, "--", sys.executable, handler, root]
+        reply_limit = 20 << 20 if action == "large" else 1048576
+        deadline = ["--worker-deadline-ms", "20000"] if action == "large" else []
+        command = [relay, *deadline, "--private-input", "6", "1", "100", boot,
+                   "--private-input", "7", "32", "32", seed, "1064960", str(reply_limit),
+                   sys.executable, listener, root, action, "--", sys.executable, handler, root, action]
+        if action == "large":
+            refused = subprocess.run([relay, "--worker-deadline-ms", "20001", *command[3:]],
+                                     env={}, capture_output=True, timeout=4)
+            assert refused.returncode and b"invalid worker deadline" in refused.stderr, refused
         if action == "reject permissions":
             seed.chmod(0o644)
             refused = subprocess.run(command, env={}, capture_output=True, timeout=4)
@@ -96,7 +109,7 @@ def exercise(relay, action):
                         assert process.poll() is None and time.monotonic() < until
                         time.sleep(0.01)
                     pid_files = [root / "listener.pid"]
-                    if action == "cancel":
+                    if action != "replace":
                         pid_files.append(root / "handler.pid")
                     pids = [int(file.read_text()) for file in pid_files]
                     process.terminate()
@@ -114,6 +127,6 @@ def exercise(relay, action):
 
 
 if __name__ == "__main__":
-    for case in ("reject permissions", "replace", "cancel"):
+    for case in ("reject permissions", "replace", "cancel", "large"):
         exercise(Path(sys.argv[1]).resolve(), case)
-    print("Native relay isolated descriptors, refused key replacement, and cancelled a live worker")
+    print("Native relay isolated descriptors, bounded replies, refused key replacement, and cancelled live workers")

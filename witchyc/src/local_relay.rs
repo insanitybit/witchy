@@ -30,7 +30,7 @@ mod relay {
 
     const SERVICE_FD: RawFd = 9;
     const POLL_STEP: Duration = Duration::from_millis(50);
-    const WORKER_TIME: Duration = Duration::from_secs(7);
+    const DEFAULT_WORKER_TIME: Duration = Duration::from_secs(7);
     const STARTUP_TIME: Duration = Duration::from_secs(10);
     const UNAVAILABLE: &[u8] = b"\x02";
     static SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -88,14 +88,22 @@ mod relay {
     }
 
     fn serve(args: &[OsString]) -> io::Result<()> {
+        let (worker_time, args) = match args {
+            [flag, millis, rest @ ..] if flag == "--worker-deadline-ms" => {
+                let millis = bounded(millis, 20_000).map_err(|_| invalid("invalid worker deadline"))?;
+                (Duration::from_millis(millis as u64), rest)
+            }
+            _ => (DEFAULT_WORKER_TIME, args),
+        };
         let (inputs, args) = input_arguments(args, false)?;
         let [request_limit, reply_limit, commands @ ..] = args else {
             return Err(invalid(
-                "usage: witchy-local-relay [--private-input FD MIN MAX PATH] REQUEST_LIMIT REPLY_LIMIT LISTENER [ARG ...] -- HANDLER [ARG ...]",
+                "usage: witchy-local-relay [--worker-deadline-ms MS] [--private-input FD MIN MAX PATH] REQUEST_LIMIT REPLY_LIMIT LISTENER [ARG ...] -- HANDLER [ARG ...]",
             ));
         };
         let request_limit = bounded(request_limit, 16 << 20)?;
-        let reply_limit = bounded(reply_limit, 16 << 20)?;
+        // A maintainer inspection can use the full LocalService reply budget.
+        let reply_limit = bounded(reply_limit, 20 << 20)?;
         let split = commands
             .iter()
             .position(|arg| arg == "--")
@@ -124,6 +132,7 @@ mod relay {
                 &inputs,
                 request_limit,
                 reply_limit,
+                worker_time,
             )
         })();
         drop(connection);
@@ -327,6 +336,7 @@ mod relay {
         inputs: &[Input],
         request_limit: usize,
         reply_limit: usize,
+        worker_time: Duration,
     ) -> io::Result<()> {
         connection.set_write_timeout(Some(Duration::from_secs(1)))?;
         loop {
@@ -342,7 +352,7 @@ mod relay {
                 &mut request,
                 Some(Instant::now() + Duration::from_secs(1)),
             )?;
-            let reply = dispatch(handler, inputs, &request, reply_limit)
+            let reply = dispatch(handler, inputs, &request, reply_limit, worker_time)
                 .unwrap_or_else(|_| UNAVAILABLE.to_vec());
             running()?;
             connection.write_all(&(reply.len() as u32).to_be_bytes())?;
@@ -355,6 +365,7 @@ mod relay {
         inputs: &[Input],
         request: &[u8],
         limit: usize,
+        worker_time: Duration,
     ) -> io::Result<Vec<u8>> {
         let mut child = {
             let mut worker = command(handler)?;
@@ -382,7 +393,7 @@ mod relay {
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        let deadline = Instant::now() + WORKER_TIME;
+        let deadline = Instant::now() + worker_time;
         std::thread::scope(|scope| {
             let writer = scope.spawn(move || {
                 write_request(&mut input, &(request.len() as u32).to_be_bytes(), deadline)?;
