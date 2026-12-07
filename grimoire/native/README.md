@@ -43,9 +43,12 @@ The command checks the production entry and its proofs, then runs the
 cases in `test.wy` and any executable cases in `[[test]]`.
 Supply public inputs with `--word CASE:SLOT=DECIMAL`,
 `--bytes CASE:SLOT=HEX`, or `--fixture CASE:SLOT=NAME:HEX` after the project path.
-Each case uses a 100 ms deadline and can bind one private directory fixture
-of each right. Registry-backed suites, configurable deadlines and the full
-package test command line remain available through the existing installer.
+Each package case uses a 100 ms deadline by default. Set `case-deadline-ms`
+in `[tests]` in `witchy.toml`, or pass `--case-deadline-ms N` after the
+project path to override it. Both take 25 to 4000 milliseconds. A case can
+bind one private directory fixture of each right. Registry-backed suites
+and the full package test command line remain available through the
+existing installer.
 
 To build and run the generated HTTP service, use:
 

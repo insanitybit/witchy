@@ -9,9 +9,15 @@ if [ "${1:-}" = --package ]; then
     package=true
     shift
 fi
+deadline_override=false
 validate_bindings() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --case-deadline-ms|--case-deadline-ms=*)
+                if [ "$deadline_override" = true ]; then return 2; fi
+                deadline_override=true
+                case "$1" in *=*) shift; continue ;; esac
+                ;;
             --word|--bytes|--fixture) ;;
             *) return 2 ;;
         esac
@@ -26,7 +32,7 @@ if [ "$package" = true ]; then
         *) project=$1; shift ;;
     esac
     if ! validate_bindings "$@"; then
-        printf '%s\n' 'usage: grimoire test --package [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX]' >&2
+        printf '%s\n' 'usage: grimoire test --package [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--case-deadline-ms N]' >&2
         exit 2
     fi
 else
@@ -42,7 +48,9 @@ invocation=$PWD
 CDPATH='' cd -- "$project"
 . "$bin/grimoire-run-child"
 
-if [ "$package" = true ]; then
+if [ "$deadline_override" = true ]; then
+    "$bin/grimoire-test-plan" --spool "$work" -- package override
+elif [ "$package" = true ]; then
     "$bin/grimoire-test-plan" --spool "$work" -- package
 else
     "$bin/grimoire-test-plan" --spool "$work"
@@ -107,6 +115,10 @@ read_plan_value() {
 }
 
 run_package_cases() {
+    if [ -f "$work/case-deadline-ms" ]; then
+        read_plan_value "$work/case-deadline-ms"
+        set -- --case-deadline-ms "$planned_value" "$@"
+    fi
     if [ -f "$work/package-executable" ]; then
         read_plan_value "$work/package-executable"
         set -- --production "$planned_value" "$@"

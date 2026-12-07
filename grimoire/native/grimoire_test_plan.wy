@@ -12,7 +12,7 @@ import "diagnostics.wy"
 import "project.wy"
 
 fn main(args: Args, project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
-    let planned = plan(&project_dir, &spool, &allocator, args.count() != 0)
+    let planned = plan(&project_dir, &spool, &allocator, args.count())
     project_dir.close()
     spool.close()
     if let Err(code) = planned:
@@ -30,14 +30,18 @@ fn main(args: Args, project_dir: Dir<Read>, spool: Dir<Write>, err: Stderr, allo
             err.line("a package test suite starts at test.wy")
         else if code == 8:
             err.line("could not stage the package test manifest identity")
+        else if code == 9:
+            err.line("[tests] takes case-deadline-ms")
+        else if code == 10:
+            err.line("the case deadline is a number of milliseconds from 25 to 4000")
         else:
             err.line("could not read or stage the test suite")
     return planned
 
-fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, package_cases: Bool) -> Result<(), U64>:
+fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
     let Ok(source): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(_):
         return Err(1)
-    if package_cases:
+    if mode != 0:
         if !project_dir.exists("test.wy"):
             source.close()
             return Err(7)
@@ -46,21 +50,23 @@ fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, pack
             return Err(8)
     let Ok(parsed): Toml = Toml.parse_1_0(allocator, move source) else Err(_):
         return Err(1)
-    let staged = plan_cases(&parsed, project_dir, spool, allocator, package_cases)
+    let staged = plan_cases(&parsed, project_dir, spool, allocator, mode)
     parsed.close()
     return staged
 
-fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, package_cases: Bool) -> Result<(), U64>:
+fn plan_cases(suite: &Toml, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
     brand suite.doc() as doc:
-        return write_cases(&doc, project_dir, spool, allocator, package_cases)
+        return write_cases(&doc, project_dir, spool, allocator, mode)
 
-fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, package_cases: Bool) -> Result<(), U64>:
-    if package_cases:
+fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, mode: U64) -> Result<(), U64>:
+    if mode != 0:
         check_package_dependencies(doc, "dependencies")?
         check_package_dependencies(doc, "test-dependencies")?
         package_production(doc, project_dir, spool, allocator)?
+        if mode == 1:
+            package_deadline(doc, spool, allocator)?
     let Some(field) = doc.get(doc.root(), "test") else None:
-        if package_cases:
+        if mode != 0:
             return Ok(())
         return Err(2)
     let Some(cases) = doc.array(field) else None:
@@ -78,6 +84,25 @@ fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Writ
                 number += 1
                 cursor = doc.next(item)
             return Ok(())
+
+fn package_deadline<G: Brand>(doc: &Doc<G>, spool: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Some(section) = doc.get(doc.root(), "tests") else None:
+        return Ok(())
+    let Some(table) = doc.table(section) else None:
+        return Err(9)
+    if doc.table_len(table) == 0:
+        return Ok(())
+    let Some(item) = doc.get(table, "case-deadline-ms") else None:
+        return Err(9)
+    if doc.table_len(table) != 1:
+        return Err(9)
+    let Some(ms) = doc.i64(item) else None:
+        return Err(10)
+    if ms < 25 || ms > 4000:
+        return Err(10)
+    using var text: String = String.with_capacity(allocator, 4)?:
+        text.push_u64(allocator, I64.bits(ms))?
+        return write(spool, "case-deadline-ms", text.as_bytes())
 
 fn check_package_dependencies<G: Brand>(doc: &Doc<G>, field: &str) -> Result<(), U64>:
     if let Some(item) = doc.get(doc.root(), field):

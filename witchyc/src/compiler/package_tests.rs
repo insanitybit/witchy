@@ -292,10 +292,13 @@ struct DirectoryFixture {
     bytes: Vec<u8>,
 }
 
+const DEFAULT_CASE_DEADLINE: u32 = 100;
+
 struct NativeRun<'a> {
     bindings: &'a [NativeTestInput<'a>],
     cases: Vec<RunCase>,
     transient: bool,
+    case_deadline: u32,
 }
 
 #[derive(Default)]
@@ -348,7 +351,7 @@ pub fn native_package_tests_with_inputs(
     };
     let parent = private_test_parent(&super::beside(output))?;
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    let mut run = NativeRun { bindings, cases: Vec::new(), transient: false };
+    let mut run = NativeRun { bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
     execute_native_cases(&output, &run.cases, &cancelled)?;
@@ -397,7 +400,12 @@ pub fn run_private_native_package_tests(
     production: Option<NativeTestProduction<'_>>,
     bindings: &[NativeTestInput<'_>],
     manifest_snapshot: Option<&Path>,
+    case_deadline: Option<u32>,
 ) -> Result<(), String> {
+    let case_deadline = case_deadline.unwrap_or(DEFAULT_CASE_DEADLINE);
+    if !(25..=4000).contains(&case_deadline) {
+        return Err("the case deadline is a number of milliseconds from 25 to 4000".into());
+    }
     const PROJECT_MANIFEST_LIMIT: usize = 32 * 1024 * 1024;
     let expected = manifest_snapshot.map(|path| {
         super::read_control_bytes(path, PROJECT_MANIFEST_LIMIT, "a project manifest snapshot", true)
@@ -418,7 +426,7 @@ pub fn run_private_native_package_tests(
     let parent = private_test_parent(workspace)?;
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
-    let mut run = NativeRun { bindings, cases: Vec::new(), transient: true };
+    let mut run = NativeRun { bindings, cases: Vec::new(), transient: true, case_deadline };
     build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run), checkouts.as_ref())?;
     check_manifest()?;
     if let Some(checkouts) = &checkouts && LocalTestCheckouts::read(input, production)? != *checkouts {
@@ -1194,7 +1202,8 @@ fn build_snapshot(
             let input_limit = selected.iter()
                 .map(|&index| native_case_input_limit(&cases[index]))
                 .max().unwrap_or(1);
-            build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit)?;
+            let deadline = run.as_ref().map_or(DEFAULT_CASE_DEADLINE, |run| run.case_deadline);
+            build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit, deadline)?;
             for &index in selected {
                 let case = &cases[index];
                 let name = format!("{}::{}", case.member, case.name);
@@ -1369,6 +1378,7 @@ fn build_native_image(
     checked: std::sync::Arc<CheckedSource>,
     slots: &[Slot],
     input_limit: usize,
+    case_deadline: u32,
 ) -> Result<(), String> {
     // Each invocation starts with a case selector and may carry bound fixture data.
     // It has no ambient I/O and receives a fresh native heap when needed.
@@ -1377,7 +1387,7 @@ fn build_native_image(
     } else {
         ""
     };
-    let mut manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = {input_limit}\noutput-bytes = 32\ndeadline-ms = 100\n{heap}");
+    let mut manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = {input_limit}\noutput-bytes = 32\ndeadline-ms = {case_deadline}\n{heap}");
     let dirs: Vec<_> = slots.iter().enumerate().filter_map(|(at, slot)| {
         slot.directory_right().map(|right| (at, right))
     }).collect();
@@ -1399,7 +1409,7 @@ fn build_native_image(
 #[cfg(not(witchy_native_host))]
 fn build_native_image(
     _: &Path, _: &Path, _: usize, _: &files::BuildInput, _: &str,
-    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize,
+    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize, _: u32,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }

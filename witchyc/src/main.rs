@@ -11,16 +11,19 @@ struct NativeTestOptions<'a> {
     inputs: Option<Vec<witchy_two::compiler::NativeTestInput<'a>>>,
     private: bool,
     manifest_snapshot: Option<&'a std::path::Path>,
+    case_deadline: Option<u32>,
 }
 
 fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'static str> {
     use std::path::Path;
     use witchy_two::compiler::{NativeTestInput, NativeTestProduction};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE] [--case-deadline-ms N] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
+    const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
     let mut manifest_snapshot = None;
+    let mut case_deadline = None;
     let mut inputs = Vec::new();
     let mut options = options.iter().map(String::as_str);
     while let Some(option) = options.next() {
@@ -31,20 +34,27 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--production" if entry.is_none() && library.is_none() => entry = Some(Path::new(options.next().ok_or(usage)?)),
             "--library" if entry.is_none() && library.is_none() => library = Some(Path::new(options.next().ok_or(usage)?)),
             "--production-grants" if grants.is_none() => grants = Some(Path::new(options.next().ok_or(usage)?)),
+            deadline if case_deadline.is_none() && (deadline == "--case-deadline-ms" || deadline.starts_with("--case-deadline-ms=")) => {
+                let value = match deadline.strip_prefix("--case-deadline-ms=") {
+                    Some(value) => value,
+                    None => options.next().ok_or(CASE_DEADLINE_ERROR)?,
+                };
+                case_deadline = Some(value.parse().ok().filter(|ms| (25..=4000).contains(ms)).ok_or(CASE_DEADLINE_ERROR)?);
+            }
             "--word" => inputs.push(NativeTestInput::Word(options.next().ok_or(usage)?)),
             "--bytes" => inputs.push(NativeTestInput::Bytes(options.next().ok_or(usage)?)),
             "--fixture" => inputs.push(NativeTestInput::Fixture(options.next().ok_or(usage)?)),
             _ => return Err(usage),
         }
     }
-    if (!run && !inputs.is_empty()) || (!private && manifest_snapshot.is_some()) { return Err(usage); }
+    if (!run && !inputs.is_empty()) || (!private && (manifest_snapshot.is_some() || case_deadline.is_some())) { return Err(usage); }
     let production = if let Some(entry) = entry {
         Some(NativeTestProduction::Executable { entry, grants })
     } else {
         if grants.is_some() { return Err(usage); }
         library.map(NativeTestProduction::Library)
     };
-    Ok(NativeTestOptions { production, inputs: run.then_some(inputs), private, manifest_snapshot })
+    Ok(NativeTestOptions { production, inputs: run.then_some(inputs), private, manifest_snapshot, case_deadline })
 }
 
 fn main() -> ExitCode {
@@ -194,6 +204,7 @@ fn run() -> ExitCode {
             witchy_two::compiler::run_private_native_package_tests(
                 entry.as_ref(), out.as_ref(), options.production, options.inputs.as_deref().unwrap_or_default(),
                 options.manifest_snapshot,
+                options.case_deadline,
             )
         } else {
             witchy_two::compiler::native_package_tests_with_inputs(
