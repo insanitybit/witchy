@@ -78,7 +78,7 @@ def check(coordinator, fixture, work):
     run(rotation, b"refused rollback\n", root_one)
     run(rotation, expected)
     assert (rotation / "coven-fetch-history").read_bytes() == expected_history
-    check_https_rotation(coordinator, fixture, work, request)
+    check_https_refresh(coordinator, fixture, work, request, expected, expected_history)
 
     cache = work / "cache"
     cache.mkdir(mode=0o700)
@@ -208,7 +208,7 @@ def check(coordinator, fixture, work):
     print("Locked native fetch rotated its root and selected and checkpointed signed metadata")
 
 
-def check_https_rotation(coordinator, fixture, work, request):
+def check_https_refresh(coordinator, fixture, work, request, expected, expected_history):
     certificates = work / "https"
     certificates.mkdir()
     context = test_certificates(certificates)
@@ -225,7 +225,7 @@ def check_https_rotation(coordinator, fixture, work, request):
         authority = f"localhost:{server.getsockname()[1]}"
         origin = f"https://{authority}"
 
-        def reply(version, body, status):
+        def reply(path, body, status):
             connection, _ = server.accept()
             with connection:
                 connection.settimeout(5)
@@ -236,8 +236,8 @@ def check_https_rotation(coordinator, fixture, work, request):
                         part = tls.recv(256)
                         assert part and len(head) + len(part) < 4096
                         head.extend(part)
-                    expected = f"GET /metadata/{version}.root.json HTTP/1.1\r\nHost: {authority}\r\n"
-                    assert head.startswith(expected.encode()), head
+                    request_head = f"GET /metadata/{path} HTTP/1.1\r\nHost: {authority}\r\n"
+                    assert head.startswith(request_head.encode()), head
                     response = f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n"
                     tls.sendall(response.encode() + body)
                     try:
@@ -245,9 +245,9 @@ def check_https_rotation(coordinator, fixture, work, request):
                     except (ssl.SSLEOFError, ConnectionResetError):
                         pass
 
-        def run(version, wanted, trust=ca_pin):
+        def run(version, wanted, trust=ca_pin, mode="root", coordinate=COORDINATE):
             result = subprocess.run([coordinator, "--", origin, ca, trust], cwd=cache,
-                                    input=request(mode="root", version=version), env={},
+                                    input=request(mode=mode, version=version, coordinate=coordinate), env={},
                                     capture_output=True, timeout=25)
             assert (result.returncode, result.stdout, result.stderr) == (0, wanted, b""), result
 
@@ -256,21 +256,51 @@ def check_https_rotation(coordinator, fixture, work, request):
         run(1, f"root\n{pin(first)}\n".encode())
         original = cursor.lstat().st_ino
         run(2, b"refused\n", "sha384:" + "0" * 96)
-        peer = worker.submit(reply, 2, (fixture / "root-insufficient").read_bytes(), "200 OK")
+        peer = worker.submit(reply, "2.root.json", (fixture / "root-insufficient").read_bytes(), "200 OK")
         run(2, b"refused\n")
         peer.result(timeout=6)
         assert not (stage / "2.root.json").exists() and not (history / "2.root.json").exists()
         assert cursor.lstat().st_ino == original and cursor.read_bytes() == first
-        peer = worker.submit(reply, 2, second, "200 OK")
+        peer = worker.submit(reply, "2.root.json", second, "200 OK")
         run(2, f"root\n{pin(second)}\n".encode())
         peer.result(timeout=6)
         assert os.readlink(cursor) == "root_history/2.root.json"
         assert cursor.read_bytes() == second and (stage / "2.root.json").read_bytes() == second
-        peer = worker.submit(reply, 3, b"", "404 Not Found")
+        peer = worker.submit(reply, "3.root.json", b"", "404 Not Found")
         run(3, b"root end\n")
         peer.result(timeout=6)
         assert not (stage / "3.root.json").exists() and cursor.read_bytes() == second
-    print("Locked native root rotation verified a live TLS 1.3 mirror and preserved the prior root on refusal")
+
+        current = fixture / "cache-2"
+        timestamp = (current / "timestamp.json").read_bytes()
+        snapshot = (current / "snapshot.json").read_bytes()
+        targets = (current / "targets.json").read_bytes()
+        delegated = (current / "lib.json").read_bytes()
+
+        def step(path, body, status="200 OK", wanted=b"staged\n", coordinate=COORDINATE):
+            peer = worker.submit(reply, path, body, status)
+            run(2, wanted, mode="refresh", coordinate=coordinate)
+            peer.result(timeout=6)
+
+        step("timestamp.json", timestamp)
+        step("2.snapshot.json", b"", "500 Unavailable", b"refused\n")
+        assert (cache / "coven-fetch-timestamp").read_bytes() == b"2\n" + timestamp
+        assert not (stage.parent / "snapshot.json").exists()
+        step("2.snapshot.json", snapshot)
+        step("1.targets.json", b"", "404 Not Found", b"refused\n")
+        assert (cache / "coven-fetch-history").read_bytes() == expected_history
+        assert not (stage.parent / "targets.json").exists()
+        step("1.targets.json", targets)
+        step("2.lib.json", delegated, coordinate=None)
+        run(2, expected, mode="refresh")
+        (stage.parent / "lib.json").unlink()
+        step("2.lib.json", delegated)
+        run(2, expected, mode="refresh")
+        (stage.parent / "timestamp.json").unlink()
+        step("timestamp.json", (fixture / "cache-1/timestamp.json").read_bytes())
+        run(2, b"refused rollback\n", mode="refresh")
+        assert (cache / "coven-fetch-history").read_bytes() == expected_history
+    print("Locked native root and metadata refresh passed against a live TLS 1.3 mirror")
 
 
 if __name__ == "__main__":
@@ -283,7 +313,8 @@ if __name__ == "__main__":
         tools.mkdir()
         coven = Path(__file__).resolve().parents[1]
         for name in ("tuf_fetch_staged_selector", "tuf_checkpoint_selection",
-                     "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor", "tuf_get"):
+                     "tuf_checkpoint_timestamp", "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor",
+                     "tuf_get"):
             build(compiler, coven / f"{name}.wy", tools / name, coven / f"{name}.native.grants.toml")
         manifest = work / "coordinator.toml"
         plan = (coven / "tuf_fetch_staged.native.grants.toml").read_text()

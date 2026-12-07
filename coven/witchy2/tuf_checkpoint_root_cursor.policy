@@ -31,6 +31,6 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:9b9bea9e73a873084
 tuf/signing_input.wy: nothing ; no unchecked ; digest sha384:ac6176a5671edd09e7b5d943b103bc4c461c2d82b65021abd47527a8a122ce4d9a2725f1755f274d43eebaccf333b2c0
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read>, File<Write> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 tuf/fetch_checkpoint.wy: Console<Write>, File<Write> ; no unchecked ; digest sha384:4ecfe056c2cf9377afe260fc5ffa66f754d1c9791a958c8a6a87fe266c448f811b78c309a33380d84fa74729928af030
-tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:b1bda4b4388a6ccf0eb41e3979f444c4d7a41a1f24a128ee334b153c0e710736961e1b6aba6c8b975a51e03612e7b926
+tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:2853feac752a248a536837eec71926be21a85e18427378c4d89aadab623bc8caad06bead8774b7b33374a27478d66295
 tuf/metadata.wy: Allocator ; no unchecked ; digest sha384:89470370e2c1cf2c5cda9aa9191989b471b48ad37ee5ad549c1334421a4c24ee1d3b6e5ad17b095cb344a4707d1cf2d5
 tuf_checkpoint_root_cursor.wy: Allocator, Console<Read>, Console<Write>, Dir<Read>, File<Write> ; no unchecked ; digest sha384:cc5dd3a8f43b82523cffc476fbd41af97323a6fe36bfb3b531b9b5a344876c23488410cc69a8b0f5ce4eac185a0c42b4

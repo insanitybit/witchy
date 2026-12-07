@@ -487,7 +487,18 @@ the cache lock through downloading, verification, and cursor publication.
 HTTP 403 or 404 returns `root end` and retains the current cursor. Earlier
 revisions used to verify the chain must be present in the stage. A
 successful live rotation retains its verified staged copy for the next
-request. The installed fetch command still needs to drive this protocol.
+request.
+
+After root refresh, keep the staged root chain and start with an empty
+metadata stage. Submit the same pinned request with `"mode":"refresh"`
+and the HTTPS arguments. Each `staged` reply means the coordinator fetched
+the next metadata request from the verifier. A delegated catalog request
+may stage several roles. The coordinator commits the authenticated
+timestamp floor before downloading a snapshot and commits the matching
+history before downloading top-level targets. A final `verified`,
+`absent`, or `catalog` reply carries the same data as staged selection.
+The installed fetch command still needs to drive these requests and
+extract the selected package.
 
 ```sh
 python3 coven/witchy2/tests/native_staged_fetch_witness.py \

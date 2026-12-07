@@ -1,0 +1,43 @@
+import "fetch_receipt.wy"
+import "root_download.wy"
+import discard
+import exec
+import fs
+import span
+import string
+import text
+
+pub fn stage_object(tools: &Exec, args: &Args, stage: Dir<Write>, reference: RequestedObject, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(output): String = metadata_filename(reference.role, 0, allocator) else Err(code):
+        stage.close()
+        return Err(code)
+    using name: String = move output:
+        let Ok(resource): String = metadata_filename(reference.role, reference.version, allocator) else Err(code):
+            stage.close()
+            return Err(code)
+        using route: String = move resource:
+            let Ok(request): Download = prepare_download(args, route.span(), reference.length, reference.version != 0, allocator) else Err(code):
+                stage.close()
+                return Err(code)
+            using download: Download = move request:
+                if !run_download(tools, move stage, &download, &name, allocator)?:
+                    return Err(1)
+                return Ok(())
+
+fn metadata_filename(role: Span, version: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var name: String = String.with_capacity(allocator, 86)?:
+        if version != 0:
+            name.push_u64(allocator, version)?
+            name.push_text(allocator, ".")?
+        name.push_utf8_slice(allocator, role.as_bytes())?
+        name.push_text(allocator, ".json")?
+        return Ok(move name)
+
+pub fn stage_roles(tools: &Exec, args: &Args, cache: &Dir<Write>, roles: Span, allocator: &Allocator) -> Result<(), U64>:
+    var at: U64 = 0
+    while at < roles.len():
+        let reference = requested_role(roles, &mut at)?
+        let Ok(stage): Dir<Write> = cache.dir("fetch-stage") else Err(error):
+            return Err(1)
+        stage_object(tools, args, move stage, reference, allocator)?
+    return Ok(())

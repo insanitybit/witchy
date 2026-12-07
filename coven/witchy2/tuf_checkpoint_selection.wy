@@ -63,11 +63,24 @@ fn check_root_version(root: &String, version: U64, allocator: &Allocator) -> Res
 
 fn read_staged_root(cache: &Dir<Read>, version: U64, allocator: &Allocator) -> Result<String, U64>:
     using var path: String = String.with_capacity(allocator, 64)?:
-        path.push_text(allocator, "fetch-stage/root_history/")?
+        path.push_text(allocator, "root_history/")?
         path.push_u64(allocator, version)?
         path.push_text(allocator, ".root.json")?
-        let Ok(file): File<Read> = cache.open_path(&path) else Err(error):
-            return Err(1)
-        let Ok(root): String = file.read_text_bounded(allocator, 512000) else Err(error):
-            return Err(1)
-        return Ok(move root)
+        let opened = cache.open_path(&path)
+        match move opened:
+            Ok(file):
+                return read_root(move file, allocator)
+            Err(NotFound):
+                using var staged: String = String.with_capacity(allocator, 64)?:
+                    staged.push_text(allocator, "fetch-stage/")?
+                    staged.push_part(allocator, &path, 0, path.byte_len())?
+                    let Ok(file): File<Read> = cache.open_path(&staged) else Err(error):
+                        return Err(1)
+                    return read_root(move file, allocator)
+            Err(_):
+                return Err(1)
+
+fn read_root(file: File<Read>, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(root): String = file.read_text_bounded(allocator, 512000) else Err(error):
+        return Err(1)
+    return Ok(move root)

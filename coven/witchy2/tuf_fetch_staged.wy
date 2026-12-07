@@ -1,4 +1,5 @@
 import "tuf/fetch_receipt.wy"
+import "tuf/metadata_download.wy"
 import "tuf/release_trust.wy"
 import "tuf/root_download.wy"
 import "tuf/signing_input.wy"
@@ -18,13 +19,14 @@ type StagedRequest:
     version: U64
     catalog: Bool
     rotation: Bool
+    refresh: Bool
     root_size: U64
     header: String
     body: Vec<U8>
 
 impl StagedRequest:
     fn discard(self: StagedRequest):
-        let StagedRequest(version, catalog, rotation, root_size, header, body) = move self
+        let StagedRequest(version, catalog, rotation, refresh, root_size, header, body) = move self
         header.close()
         body.close()
 
@@ -45,7 +47,7 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
                 Err(code):
                     refuse(&out, code)
             return
-        if args.count() != 0:
+        if request.refresh != (args.count() != 0):
             cache.close()
             checkpoint.close()
             cursor.close()
@@ -57,6 +59,9 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
             refuse(&out, code)
             return
         using root_pin: String = move pinned:
+            if request.refresh:
+                refresh(&tools, &args, move cache, move checkpoint, &request, &root_pin, &out, &allocator)
+                return
             let result = select(&tools, move cache, &request, &allocator)
             let Ok(receipt): String = move result else Err(code):
                 checkpoint.close()
@@ -111,14 +116,15 @@ fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<StagedRe
             let trust_size = declared_integer(&request, "trust_size")?
             let mode = string_field(&request, "mode")?
             let rotation = mode.equals_text("root")
-            if (!rotation && !mode.equals_text("select")) || version == 0 || version >= 9007199254740992:
+            let refresh = mode.equals_text("refresh")
+            if (!rotation && !refresh && !mode.equals_text("select")) || version == 0 || version >= 9007199254740992:
                 return Err(1)
             if root_size == 0 || root_size > 512000 || trust_size == 0 || trust_size > 262144:
                 return Err(1)
             let coordinate = request.field("coordinate")?
             let catalog: Bool = if let Null = coordinate: true else: false
             let body = read_signing_bytes(root_size + trust_size, input, allocator)?
-            return Ok(StagedRequest(version, catalog, rotation, root_size, move header, move body))
+            return Ok(StagedRequest(version, catalog, rotation, refresh, root_size, move header, move body))
 
 fn select(tools: &Exec, cache: Dir<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
     let catalog = (*request).catalog
@@ -153,6 +159,101 @@ fn refuse(out: &Console<Write>, code: U64):
         out.line("refused rollback")
     else:
         out.line("refused")
+
+fn refresh(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, request: &StagedRequest, root: &String, out: &Console<Write>, allocator: &Allocator):
+    if root.byte_len() == 0:
+        cache.close()
+        checkpoint.close()
+        refuse(out, 1)
+        return
+    let Ok(staged): String = read_timestamp(&cache, allocator) else Err(code):
+        cache.close()
+        checkpoint.close()
+        refuse(out, code)
+        return
+    using timestamp: String = move staged:
+        let Ok(answer): String = select(tools, move cache, request, allocator) else Err(code):
+            checkpoint.close()
+            refuse(out, code)
+            return
+        using receipt: String = move answer:
+            let version = (*request).version
+            if is_selection(receipt.span()) || receipt.equals_text("refused rollback\n"):
+                finish(tools, move checkpoint, version, &receipt, root, out, allocator)
+                return
+            let plan = metadata_request(receipt.span(), root.span())
+            let Ok(download): MetadataRequest = plan else Err(code):
+                checkpoint.close()
+                refuse(out, code)
+                return
+            let result = fetch_metadata(tools, args, move checkpoint, version, &receipt, &timestamp, download, allocator)
+            if let Err(code) = result:
+                refuse(out, code)
+            else:
+                out.line("staged")
+
+fn read_timestamp(cache: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
+    let opened = cache.open("fetch-stage/timestamp.json")
+    match move opened:
+        Ok(file):
+            let Ok(text): String = file.read_text_bounded(allocator, 16384) else Err(error):
+                return Err(1)
+            return Ok(move text)
+        Err(NotFound):
+            return String.new(allocator)
+        Err(_):
+            return Err(1)
+
+fn fetch_metadata(tools: &Exec, args: &Args, checkpoint: Dir<Write>, version: U64, receipt: &String, timestamp: &String, request: MetadataRequest, allocator: &Allocator) -> Result<(), U64>:
+    if let RequestRoles(roles) = request:
+        let result = stage_roles(tools, args, &checkpoint, roles, allocator)
+        checkpoint.close()
+        return result
+    let Ok(stage): Dir<Write> = checkpoint.dir("fetch-stage") else Err(error):
+        checkpoint.close()
+        return Err(1)
+    match request:
+        RequestTimestamp:
+            checkpoint.close()
+            let reference = RequestedObject(Span.of("timestamp".as_bytes()), 0, 16384)
+            return stage_object(tools, args, move stage, reference, allocator)
+        RequestSnapshot(reference, pin):
+            let persisted = persist_timestamp(tools, move checkpoint, version, pin, timestamp, allocator)
+            if let Err(code) = persisted:
+                stage.close()
+                return Err(code)
+            return stage_object(tools, args, move stage, reference, allocator)
+        RequestTargets(reference):
+            if let Err(code) = persist(tools, move checkpoint, version, receipt, allocator):
+                stage.close()
+                return Err(code)
+            return stage_object(tools, args, move stage, reference, allocator)
+        RequestRole(reference):
+            checkpoint.close()
+            return stage_object(tools, args, move stage, reference, allocator)
+        RequestRoles(roles):
+            checkpoint.close()
+            stage.close()
+            return Err(1)
+
+fn persist_timestamp(tools: &Exec, cache: Dir<Write>, version: U64, pin: Span, timestamp: &String, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(prefix): String = timestamp_header(version, pin, timestamp.byte_len(), allocator) else Err(code):
+        cache.close()
+        return Err(code)
+    using header: String = move prefix:
+        let command = tools.command("tuf_checkpoint_timestamp").cwd_writable(move cache).input(header.as_bytes())
+        return checkpoint_saved(command.input(timestamp.as_bytes()).deadline_ms(22000).run(), allocator)
+
+fn timestamp_header(version: U64, pin: Span, length: U64, allocator: &Allocator) -> Result<String, U64>:
+    using var header: String = String.with_capacity(allocator, 180)?:
+        header.push_text(allocator, "{\"root_version\":")?
+        header.push_u64(allocator, version)?
+        header.push_text(allocator, ",\"timestamp\":\"")?
+        header.push_utf8_slice(allocator, pin.as_bytes())?
+        header.push_text(allocator, "\",\"timestamp_size\":")?
+        header.push_u64(allocator, length)?
+        header.push_text(allocator, "}\n")?
+        return Ok(move header)
 
 fn rotate(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
     let version = (*request).version
@@ -287,7 +388,7 @@ fn finish(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, root:
         out.line("refused rollback")
         return
     let view = receipt.span()
-    if !view.starts_with_text("verified\n") && !view.starts_with_text("absent\n") && !view.starts_with_text("catalog\n"):
+    if !is_selection(view):
         cache.close()
         out.line("refused")
         return
@@ -306,6 +407,9 @@ fn finish(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, root:
     else:
         out.line("refused")
 
+fn is_selection(view: Span) -> Bool:
+    return view.starts_with_text("verified\n") || view.starts_with_text("absent\n") || view.starts_with_text("catalog\n")
+
 fn frame(version: U64, size: U64, allocator: &Allocator) -> Result<String, U64>:
     using var header: String = String.with_capacity(allocator, 32)?:
         header.push_u64(allocator, version)?
@@ -320,7 +424,10 @@ fn persist(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, allo
         return Err(code)
     using header: String = move prefix:
         let run = tools.command("tuf_checkpoint_selection").cwd_writable(move cache).input(header.as_bytes()).input(receipt.as_bytes()).deadline_ms(22000).run()
-        using response: String = captured(move run, allocator)?:
-            if response.equals_text("saved\n") || response.equals_text("unchanged\n"):
-                return Ok(())
-            return Err(1)
+        return checkpoint_saved(move run, allocator)
+
+fn checkpoint_saved(run: Result<Run, ExecError>, allocator: &Allocator) -> Result<(), U64>:
+    using response: String = captured(move run, allocator)?:
+        if response.equals_text("saved\n") || response.equals_text("unchanged\n"):
+            return Ok(())
+        return Err(1)

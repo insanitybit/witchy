@@ -6,6 +6,79 @@ pub type HistoryPins:
     timestamp: Span
     snapshot: Span
 
+pub type RequestedObject:
+    role: Span
+    version: U64
+    length: U64
+
+pub type MetadataRequest:
+    RequestTimestamp
+    RequestSnapshot(RequestedObject, Span)
+    RequestTargets(RequestedObject)
+    RequestRole(RequestedObject)
+    RequestRoles(Span)
+
+pub fn metadata_request(wire: Span, root: Span) -> Result<MetadataRequest, U64>:
+    if wire.len() < 105 || wire.byte_or_end(wire.len() - 1) != 10:
+        return Err(1)
+    let terminal = wire.len() - 104
+    let pin = receipt_pin(wire.part(terminal, wire.len() - 1))?
+    if !pin.same(root):
+        return Err(2)
+    let body = wire.part(0, terminal)
+    var at: U64 = 0
+    let kind = receipt_line(body, &mut at)?
+    if kind.equals_text("roles"):
+        let roles = body.part(at, body.len())
+        validate_role_requests(roles)?
+        return Ok(RequestRoles(roles))
+    let request = read_object_request(kind, body, &mut at)?
+    if at != body.len():
+        return Err(1)
+    return Ok(request)
+
+fn read_object_request(kind: Span, body: Span, at: &mut U64) -> Result<MetadataRequest, U64>:
+    if kind.equals_text("timestamp"):
+        return Ok(RequestTimestamp)
+    if kind.equals_text("snapshot"):
+        let reference = requested_object(kind, body, at)?
+        let timestamp = receipt_pin(receipt_line(body, at)?)?
+        return Ok(RequestSnapshot(reference, timestamp))
+    if kind.equals_text("targets"):
+        let reference = requested_object(kind, body, at)?
+        let timestamp = receipt_pin(receipt_line(body, at)?)?
+        let snapshot = receipt_pin(receipt_line(body, at)?)?
+        return Ok(RequestTargets(reference))
+    if kind.equals_text("role"):
+        return Ok(RequestRole(requested_role(body, at)?))
+    return Err(1)
+
+pub fn requested_role(body: Span, at: &mut U64) -> Result<RequestedObject, U64>:
+    let role = receipt_line(body, at)?
+    if !delegated_name(role):
+        return Err(1)
+    return requested_object(role, body, at)
+
+fn requested_object(role: Span, body: Span, at: &mut U64) -> Result<RequestedObject, U64>:
+    let revision = receipt_number(receipt_line(body, at)?, 9007199254740991)?
+    let length = receipt_number(receipt_line(body, at)?, 2097152)?
+    let digest = receipt_pin(receipt_line(body, at)?)?
+    return Ok(RequestedObject(role, revision, length))
+
+fn validate_role_requests(body: Span) -> Result<(), U64>:
+    if body.is_empty():
+        return Err(1)
+    var at: U64 = 0
+    var count: U64 = 0
+    var size: U64 = 0
+    while at < body.len():
+        let role = requested_role(body, &mut at)?
+        count += 1
+        size += role.length
+        if count > 64 || size > 33554432:
+            return Err(1)
+    return Ok(())
+
 fn receipt_line(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
     let Ok(parts): Halves = wire.part(*cursor, wire.len()).split(10) else Err(rest):
         return Err(1)

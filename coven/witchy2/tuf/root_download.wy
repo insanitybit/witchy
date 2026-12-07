@@ -1,4 +1,4 @@
-// Fetch one root into the coordinator's private stage while it holds the cache lock.
+// HTTPS downloads into the coordinator's private stage.
 import args
 import discard
 import exec
@@ -36,30 +36,46 @@ fn remove(stage: &Dir<Write>, name: &String) -> Result<(), U64>:
         return Err(1)
     return Ok(())
 
+pub type Download:
+    endpoint: String
+    ca: String
+    request: String
+
+impl Download:
+    pub fn discard(self: Download):
+        let Download(endpoint, ca, request) = move self
+        endpoint.close()
+        ca.close()
+        request.close()
+
 pub fn download_root(tools: &Exec, args: &Args, cache: &Dir<Write>, version: U64, allocator: &Allocator) -> Result<Bool, U64>:
+    using name: String = root_filename(version, allocator)?:
+        using download: Download = prepare_download(args, name.span(), 512000, false, allocator)?:
+            if version == 1:
+                return Ok(true)
+            let Ok(stage): Dir<Write> = cache.dir("fetch-stage/root_history") else Err(error):
+                return Err(1)
+            if let Err(code) = remove(&stage, &name):
+                stage.close()
+                return Err(code)
+            return run_download(tools, move stage, &download, &name, allocator)
+
+pub fn prepare_download(args: &Args, route: Span, limit: U64, exact: Bool, allocator: &Allocator) -> Result<Download, U64>:
     let count = args.count()
     if count != 2 && count != 3:
         return Err(1)
     let Ok(value): String = args.get(allocator, 0) else Err(error):
         return Err(1)
-    using origin_text: String = move value:
-        return with_origin(tools, args, cache, version, &origin_text, allocator)
-
-fn with_origin(tools: &Exec, args: &Args, cache: &Dir<Write>, version: U64, origin_text: &String, allocator: &Allocator) -> Result<Bool, U64>:
-    let Ok(origin): HttpOrigin = parse_origin(origin_text.span()) else Err(error):
-        return Err(1)
-    if !origin.is_https():
-        return Err(1)
-    let Ok(ca_file): String = args.get(allocator, 1) else Err(error):
-        return Err(1)
-    using ca: String = move ca_file:
-        if !ca.span().starts_with_text("/"):
-            return Err(1)
-        using pin: String = ca_pin(args, args.count(), allocator)?:
-            if version == 1:
-                return Ok(true)
-            using name: String = root_filename(version, allocator)?:
-                return fetch(tools, cache, origin, origin_text, &ca, &pin, &name, allocator)
+    using origin: String = move value:
+        using endpoint: String = endpoint_arg(&origin, allocator)?:
+            let Ok(ca_file): String = args.get(allocator, 1) else Err(error):
+                return Err(1)
+            using ca: String = move ca_file:
+                if !ca.span().starts_with_text("/"):
+                    return Err(1)
+                using pin: String = ca_pin(args, count, allocator)?:
+                    let request = download_frame(&origin, route, &pin, limit, exact, allocator)?
+                    return Ok(Download(move endpoint, move ca, move request))
 
 fn ca_pin(args: &Args, count: U64, allocator: &Allocator) -> Result<String, U64>:
     if count == 2:
@@ -75,31 +91,30 @@ fn ca_pin(args: &Args, count: U64, allocator: &Allocator) -> Result<String, U64>
                 return Err(1)
         return Ok(move pin)
 
-fn fetch(tools: &Exec, cache: &Dir<Write>, origin: HttpOrigin, origin_text: &String, ca: &String, pin: &String, name: &String, allocator: &Allocator) -> Result<Bool, U64>:
-    using request: String = download_frame(origin_text, name, pin, allocator)?:
-        using endpoint: String = endpoint_arg(origin, allocator)?:
-            let Ok(stage): Dir<Write> = cache.dir("fetch-stage/root_history") else Err(error):
-                return Err(1)
-            if let Err(code) = remove(&stage, name):
-                stage.close()
-                return Err(code)
-            let command = tools.command("tuf_get").cwd_writable(move stage)
-            let result = command.arg("--mirror-endpoint").arg_string(&endpoint).arg("--ca-file").arg_string(ca).arg("--destination-file").arg_string(name).input(request.as_bytes()).deadline_ms(16000).run()
-            return accepted(move result, allocator)
+pub fn run_download(tools: &Exec, stage: Dir<Write>, download: &Download, name: &String, allocator: &Allocator) -> Result<Bool, U64>:
+    let command = tools.command("tuf_get").cwd_writable(move stage)
+    let result = command.arg("--mirror-endpoint").arg_string(&(*download).endpoint).arg("--ca-file").arg_string(&(*download).ca).arg("--destination-file").arg_string(name).input((*download).request.as_bytes()).deadline_ms(16000).run()
+    return accepted(move result, allocator)
 
-fn endpoint_arg(origin: HttpOrigin, allocator: &Allocator) -> Result<String, U64>:
+fn endpoint_arg(origin_text: &String, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(origin): HttpOrigin = parse_origin(origin_text.span()) else Err(error):
+        return Err(1)
+    if !origin.is_https():
+        return Err(1)
     using var endpoint: String = origin.hostname().to_string(allocator)?:
         endpoint.push_text(allocator, ":")?
         endpoint.push_u64(allocator, origin.port())?
         return Ok(move endpoint)
 
-fn download_frame(origin: &String, name: &String, pin: &String, allocator: &Allocator) -> Result<String, U64>:
+fn download_frame(origin: &String, route: Span, pin: &String, limit: U64, exact: Bool, allocator: &Allocator) -> Result<String, U64>:
     using var request: String = String.with_capacity(allocator, 512)?:
         request.push_text(allocator, "{\"origin\":\"")?
         request.push_part(allocator, origin, 0, origin.byte_len())?
         request.push_text(allocator, "\",\"path\":\"/metadata/")?
-        request.push_part(allocator, name, 0, name.byte_len())?
-        request.push_text(allocator, "\",\"max_length\":512000")?
+        request.push_utf8_slice(allocator, route.as_bytes())?
+        let key: &str = if exact: "\",\"length\":" else: "\",\"max_length\":"
+        request.push_text(allocator, key)?
+        request.push_u64(allocator, limit)?
         if pin.byte_len() != 0:
             request.push_text(allocator, ",\"ca_pin\":\"")?
             request.push_part(allocator, pin, 0, pin.byte_len())?
