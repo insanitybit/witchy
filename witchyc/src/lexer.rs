@@ -16,6 +16,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     lex_with_prefix(source, 0)
 }
 
+/// Tokenize one editor line without enforcing indentation. Keep the prefix when
+/// the user has started writing a token that is not valid Witchy yet.
+pub fn editor_line_tokens(line: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let _ = scan_line(line, 0, 0, &mut tokens);
+    tokens
+}
+
 pub(crate) fn lex_with_prefix(source: &str, split: usize) -> Result<Vec<Token>, Diagnostic> {
     if source.len() > 1_048_576 {
         return Err(Diagnostic::new(

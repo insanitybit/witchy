@@ -102,6 +102,11 @@ mod inline_generator;
 mod lending;
 mod check;
 mod files;
+
+/// The standard library modules shipped with this compiler, for editor tooling.
+pub fn standard_library_sources() -> &'static [(&'static str, &'static str)] {
+    files::STANDARD
+}
 mod vector_object;
 pub use vector_object::build_object;
 mod compiler_session;

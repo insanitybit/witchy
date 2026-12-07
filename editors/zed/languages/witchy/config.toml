@@ -1,0 +1,5 @@
+name = "Witchy"
+path_suffixes = ["wy"]
+line_comments = ["// "]
+tab_size = 4
+hard_tabs = false

@@ -1,0 +1,11 @@
+id = "witchy"
+name = "Witchy"
+version = "0.1.0"
+schema_version = 1
+authors = ["Colin"]
+description = "Language support for Witchy"
+
+[language_servers.witchy-lsp]
+name = "Witchy Language Server"
+languages = ["Witchy"]
+language_ids = { Witchy = "witchy" }

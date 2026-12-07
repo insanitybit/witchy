@@ -1,0 +1,10 @@
+[package]
+name = "witchy-lsp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lsp-server = "0.7"
+serde_json = "1"
+url = "2"
+witchy-two = { path = "../../witchyc" }

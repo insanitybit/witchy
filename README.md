@@ -6,6 +6,10 @@ Install native Grimoire to create, build, run, and test local Witchy projects.
 The installation guide covers the pinned compiler and Lean SDK, all four
 scaffolds, and local checkout dependencies. [Install and use native Grimoire](grimoire/native/README.md)
 
+## Editor support
+
+[Use Witchy in Zed](editors/zed/README.md) for code completion and GitHub Copilot inline suggestions.
+
 ## Develop Witchy
 
 - [`witchyc/`](witchyc/) contains the compiler, [standard library](witchyc/docs/standard-library.md), proof tooling, and target tests. Within `src/compiler/`, the [checker](witchyc/src/compiler/check/), [Wasm emitter](witchyc/src/compiler/emit/), and [scalar proof generator](witchyc/src/compiler/scalar_vc/) are organized by responsibility.
