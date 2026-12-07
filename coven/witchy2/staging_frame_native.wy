@@ -1,0 +1,19 @@
+import console
+import discard
+import fs
+import vec
+
+fn main(bundle: File<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let sent = emit(&bundle, &out, &allocator)
+    bundle.close()
+    return sent
+
+fn emit(bundle: &File<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var storage: Vec<U8> = Vec.filled(allocator, 1048576, 0)?:
+        let Ok(size) = bundle.read_to_end_into(storage.as_mut_slice()) else Err(reason):
+            return Err(1)
+        out.print_byte(U8.truncate(size >> 16))
+        out.print_byte(U8.truncate(size >> 8))
+        out.print_byte(U8.truncate(size))
+        out.write_bytes(storage.as_slice().part(0, size))
+        return Ok(())

@@ -1,0 +1,41 @@
+import console
+import discard
+import fs
+import span
+import string
+import text
+import vec
+
+fn main(root: Dir, prepared: File<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let installed = install(&root, &prepared, &out, &allocator)
+    prepared.close()
+    root.close()
+    return installed
+
+fn install(root: &Dir, prepared: &File<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if let Ok(database) = root.open("coven-staging.sqlite3"):
+        database.close()
+        out.line("existing")
+        return Ok(())
+    let Ok(names): String = root.list(allocator) else Err(reason):
+        return Err(1)
+    using listing: String = move names:
+        if listing.byte_len() != 0:
+            return Err(1)
+    using var storage: Vec<U8> = Vec.filled(allocator, 2097152, 0)?:
+        let Ok(length) = prepared.read_to_end_into(storage.as_mut_slice()) else Err(reason):
+            return Err(1)
+        return install_exact(root, storage.as_slice().part(0, length), out)
+
+fn install_exact(root: &Dir, bytes: &[U8], out: &Console<Write>) -> Result<(), U64>:
+    if bytes.len() < 100 || !Span.of(bytes).starts_with_text("SQLite format 3") || bytes[15] != 0:
+        return Err(1)
+    let Ok(database) = root.create_new("coven-staging.sqlite3") else Err(reason):
+        return Err(1)
+    if let Err(reason) = database.write_bytes(bytes):
+        database.abandon()
+        return Err(1)
+    if let Err(reason) = database.finish():
+        return Err(1)
+    out.line("installed")
+    return Ok(())

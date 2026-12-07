@@ -7,6 +7,8 @@ usage() {
     printf '%s\n' \
         'Usage: coven inspect RELEASE' \
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
+        '       coven stage BUNDLE --staging-dir DIR' \
+        '       coven release init --staging-dir DIR' \
         '       coven ci public-key --key SEED' \
         '       coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
         '       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
@@ -29,6 +31,14 @@ fi
 bin=${coven_installed_bin:-}
 if [ -z "$bin" ]; then
     bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = stage ]; then
+    shift
+    exec /bin/sh "$bin/coven-native-staging" "$bin" stage "$@"
+fi
+if [ "${1:-}" = release ] && [ "${2:-}" = init ]; then
+    shift 2
+    exec /bin/sh "$bin/coven-native-staging" "$bin" init "$@"
 fi
 if [ "${1:-}" = ci ] && { [ "${2:-}" = stage ] || [ "${2:-}" = receipt ]; }; then
     shift

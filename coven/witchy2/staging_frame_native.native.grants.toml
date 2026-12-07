@@ -1,0 +1,15 @@
+[launch]
+version = 1
+
+[flags]
+bundle = { type = "path" }
+
+[files]
+bundle = { from = "arg", name = "bundle" }
+
+[limits]
+deadline-ms = 3000
+heap-bytes = 2097152
+file-bytes = 1048576
+fs-bytes = 1048577
+output-bytes = 1048579

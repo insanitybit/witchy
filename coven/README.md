@@ -77,6 +77,10 @@ coven ci receipt example "$candidate_digest" --origin "$ci_origin" --key runner.
 Each command reads a CI identity token from standard input and writes the
 verified receipt as JSON. The signer and HTTPS worker use separate grants.
 
+Use `coven release init --staging-dir DIR` to provision a private staging
+database. `coven stage BUNDLE --staging-dir DIR` stages a local candidate
+and prints its digest and coordinates. Both commands use native SQLite workers.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
 private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic

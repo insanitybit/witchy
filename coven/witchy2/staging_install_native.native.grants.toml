@@ -1,0 +1,22 @@
+[launch]
+version = 1
+
+[flags]
+directory = { type = "path" }
+directory-id = { type = "object" }
+prepared = { type = "path" }
+
+[dirs]
+root = { root = { from = "arg", name = "directory" }, rights = ["Read", "Write"], lock-ms = 10000, identity = { from = "arg", name = "directory-id" } }
+
+[files]
+prepared = { from = "arg", name = "prepared" }
+
+[limits]
+deadline-ms = 4000
+heap-bytes = 4194304
+file-bytes = 2097152
+directory-write-file-bytes = 2097152
+fs-bytes = 4198400
+fs-entries = 16
+output-bytes = 32

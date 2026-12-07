@@ -37,7 +37,7 @@ for entry in inspect_release_native pack_release_native tuf_publisher_sign_nativ
     tuf_prepare_repository_native tuf_pack_repository_commit tuf_commit_repository \
     tuf_rotate_policy tuf_rotate_publish_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
-    tuf_checkpoint_root_cursor tuf_get tuf_extract ci_ca_native coven_ci_native; do
+    tuf_checkpoint_root_cursor tuf_get tuf_extract ci_ca_native coven_ci_native staging_install_native staging_frame_native; do
     manifest=$source/$entry.native.grants.toml
     output=$stage/bin/$entry
     case "$entry" in
@@ -64,8 +64,9 @@ done
     --target=native "--manifest=$source/ci-sign.native.grants.toml"
 "$compiler" build "$source/ci_post.wy" -o "$stage/bin/ci-post-native" \
     --target=native "--manifest=$source/ci-post.native.grants.toml"
-"$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
-mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$stage/bin/"
+"$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish staging-schema stage-candidate
+mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" \
+    "$stage/sqlite/staging-schema" "$stage/sqlite/stage-candidate" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
 # directory as a shell literal so that copy uses the same pinned tools.
 quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
@@ -85,6 +86,7 @@ cp -- "$source/coven-native-serve" "$stage/bin/coven-native-serve"
 cp -- "$source/coven-native-tls-prepare" "$stage/bin/coven-native-tls-prepare"
 cp -- "$source/coven-native-mirror-check" "$stage/bin/coven-native-mirror-check"
 cp -- "$source/coven-native-ci" "$stage/bin/coven-native-ci"
+cp -- "$source/coven-native-staging" "$stage/bin/coven-native-staging"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"
