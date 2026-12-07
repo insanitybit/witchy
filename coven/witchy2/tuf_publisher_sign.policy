@@ -17,7 +17,7 @@ tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:37adc8b5b9e240f75ef
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:f83f9c37db8c199cec7e87059270ae8797aea0414cde8db41d62ea3252b743f93a177c62aecaf4ccad0468c387583052
 tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:728258c593187433ae09a5564d733a81c0ea19fbd66ebb8de3a26b02e4778b668e04614ef0e8a3e8b9a50de7a4e1987b
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:de2e741c7fe2ef1af6d0a1a60be0ad491b74b3ca2cd748c0979fce730fd10768d0a018a1b35fb11af2d50998da774832
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:c20a4a4e1604fc0fdeb4ce02da6dc4e61e1799fdd5a5135cd0600288b0e8e5a843c426d32ce7229a05e3a4a9ef8a58aa
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:bee6d266354aecf38485345d46e6088835498a9dffa56d75f2e6988d875a7ee17eb726e9004d16f738140856a095709d
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:641cdc64eeb5883cb12d949a82f18216978832a8c606d13a7426dfee310ba6efa1934d07b7f90c9940e8650d52383302
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:89f2ed25d70165349c19f0630b2a99e2df6ddd95a13d7900bd589464a72e9aaf1b609a55af47c502bccebf0af1f7fd49

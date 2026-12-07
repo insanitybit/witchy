@@ -26,7 +26,7 @@ tuf/metadata.wy: Allocator ; no unchecked ; digest sha384:89470370e2c1cf2c5cda9a
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:37adc8b5b9e240f75ef2f7045c4eae4147d179edf23f5b147bc14b90edf150c774c667e8724378bd59db14e91fef4ff9
 tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:728258c593187433ae09a5564d733a81c0ea19fbd66ebb8de3a26b02e4778b668e04614ef0e8a3e8b9a50de7a4e1987b
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:de2e741c7fe2ef1af6d0a1a60be0ad491b74b3ca2cd748c0979fce730fd10768d0a018a1b35fb11af2d50998da774832
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:c20a4a4e1604fc0fdeb4ce02da6dc4e61e1799fdd5a5135cd0600288b0e8e5a843c426d32ce7229a05e3a4a9ef8a58aa
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:bee6d266354aecf38485345d46e6088835498a9dffa56d75f2e6988d875a7ee17eb726e9004d16f738140856a095709d
 tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:641cdc64eeb5883cb12d949a82f18216978832a8c606d13a7426dfee310ba6efa1934d07b7f90c9940e8650d52383302
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:0cb27d44b8061331171d13167ec1070f10406880a526dc8fca4291541e3665d9e4a04bfba5b93207ad1ff77f620f4db2

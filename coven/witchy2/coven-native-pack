@@ -1,0 +1,78 @@
+#!/bin/sh
+set -eu
+bin=$1
+shift
+
+usage() {
+    printf '%s\n' 'Usage: coven pack PACKAGE [--manifest-pin SHA384]'
+}
+
+package= pin= pin_set=false
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --manifest-pin|--manifest-pin=*)
+            if [ "$pin_set" = true ]; then usage >&2; exit 2; fi
+            pin_set=true
+            case "$1" in
+                --manifest-pin)
+                    if [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
+                    shift
+                    pin=$1
+                    ;;
+                *) pin=${1#*=} ;;
+            esac
+            ;;
+        --)
+            if [ -n "$package" ] || [ "$#" -ne 2 ]; then usage >&2; exit 2; fi
+            package=$2
+            break
+            ;;
+        -*)
+            usage >&2
+            exit 2
+            ;;
+        *)
+            if [ -n "$package" ] || [ -z "$1" ]; then usage >&2; exit 2; fi
+            package=$1
+            ;;
+    esac
+    shift
+done
+if [ -z "$package" ]; then usage >&2; exit 2; fi
+
+newline='
+'
+resolve_path() {
+    resolved=$(realpath -- "$1" && printf .)
+    resolved=${resolved%.}
+    resolved=${resolved%"$newline"}
+}
+
+manifest=$package
+if [ -d "$manifest" ]; then manifest=$manifest/witchy.toml; fi
+resolve_path "$manifest"
+if [ "$pin_set" = true ] && { [ -z "$pin" ] || [ "$package" != "$resolved" ]; }; then
+    printf '%s\n' 'coven: a manifest pin requires the absolute resolved manifest path and a SHA-384 pin' >&2
+    exit 2
+fi
+directory=${resolved%/*}/
+leaf=${resolved##*/}
+
+# Both workers read through the same held directory. The second checks the
+# digest of the manifest that named the source before following any imports.
+CDPATH='' cd -- "$directory"
+exec 3< .
+plan=$("$bin/pack_release_native" -- "$leaf" "$pin" && printf .)
+plan=${plan%.}
+captured=${plan%%"$newline"*}
+source=${plan#*"$newline"}
+resolve_path "$source"
+case "$resolved" in
+    "$directory"*) entry=${resolved#"$directory"} ;;
+    *)
+        printf '%s\n' 'coven: the package source must be inside the package directory' >&2
+        exit 1
+        ;;
+esac
+exec "$bin/pack_release_native" -- "$leaf" "$captured" "$entry"

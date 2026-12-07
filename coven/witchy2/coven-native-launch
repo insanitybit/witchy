@@ -6,6 +6,7 @@ umask 077
 usage() {
     printf '%s\n' \
         'Usage: coven inspect RELEASE' \
+        '       coven pack PACKAGE [--manifest-pin SHA384]' \
         '       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
         '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
@@ -17,6 +18,10 @@ fi
 bin=${coven_installed_bin:-}
 if [ -z "$bin" ]; then
     bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = pack ]; then
+    shift
+    exec /bin/sh "$bin/coven-native-pack" "$bin" "$@"
 fi
 if [ "${1:-}" = inspect ]; then
     shift

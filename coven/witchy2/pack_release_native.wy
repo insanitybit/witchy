@@ -1,0 +1,73 @@
+import "tuf/pack_manifest.wy"
+import "tuf/pack_sources.wy"
+import "tuf/package_encode.wy"
+import args
+import console
+import discard
+import fs
+import span
+import string
+import vec
+
+fn main(project: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = pack(&project, &args, &out, &allocator)
+    project.close()
+    if let Err(_) = result:
+        let message: Text = "coven: could not pack the selected release\n"
+        for index in 0..message.byte_len():
+            if let Ok(byte) = message.byte_at(index):
+                err.print_byte(byte)
+    return result
+
+fn pack(project: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if args.count() != 2 && args.count() != 3:
+        return Err(1)
+    let Ok(leaf): String = args.get(allocator, 0) else Err(_):
+        return Err(1)
+    using filename: String = move leaf:
+        let Ok(expected): String = args.get(allocator, 1) else Err(_):
+            return Err(1)
+        using pin: String = move expected:
+            using var manifest: PackManifest = pack_manifest(project, filename.as_str(), allocator)?:
+                if pin.byte_len() != 0 && !manifest.pin.span().same(pin.span()):
+                    return Err(1)
+                if args.count() == 2:
+                    // Bind the shell's path resolution to the exact manifest that requested it.
+                    for byte in manifest.source.as_bytes():
+                        if *byte == 0:
+                            return Err(1)
+                    out.line(manifest.pin.as_str())
+                    out.write_string(&manifest.source)
+                    return Ok(())
+                if pin.byte_len() == 0:
+                    return Err(1)
+                let Ok(entry): String = args.get(allocator, 2) else Err(_):
+                    return Err(1)
+                using resolved: String = move entry:
+                    return write_release(project, &resolved, &mut manifest, out, allocator)
+
+fn write_release(project: &Dir<Read>, resolved: &String, manifest: &mut PackManifest, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let path = resolved.span()
+    let has_tests = project.exists("test.wy")
+    if has_tests && (path.equals_text("test.wy") || path.starts_with_text("tests/")):
+        return Err(1)
+    var leaf: U64 = path.len()
+    while leaf > 0 && path.byte_or_end(leaf - 1) != '/':
+        leaf -= 1
+    if leaf == 0:
+        return write_sources(project, resolved, has_tests, manifest, out, allocator)
+    let directory = path.part(0, leaf - 1).as_str()?
+    using entry: String = String.from_utf8_bytes(allocator, path.part(leaf, path.len()).as_bytes())?:
+        let Ok(contained): Dir<Read> = project.dir(directory) else Err(_):
+            return Err(1)
+        let result = write_sources(&contained, &entry, false, manifest, out, allocator)
+        contained.close()
+        return result
+
+fn write_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, manifest: &mut PackManifest, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var files: Vec<ReleaseSource> = pack_sources(source, entry, exclude_tests, allocator)?:
+        let name = manifest.name.span()
+        let version = manifest.version.span()
+        using payload: Vec<U8> = encode_release(name, version, entry.span(), &mut manifest.requires, &mut files, allocator)?:
+            out.write_bytes(payload.as_slice())
+            return Ok(())

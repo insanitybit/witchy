@@ -32,7 +32,7 @@ trap 'exit 1' HUP INT TERM
 
 mkdir -- "$stage/bin"
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
-for entry in inspect_release_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
+for entry in inspect_release_native pack_release_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
     tuf_checkpoint_root_cursor tuf_get tuf_extract; do
     manifest=$source/$entry.native.grants.toml
@@ -57,6 +57,7 @@ quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
     cat
 } < "$source/coven-native-launch" > "$stage/bin/coven"
 chmod 700 "$stage/bin/coven"
+cp -- "$source/coven-native-pack" "$stage/bin/coven-native-pack"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

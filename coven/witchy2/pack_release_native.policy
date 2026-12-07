@@ -1,0 +1,11 @@
+<standard>/: *
+pack_release_native.wy: Allocator, Args, Console<Write>, Dir<Read>, Stderr ; no unchecked
+tuf/coordinate.wy: nothing ; no unchecked
+tuf/package_paths.wy: nothing ; no unchecked
+tuf/package_record.wy: Allocator ; no unchecked
+tuf/package_imports.wy: Allocator ; no unchecked
+tuf/package.wy: Allocator ; no unchecked
+tuf/package_encode.wy: Allocator ; no unchecked
+tuf/pack_manifest.wy: Allocator, Dir<Read>, File<Read> ; no unchecked
+tuf/pack_sources.wy: Allocator, Dir<Read>, File<Read> ; no unchecked
+@toml: Allocator ; no unchecked ; digest sha384:42a52b15a2aab52745947f12993b6258763f86a8b6f711a69c2b1169f0ca50325e413ddff775d4794d575ed183030024

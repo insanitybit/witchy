@@ -1,0 +1,86 @@
+// Keep one captured byte sequence per reachable production source.
+import "package_encode.wy"
+import "package_imports.wy"
+import "package_paths.wy"
+import discard
+import discard_core
+import fs
+import span
+import string
+import vec
+
+pub fn pack_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, allocator: &Allocator) -> Result<Vec<ReleaseSource>, U64>:
+    using var files: Vec<ReleaseSource> = Vec.new(allocator, 4)?:
+        var remaining: U64 = 1048576
+        let first = String.from_str(allocator, entry.as_str())?
+        capture(source, move first, &mut files, exclude_tests, &mut remaining, allocator)?
+        var cursor: U64 = 0
+        while cursor < files.len():
+            using var paths: Vec<String> = local_imports(&files, cursor, allocator)?:
+                while let Ok(path) = paths.take_last_mut():
+                    capture(source, move path, &mut files, exclude_tests, &mut remaining, allocator)?
+            cursor += 1
+        return Ok(move files)
+
+fn capture(source: &Dir<Read>, path: String, files: &mut Vec<ReleaseSource>, exclude_tests: Bool, remaining: &mut U64, allocator: &Allocator) -> Result<(), U64>:
+    using name: String = move path:
+        let spelling = name.span()
+        if exclude_tests && (spelling.equals_text("test.wy") || spelling.starts_with_text("tests/")):
+            return Err(1)
+        if files.len() >= 64:
+            return Err(1)
+        let Ok(file): File<Read> = source.open_snapshot_path(&name) else Err(_):
+            return Err(1)
+        let contents = snapshot(move file, *remaining, allocator)?
+        *remaining -= contents.len()
+        if let Err(rejected) = files.push_mut(allocator, ReleaseSource(move name, move contents)):
+            rejected.discard()
+            return Err(1)
+        return Ok(())
+
+fn snapshot(file: File<Read>, remaining: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let read = source_bytes(&file, remaining, allocator)
+    file.close()
+    return move read
+
+fn source_bytes(source: &File<Read>, remaining: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let length = source.snapshot_remaining()
+    if length > remaining:
+        return Err(1)
+    using var bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
+        let Ok(read) = source.read_to_end_into(bytes.as_mut_slice()) else Err(_):
+            return Err(1)
+        if read != length || !Span.of(bytes.as_slice()).is_utf8():
+            return Err(1)
+        return Ok(move bytes)
+
+fn local_imports(files: &Vec<ReleaseSource>, index: U64, allocator: &Allocator) -> Result<Vec<String>, U64>:
+    let Ok(file): &ReleaseSource = files.at(index) else Err(_):
+        return Err(1)
+    let source = Span.of(file.contents.as_slice())
+    let importer = file.path.span()
+    using var imports: Vec<String> = Vec.new(allocator, 4)?:
+        var cursor: U64 = 0
+        while let Ok(written) = next_quoted_import(source, &mut cursor):
+            if !written.starts_with_text("@"):
+                resolve_local(files, &mut imports, importer, written, allocator)?
+        return Ok(move imports)
+
+fn resolve_local(files: &Vec<ReleaseSource>, imports: &mut Vec<String>, importer: Span, written: Span, allocator: &Allocator) -> Result<(), U64>:
+    using var buffer: Vec<U8> = Vec.filled(allocator, importer.len() + written.len() + 1, 0)?:
+        let Ok(length) = resolve_import(importer, written, buffer.as_mut_slice()) else Err(_):
+            return Err(1)
+        let path = Span.of(buffer.as_slice().part(0, length))
+        for file in files.as_slice():
+            if file.path.span().same(path):
+                return Ok(())
+        for known in imports.as_slice():
+            if known.span().same(path):
+                return Ok(())
+        if !source_path(importer) || !source_path(path) || files.len() + imports.len() >= 64:
+            return Err(1)
+        let name = String.from_utf8_bytes(allocator, path.as_bytes())?
+        if let Err(rejected) = imports.push_mut(allocator, move name):
+            rejected.close()
+            return Err(1)
+        return Ok(())

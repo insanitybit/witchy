@@ -28,21 +28,27 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
     let body = file_content(payload, file)
     if !body.is_utf8():
         return Err(InvalidImports)
-    let lines = body.lines()
     var imports: U64 = 0
-    for line in lines:
+    var cursor: U64 = 0
+    while let Ok(written) = next_quoted_import(body, &mut cursor):
+        if written.starts_with_text("@"):
+            if !declares_dependency(requirements, written.part(1, written.len())):
+                return Err(InvalidImports)
+        else:
+            let next = imported_file(payload, files, name, written, allocator)?
+            imports = imports | (1 << next)
+    return Ok(imports)
+
+// Use the same header scan when capturing and verifying a release.
+pub fn next_quoted_import(body: Span, cursor: &mut U64) -> Result<Span, U64>:
+    let lines = body.lines()
+    while let Ok(line) = lines.next(cursor):
         let text = trim_end(line)
         if text.len() >= 9 && text.starts_with_text("import \"") && text.ends_with_text("\""):
-            let written = text.part(8, text.len() - 1)
-            if written.starts_with_text("@"):
-                if !declares_dependency(requirements, written.part(1, written.len())):
-                    return Err(InvalidImports)
-            else:
-                let next = imported_file(payload, files, name, written, allocator)?
-                imports = imports | (1 << next)
-        else if !text.is_empty() && !text.starts_with_text("//") && !text.starts_with_text("from ") && !standard_import(text):
-            break
-    return Ok(imports)
+            return Ok(text.part(8, text.len() - 1))
+        if !text.is_empty() && !text.starts_with_text("//") && !text.starts_with_text("from ") && !standard_import(text):
+            return Err(1)
+    return Err(1)
 
 fn standard_import(text: Span) -> Bool:
     if text.len() <= 7 || !text.starts_with_text("import "):
@@ -58,7 +64,7 @@ fn imported_file(payload: Span, files: &Vec<PackageFile>, importer: Span, writte
     let Ok(empty): Vec<U8> = Vec.filled(allocator, importer.len() + written.len() + 1, 0) else Err(code):
         return Err(PackageResourceFailure)
     var resolved = move empty
-    let checked = resolve(importer, written, resolved.as_mut_slice())
+    let checked = resolve_import(importer, written, resolved.as_mut_slice())
     let found = match checked:
         Ok(length):
             find_file(payload, files, Span.of(resolved.as_slice().part(0, length)))
@@ -69,7 +75,9 @@ fn imported_file(payload: Span, files: &Vec<PackageFile>, importer: Span, writte
         return Ok(index)
     return Err(InvalidImports)
 
-fn resolve(importer: Span, written: Span, output: &mut [U8]) -> Result<U64, PackageError>:
+pub fn resolve_import(importer: Span, written: Span, output: &mut [U8]) -> Result<U64, PackageError>:
+    if written.is_empty() || written.starts_with_text("/") || output.len() <= importer.len() + written.len():
+        return Err(InvalidImports)
     var used = importer.len()
     while used > 0 && importer.byte_or_end(used - 1) != 47:
         used -= 1

@@ -1,0 +1,100 @@
+// Serialize captured release files. Validate the entire wire record before
+// giving any bytes to the caller that will sign or publish it.
+import "package.wy"
+import "package_paths.wy"
+import crypto
+import discard
+import discard_core
+import encoding
+import sort
+import span
+import string
+import vec
+
+pub type ReleaseSource:
+    path: String
+    contents: Vec<U8>
+
+impl Discard for ReleaseSource:
+    fn discard(self: ReleaseSource):
+        let ReleaseSource(path, contents) = move self
+        path.close()
+        contents.close()
+
+impl Before for ReleaseSource:
+    fn before(self: &ReleaseSource, other: &ReleaseSource) -> Bool:
+        return precedes_bytes(self.path.span(), other.path.span())
+
+pub type ReleaseRequirement:
+    name: String
+    version: String
+
+impl Discard for ReleaseRequirement:
+    fn discard(self: ReleaseRequirement):
+        let ReleaseRequirement(name, version) = move self
+        name.close()
+        version.close()
+
+impl Before for ReleaseRequirement:
+    fn before(self: &ReleaseRequirement, other: &ReleaseRequirement) -> Bool:
+        return precedes_bytes(self.name.span(), other.name.span())
+
+pub fn encode_release(name: Span, version: Span, entry: Span, requirements: &mut Vec<ReleaseRequirement>, files: &mut Vec<ReleaseSource>, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    if files.len() == 0 || files.len() > 64:
+        return Err(1)
+    sort.sort(requirements)
+    sort.sort(files)
+    using var header: String = String.new(allocator)?:
+        write_header(&mut header, name, version, entry, requirements, files, allocator)?
+        var size = header.byte_len()
+        for file in files.as_slice():
+            if size > 1048576 || file.contents.len() > 1048576 - size:
+                return Err(1)
+            size += file.contents.len()
+        using var payload: Vec<U8> = Vec.new(allocator, size)?:
+            payload.extend_from_slice_mut(allocator, header.as_bytes())?
+            for file in files.as_slice():
+                payload.extend_from_slice_mut(allocator, file.contents.as_slice())?
+            if let Err(_) = validate_package(payload.as_slice(), name, version, allocator):
+                return Err(1)
+            return Ok(move payload)
+
+fn write_header(header: &mut String, name: Span, version: Span, entry: Span, requirements: &Vec<ReleaseRequirement>, files: &Vec<ReleaseSource>, allocator: &Allocator) -> Result<(), U64>:
+    if files.len() == 1:
+        let Ok(only) = files.at(0) else Err(_):
+            return Err(1)
+        if !entry.same(only.path.span()):
+            return Err(1)
+        header.push_text(allocator, "witchy-package 1\n")?
+    else:
+        header.push_text(allocator, "witchy-package 2\n")?
+    header.push_text(allocator, "name ")?
+    header.push_utf8_slice(allocator, name.as_bytes())?
+    header.push_text(allocator, "\nversion ")?
+    header.push_utf8_slice(allocator, version.as_bytes())?
+    header.push_text(allocator, "\n")?
+    for requirement in requirements.as_slice():
+        header.push_text(allocator, "requires ")?
+        header.push_string(allocator, &requirement.name)?
+        header.push_text(allocator, " ")?
+        header.push_string(allocator, &requirement.version)?
+        header.push_text(allocator, "\n")?
+    if files.len() > 1:
+        header.push_text(allocator, "entry ")?
+        header.push_utf8_slice(allocator, entry.as_bytes())?
+        header.push_text(allocator, "\n")?
+        for file in files.as_slice():
+            write_file_record(header, file, allocator)?
+    return header.push_text(allocator, "\n")
+
+fn write_file_record(header: &mut String, file: &ReleaseSource, allocator: &Allocator) -> Result<(), U64>:
+    var digest: [U8; 48] = [0; 48]
+    if let Err(_) = sha384(file.contents.as_slice(), digest.slice_mut()):
+        return Err(1)
+    header.push_text(allocator, "file ")?
+    header.push_string(allocator, &file.path)?
+    header.push_text(allocator, " ")?
+    header.push_decimal(allocator, file.contents.len())?
+    header.push_text(allocator, " sha384:")?
+    push_hex(header, allocator, digest.slice())?
+    return header.push_text(allocator, "\n")

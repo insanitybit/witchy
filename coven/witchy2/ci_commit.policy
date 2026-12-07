@@ -39,7 +39,7 @@ ci/enrollment.wy: nothing ; no unchecked ; digest sha384:0d8cab292ea09c35813479a
 ci/scope.wy: Allocator ; no unchecked ; digest sha384:2a4fd994083810f0dc7c1a713b77b947f03db93b71941d9a724674c3e3a20ad6086fc62d13391c998149f44400010346
 tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:37adc8b5b9e240f75ef2f7045c4eae4147d179edf23f5b147bc14b90edf150c774c667e8724378bd59db14e91fef4ff9
 tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:728258c593187433ae09a5564d733a81c0ea19fbd66ebb8de3a26b02e4778b668e04614ef0e8a3e8b9a50de7a4e1987b
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:de2e741c7fe2ef1af6d0a1a60be0ad491b74b3ca2cd748c0979fce730fd10768d0a018a1b35fb11af2d50998da774832
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:c20a4a4e1604fc0fdeb4ce02da6dc4e61e1799fdd5a5135cd0600288b0e8e5a843c426d32ce7229a05e3a4a9ef8a58aa
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:bee6d266354aecf38485345d46e6088835498a9dffa56d75f2e6988d875a7ee17eb726e9004d16f738140856a095709d
 ci/request_transcript.wy: Allocator ; no unchecked ; digest sha384:a081b9ade87546731ef66c5beacda453ea200ef2c5b8e379bdc4ae9244fc0c9ab051266301a6f2158149a2077467a10e
 ci/request_proof.wy: Allocator ; no unchecked ; digest sha384:f6d5fb425ab6d81b25fe3bbb7b4b994f112adb3bc70c86ecd09b6e2740c92071d1d3c4f4705a76a1b8050c5cd06c5bc6
