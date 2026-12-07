@@ -355,6 +355,40 @@ pub fn native_package_tests_with_inputs(
     Ok(catalog)
 }
 
+#[derive(PartialEq, Eq)]
+struct LocalTestCheckouts {
+    production: Option<(files::CheckoutReview, files::CheckoutPackages)>,
+    tests: files::CheckoutReview,
+    combined: files::CheckoutPackages,
+}
+
+impl LocalTestCheckouts {
+    fn read(tests: &Path, production: Option<NativeTestProduction<'_>>) -> Result<Self, String> {
+        let tests = source_identity(tests)?;
+        let root = tests.parent().ok_or("package tests need a project directory")?;
+        let production = production.map(|entry| {
+            let entry = match entry {
+                NativeTestProduction::Library(entry) | NativeTestProduction::Executable { entry, .. } => entry,
+            };
+            let entry = source_identity(entry)?;
+            if !entry.starts_with(root) || entry == tests || entry.starts_with(root.join("tests")) {
+                return Err("invalid production entry".into());
+            }
+            let review = files::CheckoutReview::read(&entry)?;
+            let packages = review.packages(&entry)?;
+            Ok::<_, String>((review, packages))
+        }).transpose()?;
+        let names = production.iter().flat_map(|(_, packages)| packages.names());
+        let review = files::CheckoutReview::read_with_inherited(&tests, names)?;
+        let mut combined = files::CheckoutPackages::default();
+        if let Some((_, packages)) = &production {
+            combined.merge(packages.clone(), root)?;
+        }
+        combined.merge(review.packages(&tests)?, root)?;
+        Ok(Self { production, tests: review, combined })
+    }
+}
+
 /// The installed launcher needs only the checked images and case outcomes.
 /// Its private workspace never becomes a published test artifact.
 pub fn run_private_native_package_tests(
@@ -380,24 +414,15 @@ pub fn run_private_native_package_tests(
         Ok::<(), String>(())
     };
     check_manifest()?;
-    let mut checkouts = Vec::new();
-    if manifest_snapshot.is_some() {
-        checkouts.push((input, files::CheckoutReview::read(input)?));
-        if let Some(production) = production {
-            let entry = match production {
-                NativeTestProduction::Library(entry) | NativeTestProduction::Executable { entry, .. } => entry,
-            };
-            checkouts.push((entry, files::CheckoutReview::read(entry)?));
-        }
-    }
+    let checkouts = manifest_snapshot.map(|_| LocalTestCheckouts::read(input, production)).transpose()?;
     let parent = private_test_parent(workspace)?;
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
     let mut run = NativeRun { bindings, cases: Vec::new(), transient: true };
-    build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run))?;
+    build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run), checkouts.as_ref())?;
     check_manifest()?;
-    for (entry, review) in checkouts {
-        review.check_current(entry)?;
+    if let Some(checkouts) = &checkouts && LocalTestCheckouts::read(input, production)? != *checkouts {
+        return Err("checkout package listing or policy changed during checking".into());
     }
     execute_native_cases(&scratch.0, &run.cases, &cancelled)
 }
@@ -514,7 +539,7 @@ fn publish_package_tests(
 ) -> Result<String, String> {
     let temporary = new_test_directory(&super::beside(output))?;
     let result = (|| {
-        let catalog = build_snapshot(input, &temporary, coverage, production, target, run)?;
+        let catalog = build_snapshot(input, &temporary, coverage, production, target, run, None)?;
         std::fs::write(temporary.join("catalog.json"), &catalog).map_err(|e| e.to_string())?;
         std::fs::rename(&temporary, output)
             .map_err(|e| format!("publish test images to a fresh or empty directory: {e}"))?;
@@ -539,6 +564,7 @@ fn check_ordinary(
     output: &Path,
     root: &Path,
     tests: &Path,
+    checkout: Option<&(files::CheckoutReview, files::CheckoutPackages)>,
 ) -> Result<Ordinary, String> {
     let (entry, grants) = match production {
         Production::Wasm(path) | Production::Native(NativeTestProduction::Library(path)) => (path, None),
@@ -549,7 +575,14 @@ fn check_ordinary(
         return Err("invalid production entry".into());
     }
     let start = Instant::now();
-    let source = files::BuildInput::read_under(&path, Some(root))?;
+    let source = match checkout {
+        Some((review, packages)) => {
+            let source = files::BuildInput::read_test_checkouts(&path, root, packages)?;
+            review.check_policy_snapshot(&source)?;
+            source
+        }
+        None => files::BuildInput::read_under(&path, Some(root))?,
+    };
     if source.parts.iter().any(|part| {
         part.local() && (part.identity == tests || part.identity.starts_with(root.join("tests")))
     }) {
@@ -609,9 +642,13 @@ fn check_native_production(
 }
 
 impl Ordinary {
-    fn unchanged(&self, root: &Path) -> Result<bool, String> {
+    fn unchanged(&self, root: &Path, packages: Option<&files::CheckoutPackages>) -> Result<bool, String> {
+        let source = match packages {
+            Some(packages) => files::BuildInput::read_test_checkouts(&self.path, root, packages)?,
+            None => files::BuildInput::read_under(&self.path, Some(root))?,
+        };
         Ok(source_identity(&self.entry)? == self.path
-            && files::BuildInput::read_under(&self.path, Some(root))? == self.source
+            && source == self.source
             && super::compiler_session::optional_text(&self.path.with_extension("direct"))? == self.direct
             && self.launch.as_ref().is_none_or(|(path, text)| {
                 super::read_manifest_bytes(path).is_ok_and(|now| now == text.as_bytes())
@@ -626,15 +663,24 @@ fn build_snapshot(
     production: Option<Production<'_>>,
     target: SuiteTarget,
     mut run: Option<&mut NativeRun<'_>>,
+    checkouts: Option<&LocalTestCheckouts>,
 ) -> Result<String, String> {
     let input = source_identity(input)?;
     if input.file_name().and_then(|n| n.to_str()) != Some("test.wy") {
         return Err("package tests start at test.wy".into());
     }
     let root = input.parent().unwrap();
-    let snapshot = files::BuildInput::read_under(&input, Some(root))?;
+    let read_suite = || match checkouts {
+        Some(checkouts) => files::BuildInput::read_test_checkouts(&input, root, &checkouts.combined),
+        None => files::BuildInput::read_under(&input, Some(root)),
+    };
+    let snapshot = read_suite()?;
+    if let Some(checkouts) = checkouts {
+        checkouts.tests.check_policy_snapshot(&snapshot)?;
+    }
     let parts = &snapshot.parts;
-    let ordinary = production.map(|entry| check_ordinary(entry, output, root, &input)).transpose()?;
+    let production_checkouts = checkouts.and_then(|checkouts| checkouts.production.as_ref());
+    let ordinary = production.map(|entry| check_ordinary(entry, output, root, &input, production_checkouts)).transpose()?;
     let production_module = ordinary.as_ref()
         .and_then(|ordinary| parts.iter().position(|part| part.identity == ordinary.path))
         .map(|i| i as u32);
@@ -680,9 +726,7 @@ fn build_snapshot(
         .filter(|(i, p)| p.local() && (names[*i] == "test.wy" || names[*i].starts_with("tests/")))
         .map(|(i, _)| i as u32)
         .collect();
-    if let Some(ordinary) = &ordinary
-        && let Some(authorized) = &ordinary.direct
-    {
+    if let Some(ordinary) = &ordinary {
         for (i, p) in parts
             .iter()
             .enumerate()
@@ -690,7 +734,8 @@ fn build_snapshot(
         {
             for (_, to) in &p.edges {
                 if let Some(dep) = parts[*to as usize].package_name()
-                    && !authorized.lines().any(|name| name == dep)
+                    && (ordinary.direct.as_ref().is_some_and(|authorized| !authorized.lines().any(|name| name == dep))
+                        || production_checkouts.is_some_and(|(_, packages)| !packages.names().any(|name| name == dep)))
                 {
                     return Err(format!(
                         "{} imports @{dep} outside its production dependencies",
@@ -1200,9 +1245,9 @@ fn build_snapshot(
         ));
     }
     if target == SuiteTarget::Native
-        && (files::BuildInput::read_under(&input, Some(root))? != snapshot
+        && (read_suite()? != snapshot
             || crate::compiler::compiler_session::optional_text(&direct_path)? != direct
-            || match &ordinary { Some(ordinary) => !ordinary.unchanged(root)?, None => false })
+            || match &ordinary { Some(ordinary) => !ordinary.unchanged(root, production_checkouts.map(|(_, packages)| packages))?, None => false })
     {
         return Err("test inputs changed during checking; test images were not published".into());
     }

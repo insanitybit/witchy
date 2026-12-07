@@ -2,6 +2,7 @@
 //! never touches an existing output, including its permissions.
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -41,7 +42,7 @@ pub(super) fn read_bundle(input: &Path) -> Result<(String, Vec<Part>), String> {
 
 #[derive(Clone, Copy)]
 enum BundleScope<'a> {
-    Test(&'a Path),
+    Test(&'a Path, Option<&'a CheckoutPackages>),
     Frozen(&'a Path),
 }
 
@@ -292,27 +293,79 @@ fn package(program: &Path, name: &str) -> Result<(PathBuf, Option<Vec<String>>),
     let list = program.with_extension("packages");
     let text = fs::read_to_string(&list).map_err(|_| format!("no package list {} names packages", list.display()))?;
     for (number, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() { continue; }
-        let Some((head, target)) = line.split_once(':') else { return Err(format!("{} line {}: `name: path` or `name VERSION: path`", list.display(), number + 1)); };
-        let mut words = head.split_whitespace();
-        let (Some(listed), version) = (words.next(), words.next()) else { return Err(format!("{} line {}: a package's name comes first", list.display(), number + 1)); };
-        if words.next().is_some() || version.is_some_and(|v| v.is_empty()) { return Err(format!("{} line {}: `name: path` or `name VERSION: path`", list.display(), number + 1)); }
-        if listed == name {
-            let (target, requires) = match target.split_once(';') {
-                Some((target, clause)) => {
-                    let mut words = clause.split_whitespace();
-                    if words.next() != Some("requires") { return Err(format!("{} line {}: after the path, `; requires NAME...`", list.display(), number + 1)); }
-                    (target, Some(words.map(str::to_string).collect()))
-                }
-                None => (target, None),
-            };
-            let target = target.trim();
-            if target.is_empty() { return Err(format!("{} line {}: no path", list.display(), number + 1)); }
-            return Ok((list.parent().unwrap_or_else(|| Path::new(".")).join(target), requires));
+        if let Some((listed, _, target)) = package_row(&list, number, line)? && listed == name {
+            return package_target(&list, number, target);
         }
     }
     Err(format!("{} lists no package of that name", list.display()))
+}
+
+type PackageRow<'a> = (&'a str, Option<&'a str>, &'a str);
+
+fn package_row<'a>(list: &Path, number: usize, line: &'a str) -> Result<Option<PackageRow<'a>>, String> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    if line.is_empty() { return Ok(None); }
+    let malformed = || format!("{} line {}: `name: path` or `name VERSION: path`", list.display(), number + 1);
+    let (head, target) = line.split_once(':').ok_or_else(malformed)?;
+    let mut words = head.split_whitespace();
+    let name = words.next().ok_or_else(malformed)?;
+    let version = words.next();
+    if words.next().is_some() { return Err(malformed()); }
+    Ok(Some((name, version, target)))
+}
+
+fn package_target(list: &Path, number: usize, target: &str) -> Result<(PathBuf, Option<Vec<String>>), String> {
+    let (target, requires) = match target.split_once(';') {
+        Some((target, clause)) => {
+            let mut words = clause.split_whitespace();
+            if words.next() != Some("requires") {
+                return Err(format!("{} line {}: after the path, `; requires NAME...`", list.display(), number + 1));
+            }
+            (target, Some(words.map(str::to_string).collect()))
+        }
+        None => (target, None),
+    };
+    let target = target.trim();
+    if target.is_empty() { return Err(format!("{} line {}: no path", list.display(), number + 1)); }
+    Ok((super::beside(list).join(target), requires))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CheckoutPackage {
+    entry: PathBuf,
+    version: Option<String>,
+    requires: Vec<String>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct CheckoutPackages(BTreeMap<String, CheckoutPackage>);
+
+impl CheckoutPackages {
+    pub(super) fn merge(&mut self, additional: Self, root: &Path) -> Result<(), String> {
+        for (name, package) in additional.0 {
+            if let Some(previous) = self.0.get(&name) {
+                if previous != &package {
+                    return Err(format!("conflicting local dependency identity: {name}"));
+                }
+            } else {
+                self.0.insert(name, package);
+            }
+        }
+        if self.0.len() > 64 { return Err("too many local dependency roots".into()); }
+        let mut owners: Vec<&Path> = Vec::new();
+        for package in self.0.values() {
+            let owner = package.entry.parent().ok_or("dependency entry needs a directory")?;
+            if root.starts_with(owner) || owners.iter().any(|other| owner.starts_with(other) || other.starts_with(owner)) {
+                return Err("overlapping local package owners".into());
+            }
+            owners.push(owner);
+        }
+        Ok(())
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
 }
 
 /// The operator reviews each listed checkout, including packages the source
@@ -325,6 +378,10 @@ pub(super) struct CheckoutReview {
 
 impl CheckoutReview {
     pub(super) fn read(entry: &Path) -> Result<Self, String> {
+        Self::read_with_inherited(entry, std::iter::empty())
+    }
+
+    pub(super) fn read_with_inherited<'a>(entry: &Path, inherited: impl Iterator<Item = &'a str>) -> Result<Self, String> {
         const LIMIT: usize = 32 << 20;
         let read = |path: &Path| {
             match fs::metadata(path) {
@@ -337,17 +394,47 @@ impl CheckoutReview {
             }
         };
         let listing = read(&entry.with_extension("packages"))?;
-        let Some(text) = &listing else { return Ok(Self { listing, policy: None }); };
+        let mut inherited = inherited.peekable();
+        if listing.is_none() && inherited.peek().is_none() {
+            return Ok(Self { listing, policy: None });
+        }
         let path = entry.with_extension("policy");
         let policy = read(&path)?.ok_or_else(|| format!(
             "{} is required to review local checkout dependencies", path.display(),
         ))?;
-        let names = text.lines().filter_map(|line| {
+        let names = listing.as_deref().unwrap_or("").lines().filter_map(|line| {
             let (head, _) = line.split('#').next()?.split_once(':')?;
             head.split_whitespace().next()
         });
-        super::caps::check_checkout_coverage(&policy, names).map_err(|error| format!("{}: {error}", path.display()))?;
+        super::caps::check_checkout_coverage(&policy, names, inherited).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self { listing, policy: Some(policy) })
+    }
+
+    pub(super) fn packages(&self, entry: &Path) -> Result<CheckoutPackages, String> {
+        let list = entry.with_extension("packages");
+        let mut packages = BTreeMap::new();
+        for (number, line) in self.listing.as_deref().unwrap_or("").lines().enumerate() {
+            let Some((name, version, target)) = package_row(&list, number, line)? else { continue; };
+            if !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                || name.len() > 64
+                || !name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            {
+                return Err(format!("{} line {}: invalid checkout package name", list.display(), number + 1));
+            }
+            let (source, requires) = package_target(&list, number, target)?;
+            if source.ancestors().any(Path::is_symlink) {
+                return Err(format!("{}: local package path contains a symbolic link", source.display()));
+            }
+            let entry = source.canonicalize().map_err(|error| format!("{}: {error}", source.display()))?;
+            if package_test_member(&entry) {
+                return Err("a local dependency entry cannot be a package test member".into());
+            }
+            let package = CheckoutPackage { entry, version: version.map(str::to_owned), requires: requires.unwrap_or_default() };
+            if packages.insert(name.to_owned(), package).is_some() {
+                return Err(format!("{} line {}: duplicate checkout package {name}", list.display(), number + 1));
+            }
+        }
+        Ok(CheckoutPackages(packages))
     }
 
     pub(super) fn check_current(&self, entry: &Path) -> Result<(), String> {
@@ -358,11 +445,17 @@ impl CheckoutReview {
     }
 
     pub(super) fn check_policy_snapshot(&self, snapshot: &BuildInput) -> Result<(), String> {
-        if self.listing.is_some() && self.policy != snapshot.policy {
+        if self.policy.is_some() && self.policy != snapshot.policy {
             return Err("checkout policy changed during checking".into());
         }
         Ok(())
     }
+}
+
+fn package_test_member(entry: &Path) -> bool {
+    entry.ancestors().skip(1).find(|path| path.join("witchy.toml").is_file())
+        .is_some_and(|owner| owner.join("test.wy").is_file()
+            && (entry == owner.join("test.wy") || entry.starts_with(owner.join("tests"))))
 }
 
 /// Walk the private tree populated by the frozen-release resolver. The generated
@@ -483,7 +576,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
             if scope.is_some() {
                 let m=fs::symlink_metadata(path).map_err(fail)?;
                 if !m.is_file() || m.nlink()!=1 {
-                    let kind = if matches!(scope, Some(BundleScope::Test(_))) { "test" } else { "frozen build" };
+                    let kind = if matches!(scope, Some(BundleScope::Test(..))) { "test" } else { "frozen build" };
                     return Err(format!("{kind} source needs a singly linked regular file"));
                 }
             }
@@ -527,10 +620,16 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                     if let Some(Package { name: importer, requires: Some(requires), .. }) = owner && !requires.iter().any(|r| r == name) {
                         return Err(format!("{}{}import \"@{name}\": package @{importer} does not require {name} (its package list line requires {})", path.display(), import_at(number), if requires.is_empty() { "nothing".to_string() } else { requires.join(", ") }));
                     }
-                    let (target, requires) = package(&seen[0].0, name).map_err(|e| format!("{}{}import \"@{name}\": {e}", path.display(), import_at(number)))?;
+                    let resolved = if let Some(BundleScope::Test(_, Some(packages))) = scope {
+                        packages.0.get(name).map(|dependency| (dependency.entry.clone(), Some(dependency.requires.clone())))
+                            .ok_or_else(|| format!("root package does not directly require @{name}"))
+                    } else {
+                        package(&seen[0].0, name)
+                    };
+                    let (target, requires) = resolved.map_err(|e| format!("{}{}import \"@{name}\": {e}", path.display(), import_at(number)))?;
                     let identity = fs::canonicalize(&target).map_err(|e| format!("{}{}import \"@{name}\" ({}): {e}", path.display(), import_at(number), target.display()))?;
                     match scope {
-                        Some(BundleScope::Test(root)) if identity.starts_with(root) =>
+                        Some(BundleScope::Test(root, None)) if identity.starts_with(root) =>
                             return Err("a test dependency needs a separate resolved package root".into()),
                         Some(BundleScope::Frozen(root)) if !identity.starts_with(root) =>
                             return Err("frozen package path crosses the prepared project directory".into()),
@@ -552,7 +651,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                     if let Some(owner) = owner && !identity.starts_with(&owner.root) {
                         return Err(format!("{}{}import {relative}: package @{} may import only files in its own directory, or packages by name", path.display(), import_at(number), owner.name));
                     }
-                    if let Some(BundleScope::Test(root) | BundleScope::Frozen(root)) = scope {
+                    if let Some(BundleScope::Test(root, _) | BundleScope::Frozen(root)) = scope {
                         let base = owner.map_or(root, |p| p.root.as_path());
                         let mut walk = path.parent().unwrap().to_path_buf();
                         let mut escaped = Path::new(&relative).is_absolute();
@@ -565,8 +664,16 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                             }
                             if walk.is_symlink() || (walk != base && walk.join("witchy.toml").exists()) { escaped = true; break; }
                         }
+                        if let Some(BundleScope::Test(_, Some(packages))) = scope {
+                            if owner.is_some() && package_test_member(&identity) {
+                                return Err("a local dependency cannot import a package test member".into());
+                            }
+                            if owner.is_none() {
+                                escaped |= packages.0.values().any(|package| package.entry.parent().is_some_and(|dir| identity.starts_with(dir)));
+                            }
+                        }
                         if escaped || !identity.starts_with(base) {
-                            let kind = if matches!(scope, Some(BundleScope::Test(_))) { "test" } else { "frozen build" };
+                            let kind = if matches!(scope, Some(BundleScope::Test(..))) { "test" } else { "frozen build" };
                             return Err(format!("{kind} import {relative} crosses its resolved owner or a symbolic link"));
                         }
                     }
@@ -747,7 +854,10 @@ pub(super) struct BuildInput {
 impl BuildInput {
     pub fn read(input: &Path) -> Result<Self, String> { Self::read_under(input, None) }
     pub fn read_under(input: &Path, root: Option<&Path>) -> Result<Self, String> {
-        Self::read_scoped(input, root.map(BundleScope::Test))
+        Self::read_scoped(input, root.map(|root| BundleScope::Test(root, None)))
+    }
+    pub(super) fn read_test_checkouts(input: &Path, root: &Path, packages: &CheckoutPackages) -> Result<Self, String> {
+        Self::read_scoped(input, Some(BundleScope::Test(root, Some(packages))))
     }
     pub fn read_frozen(input: &Path) -> Result<Self, String> {
         let root = std::env::current_dir().and_then(fs::canonicalize).map_err(|e| e.to_string())?;

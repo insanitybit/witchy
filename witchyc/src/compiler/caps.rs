@@ -213,18 +213,21 @@ fn rule_for<'a>(rules: &'a [Rule], file: &str) -> Option<&'a Rule> {
     let covers = |prefix: &str| file.starts_with(prefix) || (package_line(prefix) && Some(file) == prefix.strip_suffix('/'));
     rules.iter().filter(|rule| if rule.prefix.ends_with('/') { covers(&rule.prefix) } else { file == rule.prefix }).max_by_key(|rule| rule.prefix.len())
 }
-pub(super) fn check_checkout_coverage<'a>(
+pub(super) fn check_checkout_coverage<'a, 'b>(
     policy: &str,
-    packages: impl Iterator<Item = &'a str>,
+    mut packages: impl Iterator<Item = &'a str>,
+    mut inherited: impl Iterator<Item = &'b str>,
 ) -> Result<(), String> {
     let rules = rules(policy)?;
-    for name in packages {
+    let check = |name: &str| {
         let key = format!("@{name}");
         if rule_for(&rules, &key).is_none() {
             return Err(format!("{key} is in no line of the policy"));
         }
-    }
-    Ok(())
+        Ok(())
+    };
+    packages.try_for_each(check)?;
+    inherited.try_for_each(check)
 }
 
 pub(super) fn check_policy(uses: &[FileUse], policy: &str) -> Result<Vec<String>, String> {

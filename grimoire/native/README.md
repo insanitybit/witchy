@@ -60,16 +60,19 @@ The generated launch document listens at `127.0.0.1:8080`. The service's
 request log lives in `sample-service/data/requests.log`. Stop the service
 with Ctrl-C.
 
-For a local checkout dependency, add a sibling listing beside each source
-entry that imports it. For example, add this line to `main.packages` and
-`test.packages` if both `main.wy` and `test.wy` import `"@shared"`.
+For a local checkout dependency, add a listing beside the production
+entry. For example, add this line to `main.packages` if `main.wy`
+imports `"@shared"`. Package tests inherit those dependencies and can
+add test-only checkouts in `test.packages`.
 
 ```text
 shared 1.0: ../shared/library.wy
 ```
 
-Give the checkout an `@shared` rule in each consumer policy. Grimoire builds
-the source graph from that checkout and uses the consumer's launch manifest.
+Give the checkout an `@shared` rule in both `main.policy` and `test.policy`
+when you run package tests. Grimoire rejects conflicting definitions of the
+same dependency and keeps test-only checkouts out of the production graph.
+Builds and runs use the consumer's launch manifest.
 The dependency's own tests and launch grants stay outside the consumer.
 
 The installer does not replace existing prefixes. Building an executable
