@@ -754,8 +754,8 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "input-bytes" => (takes(&["Console<Read>"]), 1 << 40),
             "fs-bytes" => (takes(&["File<Read>", "File<Write>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
             "file-bytes" => (takes(&["File<Read>"]), file_limits::MAX_BYTES),
-            "directory-write-file-bytes" => (takes(&["Dir", "Dir<Write>"]), file_limits::MAX_WRITE_BYTES),
-            "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_WRITE_BYTES),
+            "directory-write-file-bytes" => (takes(&["Dir", "Dir<Write>"]), file_limits::MAX_DIRECTORY_WRITE_BYTES),
+            "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_ROOT_WRITE_BYTES),
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
             "net-bytes" => (takes(&["Net", "Listener", "Socket"]), 1 << 40),
             "exec-bytes" => (takes(&["Exec"]), 256 << 20),
@@ -973,19 +973,19 @@ mod tests {
 
     #[test]
     fn staged_write_limit_applies_only_to_a_direct_write_file_grant() {
-        let text = "[launch]\nversion = 1\n[files]\ntarget = { path = \"/tmp/release\", sync = true }\n[limits]\nwrite-file-bytes = 2113728\n";
+        let text = "[launch]\nversion = 1\n[files]\ntarget = { path = \"/tmp/release\", sync = true }\n[limits]\nwrite-file-bytes = 3162304\n";
         let entry = [parameter("target", "File<Write>")];
         let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("limit\twrite-file-bytes\t2113728\n"));
+        assert!(wire.contains("limit\twrite-file-bytes\t3162304\n"));
         assert!(wire.contains("write-file-sync\treplace\tliteral\t/tmp/release\t-\t-\n"));
         let directory = text.replace("[files]", "[dirs]").replace(
             "target = { path = \"/tmp/release\", sync = true }", "target = { root = \"/tmp\", rights = [\"Write\"] }",
         );
         let wrong_grant = planned(&directory, &[parameter("target", "Dir<Write>")]).unwrap_err();
         assert!(wrong_grant.contains("limits a grant main does not take"));
-        for invalid in ["0", "2113729"] {
-            let error = planned(&text.replace("2113728", invalid), &entry).unwrap_err();
-            assert!(error.contains("from 1 to 2113728"), "{error}");
+        for invalid in ["0", "3162305"] {
+            let error = planned(&text.replace("3162304", invalid), &entry).unwrap_err();
+            assert!(error.contains("from 1 to 3162304"), "{error}");
         }
     }
 

@@ -59,4 +59,4 @@ tuf/review_target.wy: Allocator, Console<Write>, Dir<Read>, File<Write> ; no unc
 tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ac6176a5671edd09e7b5d943b103bc4c461c2d82b65021abd47527a8a122ce4d9a2725f1755f274d43eebaccf333b2c0
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:d2b03f9e6c0475c5ee5d3d8a014d3a66916e857a2eb4a97341fb035aff82b82b6c6c226c123dda7381413cc67bb3d717
-tuf_review_baseline.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read>, File<Write> ; no unchecked ; digest sha384:39a59583b032031bad58a7fa24d09d2a0b5671d555202556ece55472dfc2d6087b2ef8c06a6a7aa1638732a10ba5edf2
+tuf_review_baseline.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read>, File<Write> ; no unchecked ; digest sha384:b9dd4d014b3f5f61fcb986bf3de141bdffa4300c2c3eaccd505b36a0a4e1e2377157839a6815e94bd7911c520cc08fa2

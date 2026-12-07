@@ -1476,13 +1476,14 @@ fn read_manifest(
                     continue;
                 }
                 if matches!(name, b"write-file-bytes" | b"directory-write-file-bytes") {
-                    let (mask, staged) = if name == b"write-file-bytes" {
-                        (2048, &mut mac.write_file_bytes)
+                    use super::broker_transport::file_limits::{MAX_DIRECTORY_WRITE_BYTES, MAX_ROOT_WRITE_BYTES};
+                    let (mask, staged, max_bytes) = if name == b"write-file-bytes" {
+                        (2048, &mut mac.write_file_bytes, MAX_ROOT_WRITE_BYTES)
                     } else {
-                        (4096 | 8192, &mut mac.directory_write_file_bytes)
+                        (4096 | 8192, &mut mac.directory_write_file_bytes, MAX_DIRECTORY_WRITE_BYTES)
                     };
                     let Some(bytes) = super::budget::parse_limit(value)
-                        .filter(|&bytes| (1..=super::broker_directory::MAX_WRITE_BYTES).contains(&bytes))
+                        .filter(|&bytes| (1..=max_bytes).contains(&bytes))
                     else { return fail(); };
                     if required & mask == 0 || staged.replace(bytes as usize).is_some() {
                         return fail();

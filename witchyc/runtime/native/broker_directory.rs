@@ -10,7 +10,7 @@ use core::{
     mem::MaybeUninit,
 };
 
-pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_WRITE_BYTES};
+pub(super) use super::broker_transport::file_limits::DEFAULT_BYTES;
 
 static DIRECTORY_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
 static ROOT_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);

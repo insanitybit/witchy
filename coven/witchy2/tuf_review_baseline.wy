@@ -97,6 +97,9 @@ fn with_trust(source: &Dir<Read>, request: &Json, trust: &ReleaseTrust, initial:
     if !registry.eq(expected):
         return Err(1)
     let pin = string_field(request, "root")?
+    using actual: String = digest_text(initial.as_bytes(), allocator)?:
+        if !actual.eq(pin):
+            return Err(1)
     let timestamp = optional_file(source, "metadata/timestamp.json", 16384, allocator)?
     let result: Result<ReviewResult, U64> = if timestamp.byte_len() == 0:
         if floor_wire.is_empty():

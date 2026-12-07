@@ -1,0 +1,27 @@
+[launch]
+version = 1
+
+[flags]
+mirror = { type = "path", required = true }
+out = { type = "path", required = true }
+
+[dirs]
+source = { root = { from = "arg", name = "mirror" }, rights = ["Read"], policy = "data-only" }
+
+[files]
+destination = { path = { from = "arg", name = "out" }, mode = "create" }
+
+[input]
+input = { stdin = true }
+
+[clock]
+clock = true
+
+[limits]
+deadline-ms = 10000
+heap-bytes = 50331648
+input-bytes = 2888896
+output-bytes = 256
+fs-bytes = 150000000
+fs-entries = 1
+write-file-bytes = 3162304
