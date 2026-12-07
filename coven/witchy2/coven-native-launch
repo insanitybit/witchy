@@ -7,6 +7,7 @@ usage() {
     printf '%s\n' \
         'Usage: coven inspect RELEASE' \
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
+        '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
         '       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
         '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
@@ -18,6 +19,43 @@ fi
 bin=${coven_installed_bin:-}
 if [ -z "$bin" ]; then
     bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = tuf ] && [ "${2:-}" = sign-package ]; then
+    shift 2
+    sign_usage() {
+        printf '%s\n' 'usage: coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE'
+    }
+    bundle= registry= key= output=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --help|-h) sign_usage; exit 0 ;;
+            --registry-id=*|--key=*|--out=*) flag=${1%%=*}; value=${1#*=}; shift ;;
+            --registry-id|--key|--out)
+                if [ "$#" -lt 2 ]; then sign_usage >&2; exit 2; fi
+                flag=$1; value=$2; shift 2 ;;
+            --)
+                shift
+                if [ -n "$bundle" ] || [ "$#" -ne 1 ]; then sign_usage >&2; exit 2; fi
+                bundle=$1
+                break ;;
+            -*) sign_usage >&2; exit 2 ;;
+            *)
+                if [ -n "$bundle" ]; then sign_usage >&2; exit 2; fi
+                bundle=$1
+                shift
+                continue ;;
+        esac
+        case "$flag" in
+            --registry-id) registry=$value ;;
+            --key) key=$value ;;
+            --out) output=$value ;;
+        esac
+    done
+    if [ -z "$bundle" ] || [ -z "$registry" ] || [ -z "$key" ] || [ -z "$output" ]; then
+        sign_usage >&2
+        exit 2
+    fi
+    exec "$bin/tuf_publisher_sign_native" --bundle "$bundle" --key "$key" --out "$output" -- "$registry"
 fi
 if [ "${1:-}" = pack ]; then
     shift

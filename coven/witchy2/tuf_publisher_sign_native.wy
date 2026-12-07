@@ -1,0 +1,56 @@
+import "tuf/attestations.wy"
+import "tuf/package.wy"
+import "tuf/package_record.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import mldsa_signer
+import span
+import string
+import vec
+
+fn main(bundle: File<Read>, destination: File<Write>, signer: Mldsa87Signer, args: Args, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let signed = sign_release(&bundle, &destination, &signer, &args, &allocator)
+    bundle.close()
+    if let Err(code) = signed:
+        destination.abandon()
+        report(&err, "coven: publisher signer refused the release or registry\n")
+        return Err(code)
+    if let Err(_) = destination.finish():
+        report(&err, "coven: could not create the publisher signature file\n")
+        return Err(1)
+    return Ok(())
+
+fn report(err: &Stderr, message: Text):
+    for index in 0..message.byte_len():
+        if let Ok(byte) = message.byte_at(index):
+            err.print_byte(byte)
+
+fn sign_release(bundle: &File<Read>, destination: &File<Write>, signer: &Mldsa87Signer, args: &Args, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(selected): String = args.get(allocator, 0) else Err(_):
+        return Err(1)
+    using registry: String = move selected:
+        if !registry_id(registry.as_bytes()):
+            return Err(1)
+        using var bytes: Vec<U8> = Vec.filled(allocator, 1048576, 0)?:
+            let Ok(length) = bundle.read_to_end_into(bytes.as_mut_slice()) else Err(_):
+                return Err(1)
+            return sign_payload(Span.of(bytes.as_slice().part(0, length)), &registry, destination, signer, allocator)
+
+fn sign_payload(payload: Span, registry: &String, destination: &File<Write>, signer: &Mldsa87Signer, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(header) = package_header(payload) else Err(_):
+        return Err(1)
+    if let Err(_) = validate_package_contents(payload, header, allocator):
+        return Err(1)
+    using name: String = header.name.to_string(allocator)?:
+        using version: String = header.version.to_string(allocator)?:
+            using digest: String = digest_text(payload.as_bytes(), allocator)?:
+                using var message: String = String.with_capacity(allocator, 512)?:
+                    publisher_message(&mut message, ReleaseClaim(&name, &version, &digest, registry), allocator)?
+                    using var signature: Vec<U8> = Vec.filled(allocator, 4627, 0)?:
+                        signer.sign(message.as_bytes(), signature.as_mut_slice())?
+                        if let Err(_) = destination.write_bytes(signature.as_slice()):
+                            return Err(1)
+                        return Ok(())

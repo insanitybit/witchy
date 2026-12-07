@@ -41,8 +41,8 @@ class SigningOracle:
         found.argtypes = args
         return found
 
-    def key(self):
-        key = self.make(996, os.urandom(32), 32)
+    def key(self, seed=None):
+        key = self.make(996, os.urandom(32) if seed is None else seed, 32)
         assert key
         encoded, length = create_string_buffer(2592), c_size_t(2592)
         assert self.public(key, encoded, byref(length)) == 1 and length.value == 2592

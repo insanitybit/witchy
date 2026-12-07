@@ -12,7 +12,7 @@ source=$(CDPATH='' cd -- "$(dirname -- "$0")/witchy2" && pwd -P)
 compiler=$(realpath -- "$2")
 test -x "$compiler"
 parent=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)
-prefix=$parent/$(basename -- "$1")
+prefix=${parent%/}/$(basename -- "$1")
 if [ -e "$prefix" ] || [ -L "$prefix" ]; then
     printf 'coven: installation prefix already exists: %s\n' "$prefix" >&2
     exit 1
@@ -21,7 +21,7 @@ if printf '%s' "$prefix" | LC_ALL=C grep -q '[[:cntrl:]]'; then
     echo 'coven: installation prefix contains a control character' >&2
     exit 2
 fi
-stage=$(mktemp -d "$parent/.coven-native-install.XXXXXX")
+stage=$(mktemp -d "${parent%/}/.coven-native-install.XXXXXX")
 claimed=
 cleanup() {
     rm -rf -- "$stage"
@@ -32,7 +32,7 @@ trap 'exit 1' HUP INT TERM
 
 mkdir -- "$stage/bin"
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
-for entry in inspect_release_native pack_release_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
+for entry in inspect_release_native pack_release_native tuf_publisher_sign_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
     tuf_checkpoint_root_cursor tuf_get tuf_extract; do
     manifest=$source/$entry.native.grants.toml
