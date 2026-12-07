@@ -1,13 +1,18 @@
 # Grimoire
 
-Use native Grimoire for local project creation, builds, runs, and tests.
-[Install and use native Grimoire](native/README.md)
+Use the installed native Grimoire for local project creation, builds, runs, and
+tests. The quickstart covers the toolchain, all four project scaffolds, package
+tests, and local checkout dependencies. [Install and use native Grimoire](native/README.md)
 
 Grimoire is the Witchy project and package CLI. Use `grimoire build`, `run`, `test` and `lock` for projects, `grimoire keygen` for a publisher key and `grimoire publish` to publish signed packages to Coven. [Install the tools and publish to a loopback server](docs/coven-http.md)
 
 Use `grimoire web build` to build [Coven's Glamour catalog](../coven/witchy2/web/README.md) from reviewed dependencies.
 
-`grimoire run` builds a local Witchy 2 executable and runs it with the Witchy Wasmtime host. With both tools on `PATH`, run the included example from this checkout.
+## WebAssembly example
+
+From this directory, `./grimoire` runs the checkout's Python launcher. With
+`witchyc` and `witchy-wasmtime-host` on `PATH`, use it to run the included
+WebAssembly example.
 
 ```sh
 ./grimoire run examples/local-run/app
@@ -25,12 +30,7 @@ dependency pins. A draft or acceptance compares the current file with
 the reviewed bytes before replacing it and refuses to publish if that
 comparison detects an intervening edit.
 
-## Bootstrap
-
-The [native Grimoire installer](native/README.md) provides project creation,
-local builds and runs, and executable tests without Python or Wasmtime. Install
-it with native Coven to lock, build, run, and test projects with TUF registry
-dependencies.
+## WebAssembly and publishing tool setup
 
 To install the tools into a prefix under your home directory, use `install.py` (docs/coven-http.md, "Install the pre-release tools"): it builds both binaries offline with MBX, places the engine's crypto library beside it, installs Grimoire and Coven with every module they load, and checks the result. To run from checkouts instead:
 

@@ -1,8 +1,12 @@
 # Native Grimoire
 
-Install the native Grimoire commands and their compiler to a fresh prefix.
-The installed shell entry point dispatches to the native scaffold and build
-executables, each with its own launch grants.
+Install Grimoire and its compiler to a fresh prefix. For local projects, the
+native workflow needs the platform C toolchain and the pinned Rust, Cargo,
+MBX, and Lean versions. Bootstrap can provision Rust, Cargo, and MBX through
+mise and download Lean with `curl` and a `tar` that supports Zstandard.
+On Linux, use a glibc system with Landlock and seccomp.
+[Native target requirements](../../witchyc/docs/native-backend.md)
+
 Run these commands from the repository root. Bootstrap builds the compiler
 and prints the pinned Lean SDK's `bin` directory. Pass its parent to the
 installer as `WITCHY_WASM_LEAN_ROOT`. The installed Grimoire uses that SDK in
@@ -18,11 +22,14 @@ WITCHY_WASM_LEAN_ROOT="${lean_bin%/bin}" \
 export PATH="$prefix/bin:$PATH"
 ```
 
-In a workspace separate from the toolchain directory, create and build a local project.
+Open a workspace outside the toolchain checkout. Create a project, build it,
+then edit `sample/main.wy` and run the program. If you change the expected
+output, update the `[[test]]` entry in `sample/witchy.toml` before running its test.
 
 ```sh
 grimoire new sample
 grimoire build sample
+# Edit sample/main.wy and its expected output in sample/witchy.toml.
 grimoire run sample
 grimoire test sample
 ```
