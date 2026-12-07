@@ -1,0 +1,22 @@
+[launch]
+version = 1
+
+[flags]
+stage = { type = "path" }
+out = { type = "path" }
+
+[dirs]
+source = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "data-only", lock-ms = 1000 }
+
+[files]
+destination = { path = { from = "arg", name = "out" }, mode = "create" }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 5000
+heap-bytes = 4194304
+write-file-bytes = 262144
+fs-bytes = 524800
+output-bytes = 512

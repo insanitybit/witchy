@@ -1,0 +1,4 @@
+<standard>/: *
+tuf/: Allocator ; no unchecked
+review/: Allocator ; no unchecked
+tuf_rotate_publish_native.wy: Allocator, Console<Write>, Dir<Read>, File<Read>, File<Write>, Stderr ; no unchecked

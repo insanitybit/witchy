@@ -9,7 +9,7 @@ Keep the staging store and release signing machines separate from the public
 mirror. Provision the initial TUF root and release trust file independently.
 Use [the approval setup](approval.md) for commands that still use the
 Python environment. The native Coven installation runs `sign-package`,
-`seal`, and `authorize` directly.
+`seal`, `authorize`, and `rotate-policy` directly.
 
 ## Approve and seal a candidate
 
@@ -110,6 +110,9 @@ archive entries and requires a higher policy revision for the same registry
 and origin before emitting the canonical trust file. Provision
 the resulting trust file and its printed pin through the existing operator
 channel before advertising releases approved under the new policy.
+
+The command creates the trust file exclusively and prints its canonical JSON
+receipt containing the new revision, archived target count, and SHA-384 pin.
 
 Fresh releases use the active policy. For a retained release, both the TUF
 publisher and Coven fetch require the sealed bundle pin and recheck its

@@ -10,6 +10,7 @@ usage() {
         '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
         '       coven tuf seal SHA384 --staging-dir DIR --publisher-signature FILE --trust FILE --witness-key FILE --out FILE' \
         '       coven tuf authorize [BUNDLE ...] --role ROLE --parent FILE --parent-pin PIN --trust FILE --trust-pin PIN --version N --valid-days N --key FILE [--key FILE ...] --out FILE' \
+        '       coven tuf rotate-policy [BUNDLE ...] --trust FILE --trust-pin PIN --policy FILE --out FILE' \
         '       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
         '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
@@ -29,6 +30,10 @@ fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = authorize ]; then
     shift 2
     exec /bin/sh "$bin/coven-native-authorize" "$bin" "$@"
+fi
+if [ "${1:-}" = tuf ] && [ "${2:-}" = rotate-policy ]; then
+    shift 2
+    exec /bin/sh "$bin/coven-native-rotate-policy" "$bin" "$@"
 fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = sign-package ]; then
     shift 2

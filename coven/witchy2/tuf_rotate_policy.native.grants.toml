@@ -1,0 +1,22 @@
+[launch]
+version = 1
+
+[flags]
+stage = { type = "path" }
+stage-bytes = { type = "byte-limit" }
+
+[dirs]
+source = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "data-only", lock-ms = 1000 }
+
+[input]
+input = { stdin = true }
+
+[clock]
+clock = true
+
+[limits]
+deadline-ms = 600000
+heap-bytes = 16777216
+input-bytes = 1024
+fs-bytes = { from = "arg", name = "stage-bytes", max = 1099511627776 }
+output-bytes = 262656
