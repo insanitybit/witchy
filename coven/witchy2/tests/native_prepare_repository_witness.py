@@ -1,15 +1,19 @@
 """Qualify native repository preparation against a signed generation with large objects."""
 
 from argparse import ArgumentParser
+import fcntl
+from hashlib import sha384
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from hashlib import sha384
 import subprocess
+from time import monotonic, sleep
 
 from native_extract_witness import exercise
 from native_selector_witness import generate
 
-def check_preparation(worker, extractor, library, packer=None, committer=None):
+def check_preparation(worker, extractor, library, packer=None, committer=None, coven=None):
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         exercise(extractor, library, root / 'release')
@@ -53,6 +57,9 @@ def check_preparation(worker, extractor, library, packer=None, committer=None):
         assert (spool / 'metadata' / 'timestamp.json').read_bytes() == (active / 'timestamp.json').read_bytes()
         if packer and committer:
             check_commit(packer, committer, root, spool)
+        if coven:
+            check_publish_cli(coven, root, source, incoming, spool, package / target_name)
+            (package / target_name).write_bytes(target)
         (package / target_name).write_bytes(b'x' * len(target))
         refused, result = run('refused')
         assert result.startswith(b'refused: ') and not (refused / 'metadata' / 'timestamp.json').exists(), result
@@ -65,7 +72,9 @@ def check_commit(packer, committer, root, spool):
     mirror.chmod(0o755)
     packed = subprocess.run([packer, '--spool', spool, '--', '-'], env={}, capture_output=True, timeout=30)
     assert not packed.returncode and not packed.stderr, packed
-    installed = subprocess.run([committer, '--mirror', mirror], input=packed.stdout, env={},
+    identity = mirror.stat()
+    installed = subprocess.run([committer, '--mirror', mirror, '--mirror-id', f'{identity.st_dev}:{identity.st_ino}'],
+                               input=packed.stdout, env={},
                                capture_output=True, timeout=30)
     assert (installed.returncode, installed.stdout, installed.stderr) == (0, b'committed\n', b''), installed
     for source in spool.rglob('*'):
@@ -76,6 +85,96 @@ def check_commit(packer, committer, root, spool):
     print('The native mirror committed the exact signed generation with public file permissions')
 
 
+def check_publish_cli(coven, root, source, incoming, spool, target):
+    mirror = root / 'installed public mirror'
+    mirror.mkdir(mode=0o755)
+    root_file = source / 'initial-root.json'
+    trust_file = source / 'release-trust.json'
+    command = [coven, 'tuf', 'publish', '--mirror', mirror, '--root', root_file,
+               '--root-pin', 'sha384:' + sha384(root_file.read_bytes()).hexdigest(),
+               '--trust', trust_file, '--trust-pin', 'sha384:' + sha384(trust_file.read_bytes()).hexdigest()]
+
+    environment = {'PATH': '/nonexistent', 'TMPDIR': str(root)}
+
+    def publish(candidate):
+        return subprocess.run([*command, '--incoming', candidate],
+                              env=environment, capture_output=True, timeout=60)
+
+    same = publish(mirror)
+    assert same.returncode and not same.stdout and not list(mirror.iterdir()), same
+    accepted = publish(incoming)
+    assert not accepted.returncode and not accepted.stderr, accepted
+    assert json.loads(accepted.stdout) == {'snapshot': 2, 'timestamp': 2, 'targets': 1}, accepted
+    artifacts = {item.relative_to(spool): item.read_bytes() for item in spool.rglob('*') if item.is_file()}
+    assert all((mirror / item).read_bytes() == body for item, body in artifacts.items())
+    assert all((mirror / item).stat().st_mode & 0o777 == 0o644 for item in artifacts)
+    again = publish(incoming)
+    assert (again.returncode, again.stdout, again.stderr) == (0, accepted.stdout, b''), again
+    check_cancelled_publish(command, incoming, root, mirror, environment)
+    check_replaced_mirror(command, incoming, root, mirror, environment)
+    target.write_bytes(b'corrupt')
+    corrupt = publish(incoming)
+    assert corrupt.returncode and not corrupt.stdout, corrupt
+    assert all((mirror / item).read_bytes() == body for item, body in artifacts.items())
+    assert not list(root.glob('coven-publish.*')), list(root.iterdir())
+    print('Native Coven published signed bytes, preserved them on refusal, and cleaned its work')
+
+
+def await_preparation(pending, root):
+    deadline = monotonic() + 10
+    while not list(root.glob('coven-publish.*/spool')):
+        assert pending.poll() is None and monotonic() < deadline
+        sleep(0.01)
+
+
+def check_cancelled_publish(command, incoming, root, mirror, environment):
+    held = os.open(mirror, os.O_RDONLY | os.O_DIRECTORY)
+    timestamp = mirror / 'metadata' / 'timestamp.json'
+    previous = timestamp.read_bytes()
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with subprocess.Popen([*command, '--incoming', incoming], env=environment,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
+            try:
+                await_preparation(pending, root)
+                pending.terminate()
+                output, error = pending.communicate(timeout=10)
+                assert pending.returncode and not output, (output, error)
+                assert timestamp.read_bytes() == previous
+                assert not list(root.glob('coven-publish.*'))
+            finally:
+                if pending.poll() is None:
+                    pending.kill()
+                    pending.communicate(timeout=5)
+    finally:
+        os.close(held)
+
+
+def check_replaced_mirror(command, incoming, root, mirror, environment):
+    held = os.open(mirror, os.O_RDONLY | os.O_DIRECTORY)
+    previous = root / 'original public mirror'
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with subprocess.Popen([*command, '--incoming', incoming], env=environment,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
+            try:
+                await_preparation(pending, root)
+                mirror.rename(previous)
+                mirror.mkdir(mode=0o755)
+                fcntl.flock(held, fcntl.LOCK_UN)
+                output, error = pending.communicate(timeout=15)
+                assert pending.returncode and not output and b'DEVICE:INODE' in error, (output, error)
+                assert not list(mirror.iterdir())
+            finally:
+                if pending.poll() is None:
+                    pending.kill()
+                    pending.communicate(timeout=5)
+    finally:
+        os.close(held)
+        if previous.exists():
+            mirror.rmdir()
+            previous.rename(mirror)
+
 if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('worker', type=Path)
@@ -83,9 +182,11 @@ if __name__ == '__main__':
     parser.add_argument('aws_lc_library', type=Path)
     parser.add_argument('--packer', type=Path)
     parser.add_argument('--committer', type=Path)
+    parser.add_argument('--coven', type=Path)
     args = parser.parse_args()
     if (args.packer is None) != (args.committer is None):
         parser.error('--packer and --committer must be given together')
     check_preparation(args.worker.resolve(), args.extractor.resolve(), args.aws_lc_library.resolve(),
                       args.packer.resolve() if args.packer else None,
-                      args.committer.resolve() if args.committer else None)
+                      args.committer.resolve() if args.committer else None,
+                      args.coven.resolve() if args.coven else None)

@@ -34,6 +34,7 @@ mkdir -- "$stage/bin"
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 for entry in inspect_release_native pack_release_native tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native \
     tuf_delegate_capture_native tuf_delegate_records_native tuf_delegate_prepare tuf_delegate_sign tuf_delegate_finalize_native \
+    tuf_prepare_repository_native tuf_pack_repository_commit tuf_commit_repository \
     tuf_rotate_policy tuf_rotate_publish_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
     tuf_checkpoint_root_cursor tuf_get tuf_extract; do
@@ -65,6 +66,7 @@ cp -- "$source/coven-native-pack" "$stage/bin/coven-native-pack"
 cp -- "$source/coven-native-seal" "$stage/bin/coven-native-seal"
 cp -- "$source/coven-native-authorize" "$stage/bin/coven-native-authorize"
 cp -- "$source/coven-native-rotate-policy" "$stage/bin/coven-native-rotate-policy"
+cp -- "$source/coven-native-publish" "$stage/bin/coven-native-publish"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

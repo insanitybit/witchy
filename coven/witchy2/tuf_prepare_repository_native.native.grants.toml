@@ -1,0 +1,30 @@
+[launch]
+version = 1
+
+[flags]
+source = { type = "path" }
+incoming = { type = "path" }
+published = { type = "path" }
+mirror-id = { type = "object" }
+spool = { type = "path" }
+
+[dirs]
+source = { root = { from = "arg", name = "source" }, rights = ["Read"], read-aliases = { incoming = { root = { from = "arg", name = "incoming" } }, published = { root = { from = "arg", name = "published" }, identity = { from = "arg", name = "mirror-id" }, lock-public-ms = 30000 } } }
+spool = { root = { from = "arg", name = "spool" }, rights = ["Write"] }
+
+[args]
+args = { count = 2, max-bytes = 206 }
+
+[clock]
+clock = true
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 120000
+heap-bytes = 16777216
+output-bytes = 512
+fs-bytes = 268435456
+fs-entries = 65536
+directory-write-file-bytes = 2097152

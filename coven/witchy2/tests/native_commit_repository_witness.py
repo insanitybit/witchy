@@ -33,7 +33,8 @@ def check(worker, packer=None):
         mirror = root / "public mirror"
         mirror.mkdir()
         mirror.chmod(0o755)
-        command = [worker, "--mirror", mirror]
+        identity = mirror.stat()
+        command = [worker, "--mirror", mirror, "--mirror-id", f"{identity.st_dev}:{identity.st_ino}"]
         timestamp = mirror / "metadata" / "timestamp.json"
         old = b"original signed timestamp"
         latest = b"next signed timestamp"
@@ -45,6 +46,10 @@ def check(worker, packer=None):
         staged = [(target_path(target), target), ("metadata/1.snapshot.json", b"first snapshot"),
                   ("metadata/1.root.json", b"first root")]
         initial_request = request(b"-", staged, old)
+        wrong_identity = subprocess.run([*command[:-1], "0:0"], input=initial_request,
+                                        env={}, capture_output=True, timeout=10)
+        assert wrong_identity.returncode == 2 and not timestamp.exists(), wrong_identity
+
         refused = run(request(pin(old), staged, old))
         assert refused.returncode == 2 and b"timestamp changed" in refused.stderr
         assert not timestamp.exists()

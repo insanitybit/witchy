@@ -3,9 +3,10 @@ version = 1
 
 [flags]
 mirror = { type = "path" }
+mirror-id = { type = "object" }
 
 [dirs]
-mirror = { root = { from = "arg", name = "mirror" }, rights = ["Read", "Write"], policy = "data-only", lock-public-ms = 30000 }
+mirror = { root = { from = "arg", name = "mirror" }, rights = ["Read", "Write"], policy = "data-only", identity = { from = "arg", name = "mirror-id" }, lock-public-ms = 30000 }
 
 [input]
 input = { stdin = true }

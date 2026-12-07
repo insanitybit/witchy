@@ -9,7 +9,7 @@ Keep the staging store and release signing machines separate from the public
 mirror. Provision the initial TUF root and release trust file independently.
 Use [the approval setup](approval.md) for commands that still use the
 Python environment. The native Coven installation runs `sign-package`,
-`seal`, `authorize`, and `rotate-policy` directly.
+`seal`, `authorize`, `rotate-policy`, and `publish` directly.
 
 ## Approve and seal a candidate
 
@@ -208,7 +208,15 @@ coven tuf publish --incoming ./incoming --mirror ./mirror \
   --trust release-trust.json --trust-pin "$trust_pin"
 ```
 
-The installed Witchy Wasm host runs the publisher's checks. Use the
+The native installer includes the publisher. Its verifier reads the incoming
+tree and the current mirror through separate read-only grants and records the
+mirror timestamp while holding the publication lock. Verified objects go to a
+private spool. The commit worker reacquires the mirror lock and checks that
+the mirror is still the same directory and its timestamp is unchanged before
+installing immutable objects and replacing the timestamp. If another publisher
+changes the timestamp, Coven prepares the update again against the new generation.
+
+The Wasm publisher also runs the publisher's checks. Use the
 [pinned module](#authorize-rotate-and-publish-without-a-compiler) on a
 machine without the compiler. Publication uses public inputs and
 requires no Python TUF or crypto packages. Witchy checks the root chain, each signature threshold, metadata

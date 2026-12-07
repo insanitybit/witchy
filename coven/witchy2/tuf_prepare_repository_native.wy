@@ -1,0 +1,76 @@
+import "tuf/metadata.wy"
+import "tuf/mirror_commit_paths.wy"
+import "tuf/release_trust.wy"
+import "tuf/repository_preparation.wy"
+import args
+import console
+import discard
+import encoding
+import fs
+import span
+import string
+import text
+import vec
+
+fn main(source: Dir<Read>, spool: Dir<Write>, args: Args, out: Console<Write>, err: Stderr, clock: Clock, allocator: Allocator) -> Result<(), U64>:
+    let prepared = prepare(&source, &spool, &args, &out, &err, clock.now_ms(), &allocator)
+    spool.close()
+    source.close()
+    return prepared
+
+fn prepare(source: &Dir<Read>, spool: &Dir<Write>, args: &Args, out: &Console<Write>, err: &Stderr, now: U64, allocator: &Allocator) -> Result<(), U64>:
+    var root_pin: [U8; 48] = [0; 48]
+    var trust_pin: [U8; 48] = [0; 48]
+    parse_pin(args, 0, root_pin.slice_mut(), allocator)?
+    parse_pin(args, 1, trust_pin.slice_mut(), allocator)?
+    using observed: String = baseline(source, allocator)?:
+        match verify_preparation(source, &root_pin, &trust_pin, spool, now, allocator):
+            Ok(result):
+                out.write_string(&observed)
+                out.print_byte(10)
+                out.write("{\"snapshot\":")
+                out.write_u64(result.snapshot)
+                out.write(",\"targets\":")
+                out.write_u64(result.targets)
+                out.write(",\"timestamp\":")
+                out.write_u64(result.timestamp)
+                out.line("}")
+                return Ok(())
+            Err(reason):
+                report(err, "coven: ")
+                report(err, publication_error(reason))
+                err.print_byte(10)
+                return Err(1)
+
+fn parse_pin(args: &Args, at: U64, destination: &mut [U8], allocator: &Allocator) -> Result<(), U64>:
+    let Ok(pin) = args.get(allocator, at) else Err(_):
+        return Err(1)
+    using text: String = move pin:
+        if !text.span().starts_with_text("sha384:") || !hex_digest(text.span().part(7, text.byte_len())):
+            return Err(1)
+        using bytes: Vec<U8> = decode_hex(allocator, text.as_bytes().part(7, text.byte_len()))?:
+            destination.copy_from(bytes.as_slice())
+            return Ok(())
+
+fn baseline(source: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(published) = source.dir("published") else Err(_):
+        return Err(1)
+    let opened = published.open("metadata/timestamp.json")
+    published.close()
+    match move opened:
+        Ok(file):
+            let Ok(text) = file.read_text_bounded(allocator, metadata_limit(Timestamp)) else Err(_):
+                return Err(1)
+            using old: String = move text:
+                return digest_text(old.as_bytes(), allocator)
+        Err(NotFound):
+            using var missing: String = String.with_capacity(allocator, 1)?:
+                missing.push_text(allocator, "-")?
+                return Ok(move missing)
+        Err(_):
+            return Err(1)
+
+fn report(err: &Stderr, description: Text):
+    for index in 0..description.byte_len():
+        if let Ok(byte) = description.byte_at(index):
+            err.print_byte(byte)

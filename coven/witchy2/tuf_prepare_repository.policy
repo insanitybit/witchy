@@ -50,4 +50,5 @@ tuf/publication_targets.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; di
 tuf/publication.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:d5f992a9bedd0154dfa12eb1f89b25284ac516e1a9667cf9a6a8c351cd4bc76b60fca94e2a6d2e8dd20d1719f2984868
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:d2b03f9e6c0475c5ee5d3d8a014d3a66916e857a2eb4a97341fb035aff82b82b6c6c226c123dda7381413cc67bb3d717
-tuf_prepare_repository.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:d4fac7703b110ea16d46c35ba2e83a7e856f697ba84f039a04654737d91745151c70f9d771378900339747657a4a79b3
+tuf/repository_preparation.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:d25f2c1b01ed0275a8f2907cb32999a4300bbfe83caefdcd87519d8fb906aee9f1815abb79f0a8b4e4a1cd57a273fcc9
+tuf_prepare_repository.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:308f9d867125970a8d3d3512f7ff2a9cf3d856f6e6f7e162fbe403ed5f0e92901c23bd86c96a39ffea4eaf189af055df
