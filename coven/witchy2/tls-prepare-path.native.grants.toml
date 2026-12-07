@@ -1,0 +1,33 @@
+[launch]
+version = 1
+
+[flags]
+ca-file = { type = "path", required = true }
+chain-file = { type = "path", required = true }
+key = { type = "path", required = true }
+
+[args]
+args = { count = 1, max-bytes = 269 }
+
+[files]
+roots = { from = "arg", name = "ca-file" }
+
+[input]
+chain = { from = "arg", name = "chain-file" }
+
+[secrets]
+signer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key" }, private_tls_key = true }
+
+[clock]
+clock = true
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 4000
+heap-bytes = 4194304
+file-bytes = 524288
+input-bytes = 524289
+fs-bytes = 1048832
+output-bytes = 65664

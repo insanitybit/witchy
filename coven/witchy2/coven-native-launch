@@ -7,6 +7,7 @@ usage() {
     printf '%s\n' \
         'Usage: coven inspect RELEASE' \
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
+        '       coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE' \
         '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
         '       coven tuf seal SHA384 --staging-dir DIR --publisher-signature FILE --trust FILE --witness-key FILE --out FILE' \
         '       coven tuf authorize [BUNDLE ...] --role ROLE --parent FILE --parent-pin PIN --trust FILE --trust-pin PIN --version N --valid-days N --key FILE [--key FILE ...] --out FILE' \
@@ -24,6 +25,10 @@ fi
 bin=${coven_installed_bin:-}
 if [ -z "$bin" ]; then
     bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
+if [ "${1:-}" = tls-prepare ]; then
+    shift
+    exec /bin/sh "$bin/coven-native-tls-prepare" "$bin" "$@"
 fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = seal ]; then
     shift 2

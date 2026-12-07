@@ -54,6 +54,10 @@ done
     --target=native "--manifest=$source/mirror-serve.native.grants.toml"
 "$compiler" build "$source/mirror_tls_check.wy" -o "$stage/bin/mirror-serve-check" \
     --target=native "--manifest=$source/mirror-serve-check.native.grants.toml"
+"$compiler" build "$source/tls_prepare_native.wy" -o "$stage/bin/coven-tls-verify" \
+    --target=native "--manifest=$source/tls-prepare-path.native.grants.toml"
+"$compiler" build "$source/tls_publish_native.wy" -o "$stage/bin/coven-tls-publish" \
+    --target=native "--manifest=$source/tls-publish.native.grants.toml"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
@@ -72,6 +76,7 @@ cp -- "$source/coven-native-authorize" "$stage/bin/coven-native-authorize"
 cp -- "$source/coven-native-rotate-policy" "$stage/bin/coven-native-rotate-policy"
 cp -- "$source/coven-native-publish" "$stage/bin/coven-native-publish"
 cp -- "$source/coven-native-serve" "$stage/bin/coven-native-serve"
+cp -- "$source/coven-native-tls-prepare" "$stage/bin/coven-native-tls-prepare"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

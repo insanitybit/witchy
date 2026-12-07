@@ -49,6 +49,15 @@ launcher verifies the chain, hostname, and signing key before it starts the list
 With `NOTIFY_SOCKET` set, the launcher reports readiness using `systemd-notify`
 and requires the CA file.
 
+Prepare the public chain with the same trust anchors and private key.
+
+```sh
+coven tls-prepare --origin https://mirror.example.com:8419 --fullchain fullchain.pem \
+  --ca-file trusted-issuers.pem --key mirror.der --out published/tls/chain
+```
+
+The command verifies the identity and creates the chain file exclusively.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
 private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic
