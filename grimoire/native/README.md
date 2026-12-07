@@ -47,6 +47,18 @@ Each case uses a 100 ms deadline and can bind one private directory fixture
 of each right. Registry-backed suites, configurable deadlines and the full
 package test command line remain available through the existing installer.
 
+For a local checkout dependency, add a sibling listing beside each source
+entry that imports it. For example, add this line to `main.packages` and
+`test.packages` if both `main.wy` and `test.wy` import `"@shared"`.
+
+```text
+shared 1.0: ../shared/library.wy
+```
+
+Give the checkout an `@shared` rule in each consumer policy. Grimoire builds
+the source graph from that checkout and uses the consumer's launch manifest.
+The dependency's own tests and launch grants stay outside the consumer.
+
 The installer does not replace existing prefixes. Building an executable
 checks proofs with the pinned Lean SDK. To verify a fresh installation and
 check failure preservation in a temporary workspace, run:
@@ -88,7 +100,8 @@ tree. The caller authenticates the dependency graph and stages the release
 files and the consumer's policy in a private tree. It passes that directory through `--project-root`
 and an executable file name after `--`. The worker reads the project and
 launch documents from that directory, checks Grimoire's launch restrictions,
-and supplies the captured launch document's SHA-256 to the compiler.
+and sends the captured launch document to the compiler, which checks its
+identity before compiling and before publishing the executable.
 When `witchy.toml` declares dependencies, the compiler requires a reviewed
 SHA-384 digest for every staged release file. Use the resolver's package
 list and `packages/` directory beside the entry source. The compiler

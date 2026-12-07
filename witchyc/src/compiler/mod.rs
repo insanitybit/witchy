@@ -268,6 +268,19 @@ pub fn build_native_with_manifest_digest(input: &std::path::Path, output: &std::
     build_native_with_review(input, output, target, measure, manifest, expected_manifest, false)
 }
 
+/// Derive the identity of the already reviewed launch bytes delivered by a local launcher.
+pub fn native_manifest_review_digest(mut reviewed: impl std::io::Read) -> Result<String, String> {
+    use std::io::Read;
+
+    let limit = grant_document::MAX_MANIFEST_BYTES;
+    let mut bytes = Vec::new();
+    reviewed.by_ref().take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() > limit {
+        return Err("reviewed launch manifest exceeds its byte limit".into());
+    }
+    proof_digest::bytes(&bytes).map_err(|error| error.to_string())
+}
+
 pub fn build_native_with_review(input: &std::path::Path, output: &std::path::Path, target: &str, measure: bool,
     manifest: Option<&std::path::Path>, expected_manifest: Option<&str>, frozen_packages: bool,
 ) -> Result<(), String> {

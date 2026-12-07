@@ -1,5 +1,3 @@
-import crypto
-import encoding
 import fs
 import option
 import span
@@ -62,7 +60,7 @@ pub type PlanError:
     PlanRun
     PlanNetwork
     PlanExec
-    PlanDigest
+    PlanSnapshot
 
 fn native_plan<G: Brand>(doc: &Doc<G>) -> Result<(), PlanError>:
     let root = doc.root()
@@ -85,7 +83,7 @@ fn native_plan<G: Brand>(doc: &Doc<G>) -> Result<(), PlanError>:
     return Ok(())
 
 pub type LaunchPlan:
-    digest: String
+    snapshot: String
     arguments: Text
     input: Text
 
@@ -175,29 +173,22 @@ fn validate_plan(tree: &Toml, plan: &mut LaunchPlan, run: Bool) -> Result<(), Pl
             return local_launch(&doc, plan)
         return Ok(())
 
-// The compiler compares this digest with the manifest it reads before it
-// checks the program, then compares the admitted bytes again before publishing.
+// Send the bytes admitted here to the compiler so it can bind its read of
+// the launch manifest to the same review before checking and publication.
 pub fn admit_native_plan(project: &Dir<Read>, allocator: &Allocator, path: &str, run: Bool) -> Result<LaunchPlan, PlanError>:
     let Ok(file): File<Read> = project.open_snapshot(path) else Err(error):
         return Err(PlanRead(error))
     let Ok(text): String = file.read_text_bounded(allocator, 65536) else Err(error):
         return Err(PlanRead(error))
-    var digest: [U8; 32] = [0; 32]
-    if let Err(_) = sha256(text.as_bytes(), digest.slice_mut()):
-        text.close()
-        return Err(PlanDigest)
-    let Ok(tree): Toml = Toml.parse_1_0(allocator, move text) else Err(error):
-        return Err(PlanSyntax(error))
-    let Ok(saved): String = String.with_capacity(allocator, 64) else Err(_):
+    using snapshot: String = move text:
+        let Ok(copy): String = String.from_str(allocator, snapshot.as_str()) else Err(_):
+            return Err(PlanSnapshot)
+        let Ok(tree): Toml = Toml.parse_1_0(allocator, move copy) else Err(error):
+            return Err(PlanSyntax(error))
+        var plan = LaunchPlan(move snapshot, "none", "closed")
+        let result = validate_plan(&tree, &mut plan, run)
         tree.close()
-        return Err(PlanDigest)
-    var plan = LaunchPlan(move saved, "none", "closed")
-    let result = validate_plan(&tree, &mut plan, run)
-    tree.close()
-    if let Err(error) = result:
-        plan.digest.close()
-        return Err(error)
-    if let Err(_) = push_hex(&mut plan.digest, allocator, digest.slice()):
-        plan.digest.close()
-        return Err(PlanDigest)
-    return Ok(move plan)
+        if let Err(error) = result:
+            plan.snapshot.close()
+            return Err(error)
+        return Ok(move plan)

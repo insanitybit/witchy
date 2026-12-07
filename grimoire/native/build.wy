@@ -19,7 +19,7 @@ impl BuildPlan:
         let BuildPlan(entry, manifest, launch, frozen) = move plan
         entry.close()
         manifest.close()
-        launch.digest.close()
+        launch.snapshot.close()
 
 fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
     match error:
@@ -35,8 +35,8 @@ fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
             err.line("grimoire grants no program to run")
         PlanRun:
             err.line("run requires a local launch plan with project directories and loopback listeners")
-        PlanDigest:
-            err.line("could not digest the project's native launch manifest")
+        PlanSnapshot:
+            err.line("could not retain the project's native launch manifest")
     return Err(1)
 
 fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool, run: Bool, fallback: Bool) -> Result<BuildPlan, U64>:
@@ -63,7 +63,7 @@ fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: 
             let Ok(launch): LaunchPlan = project.admit_native_plan(dir, allocator, manifest.as_str(), run) else Err(error):
                 return reject_plan(error, err)
             if local && frozen:
-                launch.digest.close()
+                launch.snapshot.close()
                 return Err(75)
             return Ok(BuildPlan(move source, move manifest, move launch, frozen))
 
@@ -88,7 +88,7 @@ pub fn build_prepared(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir
     let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, false, false, false) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str(), plan.frozen)
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.snapshot.as_str(), plan.frozen)
     plan.close()
     return result
 
@@ -101,7 +101,7 @@ pub fn build_local(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir, s
         cwd.close()
         plan.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.launch.digest.as_str(), false)
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.launch.snapshot.as_str(), false)
     plan.close()
     return result
 
@@ -123,7 +123,7 @@ pub fn build_for_run(exec: &Exec, err: &Stderr, out: &Console<Write>, allocator:
     let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, local, true, fallback) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str(), plan.frozen)
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.snapshot.as_str(), plan.frozen)
     let arguments = plan.launch.arguments
     let input = plan.launch.input
     plan.close()
