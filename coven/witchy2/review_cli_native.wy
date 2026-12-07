@@ -1,0 +1,246 @@
+import "review/approval_bindings.wy"
+import "review/commit_request.wy"
+import "tuf/canonical.wy"
+import "tuf/origin.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import json_strings
+import json_tree
+import span
+import string
+import text
+import vec
+
+fn main(spool: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = run(&spool, &args, &out, &err, &allocator)
+    spool.close()
+    return result
+
+fn run(spool: &Dir<Read>, args: &Args, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(operation) = args.get(allocator, 0) else Err(reason):
+        return Err(1)
+    using mode: String = move operation:
+        let Ok(argument) = args.get(allocator, 1) else Err(reason):
+            return Err(1)
+        using selected: String = move argument:
+            if mode.span().starts_with_text("approve-"):
+                return approve_command(spool, &mode, &selected, out, err, allocator)
+            if !valid_digest(&selected):
+                report(err, Span.of("expected a staged SHA-384 digest".as_str().as_bytes()))
+                return Err(1)
+            return command(spool, &mode, &selected, out, err, allocator)
+
+fn command(spool: &Dir<Read>, mode: &String, digest: &String, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    if mode.equals_text("receipt-request") || mode.equals_text("staged-request"):
+        out.write("{\"digest\":\"")
+        out.write_string(digest)
+        if mode.equals_text("staged-request"):
+            out.write("\",\"mode\":\"staged-release\"}\n")
+        else:
+            out.write("\"}\n")
+        return Ok(())
+    if mode.equals_text("receipt"):
+        let receipt = read_reply(spool, "receipt", err, allocator)?
+        let sent = show_receipt(&receipt, out, allocator)
+        receipt.discard()
+        return sent
+    let release = read_reply(spool, "release", err, allocator)?
+    let sent = staged(spool, mode, digest, &release, out, err, allocator)
+    release.discard()
+    return sent
+
+fn read_reply(spool: &Dir<Read>, name: Text, err: &Stderr, allocator: &Allocator) -> Result<Json, U64>:
+    using wire: String = read_text(spool, name, 262155, allocator)?:
+        return parse_reply(wire.span(), err, allocator)
+
+fn read_text(spool: &Dir<Read>, name: Text, limit: U64, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(file) = spool.open_snapshot(name) else Err(reason):
+        return Err(1)
+    let Ok(buffer) = file.read_text_bounded(allocator, limit) else Err(reason):
+        return Err(1)
+    return Ok(move buffer)
+
+fn parse_reply(wire: Span, err: &Stderr, allocator: &Allocator) -> Result<Json, U64>:
+    let Ok(head) = wire.split(10) else Err(reason):
+        return Err(1)
+    let Ok(body) = head.tail.split(10) else Err(reason):
+        report(err, head.head)
+        return Err(1)
+    if !body.tail.is_empty() || !head.head.equals_text("committed"):
+        if head.head.equals_text("refused") && body.tail.is_empty():
+            report(err, body.head)
+        return Err(1)
+    using payload: String = body.head.to_string(allocator)?:
+        return parse_release_json(&payload, allocator)
+
+fn staged(spool: &Dir<Read>, mode: &String, digest: &String, release: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(release, 4):
+        return Err(1)
+    let policy = release.field("policy")?
+    let origin = string_field(policy, "origin")?
+    if mode.equals_text("review-url"):
+        if !origin.span().starts_with_text("https://"):
+            report(err, Span.of("maintainer browser review requires HTTPS".as_str().as_bytes()))
+            return Err(1)
+        out.write_string(origin)
+        out.write("/review/")
+        out.write_bytes(digest.as_bytes().part(7, 103))
+        out.print_byte(10)
+        return Ok(())
+    if mode.equals_text("issue-request"):
+        return issue_request(policy, digest, release, out, allocator)
+    if mode.equals_text("challenge"):
+        let issued = read_reply(spool, "issued", err, allocator)?
+        let sent = challenge_result(origin, &issued, release, out, allocator)
+        issued.discard()
+        return sent
+    return Err(1)
+
+fn issue_request(policy: &Json, digest: &String, release: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let name = string_field(release, "name")?
+    let version = string_field(release, "version")?
+    using var request: String = String.new(allocator)?:
+        request.push_text(allocator, "{\"digest\":")?
+        quote(&mut request, digest, allocator)?
+        request.push_text(allocator, ",\"name\":")?
+        quote(&mut request, name, allocator)?
+        request.push_text(allocator, ",\"operation\":\"release\",\"policy\":")?
+        append_json(&mut request, policy, allocator)?
+        request.push_text(allocator, ",\"version\":")?
+        quote(&mut request, version, allocator)?
+        request.push_text(allocator, "}")?
+        out.write_string(&request)
+        out.print_byte(10)
+        return Ok(())
+
+fn challenge_result(origin: &String, issued: &Json, release: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(issued, 2):
+        return Err(1)
+    let token = string_field(issued, "token")?
+    let envelope = issued.field("envelope")?
+    let allowed = release.field("allowed")?
+    let hostname = relying_party(origin.span())?
+    using var response: String = String.new(allocator)?:
+        response.push_text(allocator, "{\"envelope\":")?
+        append_json(&mut response, envelope, allocator)?
+        response.push_text(allocator, ",\"origin\":")?
+        quote(&mut response, origin, allocator)?
+        response.push_text(allocator, ",\"publicKey\":{\"allowCredentials\":[")?
+        credentials(allowed, &mut response, allocator)?
+        response.push_text(allocator, "],\"challenge\":")?
+        quote(&mut response, token, allocator)?
+        response.push_text(allocator, ",\"rpId\":\"")?
+        response.push_utf8_slice(allocator, hostname.as_bytes())?
+        response.push_text(allocator, "\",\"timeout\":300000,\"userVerification\":\"required\"}}")?
+        out.write_string(&response)
+        out.print_byte(10)
+        return Ok(())
+
+fn credentials(allowed: &Json, response: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    match allowed:
+        Array(items):
+            var first = true
+            for item in items:
+                if !first:
+                    response.push_text(allocator, ",")?
+                response.push_text(allocator, "{\"id\":")?
+                append_json(response, item, allocator)?
+                response.push_text(allocator, ",\"type\":\"public-key\"}")?
+                first = false
+            return Ok(())
+        _:
+            return Err(1)
+
+fn quote(out: &mut String, value: &String, allocator: &Allocator) -> Result<(), U64>:
+    return append_json_string(out, allocator, value, JsonAscii)
+
+fn show_receipt(receipt: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(receipt, 4):
+        return Err(1)
+    using wire: String = release_json(receipt, allocator)?:
+        out.write_string(&wire)
+        out.print_byte(10)
+        return Ok(())
+
+fn report(err: &Stderr, reason: Span):
+    for byte in reason.as_bytes():
+        err.print_byte(*byte)
+    err.print_byte(10)
+
+fn approve_command(spool: &Dir<Read>, mode: &String, token: &String, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    using wire: String = read_text(spool, "assertion", 65536, allocator)?:
+        let assertion = parse_release_json(&wire, allocator)?
+        let sent = approve_assertion(spool, mode, token, &assertion, out, err, allocator)
+        assertion.discard()
+        return sent
+
+fn approve_assertion(spool: &Dir<Read>, mode: &String, token: &String, assertion: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    if mode.equals_text("approve-snapshot"):
+        let ident = string_field(assertion, "rawId")?
+        let alias = string_field(assertion, "id")?
+        if !ident.eq(alias):
+            return Err(1)
+        using var request: String = String.new(allocator)?:
+            request.push_text(allocator, "{\"credential\":")?
+            quote(&mut request, ident, allocator)?
+            request.push_text(allocator, ",\"mode\":\"snapshot\",\"token\":")?
+            quote(&mut request, token, allocator)?
+            request.push_text(allocator, "}")?
+            out.write_string(&request)
+            out.print_byte(10)
+            return Ok(())
+    let snapshot = read_reply(spool, "snapshot", err, allocator)?
+    let sent = approve_checked(spool, mode, token, assertion, &snapshot, out, err, allocator)
+    snapshot.discard()
+    return sent
+
+fn approve_checked(spool: &Dir<Read>, mode: &String, token: &String, assertion: &Json, snapshot: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(snapshot, 3):
+        return Err(1)
+    let envelope = snapshot.field("envelope")?
+    if mode.equals_text("approve-request"):
+        let policy = snapshot.field("policy")?
+        let previous = snapshot.field("previous")?
+        return frame_approval(token, assertion, envelope, policy, previous, out, allocator)
+    if mode.equals_text("approve-result"):
+        let receipt = read_reply(spool, "receipt", err, allocator)?
+        let sent = show_approval(&receipt, assertion, envelope, out, allocator)
+        receipt.discard()
+        return sent
+    return Err(1)
+
+fn frame_approval(token: &String, assertion: &Json, envelope: &Json, policy: &Json, previous: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var request: String = String.new(allocator)?:
+        request.push_text(allocator, "{\"assertion\":")?
+        append_json(&mut request, assertion, allocator)?
+        request.push_text(allocator, ",\"browser\":false,\"envelope\":")?
+        append_json(&mut request, envelope, allocator)?
+        request.push_text(allocator, ",\"policy\":")?
+        append_json(&mut request, policy, allocator)?
+        request.push_text(allocator, ",\"previous\":")?
+        append_json(&mut request, previous, allocator)?
+        request.push_text(allocator, ",\"token\":")?
+        quote(&mut request, token, allocator)?
+        request.push_text(allocator, "}")?
+        if request.byte_len() >= 262144:
+            return Err(1)
+        out.write_string(&request)
+        out.print_byte(10)
+        return Ok(())
+
+fn show_approval(receipt: &Json, assertion: &Json, envelope: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let recorded_assertion = receipt.field("assertion")?
+    let recorded_envelope = receipt.field("envelope")?
+    if !same_json(assertion, recorded_assertion, allocator)?:
+        return Err(1)
+    if !same_json(envelope, recorded_envelope, allocator)?:
+        return Err(1)
+    return show_receipt(receipt, out, allocator)
+
+fn same_json(left: &Json, right: &Json, allocator: &Allocator) -> Result<Bool, U64>:
+    using first: String = release_json(left, allocator)?:
+        using second: String = release_json(right, allocator)?:
+            return Ok(first.eq(&second))

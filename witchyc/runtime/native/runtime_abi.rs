@@ -158,10 +158,10 @@ fn configure_linux_crypto() {
     }
     if requirements & ML_DSA_VERIFY != 0 {
         digest::prepare_mldsa();
-        linux_sandbox::allow_mldsa_cleanup();
+        linux_sandbox::allow_drbg_cleanup();
     }
     if requirements & PUBLIC_VERIFY != 0 {
-        linux_sandbox::allow_public_verification();
+        linux_sandbox::allow_crypto_private_wake();
     }
 }
 
@@ -190,6 +190,15 @@ fn witchy_run_guest(
     }
     let output = grants & 1 != 0;
     let allocator = grants & 2 != 0;
+    #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+    if grants & 32 != 0 {
+        if !clock_random::prepare_random() {
+            _stderr.put(c"could not initialize native randomness\n");
+            return 2;
+        }
+        linux_sandbox::allow_crypto_private_wake();
+        linux_sandbox::allow_drbg_cleanup();
+    }
     #[cfg(target_os = "linux")]
     if grants & (32768 | 65536 | tls_grant::TLS_SIGNER) != 0 {
         unsafe extern "C" {

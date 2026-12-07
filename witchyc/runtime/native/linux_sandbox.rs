@@ -116,25 +116,25 @@ extern "C" fn witchy_sandbox_allow_signing() {
     SIGNING.set(true);
 }
 
-static PUBLIC_VERIFICATION: Global<bool> = Global::new(false);
-static ML_DSA_CLEANUP: Global<bool> = Global::new(false);
+static CRYPTO_PRIVATE_WAKE: Global<bool> = Global::new(false);
+static DRBG_CLEANUP: Global<bool> = Global::new(false);
 
 #[cfg(witchy_native_aws_lc)]
-pub(super) fn allow_public_verification() {
-    PUBLIC_VERIFICATION.set(true);
+pub(super) fn allow_crypto_private_wake() {
+    CRYPTO_PRIVATE_WAKE.set(true);
 }
 
 #[cfg(witchy_native_aws_lc)]
-pub(super) fn allow_mldsa_cleanup() {
-    ML_DSA_CLEANUP.set(true);
+pub(super) fn allow_drbg_cleanup() {
+    DRBG_CLEANUP.set(true);
 }
 
 fn add_crypto_entropy_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
     if SIGNING.get() {
         code.syscall(abi::GETRANDOM, &[result(allow)]);
-    } else if ML_DSA_CLEANUP.get() {
+    } else if DRBG_CLEANUP.get() {
         // The provider overwrites its DRBG state at shutdown with
-        // nonblocking entropy after running the ML-DSA self-test.
+        // nonblocking entropy after generating randomness or running a self-test.
         const GRND_NONBLOCK: u32 = 1;
         code.syscall(abi::GETRANDOM, &[
             load(36), // flags high word
@@ -151,9 +151,9 @@ fn add_crypto_entropy_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
 fn add_crypto_futex_rule(code: &mut FilterBuilder, allow: u32, deny: u32) {
     if SIGNING.get() {
         code.syscall(abi::FUTEX, &[result(allow)]);
-    } else if PUBLIC_VERIFICATION.get() {
-        // glibc's pthread_once wakes a private futex when AWS-LC finishes
-        // initialization. This operation cannot wake another process.
+    } else if CRYPTO_PRIVATE_WAKE.get() {
+        // glibc's pthread_once wakes a private futex during AWS-LC
+        // initialization and cleanup. It cannot wake another process.
         const WAKE_PRIVATE: u32 = 129;
         code.syscall(abi::FUTEX, &[
             load(28), // operation high word
@@ -783,8 +783,8 @@ mod proofs {
     #[kani::proof]
     fn the_guest_filter_is_well_formed() {
         SIGNING.set(kani::any());
-        PUBLIC_VERIFICATION.set(kani::any());
-        ML_DSA_CLEANUP.set(kani::any());
+        CRYPTO_PRIVATE_WAKE.set(kani::any());
+        DRBG_CLEANUP.set(kani::any());
         assert!(restrict_syscalls(kani::any(), kani::any()));
     }
 
@@ -792,7 +792,7 @@ mod proofs {
     #[kani::proof]
     fn the_relay_filter_is_well_formed() {
         SIGNING.set(kani::any());
-        PUBLIC_VERIFICATION.set(kani::any());
+        CRYPTO_PRIVATE_WAKE.set(kani::any());
         assert!(restrict_relay_syscalls(
             kani::any(),
             kani::any(),

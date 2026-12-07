@@ -33,6 +33,15 @@ fn trap() -> ! {
     hardware_trap::trap()
 }
 
+#[cfg(all(target_os = "linux", witchy_native_aws_lc))]
+pub(super) fn prepare_random() -> bool {
+    // Initialize the provider in the process that will use its DRBG. Its
+    // startup checks the running kernel before the guest enters confinement.
+    let mut unused = MaybeUninit::<u64>::uninit();
+    super::digest::fips_mode() != 0
+        && unsafe { rand_bytes(unused.as_mut_ptr().cast(), size_of::<u64>()) == 1 }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn witchy_clock_now_ms(grant: u64) -> u64 {
     const CLOCK: u64 = 16;

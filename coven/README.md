@@ -83,6 +83,9 @@ and prints its digest and coordinates. Both commands use native SQLite workers.
 Use `coven release set-policy POLICY --staging-dir DIR` to install the
 maintainer approval policy. A replacement increments the revision and clears
 outstanding challenges while retaining enrolled credential counters.
+The native release tools also provide `review-url`, `challenge`, `approve`,
+and `receipt`. `approve` verifies a signed WebAuthn assertion for the staged
+candidate and returns its archived evidence.
 
 The native install also includes `coven ci serve`. Provision its CI
 configuration pin, OIDC keys, staging directory, nonce key, and P-384 TLS

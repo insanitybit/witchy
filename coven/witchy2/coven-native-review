@@ -2,10 +2,12 @@
 set -eu
 umask 077
 
-bin=$1
-shift
+bin=$1 action=$2
+shift 2
 usage() {
-    printf '%s\n' 'usage: coven release set-policy POLICY --staging-dir DIR'
+    printf '%s\n' 'usage: coven release set-policy POLICY --staging-dir DIR' \
+        '       coven release challenge|receipt|review-url SHA384 --staging-dir DIR' \
+        '       coven release approve CHALLENGE ASSERTION --staging-dir DIR'
 }
 refuse() {
     printf 'coven review: %s\n' "$*" >&2
@@ -16,7 +18,7 @@ invalid() {
     exit 2
 }
 
-policy= directory= operands=no
+first= second= count=0 directory= operands=no
 while [ "$#" -gt 0 ]; do
     if [ "$operands" = no ]; then
         case "$1" in
@@ -27,12 +29,20 @@ while [ "$#" -gt 0 ]; do
             -*) invalid ;;
         esac
     fi
-    [ -z "$policy" ] || invalid
-    policy=$1
+    case "$count" in
+        0) first=$1 ;;
+        1) second=$1 ;;
+        *) invalid ;;
+    esac
+    count=$((count + 1))
     shift
 done
-[ -n "$policy" ] && [ -n "$directory" ] || invalid
-case "$policy" in /*) ;; *) policy=$PWD/$policy ;; esac
+[ -n "$first" ] && [ -n "$directory" ] || invalid
+case "$action:$count" in
+    set-policy:1|challenge:1|receipt:1|review-url:1) ;;
+    approve:2) [ -n "$second" ] || invalid ;;
+    *) invalid ;;
+esac
 
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-review-policy.XXXXXX")
 child= feeder= starting=no cancelled=
@@ -81,9 +91,60 @@ exchange() {
     [ "$code" -eq 0 ] || refuse 'could not send the native policy request'
 }
 
-run /dev/null "$work/policy" "$bin/witchy-local-relay" open --regular-input 6 1 65536 "$policy" -- \
-    /bin/sh -c 'exec /usr/bin/head -c 65537 <&6' || refuse 'cannot read the proposed policy'
-[ "$(/usr/bin/wc -c < "$work/policy")" -le 65536 ] || refuse 'release policy exceeds the size limit'
+capture() {
+    selected=$1 captured=$2
+    case "$selected" in /*) ;; *) selected=$PWD/$selected ;; esac
+    run /dev/null "$captured" "$bin/witchy-local-relay" open --regular-input 6 1 65536 "$selected" -- \
+        /bin/sh -c 'exec /usr/bin/head -c 65537 <&6' || refuse 'cannot read the selected document'
+    [ "$(/usr/bin/wc -c < "$captured")" -le 65536 ] || refuse 'document exceeds the size limit'
+}
+
+cli() {
+    run /dev/null "$1" "$bin/review_cli_native" --spool "$work" -- "$2" "$first" || refuse 'native review command refused'
+}
+
+if [ "$action" != set-policy ]; then
+    while [ "$directory" != / ] && [ "${directory%/}" != "$directory" ]; do directory=${directory%/}; done
+    [ ! -L "$directory" ] || refuse 'staging directory must not be a symbolic link'
+    directory=$(CDPATH='' cd -- "$directory" && pwd -P) || refuse 'initialize the staging database with coven release init'
+    database=$directory/coven-staging.sqlite3
+    /usr/bin/mkfifo -- "$work/channel"
+    case "$action" in
+        receipt)
+            cli "$work/request" receipt-request
+            exchange "$work/request" "$work/receipt" review-receipt
+            cli "$work/result" receipt
+            ;;
+        review-url|challenge)
+            cli "$work/request" staged-request
+            exchange "$work/request" "$work/release" review-staged-release
+            if [ "$action" = challenge ]; then
+                cli "$work/request" issue-request
+                exchange "$work/request" "$work/issued" review-issue-challenge
+            fi
+            cli "$work/result" "$action"
+            ;;
+        approve)
+            capture "$second" "$work/assertion"
+            cli "$work/read" approve-snapshot
+            for attempt in 1 2; do
+                exchange "$work/read" "$work/snapshot" review-snapshot
+                cli "$work/request" approve-request
+                exchange "$work/request" "$work/receipt" review-commit
+                if [ "$attempt" -eq 1 ] && [ "$(/bin/cat -- "$work/receipt")" = \
+                    "$(printf 'refused\nmaintainer counter changed during approval')" ]; then
+                    continue
+                fi
+                cli "$work/result" approve-result
+                break
+            done
+            ;;
+    esac
+    /bin/cat -- "$work/result"
+    exit 0
+fi
+
+capture "$first" "$work/policy"
 run /dev/null "$work/provision" /bin/sh "$bin/coven-native-staging" "$bin" init --staging-dir "$directory" ||
     refuse 'could not initialize the private staging database'
 directory=$(CDPATH='' cd -- "$directory" && pwd -P)
