@@ -1,5 +1,8 @@
 # Grimoire
 
+Use native Grimoire for local project creation, builds, runs, and tests.
+[Install and use native Grimoire](native/README.md)
+
 Grimoire is the Witchy project and package CLI. Use `grimoire build`, `run`, `test` and `lock` for projects, `grimoire keygen` for a publisher key and `grimoire publish` to publish signed packages to Coven. [Install the tools and publish to a loopback server](docs/coven-http.md)
 
 Use `grimoire web build` to build [Coven's Glamour catalog](../coven/witchy2/web/README.md) from reviewed dependencies.

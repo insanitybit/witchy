@@ -3,12 +3,15 @@
 Install the native Grimoire commands and their compiler to a fresh prefix.
 The installed shell entry point dispatches to the native scaffold and build
 executables, each with its own launch grants.
-Use a compiler and pinned Lean SDK from `t/bootstrap --native`; set
-`WITCHY_WASM_LEAN_ROOT` to the SDK root (the parent of the printed `bin`
-directory). Run these commands from the repository root.
+Run these commands from the repository root. Bootstrap builds the compiler
+and prints the pinned Lean SDK's `bin` directory. Set
+`WITCHY_WASM_LEAN_ROOT` to its parent for installation and proof checking.
 
 ```sh
+lean_bin=$(t/bootstrap --native)
+export WITCHY_WASM_LEAN_ROOT="${lean_bin%/bin}"
 prefix="$HOME/.local/witchy-native"
+mkdir -p "$(dirname "$prefix")"
 grimoire/install-native "$prefix" witchyc/target/release/witchyc
 export PATH="$prefix/bin:$PATH"
 ```
