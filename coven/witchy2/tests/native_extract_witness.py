@@ -60,7 +60,7 @@ class SigningOracle:
             self.finish(context)
 
 
-def exercise(extractor, library, export=None, *, payload_size=1 << 20):
+def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_signer=None):
     suite = "coven-target-1-ml-dsa-87"
     openssl = "/usr/bin/openssl"
     with TemporaryDirectory() as directory:
@@ -93,7 +93,8 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20):
         claim = {**base, "suite": suite}
         oracle = SigningOracle(library)
         publisher, publisher_public = oracle.key()
-        witness, witness_public = oracle.key()
+        witness_seed = os.urandom(32)
+        witness, witness_public = oracle.key(witness_seed)
         try:
             signed_source = oracle.signature(publisher, b"coven target publisher ml-dsa-87 v1\0" + wire(claim))
             witness_claim = {"approval": pin(wire(receipt)), "attested_at": now + 1,
@@ -131,6 +132,34 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20):
         assert (wrong_lock.returncode, wrong_lock.stdout, wrong_lock.stderr) == (0, b"refused lock\n", b""), wrong_lock
         assert not destination.exists()
         sealed = wire(envelope)
+        if witness_signer is not None:
+            seed = root / "witness seed"
+            wrong_seed = root / "other seed"
+            for path, key_bytes in ((seed, witness_seed), (wrong_seed, os.urandom(32))):
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(key_bytes)
+            approval_bytes = wire(receipt)
+            policy_bytes = wire(policy)
+
+            def seal(digest, active_policy, key=seed):
+                body = payload + active_policy + approval_bytes + trust + signed_source
+                evidence = {"name": "lib", "version": "1.0.0", "digest": digest,
+                            "package_size": len(payload), "policy_size": len(active_policy),
+                            "approval_size": len(approval_bytes), "trust_size": len(trust), "body_size": len(body)}
+                return subprocess.run([witness_signer, "--witness-key", key],
+                                      input=wire(evidence) + b"\n" + body, capture_output=True, env={}, timeout=15)
+
+            wrong_digest = seal(pin(b"wrong release"), policy_bytes)
+            assert (wrong_digest.returncode, wrong_digest.stdout, wrong_digest.stderr) == (0, b"refused digest\n", b""), wrong_digest
+            wrong_policy = seal(pin(payload), wire(dict(policy, revision=2)))
+            assert (wrong_policy.returncode, wrong_policy.stdout, wrong_policy.stderr) == (0, b"refused policy\n", b""), wrong_policy
+            wrong_key = seal(pin(payload), policy_bytes, wrong_seed)
+            assert (wrong_key.returncode, wrong_key.stdout, wrong_key.stderr) == (0, b"refused key\n", b""), wrong_key
+            signed = seal(pin(payload), policy_bytes)
+            assert signed.returncode == 0 and signed.stdout.startswith(b"{") and not signed.stderr, signed
+            assert signed.stdout.endswith(b"}\n"), signed
+            sealed = signed.stdout[:-1]
         accepted = run(sealed, pin(payload))
         expected = f"{pin(payload)}\n{pin(publisher_public)}\nlib/1.0.0\nverified\n".encode()
         assert accepted.returncode == 0 and accepted.stdout == expected and not accepted.stderr, accepted

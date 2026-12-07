@@ -1,0 +1,20 @@
+[launch]
+version = 1
+
+[flags]
+witness-key = { type = "path" }
+
+[secrets]
+signer = { use = "sign/ml-dsa-87/coven%20target%20approval%20witness%20ml-dsa-87%20v1", from = { from = "arg", name = "witness-key" }, private_seed = true }
+
+[input]
+input = { stdin = true }
+
+[clock]
+clock = true
+
+[limits]
+deadline-ms = 10000
+heap-bytes = 16777216
+input-bytes = 1840659
+output-bytes = 2097153
