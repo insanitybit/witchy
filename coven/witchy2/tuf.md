@@ -170,6 +170,11 @@ exclusive publication, and cancellation cleanup.
 
 ## Publish a signed update
 
+The native repository preparation witness verifies and stages a signed
+snapshot and sealed release each larger than 1 MiB. It compares the staged
+bytes and confirms that altering the release prevents the worker from staging
+the timestamp.
+
 Use independently held roles to sign top-level targets, snapshot, and timestamp
 metadata. The initial root requires a threshold of at least two keys. Supply
 rotations as consecutive `N.root.json` files signed by both the old and new
