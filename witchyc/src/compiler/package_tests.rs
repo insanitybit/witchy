@@ -57,6 +57,13 @@ impl Slot {
             Self::ReadDir | Self::WriteDir | Self::Allocator | Self::OwnedAllocator
         )
     }
+    fn directory_right(self) -> Option<&'static str> {
+        match self {
+            Self::ReadDir => Some("Read"),
+            Self::WriteDir => Some("Write"),
+            _ => None,
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Self::Word => "U64",
@@ -277,6 +284,17 @@ enum Production<'a> {
 pub enum NativeTestInput<'a> {
     Word(&'a str),
     Bytes(&'a str),
+    Fixture(&'a str),
+}
+
+struct DirectoryFixture {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+struct NativeRun<'a> {
+    bindings: &'a [NativeTestInput<'a>],
+    fixtures: Vec<Vec<DirectoryFixture>>,
 }
 
 const MAX_FIXTURE_BYTES: usize = 65536;
@@ -324,20 +342,20 @@ pub fn native_package_tests_with_inputs(
         return Err("native package tests need an output directory writable only by the invoking user".into());
     }
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(bindings))?;
+    let mut run = NativeRun { bindings, fixtures: Vec::new() };
+    let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
-    for index in 0.. {
+    for (index, fixtures) in run.fixtures.iter().enumerate() {
         let case = output.join(format!("case-{index}"));
-        if !case.is_dir() { break; }
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
-        let result = run_native_case(&output, &case);
+        let result = run_native_case(&output, &case, fixtures);
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         println!("ok {}", result?);
     }
     Ok(catalog)
 }
 
-fn run_native_case(output: &Path, case: &Path) -> Result<String, String> {
+fn run_native_case(output: &Path, case: &Path, fixtures: &[DirectoryFixture]) -> Result<String, String> {
     use std::process::{Command, Stdio};
 
     let problem = |error: std::io::Error| format!("{}: {error}", case.display());
@@ -345,7 +363,21 @@ fn run_native_case(output: &Path, case: &Path) -> Result<String, String> {
     let name = std::fs::read_to_string(case.join("name")).map_err(problem)?;
     let input = std::fs::File::open(case.join("input")).map_err(problem)?;
     let image = output.join(format!("suite-{group}"));
-    let result = Command::new(image)
+    let mut command = Command::new(image);
+    let scratch = if fixtures.is_empty() {
+        None
+    } else {
+        Some(FixtureScratch(new_test_directory(&super::beside(output))?))
+    };
+    if let Some(scratch) = &scratch {
+        for (index, fixture) in fixtures.iter().enumerate() {
+            let path = scratch.0.join(index.to_string());
+            std::fs::create_dir(&path).map_err(problem)?;
+            std::fs::write(path.join(&fixture.name), &fixture.bytes).map_err(problem)?;
+            command.arg(format!("--fixture-directory-{index}")).arg(path);
+        }
+    }
+    let result = command
         .env_clear()
         .stdin(Stdio::from(input))
         .stderr(Stdio::inherit())
@@ -365,35 +397,42 @@ pub fn build_package_tests(
     publish_package_tests(input, output, coverage, production.map(Production::Wasm), SuiteTarget::Wasm, None)
 }
 
-fn publish_package_tests(
-    input: &Path,
-    output: &Path,
-    coverage: bool,
-    production: Option<Production<'_>>,
-    target: SuiteTarget,
-    bindings: Option<&[NativeTestInput<'_>]>,
-) -> Result<String, String> {
+struct FixtureScratch(std::path::PathBuf);
+impl Drop for FixtureScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn new_test_directory(parent: &Path) -> Result<std::path::PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let temporary = loop {
+    loop {
         let path = parent.join(format!(
             ".witchy-tests-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => break path,
+            Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
         }
-    };
+    }
+}
+
+fn publish_package_tests(
+    input: &Path,
+    output: &Path,
+    coverage: bool,
+    production: Option<Production<'_>>,
+    target: SuiteTarget,
+    run: Option<&mut NativeRun<'_>>,
+) -> Result<String, String> {
+    let temporary = new_test_directory(&super::beside(output))?;
     let result = (|| {
-        let catalog = build_snapshot(input, &temporary, coverage, production, target, bindings)?;
+        let catalog = build_snapshot(input, &temporary, coverage, production, target, run)?;
         std::fs::write(temporary.join("catalog.json"), &catalog).map_err(|e| e.to_string())?;
         std::fs::rename(&temporary, output)
             .map_err(|e| format!("publish test images to a fresh or empty directory: {e}"))?;
@@ -504,7 +543,7 @@ fn build_snapshot(
     coverage: bool,
     production: Option<Production<'_>>,
     target: SuiteTarget,
-    bindings: Option<&[NativeTestInput<'_>]>,
+    run: Option<&mut NativeRun<'_>>,
 ) -> Result<String, String> {
     let input = source_identity(input)?;
     if input.file_name().and_then(|n| n.to_str()) != Some("test.wy") {
@@ -794,12 +833,13 @@ fn build_snapshot(
         if cases.is_empty() {
             return Err("test.wy imports no package test cases".into());
         }
-        if cases.iter().any(|case| case.slots.iter().any(|(_, slot)| {
-            matches!(slot, Slot::ReadDir | Slot::WriteDir)
-        })) {
-            return Err("native package tests do not yet support directory fixtures".into());
+        if groups.keys().any(|slots| {
+            [Slot::ReadDir, Slot::WriteDir].iter()
+                .any(|kind| slots.iter().filter(|slot| *slot == kind).count() > 1)
+        }) {
+            return Err("a native package test can bind one directory of each right".into());
         }
-        if groups.len() > 1 {
+        if groups.len() > 1 && groups.keys().flatten().all(|slot| slot.directory_right().is_none()) {
             // These cases can share one adapter. A case receives only the
             // arguments its signature requests, even when the adapter owns a heap.
             groups.clear();
@@ -842,7 +882,7 @@ fn build_snapshot(
         groups.insert(vec![], vec![]);
     }
     let native_inputs = if target == SuiteTarget::Native {
-        native_case_inputs(&cases, bindings)?
+        native_case_inputs(&cases, run)?
     } else {
         Vec::new()
     };
@@ -1091,67 +1131,85 @@ fn native_case_input_limit(case: &Case) -> usize {
     }).sum::<usize>()
 }
 
+fn fixture_bytes(value: &str, slot: &str) -> Result<Vec<u8>, String> {
+    if value.len() > MAX_FIXTURE_BYTES * 2 || !value.len().is_multiple_of(2)
+        || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(format!("{slot} requires bounded whole hex bytes"));
+    }
+    Ok(value.as_bytes().chunks_exact(2).map(|pair| {
+        let pair = std::str::from_utf8(pair).unwrap();
+        u8::from_str_radix(pair, 16).unwrap()
+    }).collect())
+}
+
 fn native_case_inputs(
     cases: &[Case],
-    bindings: Option<&[NativeTestInput<'_>]>,
+    mut run: Option<&mut NativeRun<'_>>,
 ) -> Result<Vec<Option<Vec<u8>>>, String> {
     let mut providers: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
-    for binding in bindings.into_iter().flatten() {
-        let (spec, word) = match *binding {
-            NativeTestInput::Word(spec) => (spec, true),
-            NativeTestInput::Bytes(spec) => (spec, false),
+    for &binding in run.iter().flat_map(|run| run.bindings) {
+        let spec = match binding {
+            NativeTestInput::Word(spec) | NativeTestInput::Bytes(spec)
+            | NativeTestInput::Fixture(spec) => spec,
         };
         let (target, value) = spec.split_once('=').ok_or("expected CASE:SLOT=VALUE")?;
         let (case, slot) = target.rsplit_once(':').ok_or("expected CASE:SLOT=VALUE")?;
         if case.is_empty() || slot.is_empty() {
             return Err("expected CASE:SLOT=VALUE".into());
         }
-        if providers.entry(case).or_default().insert(slot, (word, value)).is_some() {
+        if providers.entry(case).or_default().insert(slot, (binding, value)).is_some() {
             return Err(format!("duplicate provider for {case}:{slot}"));
         }
     }
     let mut inputs = Vec::with_capacity(cases.len());
     for case in cases {
-        if bindings.is_none() && native_case_input_limit(case) > 1 {
+        if run.is_none() && case.slots.iter().any(|(_, kind)| {
+            !matches!(kind, Slot::Allocator | Slot::OwnedAllocator)
+        }) {
             inputs.push(None);
             continue;
         }
         let id = format!("{}::{}", case.member, case.name);
         let mut provided = providers.remove(id.as_str()).unwrap_or_default();
         let mut input = vec![case.number as u8];
-        let mut fixture = Vec::new();
+        let mut bytes = Vec::new();
+        let mut directories = Vec::new();
         for (slot, kind) in &case.slots {
-            if !matches!(kind, Slot::Word | Slot::Input) {
+            if matches!(kind, Slot::Allocator | Slot::OwnedAllocator) {
                 continue;
             }
-            let (word, value) = provided.remove(slot.as_str())
-                .ok_or_else(|| format!("missing provider for {id}:{slot}"))?;
-            match (kind, word) {
-                (Slot::Word, true) => {
+            let key = format!("{id}:{slot}");
+            let (binding, value) = provided.remove(slot.as_str())
+                .ok_or_else(|| format!("missing provider for {key}"))?;
+            match (kind, binding) {
+                (Slot::Word, NativeTestInput::Word(_)) => {
                     let number = value.parse::<u64>().ok()
                         .filter(|number| number.to_string() == value)
-                        .ok_or_else(|| format!("{id}:{slot} requires a canonical decimal U64"))?;
+                        .ok_or_else(|| format!("{key} requires a canonical decimal U64"))?;
                     input.extend(number.to_be_bytes());
                 }
-                (Slot::Input, false) => {
-                    if value.len() > MAX_FIXTURE_BYTES * 2 || value.len() % 2 != 0
-                        || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                (Slot::Input, NativeTestInput::Bytes(_)) => bytes = fixture_bytes(value, &key)?,
+                (Slot::ReadDir | Slot::WriteDir, NativeTestInput::Fixture(_)) => {
+                    let (name, contents) = value.split_once(':').ok_or_else(|| format!("invalid fixture for {key}"))?;
+                    if !(1..=128).contains(&name.len())
+                        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
                     {
-                        return Err(format!("{id}:{slot} requires bounded whole hex bytes"));
+                        return Err(format!("invalid fixture name for {key}"));
                     }
-                    for pair in value.as_bytes().chunks_exact(2) {
-                        let pair = std::str::from_utf8(pair).unwrap();
-                        fixture.push(u8::from_str_radix(pair, 16).unwrap());
-                    }
+                    directories.push(DirectoryFixture { name: name.into(), bytes: fixture_bytes(contents, &key)? });
                 }
-                _ => return Err(format!("wrong provider for {id}:{slot}")),
+                _ => return Err(format!("wrong provider for {key}")),
             }
         }
         if let Some((slot, _)) = provided.first_key_value() {
             return Err(format!("unexpected provider for {id}:{slot}"));
         }
-        input.extend(fixture);
+        input.extend(bytes);
         inputs.push(Some(input));
+        if let Some(run) = &mut run {
+            run.fixtures.push(directories);
+        }
     }
     if let Some((case, _)) = providers.first_key_value() {
         return Err(format!("provider names unknown case {case}"));
@@ -1172,8 +1230,25 @@ fn build_native_image(
 ) -> Result<(), String> {
     // Each invocation starts with a case selector and may carry bound fixture data.
     // It has no ambient I/O and receives a fresh native heap when needed.
-    let heap = if slots.is_empty() { "" } else { "heap-bytes = 196608\n" };
-    let manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = {input_limit}\noutput-bytes = 32\ndeadline-ms = 100\n{heap}");
+    let heap = if slots.iter().any(|slot| matches!(slot, Slot::Allocator | Slot::OwnedAllocator)) {
+        "heap-bytes = 196608\n"
+    } else {
+        ""
+    };
+    let mut manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = {input_limit}\noutput-bytes = 32\ndeadline-ms = 100\n{heap}");
+    let dirs: Vec<_> = slots.iter().enumerate().filter_map(|(at, slot)| {
+        slot.directory_right().map(|right| (at, right))
+    }).collect();
+    if !dirs.is_empty() {
+        manifest.push_str("[flags]\n");
+        for index in 0..dirs.len() {
+            writeln!(manifest, "fixture-directory-{index} = {{ type = \"path\" }}").unwrap();
+        }
+        manifest.push_str("[dirs]\n");
+        for (index, (object, right)) in dirs.iter().enumerate() {
+            writeln!(manifest, "object{object} = {{ root = {{ from = \"arg\", name = \"fixture-directory-{index}\" }}, rights = [\"{right}\"] }}").unwrap();
+        }
+    }
     super::native::build::build_test_image(
         input, &output.join(format!("suite-{group}")), source, snapshot, checked, &manifest,
     )

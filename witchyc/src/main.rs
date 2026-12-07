@@ -15,7 +15,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{NativeTestInput, NativeTestProduction};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut inputs = Vec::new();
     let mut options = options.iter().map(String::as_str);
@@ -27,6 +27,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--production-grants" if grants.is_none() => grants = Some(Path::new(options.next().ok_or(usage)?)),
             "--word" => inputs.push(NativeTestInput::Word(options.next().ok_or(usage)?)),
             "--bytes" => inputs.push(NativeTestInput::Bytes(options.next().ok_or(usage)?)),
+            "--fixture" => inputs.push(NativeTestInput::Fixture(options.next().ok_or(usage)?)),
             _ => return Err(usage),
         }
     }
