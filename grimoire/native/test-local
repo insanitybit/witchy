@@ -4,11 +4,15 @@ set -eu
 umask 077
 bin=$1
 shift
-package=false
-if [ "${1:-}" = --package ]; then
-    package=true
-    shift
-fi
+usage() {
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--case-deadline-ms N]'
+}
+mode=auto
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    --package|--projects) mode=$1; shift ;;
+esac
+
 deadline_override=false
 validate_bindings() {
     while [ "$#" -gt 0 ]; do
@@ -26,26 +30,41 @@ validate_bindings() {
     done
 }
 project=.
-if [ "$package" = true ]; then
-    case "${1:-}" in
-        ''|-*) ;;
-        *) project=$1; shift ;;
-    esac
-    if ! validate_bindings "$@"; then
-        printf '%s\n' 'usage: grimoire test --package [PROJECT] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--case-deadline-ms N]' >&2
-        exit 2
-    fi
-else
-    if [ "$#" -gt 1 ]; then
-        printf '%s\n' 'usage: grimoire test [PROJECT]' >&2
-        exit 2
-    fi
-    project=${1:-.}
-fi
+case "${1:-}" in
+    --)
+        shift
+        if [ "$#" -eq 0 ]; then usage >&2; exit 2; fi
+        project=$1
+        shift
+        ;;
+    ''|-*) ;;
+    *) project=$1; shift ;;
+esac
+case "${1:-}" in
+    --package|--projects)
+        if [ "$mode" != auto ]; then usage >&2; exit 2; fi
+        mode=$1
+        shift
+        ;;
+esac
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
 case "$project" in /*) ;; *) project=./$project ;; esac
 invocation=$PWD
 CDPATH='' cd -- "$project"
+
+package=false
+case "$mode" in
+    --package) package=true ;;
+    auto)
+        if [ -e test.wy ] || [ -L test.wy ]; then package=true; fi
+        ;;
+esac
+if [ "$package" = true ]; then
+    if ! validate_bindings "$@"; then usage >&2; exit 2; fi
+elif [ "$#" -ne 0 ]; then
+    usage >&2
+    exit 2
+fi
 . "$bin/grimoire-run-child"
 
 if [ "$deadline_override" = true ]; then

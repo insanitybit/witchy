@@ -23,7 +23,7 @@ grimoire() {
         "$prefix/bin/grimoire" "$@"
 }
 grimoire new fixture-library --lib
-test "$(grimoire test --package fixture-library)" = 'ok test.wy::doubles'
+test "$(grimoire test fixture-library)" = 'ok test.wy::doubles'
 cat > fixture-library/unchecked.wy <<'BAD_LIBRARY'
 pub fn broken() -> U64:
     return
@@ -34,7 +34,7 @@ name = "fixture-library"
 version = "0.1.0"
 source = "unchecked.wy"
 LIBRARY
-if grimoire test --package fixture-library > "$work/output" 2> "$work/error"; then
+if grimoire test fixture-library > "$work/output" 2> "$work/error"; then
     echo "package test accepted an invalid production source" >&2
     exit 1
 fi
@@ -50,6 +50,18 @@ project = "./witchy.toml"
 stdout = "hello from fixture-app\n"
 CASE
 test "$(grimoire test fixture-app)" = 'ok greets
+ok greets again'
+cat > fixture-app/test.wy <<'PACKAGE_TEST'
+import testing
+
+test fn local_suite() -> Result<(), Failure>:
+    return testing.ok(true)
+PACKAGE_TEST
+test "$(grimoire test fixture-app)" = 'ok test.wy::local_suite
+ok greets
+ok greets again'
+printf '%s\n' 'this source must not enter the executable-only suite' > fixture-app/test.wy
+test "$(grimoire test --projects fixture-app)" = 'ok greets
 ok greets again'
 test ! -e fixture-app/target
 test -z "$(ls -A "$work/runs")"

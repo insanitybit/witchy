@@ -32,15 +32,18 @@ in the project, and loopback listeners. `test` runs the executable cases in `[[t
 from `witchy.toml`. It checks exact stdout bytes, accepts optional stdin and
 arguments, and compiles each case project once per suite.
 
-To run a local package suite, use the installed native command:
+When the project has a `test.wy`, the installed command also runs its package
+suite:
 
 ```sh
 grimoire new sample-lib --lib
-grimoire test --package sample-lib
+grimoire test sample-lib
 ```
 
 The command checks the production entry and its proofs, then runs the
-cases in `test.wy` and any executable cases in `[[test]]`.
+cases in `test.wy` and any executable cases in `[[test]]`. Use
+`grimoire test --projects` to run only the executable cases, or
+`grimoire test --package` to require a package suite.
 Supply public inputs with `--word CASE:SLOT=DECIMAL`,
 `--bytes CASE:SLOT=HEX`, or `--fixture CASE:SLOT=NAME:HEX` after the project path.
 Each package case uses a 100 ms deadline by default. Set `case-deadline-ms`
@@ -55,7 +58,7 @@ To build and run the generated HTTP service, use:
 ```sh
 grimoire new sample-service --service
 grimoire build sample-service
-grimoire test --package sample-service
+grimoire test sample-service
 grimoire run sample-service
 ```
 
