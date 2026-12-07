@@ -7,7 +7,9 @@ shift 2
 usage() {
     printf '%s\n' 'usage: coven release set-policy POLICY --staging-dir DIR' \
         '       coven release challenge|receipt|review-url SHA384 --staging-dir DIR' \
-        '       coven release approve CHALLENGE ASSERTION --staging-dir DIR'
+        '       coven release approve CHALLENGE ASSERTION --staging-dir DIR' \
+        '       coven release enroll-start --package NAME [--package NAME ...] [--replace CREDENTIAL] --staging-dir DIR' \
+        '       coven release enroll-finish RESPONSE --staging-dir DIR'
 }
 refuse() {
     printf 'coven review: %s\n' "$*" >&2
@@ -18,13 +20,33 @@ invalid() {
     exit 2
 }
 
-first= second= count=0 directory= operands=no
+package_option() {
+    [ "$action" = enroll-start ] || invalid
+    LC_ALL=C
+    case "$1" in
+        ''|[!a-z]*|*[!a-z0-9-]*) refuse 'invalid enrollment package name' ;;
+    esac
+    [ "${#1}" -le 64 ] || refuse 'invalid enrollment package name'
+    scope="$scope$1
+"
+}
+replacement_option() {
+    [ "$action" = enroll-start ] || invalid
+    [ -n "$1" ] || refuse 'replacement credential is absent'
+    replacement=$1
+}
+
+first= second= count=0 directory= operands=no scope= replacement=
 while [ "$#" -gt 0 ]; do
     if [ "$operands" = no ]; then
         case "$1" in
             --help|-h) usage; exit 0 ;;
             --staging-dir=*) directory=${1#*=}; shift; continue ;;
             --staging-dir) [ "$#" -ge 2 ] || invalid; directory=$2; shift 2; continue ;;
+            --package=*) package_option "${1#*=}"; shift; continue ;;
+            --package) [ "$#" -ge 2 ] || invalid; package_option "$2"; shift 2; continue ;;
+            --replace=*) replacement_option "${1#*=}"; shift; continue ;;
+            --replace) [ "$#" -ge 2 ] || invalid; replacement_option "$2"; shift 2; continue ;;
             --) operands=yes; shift; continue ;;
             -*) invalid ;;
         esac
@@ -37,10 +59,11 @@ while [ "$#" -gt 0 ]; do
     count=$((count + 1))
     shift
 done
-[ -n "$first" ] && [ -n "$directory" ] || invalid
+[ -n "$directory" ] || invalid
 case "$action:$count" in
-    set-policy:1|challenge:1|receipt:1|review-url:1) ;;
-    approve:2) [ -n "$second" ] || invalid ;;
+    set-policy:1|challenge:1|receipt:1|review-url:1|enroll-finish:1) [ -n "$first" ] || invalid ;;
+    enroll-start:0) [ -n "$scope" ] || invalid ;;
+    approve:2) [ -n "$first" ] && [ -n "$second" ] || invalid ;;
     *) invalid ;;
 esac
 
@@ -103,6 +126,10 @@ cli() {
     run /dev/null "$1" "$bin/review_cli_native" --spool "$work" -- "$2" "$first" || refuse 'native review command refused'
 }
 
+enrollment() {
+    run /dev/null "$1" "$bin/enrollment_cli_native" --spool "$work" -- "$2" || refuse 'native enrollment command refused'
+}
+
 if [ "$action" != set-policy ]; then
     while [ "$directory" != / ] && [ "${directory%/}" != "$directory" ]; do directory=${directory%/}; done
     [ ! -L "$directory" ] || refuse 'staging directory must not be a symbolic link'
@@ -110,6 +137,23 @@ if [ "$action" != set-policy ]; then
     database=$directory/coven-staging.sqlite3
     /usr/bin/mkfifo -- "$work/channel"
     case "$action" in
+        enroll-start)
+            printf '%s' "$scope" | LC_ALL=C /usr/bin/sort -u > "$work/packages"
+            printf '%s' "$replacement" > "$work/replace"
+            printf '%s\n' '{"mode":"policy"}' > "$work/read"
+            exchange "$work/read" "$work/policy" review-enrollment-policy
+            enrollment "$work/request" issue-request
+            exchange "$work/request" "$work/issued" review-issue-challenge
+            enrollment "$work/result" issue-result
+            ;;
+        enroll-finish)
+            capture "$first" "$work/response"
+            enrollment "$work/read" snapshot-request
+            exchange "$work/read" "$work/snapshot" review-enrollment-snapshot
+            enrollment "$work/request" commit-request
+            exchange "$work/request" "$work/committed" review-enroll
+            enrollment "$work/result" commit-result
+            ;;
         receipt)
             cli "$work/request" receipt-request
             exchange "$work/request" "$work/receipt" review-receipt

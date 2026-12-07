@@ -12,6 +12,8 @@ usage() {
         '       coven release set-policy POLICY --staging-dir DIR' \
         '       coven release challenge|receipt|review-url SHA384 --staging-dir DIR' \
         '       coven release approve CHALLENGE ASSERTION --staging-dir DIR' \
+        '       coven release enroll-start --package NAME [--package NAME ...] [--replace CREDENTIAL] --staging-dir DIR' \
+        '       coven release enroll-finish RESPONSE --staging-dir DIR' \
         '       coven ci public-key --key SEED' \
         '       coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
         '       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]' \
@@ -46,7 +48,7 @@ if [ "${1:-}" = release ] && [ "${2:-}" = init ]; then
 fi
 if [ "${1:-}" = release ]; then
     case "${2:-}" in
-        set-policy|challenge|receipt|review-url|approve)
+        set-policy|challenge|receipt|review-url|approve|enroll-start|enroll-finish)
             shift
             exec /bin/sh "$bin/coven-native-review" "$bin" "$@"
             ;;

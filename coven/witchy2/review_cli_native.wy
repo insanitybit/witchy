@@ -1,5 +1,6 @@
 import "review/approval_bindings.wy"
 import "review/commit_request.wy"
+import "review/cli_io.wy"
 import "tuf/canonical.wy"
 import "tuf/origin.wy"
 import "tuf/release_trust.wy"
@@ -7,7 +8,6 @@ import args
 import console
 import discard
 import fs
-import json_strings
 import json_tree
 import span
 import string
@@ -51,30 +51,6 @@ fn command(spool: &Dir<Read>, mode: &String, digest: &String, out: &Console<Writ
     let sent = staged(spool, mode, digest, &release, out, err, allocator)
     release.discard()
     return sent
-
-fn read_reply(spool: &Dir<Read>, name: Text, err: &Stderr, allocator: &Allocator) -> Result<Json, U64>:
-    using wire: String = read_text(spool, name, 262155, allocator)?:
-        return parse_reply(wire.span(), err, allocator)
-
-fn read_text(spool: &Dir<Read>, name: Text, limit: U64, allocator: &Allocator) -> Result<String, U64>:
-    let Ok(file) = spool.open_snapshot(name) else Err(reason):
-        return Err(1)
-    let Ok(buffer) = file.read_text_bounded(allocator, limit) else Err(reason):
-        return Err(1)
-    return Ok(move buffer)
-
-fn parse_reply(wire: Span, err: &Stderr, allocator: &Allocator) -> Result<Json, U64>:
-    let Ok(head) = wire.split(10) else Err(reason):
-        return Err(1)
-    let Ok(body) = head.tail.split(10) else Err(reason):
-        report(err, head.head)
-        return Err(1)
-    if !body.tail.is_empty() || !head.head.equals_text("committed"):
-        if head.head.equals_text("refused") && body.tail.is_empty():
-            report(err, body.head)
-        return Err(1)
-    using payload: String = body.head.to_string(allocator)?:
-        return parse_release_json(&payload, allocator)
 
 fn staged(spool: &Dir<Read>, mode: &String, digest: &String, release: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     if !count_fields(release, 4):
@@ -154,9 +130,6 @@ fn credentials(allowed: &Json, response: &mut String, allocator: &Allocator) -> 
         _:
             return Err(1)
 
-fn quote(out: &mut String, value: &String, allocator: &Allocator) -> Result<(), U64>:
-    return append_json_string(out, allocator, value, JsonAscii)
-
 fn show_receipt(receipt: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     if !count_fields(receipt, 4):
         return Err(1)
@@ -164,11 +137,6 @@ fn show_receipt(receipt: &Json, out: &Console<Write>, allocator: &Allocator) -> 
         out.write_string(&wire)
         out.print_byte(10)
         return Ok(())
-
-fn report(err: &Stderr, reason: Span):
-    for byte in reason.as_bytes():
-        err.print_byte(*byte)
-    err.print_byte(10)
 
 fn approve_command(spool: &Dir<Read>, mode: &String, token: &String, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     using wire: String = read_text(spool, "assertion", 65536, allocator)?:

@@ -1,0 +1,167 @@
+import "review/cli_io.wy"
+import "review/commit_request.wy"
+import "tuf/coordinate.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+
+fn main(spool: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = run(&spool, &args, &out, &err, &allocator)
+    spool.close()
+    return result
+
+fn run(spool: &Dir<Read>, args: &Args, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(option) = args.get(allocator, 0) else Err(reason):
+        return Err(1)
+    using mode: String = move option:
+        if mode.equals_text("issue-request") || mode.equals_text("issue-result"):
+            return begin(spool, &mode, out, err, allocator)
+        using raw: String = read_text(spool, "response", 65536, allocator)?:
+            let response = parse_release_json(&raw, allocator)?
+            let sent = finish(spool, &mode, &response, out, err, allocator)
+            response.discard()
+            return sent
+
+fn begin(spool: &Dir<Read>, mode: &String, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let policy = read_reply(spool, "policy", err, allocator)?
+    let sent = with_scope(spool, mode, &policy, out, err, allocator)
+    policy.discard()
+    return sent
+
+fn with_scope(spool: &Dir<Read>, mode: &String, policy: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    using scope: String = read_text(spool, "packages", 262144, allocator)?:
+        using retired: String = read_text(spool, "replace", 1364, allocator)?:
+            if mode.equals_text("issue-request"):
+                return issue_request(policy, scope.span(), &retired, out, allocator)
+            let issued = read_reply(spool, "issued", err, allocator)?
+            let sent = issue_result(policy, scope.span(), &retired, &issued, out, allocator)
+            issued.discard()
+            return sent
+
+fn issue_request(policy: &Json, scope: Span, retired: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var wire: String = String.new(allocator)?:
+        wire.push_text(allocator, "{\"operation\":\"enroll-maintainer\",\"packages\":")?
+        packages(&mut wire, scope, allocator)?
+        wire.push_text(allocator, ",\"policy\":")?
+        append_json(&mut wire, policy, allocator)?
+        wire.push_text(allocator, ",\"replace\":")?
+        quote(&mut wire, retired, allocator)?
+        wire.push_text(allocator, "}")?
+        return send(&wire, out)
+
+fn issue_result(policy: &Json, scope: Span, retired: &String, issued: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(issued, 3):
+        return Err(1)
+    let token = string_field(issued, "token")?
+    let expiry = declared_integer(issued, "expires")?
+    let origin = string_field(policy, "origin")?
+    let registry = string_field(policy, "registry")?
+    using var wire: String = String.new(allocator)?:
+        wire.push_text(allocator, "{\"challenge\":")?
+        quote(&mut wire, token, allocator)?
+        wire.push_text(allocator, ",\"expires\":")?
+        wire.push_u64(allocator, expiry)?
+        wire.push_text(allocator, ",\"format\":\"coven-enrollment-1\",\"origin\":")?
+        quote(&mut wire, origin, allocator)?
+        wire.push_text(allocator, ",\"packages\":")?
+        packages(&mut wire, scope, allocator)?
+        wire.push_text(allocator, ",\"registry\":")?
+        quote(&mut wire, registry, allocator)?
+        wire.push_text(allocator, ",\"replace\":")?
+        quote(&mut wire, retired, allocator)?
+        wire.push_text(allocator, ",\"url\":\"")?
+        wire.push_part(allocator, origin, 0, origin.byte_len())?
+        wire.push_text(allocator, "/enroll\"}")?
+        return send(&wire, out)
+
+fn packages(wire: &mut String, scope: Span, allocator: &Allocator) -> Result<(), U64>:
+    wire.push_text(allocator, "[")?
+    var first = true
+    for package in scope.lines():
+        if !package_name(package):
+            return Err(1)
+        if !first:
+            wire.push_text(allocator, ",")?
+        wire.push_text(allocator, "\"")?
+        wire.push_utf8_slice(allocator, package.as_bytes())?
+        wire.push_text(allocator, "\"")?
+        first = false
+    if first:
+        return Err(1)
+    return wire.push_text(allocator, "]")
+
+fn finish(spool: &Dir<Read>, mode: &String, response: &Json, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let format = string_field(response, "format")?
+    if !count_fields(response, 4) || !format.equals_text("coven-enrollment-1"):
+        return Err(1)
+    let token = string_field(response, "challenge")?
+    let key = string_field(response, "public_key")?
+    let assertion = response.field("assertion")?
+    let ident = string_field(assertion, "rawId")?
+    let alias = string_field(assertion, "id")?
+    if !ident.eq(alias):
+        return Err(1)
+    if mode.equals_text("snapshot-request"):
+        using var wire: String = String.new(allocator)?:
+            wire.push_text(allocator, "{\"mode\":\"snapshot\",\"token\":")?
+            quote(&mut wire, token, allocator)?
+            wire.push_text(allocator, "}")?
+            return send(&wire, out)
+    if mode.equals_text("commit-request"):
+        let snapshot = read_reply(spool, "snapshot", err, allocator)?
+        let sent = commit_request(&snapshot, token, key, assertion, out, allocator)
+        snapshot.discard()
+        return sent
+    if mode.equals_text("commit-result"):
+        let policy = read_reply(spool, "committed", err, allocator)?
+        let sent = commit_result(&policy, ident, out, allocator)
+        policy.discard()
+        return sent
+    return Err(1)
+
+fn commit_request(snapshot: &Json, token: &String, key: &String, assertion: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    if !count_fields(snapshot, 2):
+        return Err(1)
+    let envelope = snapshot.field("envelope")?
+    let policy = snapshot.field("policy")?
+    using var wire: String = String.new(allocator)?:
+        wire.push_text(allocator, "{\"assertion\":")?
+        append_json(&mut wire, assertion, allocator)?
+        wire.push_text(allocator, ",\"envelope\":")?
+        append_json(&mut wire, envelope, allocator)?
+        wire.push_text(allocator, ",\"policy\":")?
+        append_json(&mut wire, policy, allocator)?
+        wire.push_text(allocator, ",\"public_key\":")?
+        quote(&mut wire, key, allocator)?
+        wire.push_text(allocator, ",\"token\":")?
+        quote(&mut wire, token, allocator)?
+        wire.push_text(allocator, "}")?
+        return send(&wire, out)
+
+fn commit_result(policy: &Json, ident: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let revision = declared_integer(policy, "revision")?
+    using digest: String = digest_json(policy, allocator)?:
+        using var wire: String = String.new(allocator)?:
+            wire.push_text(allocator, "{\"credential\":")?
+            quote(&mut wire, ident, allocator)?
+            wire.push_text(allocator, ",\"digest\":")?
+            quote(&mut wire, &digest, allocator)?
+            wire.push_text(allocator, ",\"policy\":")?
+            append_json(&mut wire, policy, allocator)?
+            wire.push_text(allocator, ",\"revision\":")?
+            wire.push_u64(allocator, revision)?
+            wire.push_text(allocator, "}")?
+            return send(&wire, out)
+
+fn send(wire: &String, out: &Console<Write>) -> Result<(), U64>:
+    if wire.byte_len() >= 262144:
+        return Err(1)
+    out.write_string(wire)
+    out.print_byte(10)
+    return Ok(())

@@ -86,6 +86,9 @@ outstanding challenges while retaining enrolled credential counters.
 The native release tools also provide `review-url`, `challenge`, `approve`,
 and `receipt`. `approve` verifies a signed WebAuthn assertion for the staged
 candidate and returns its archived evidence.
+Use `coven release enroll-start` and `coven release enroll-finish` to add or
+replace a maintainer passkey in the native staging store. A replacement must
+keep the retired credential's package scope.
 
 The native install also includes `coven ci serve`. Provision its CI
 configuration pin, OIDC keys, staging directory, nonce key, and P-384 TLS

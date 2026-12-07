@@ -45,7 +45,7 @@ for entry in inspect_release_native pack_release_native tuf_publisher_sign_nativ
     tuf_rotate_policy tuf_rotate_publish_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
     tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
     tuf_checkpoint_root_cursor tuf_get tuf_extract ci_ca_native coven_ci_native staging_install_native staging_frame_native \
-    review_policy_frame_native review_cli_native; do
+    review_policy_frame_native review_cli_native enrollment_cli_native; do
     manifest=$source/$entry.native.grants.toml
     output=$stage/bin/$entry
     case "$entry" in
@@ -76,12 +76,14 @@ done
 mv -- "$stage/ci/"* "$stage/bin/"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish \
     staging-schema stage-candidate review-policy-snapshot review-policy-install \
-    review-staged-release review-issue-challenge review-receipt review-snapshot review-commit
+    review-staged-release review-issue-challenge review-receipt review-snapshot review-commit \
+    review-enrollment-policy review-enrollment-snapshot review-enroll
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" \
     "$stage/sqlite/staging-schema" "$stage/sqlite/stage-candidate" \
     "$stage/sqlite/review-policy-snapshot" "$stage/sqlite/review-policy-install" \
     "$stage/sqlite/review-staged-release" "$stage/sqlite/review-issue-challenge" "$stage/sqlite/review-receipt" \
-    "$stage/sqlite/review-snapshot" "$stage/sqlite/review-commit" "$stage/bin/"
+    "$stage/sqlite/review-snapshot" "$stage/sqlite/review-commit" \
+    "$stage/sqlite/review-enrollment-policy" "$stage/sqlite/review-enrollment-snapshot" "$stage/sqlite/review-enroll" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
 # directory as a shell literal so that copy uses the same pinned tools.
 quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
