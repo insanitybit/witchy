@@ -200,6 +200,11 @@ thread_local! {
 }
 
 pub(super) struct Cache { directory: Directory, binding: String, known: RefCell<Option<HashMap<String, String>>>, refused: RefCell<Option<HashMap<String, String>>> }
+/// Generated executables need the same ownership and path checks as cached
+/// proof admissions before the compiler runs anything from their directory.
+pub(super) fn trusted_output_directory(path: &Path) -> bool {
+    Directory::open(path, handle::user()).is_ok()
+}
 /// Whether every name of an `axioms=` list is in the allowlist.
 fn allowlisted(axioms: &str) -> bool { axioms.split(',').filter(|name| !name.is_empty()).all(|name| AXIOMS.contains(&name)) }
 /// The names of an `axioms=` list as JSON strings, or `None` if one is outside the allowlist.

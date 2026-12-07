@@ -124,6 +124,16 @@ pub(super) fn compile(
     let (checked, measured) = analyze_gated(source, session.as_deref_mut(), Some(gate), || {
         super::compiler_session::analyze_target(source, modules, target)
     })?;
+    compile_checked(source, checked, measured, session, manifest)
+}
+
+fn compile_checked(
+    source: &str,
+    checked: std::sync::Arc<super::compiler_session::CheckedSource>,
+    measured: super::Measurements,
+    session: Option<&mut proof_session::Session>,
+    manifest: Option<Manifest<'_>>,
+) -> Result<(NativeObject, Times)> {
     // The manifest is checked against this exact checked `main`, before any proof work.
     let launch = match manifest {
         None => None,

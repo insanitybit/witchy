@@ -23,8 +23,6 @@ mod inline;
 mod ir;
 mod layout;
 mod match_arm;
-mod package_tests;
-pub use package_tests::{build_package_tests, check_test_consumer};
 mod pause;
 mod place;
 mod pointee_layout;

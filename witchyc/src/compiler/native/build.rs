@@ -109,6 +109,44 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     Ok(times)
 }
 
+/// Link an adapter checked by the package-test driver. The enclosing private
+/// suite directory is published only after the complete source snapshot is rechecked.
+pub(in crate::compiler) fn build_test_image(
+    input: &Path,
+    output: &Path,
+    source: &str,
+    snapshot: &BuildInput,
+    reviewed: std::sync::Arc<crate::compiler::compiler_session::CheckedSource>,
+    manifest: &str,
+) -> Result<(), String> {
+    let digest = proof_digest::bytes(manifest.as_bytes()).map_err(|error| error.to_string())?;
+    let gate = policy_gate(input, snapshot);
+    let mut session = proof_session::Session::publishing().map_err(|error| display(&error))?;
+    let result = (|| {
+        let (checked, measured) =
+            super::super::analyze_gated(source, session.as_mut(), Some(&gate), || Ok((reviewed, 0)))
+                .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
+        let (object, mut times) = super::compile_checked(
+            source,
+            checked,
+            measured,
+            session.as_mut(),
+            Some(super::Manifest { text: manifest, digest: digest.as_str() }),
+        )
+        .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
+        let image = super::link(output, &object, &mut times)?;
+        if let Some(checker) = &mut session {
+            checker.validate_publication().map_err(|error| display(&error))?;
+            checker.finish().map_err(|error| display(&error))?;
+        }
+        image.publish(output)
+    })();
+    if result.is_err() && let Some(checker) = &mut session {
+        checker.refuse();
+    }
+    result
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;

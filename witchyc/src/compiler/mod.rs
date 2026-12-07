@@ -1,6 +1,7 @@
 //! Type checking, proof admission, and native and WebAssembly code generation.
 //! The typed program is private to the compiler.
-pub use wasm::{build_package_tests, check_test_consumer};
+mod package_tests;
+pub use package_tests::{build_package_tests, build_native_package_tests, check_test_consumer, run_native_package_tests};
 mod parallel;
 /// The stack a thread that compiles is given (`witchyc` runs on one). The parser's limits on
 /// nesting are what stop a deep program, never the stack; only what is used is touched.

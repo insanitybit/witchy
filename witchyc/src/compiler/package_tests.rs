@@ -1,4 +1,4 @@
-//! Build Wasm package test images and adapters from one resolved source snapshot.
+//! Build package test images and adapters from one resolved source snapshot.
 use crate::compiler::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
 use crate::ast::{Declaration, Expression, Statement};
 use std::{
@@ -253,11 +253,71 @@ fn section(catalog: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SuiteTarget {
+    Wasm,
+    Native,
+}
+
+pub fn build_native_package_tests(input: &Path, output: &Path) -> Result<String, String> {
+    publish_package_tests(input, output, false, None, SuiteTarget::Native)
+}
+
+/// Run the just-published suite. The image's checked launch plan bounds stdin,
+/// stdout and execution. Each case starts in a fresh process.
+pub fn run_native_package_tests(input: &Path, output: &Path) -> Result<(), String> {
+    let parent = super::beside(output).canonicalize().map_err(|error| error.to_string())?;
+    if !super::proof_cache::trusted_output_directory(&parent) {
+        return Err("native package tests need an output directory writable only by the invoking user".into());
+    }
+    let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
+    build_native_package_tests(input, &output)?;
+    let cancelled = super::build_signal::Signals::install()?;
+    for index in 0.. {
+        let case = output.join(format!("case-{index}"));
+        if !case.is_dir() { break; }
+        if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+        let result = run_native_case(&output, &case);
+        if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+        println!("ok {}", result?);
+    }
+    Ok(())
+}
+
+fn run_native_case(output: &Path, case: &Path) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+
+    let problem = |error: std::io::Error| format!("{}: {error}", case.display());
+    let group = std::fs::read_to_string(case.join("group")).map_err(problem)?;
+    let name = std::fs::read_to_string(case.join("name")).map_err(problem)?;
+    let input = std::fs::File::open(case.join("input")).map_err(problem)?;
+    let image = output.join(format!("suite-{group}"));
+    let result = Command::new(image)
+        .env_clear()
+        .stdin(Stdio::from(input))
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(problem)?;
+    if !result.status.success() { return Err(format!("test {name} failed during execution")); }
+    if result.stdout != [0; 8] { return Err(format!("assertion failed in {name}")); }
+    Ok(name)
+}
+
 pub fn build_package_tests(
     input: &Path,
     output: &Path,
     coverage: bool,
     production: Option<&Path>,
+) -> Result<String, String> {
+    publish_package_tests(input, output, coverage, production, SuiteTarget::Wasm)
+}
+
+fn publish_package_tests(
+    input: &Path,
+    output: &Path,
+    coverage: bool,
+    production: Option<&Path>,
+    target: SuiteTarget,
 ) -> Result<String, String> {
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -279,7 +339,7 @@ pub fn build_package_tests(
         }
     };
     let result = (|| {
-        let catalog = build_snapshot(input, &temporary, coverage, production)?;
+        let catalog = build_snapshot(input, &temporary, coverage, production, target)?;
         std::fs::write(temporary.join("catalog.json"), &catalog).map_err(|e| e.to_string())?;
         std::fs::rename(&temporary, output)
             .map_err(|e| format!("publish test images to a fresh or empty directory: {e}"))?;
@@ -304,6 +364,7 @@ fn build_snapshot(
     output: &Path,
     coverage: bool,
     production: Option<&Path>,
+    target: SuiteTarget,
 ) -> Result<String, String> {
     let input = source_identity(input)?;
     if input.file_name().and_then(|n| n.to_str()) != Some("test.wy") {
@@ -328,7 +389,7 @@ fn build_snapshot(
         }
         let mut session =
             proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-        let (receipt, work) = super::build::build_image(
+        let (receipt, work) = super::wasm::build::build_image(
             &path,
             &output.join("production.wasm"),
             None,
@@ -362,7 +423,8 @@ fn build_snapshot(
     }
     graph_bytes.extend(snapshot.policy.as_deref().unwrap_or("").bytes());
     let graph = proof_digest::bytes(&graph_bytes).map_err(|e| e.to_string())?;
-    let direct = crate::compiler::compiler_session::optional_text(&input.with_extension("direct"))?;
+    let direct_path = input.with_extension("direct");
+    let direct = crate::compiler::compiler_session::optional_text(&direct_path)?;
     for p in parts.iter().filter(|p| p.local()) {
         for (_, home) in &p.edges {
             if let Some(name) = parts[*home as usize].package_name()
@@ -409,6 +471,11 @@ fn build_snapshot(
             return Err("ordinary modules cannot import test members".into());
         }
     }
+    let dialect = match target {
+        SuiteTarget::Wasm => crate::parser::Target::Wasm,
+        SuiteTarget::Native => crate::parser::Target::native_host()
+            .ok_or("native package tests need a supported native compiler host")?,
+    };
     let parse = |text: &str, offsets: &[usize]| {
         crate::parser::parse_target(
             text,
@@ -416,7 +483,7 @@ fn build_snapshot(
             &members,
             Some(starts.len() as u32 - 1),
             production_module,
-            super::TARGET,
+            dialect,
         )
         .map_err(|e| files::render(text, parts, &e))
     };
@@ -612,6 +679,25 @@ fn build_snapshot(
         .iter()
         .any(|d| matches!(d, Declaration::Function(f) if f.name == "#package_schedule"));
     let runner = parts.iter().position(|p| p.standard_module("test_runner"));
+    if target == SuiteTarget::Native {
+        if schedule {
+            return Err("native package tests do not yet support a custom case scheduler".into());
+        }
+        if cases.is_empty() {
+            return Err("test.wy imports no package test cases".into());
+        }
+        if cases.iter().any(|case| case.slots.iter().any(|(_, slot)| {
+            !matches!(slot, Slot::Allocator | Slot::OwnedAllocator)
+        })) {
+            return Err("native package tests currently admit fixtures that only require an allocator".into());
+        }
+        if groups.len() > 1 {
+            // These cases can share one adapter. A case receives only the
+            // arguments its signature requests, even when the adapter owns a heap.
+            groups.clear();
+            groups.insert(vec![Slot::Allocator], (0..cases.len()).collect());
+        }
+    }
     if schedule {
         let entry = discovery
             .declarations
@@ -818,12 +904,26 @@ fn build_snapshot(
             group_catalog.push(format!("{{\"id\":{id},\"line\":{},\"group\":{group},\"number\":{},\"parameters\":[{parameters}],\"slots\":[{slots}]}}",c.line,c.number));
         }
         let catalog = group_catalog.join(",");
+        if target == SuiteTarget::Native {
+            build_native_image(&input, output, group, &snapshot, &source, checked, dirs)?;
+            for &index in selected {
+                let case = &cases[index];
+                let prefix = output.join(format!("case-{}", case.number));
+                std::fs::create_dir(&prefix).map_err(|error| error.to_string())?;
+                std::fs::write(prefix.join("name"), format!("{}::{}", case.member, case.name))
+                    .map_err(|error| error.to_string())?;
+                std::fs::write(prefix.join("group"), group.to_string()).map_err(|error| error.to_string())?;
+                std::fs::write(prefix.join("input"), [case.number as u8]).map_err(|error| error.to_string())?;
+            }
+            catalogs.extend(group_catalog);
+            continue;
+        }
         let marker = section(&catalog)?;
         catalogs.extend(group_catalog);
         let dest = output.join(format!("{group}.wasm"));
         let mut session =
             proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-        let (receipt, work) = super::build::build_image(
+        let (receipt, work) = super::wasm::build::build_image(
             &input,
             &dest,
             None,
@@ -844,6 +944,12 @@ fn build_snapshot(
             work.json()
         ));
     }
+    if target == SuiteTarget::Native
+        && (files::BuildInput::read_under(&input, Some(root))? != snapshot
+            || crate::compiler::compiler_session::optional_text(&direct_path)? != direct)
+    {
+        return Err("test inputs changed during checking; test images were not published".into());
+    }
     let sites = sites
         .into_iter()
         .map(|(n, site)| format!("\"{n}\":{site}"))
@@ -857,6 +963,33 @@ fn build_snapshot(
         catalogs.join(","),
         images.join(",")
     ))
+}
+
+#[cfg(witchy_native_host)]
+fn build_native_image(
+    input: &Path,
+    output: &Path,
+    group: usize,
+    snapshot: &files::BuildInput,
+    source: &str,
+    checked: std::sync::Arc<CheckedSource>,
+    slots: &[Slot],
+) -> Result<(), String> {
+    // Match the package runner's default bound. Each invocation has one byte of
+    // control input, no ambient I/O, and a fresh native heap when the case needs one.
+    let heap = if slots.is_empty() { "" } else { "heap-bytes = 196608\n" };
+    let manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = 1\noutput-bytes = 32\ndeadline-ms = 100\n{heap}");
+    super::native::build::build_test_image(
+        input, &output.join(format!("suite-{group}")), source, snapshot, checked, &manifest,
+    )
+}
+
+#[cfg(not(witchy_native_host))]
+fn build_native_image(
+    _: &Path, _: &Path, _: usize, _: &files::BuildInput, _: &str,
+    _: std::sync::Arc<CheckedSource>, _: &[Slot],
+) -> Result<(), String> {
+    Err("native package tests need a supported native compiler host".into())
 }
 
 fn site_catalog(
@@ -945,7 +1078,7 @@ pub fn check_test_consumer(input: &Path, owner: &Path, output: &Path) -> Result<
         return Err("a consumer rejection cannot import package test members".into());
     }
     let mut session = proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-    super::build::build_image(
+    super::wasm::build::build_image(
         &entry,
         output,
         None,

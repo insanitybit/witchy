@@ -132,6 +132,20 @@ fn run() -> ExitCode {
             Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
         };
     }
+    if let [command, entry, out] = args.as_slice() && command == "native-package-tests" {
+        return match witchy_two::compiler::build_native_package_tests(entry.as_ref(), out.as_ref()) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+        };
+    }
+    if let [command, entry, out, flag] = args.as_slice()
+        && command == "native-package-tests" && flag == "--run"
+    {
+        return match witchy_two::compiler::run_native_package_tests(entry.as_ref(), out.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+        };
+    }
     if let [command, entry, out, rest @ ..] = args.as_slice() && matches!(command.as_str(), "package-tests" | "package-tests-coverage") {
         let production = match rest {
             [] => None, [flag,path] if flag=="--production" => Some(std::path::Path::new(path)),
