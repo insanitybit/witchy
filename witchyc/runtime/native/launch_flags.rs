@@ -963,7 +963,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"listen" | b"listen-loopback-arg" => 512,
         b"write-file" | b"write-file-sync" => 2048,
         b"grant" => 16384,
-        b"secret" | b"private-seed" => match record.field(2).map(CStr::to_bytes) {
+        b"secret" | b"private-seed" | b"private-tls-key" => match record.field(2).map(CStr::to_bytes) {
             Some(b"sign/tls13/server-p384") => super::tls_grant::TLS_SIGNER,
             _ => 32768,
         },
@@ -1574,7 +1574,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"secret" | b"private-seed" | b"store" => {
+            b"secret" | b"private-seed" | b"private-tls-key" | b"store" => {
                 #[cfg(not(witchy_native_aws_lc))]
                 return fail();
                 #[cfg(witchy_native_aws_lc)]
@@ -1597,14 +1597,19 @@ fn read_manifest(
                         // SAFETY (both calls): the buffer is writable for the
                         // length given, and validation showed that a secret
                         // record has the fields each format takes as strings.
-                        let size = if tag == b"private-seed" {
+                        let size = if matches!(tag, b"private-seed" | b"private-tls-key") {
                             let (Some(source), Some(value)) = (record.field(3), record.field(4)) else {
                                 return fail();
                             };
                             let fd = witchy_launch_open(launch, 1, source, value, c"-", c"-");
-                            if fd < 0 || !super::launch_lock::private_seed(fd) {
+                            let (sizes, refusal) = if tag == b"private-seed" {
+                                (32..=32, c"launch refused: the signing seed must be a private 32-byte file owned by this user\n")
+                            } else {
+                                (1..=super::tls_signer::MAX_KEY_BYTES as i64, c"launch refused: the TLS key must be a private PKCS#8 file owned by this user\n")
+                            };
+                            if fd < 0 || !super::launch_lock::private_file(fd, sizes) {
                                 if fd >= 0 { close(fd); }
-                                say(c"launch refused: the signing seed must be a private 32-byte file owned by this user\n", err);
+                                say(refusal, err);
                                 return Err(2);
                             }
                             unsafe {

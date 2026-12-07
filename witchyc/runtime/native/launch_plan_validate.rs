@@ -31,7 +31,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
         b"socket" | b"env" | b"grant" | b"net" | b"net-arg" | b"listen-loopback-arg" | b"socket-loopback-arg" | b"listen" | b"exec-env" | b"locked-link" => 2,
         b"output" | b"stderr" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
-        b"file" | b"input" | b"secret" | b"private-seed" | b"sqlite-publish" | b"read-alias" => 5,
+        b"file" | b"input" | b"secret" | b"private-seed" | b"private-tls-key" | b"sqlite-publish" | b"read-alias" => 5,
         b"exec" | b"local-service" | b"limit-arg" => 4,
         b"write-file" | b"write-file-sync" => 6,
         b"sqlite" | b"locked-dir" | b"locked-public-dir" => 8,

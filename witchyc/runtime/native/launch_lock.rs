@@ -74,13 +74,13 @@ fn owner_controlled(fd: c_int, public: bool) -> bool {
 }
 
 #[cfg(witchy_native_aws_lc)]
-pub(super) fn private_seed(fd: c_int) -> bool {
+pub(super) fn private_file(fd: c_int, sizes: core::ops::RangeInclusive<i64>) -> bool {
     unsafe extern "C" {
         safe fn getuid() -> u32;
     }
     stat(fd).is_some_and(|info| {
         info.uid == getuid() && u32::from(info.mode) & 0o170077 == 0o100000
-            && info.links == 1 && info.size == 32
+            && info.links == 1 && sizes.contains(&info.size)
     }) && without_access_acl(fd)
 }
 

@@ -631,7 +631,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 review.push(format!("{name}: SecretStore, {}; values from the launching environment's variables of those names, taken out at launch", granted.join(", ")));
             }
             ("secrets", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "use" | "from" | "object" | "private_seed")) {
+                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "use" | "from" | "object" | "private_seed" | "private_tls_key")) {
                     wrong(&format!("a fixed secret in a launch manifest has `use` and `from`, not `{other}`{}", if other == "also_from" { " (a plan names one source)" } else { "" }));
                     continue;
                 }
@@ -642,7 +642,12 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     Some(Value::Bool(true)) if ty == "Mldsa87Signer" => true,
                     _ => { wrong("`private_seed = true` is for an Mldsa87Signer"); continue }
                 };
-                let want = if private_seed { Want::Path } else {
+                let private_tls_key = match table.get("private_tls_key") {
+                    None => false,
+                    Some(Value::Bool(true)) if ty == "TlsSigner" => true,
+                    _ => { wrong("`private_tls_key = true` is for a TlsSigner"); continue }
+                };
+                let want = if private_seed || private_tls_key { Want::Path } else {
                     Want::Secret { signer: matches!(ty, "Signer" | "TlsSigner" | "Mldsa87Signer") }
                 };
                 let from = match resolve(&mut flags, name, from, want) { Ok(f) => f, Err(why) => { wrong(&why); continue } };
@@ -665,10 +670,15 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     records.push(vec!["object".into(), "arg".into(), flag_name.clone()]);
                     review.push(format!("{name}: the file given as --{flag_name} (DEVICE:INODE) is refused to every other grant"));
                 }
-                let source_check = if private_seed { " (a private 32-byte seed file owned by the launching user)" } else { "" };
+                let (record, source_check) = if private_seed {
+                    ("private-seed", " (a private 32-byte seed file owned by the launching user)")
+                } else if private_tls_key {
+                    ("private-tls-key", " (a private PKCS#8 key file owned by the launching user)")
+                } else {
+                    ("secret", "")
+                };
                 review.push(format!("{name}: {ty}, {what} from {}{source_check}", from.2));
                 secret_sources.push((name.to_owned(), from.0.clone(), from.1.clone()));
-                let record = if private_seed { "private-seed" } else { "secret" };
                 records.push(vec![record.into(), name.to_owned(), use_, from.0, from.1]);
             }
             // The programs are the binary author's, by name; the directory is the author's
@@ -876,7 +886,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if flags.len() > 32 { errors.push(format!("{} declared arguments; a launch plan has at most 32", flags.len())); }
     if records.len() > 512 { errors.push(format!("{} launch plan records; a launch plan has at most 512", records.len())); }
     if !errors.is_empty() { return Err(errors); }
-    let requires_aws_lc = records.iter().any(|record| matches!(record[0].as_str(), "secret" | "private-seed" | "store" | "object"));
+    let requires_aws_lc = records.iter().any(|record| matches!(record[0].as_str(), "secret" | "private-seed" | "private-tls-key" | "store" | "object"));
     let mut wire = format!("witchy-launch-plan\t{PLAN_VERSION}\t{digest}\n");
     for record in &records {
         for value in record {
@@ -1253,6 +1263,28 @@ deadline-ms = 5000
         assert!(refused(&tls.replace("fd:3", "env:KEY"), &server).contains("never a variable"));
         let writable = [parameter("socket", "Socket"), parameter("issuer", "TlsSigner"), parameter("data", "Dir<Write>")];
         assert!(refused(&format!("{tls}[dirs]\ndata = {{ root = \"/srv\" }}\n"), &writable).contains("without Exec or writable"));
+    }
+
+    #[test]
+    fn tls_launch_accepts_a_private_key_path() {
+        let signer = [parameter("issuer", "TlsSigner")];
+        let manifest = r#"[launch]
+version = 1
+[flags]
+key = { type = "path" }
+[secrets]
+issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key" }, private_tls_key = true }
+"#;
+        let document = super::super::parse(manifest).unwrap();
+        let launch = super::plan(&document, &signer, "tls.grants.toml").unwrap();
+        assert!(String::from_utf8(launch.wire).unwrap()
+            .contains("private-tls-key\tissuer\tsign/tls13/server-p384\targ\tkey\n"));
+        assert!(launch.requires_aws_lc);
+        let fd = manifest.replace("type = \"path\"", "type = \"fd\", secret = true");
+        assert!(planned(&fd, &signer).is_err());
+        let seed = manifest.replace("sign/tls13/server-p384", "sign/tuf/targets-ml-dsa-87");
+        assert!(planned(&seed, &[parameter("issuer", "Mldsa87Signer")])
+            .unwrap_err().contains("for a TlsSigner"));
     }
 
     #[test]

@@ -202,7 +202,9 @@ checked `main`, before proof work:
   is not also `[env]` or a store's secret.
   A `TlsSigner` loads a P-384 PKCS#8 key from a descriptor and can sign
   TLS server CertificateVerify transcripts. Its launch also excludes
-  writable files and directories.
+  writable files and directories. Set `private_tls_key = true` to bind the
+  key to a launch path argument. The private-file checks below also apply
+  to that key, with a size limit of 4096 bytes.
   An `Mldsa87Signer` loads a 32-byte seed from a descriptor and exposes
   signing and the public key. Its `use` fixes either an application domain
   (`sign/ml-dsa-87/DOMAIN`, with spaces escaped as `%20`) or TUF targets
