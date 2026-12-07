@@ -49,8 +49,8 @@ impl<'a> AuthorSnapshot<'a> {
         let stage = open_root(&self.stage).map_err(|error| format!("{}: {error}", self.stage.display()))?;
         for path in &self.files {
             let changed = || format!("frozen test source changed: {}", path.display());
-            let expected = read_member(&stage, path).map_err(|error| format!("{}: {error}", path.display()))?;
-            if read_member(&root, path).map_err(|_| changed())? != expected {
+            let expected = read_member(&stage, path, SOURCE_LIMIT).map_err(|error| format!("{}: {error}", path.display()))?;
+            if read_member(&root, path, SOURCE_LIMIT).map_err(|_| changed())? != expected {
                 return Err(changed());
             }
         }
@@ -98,10 +98,15 @@ fn require_absent(root: &File, path: &Path) -> Result<(), String> {
     Err(format!("frozen test project now lists local packages at {}", path.display()))
 }
 
-fn read_member(root: &File, path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn read_rejection(root: &Path, path: &Path) -> Result<Vec<u8>, String> {
+    open_root(root).and_then(|root| read_member(&root, path, 1 << 20))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn read_member(root: &File, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let file = open_member(root, path, libc::O_RDONLY | libc::O_NONBLOCK)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > SOURCE_LIMIT {
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
         return Err(io::Error::other("expected a bounded singly linked regular file"));
     }
     let mut bytes = Vec::new();

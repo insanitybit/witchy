@@ -18,9 +18,9 @@ struct NativeTestOptions<'a> {
 
 fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'static str> {
     use std::path::Path;
-    use witchy_two::compiler::{NativeTestInput, NativeTestProduction, NativeTestSelection};
+    use witchy_two::compiler::{NativeTestInput, NativeTestProduction, NativeTestRejection, NativeTestSelection};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -28,6 +28,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     let mut case_deadline = None;
     let mut frozen_packages = None;
     let mut selection = NativeTestSelection::default();
+    let (mut reject, mut expect, mut lemma) = (None, None, None);
     let mut inputs = Vec::new();
     let mut options = options.iter().map(String::as_str);
     while let Some(option) = options.next() {
@@ -35,6 +36,9 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--run" if !run => run = true,
             "--run-private" if !run => { run = true; private = true; }
             "--list" if !selection.list => selection.list = true,
+            "--reject" if reject.is_none() => reject = Some(options.next().ok_or(usage)?),
+            "--expect" if expect.is_none() => expect = Some(options.next().ok_or(usage)?),
+            "--lemma" if lemma.is_none() => lemma = Some(options.next().ok_or(usage)?),
             "--case" if selection.case.is_none() && selection.filter.is_none() => {
                 selection.case = Some(options.next().ok_or(usage)?);
             }
@@ -64,6 +68,13 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--write-dir" => inputs.push(NativeTestInput::WriteDir(options.next().ok_or(usage)?)),
             _ => return Err(usage),
         }
+    }
+    match (reject, expect, lemma) {
+        (Some(entry), Some(expect), lemma) if private && !selection.list => {
+            selection.rejection = Some(NativeTestRejection { entry, expect, lemma });
+        }
+        (None, None, None) => {}
+        _ => return Err("use --reject FILE with --expect CODE@LINE:COLUMN and an optional --lemma NAME"),
     }
     if (!run && !inputs.is_empty()) || (!private && (
         manifest_snapshot.is_some() || case_deadline.is_some() || selection.list || selection.case.is_some() || selection.filter.is_some()
@@ -223,6 +234,9 @@ fn run() -> ExitCode {
             Err(error) => { eprintln!("{error}"); return ExitCode::FAILURE; }
         };
         let result = if options.private {
+            if options.selection.rejection.is_some() {
+                witchy_two::diagnostic::show_offsets(true);
+            }
             witchy_two::compiler::run_private_native_package_tests(
                 entry.as_ref(), out.as_ref(), options.production, options.inputs.as_deref().unwrap_or_default(),
                 options.manifest_snapshot,
@@ -237,6 +251,7 @@ fn run() -> ExitCode {
         };
         return match result {
             Ok(NativeTestOutcome::Passed) => ExitCode::SUCCESS,
+            Ok(NativeTestOutcome::Failed) => ExitCode::FAILURE,
             Ok(NativeTestOutcome::NoMatches) => ExitCode::from(2),
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };

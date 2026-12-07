@@ -5,7 +5,7 @@ umask 077
 bin=$1
 shift
 usage() {
-    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
 }
 mode=auto
 case "${1:-}" in
@@ -25,7 +25,7 @@ validate_bindings() {
                 ;;
             --word|--bytes|--fixture|--read-dir|--write-dir) ;;
             --list) selected=true; shift; continue ;;
-            --case|--filter) selected=true ;;
+            --case|--filter|--reject|--expect|--lemma) selected=true ;;
             *) return 2 ;;
         esac
         if [ "$#" -lt 2 ]; then return 2; fi

@@ -87,6 +87,13 @@ pub(super) fn diagnostic(args: fmt::Arguments<'_>) {
     });
 }
 
+pub(super) fn capture_diagnostics<T>(run: impl FnOnce() -> T) -> (T, String) {
+    let previous = MESSAGES.replace(Some(String::new()));
+    let result = run();
+    let captured = MESSAGES.replace(previous).unwrap_or_default();
+    (result, captured)
+}
+
 /// Paths and authority decisions are not part of this value. Check rules read the parsed
 /// source and module boundaries. All path-based rules use the current request's Part table.
 pub(super) fn cached_analysis(

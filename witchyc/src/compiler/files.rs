@@ -886,6 +886,12 @@ impl BuildInput {
     pub(super) fn read_test_checkouts(input: &Path, root: &Path, packages: &CheckoutPackages) -> Result<Self, String> {
         Self::read_scoped(input, Some(BundleScope::Test(root, Some(packages))))
     }
+    pub(super) fn read_test_consumer(input: &Path, suite: &Path, root: &Path, packages: &CheckoutPackages) -> Result<Self, String> {
+        let (source, parts) = read_bundle_under(input, Some(BundleScope::Test(root, Some(packages))))?;
+        let policy = super::compiler_session::optional_text(&suite.with_extension("policy"))?;
+        Ok(Self { source, parts, policy })
+    }
+
     pub fn read_frozen(input: &Path) -> Result<Self, String> {
         let root = std::env::current_dir().and_then(fs::canonicalize).map_err(|e| e.to_string())?;
         let entry = input.canonicalize().map_err(|e| format!("{}: {e}", input.display()))?;

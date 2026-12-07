@@ -73,6 +73,17 @@ proofs and skip the manifest's executable cases. Combine either selector
 with `--list` to preview the matching IDs without opening any case inputs. A
 filtered run that selects no cases exits with status 2.
 
+To check an ordinary consumer that should be refused, put it under
+`tests/reject/` and name the exact diagnostic code and source position.
+Use `--lemma NAME` when the expected refusal is an unproved lemma.
+
+```sh
+grimoire test sample-lib --reject tests/reject/upper.wy --expect W0402@2:13 --lemma upper
+```
+
+Grimoire checks the consumer against the package's reviewed dependencies.
+The compiler checks the consumer in memory and emits a JSON report.
+
 To build and run the generated HTTP service, use:
 
 ```sh

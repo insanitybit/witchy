@@ -1,6 +1,8 @@
 //! Build package test images and adapters from one resolved source snapshot.
 mod case_glob;
 mod origin;
+mod rejection;
+pub use rejection::NativeTestRejection;
 
 use crate::compiler::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
 use crate::ast::{Declaration, Expression, Statement};
@@ -305,6 +307,7 @@ pub struct NativeTestSelection<'a> {
     pub list: bool,
     pub case: Option<&'a str>,
     pub filter: Option<&'a str>,
+    pub rejection: Option<NativeTestRejection<'a>>,
 }
 
 struct NativeRun<'a> {
@@ -429,6 +432,7 @@ impl LocalTestCheckouts {
 
 pub enum NativeTestOutcome {
     Passed,
+    Failed,
     NoMatches,
 }
 
@@ -479,7 +483,13 @@ pub fn run_private_native_package_tests(
         bindings, cases: Vec::new(), transient: true, case_deadline,
         releases, selection, listing: Vec::new(),
     };
-    build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run), checkouts.as_ref())?;
+    let report = if let Some(request) = &run.selection.rejection {
+        let checkouts = checkouts.as_ref().ok_or("a rejection needs a reviewed project manifest")?;
+        Some(request.check(input, checkouts, releases)?)
+    } else {
+        build_snapshot(input, &scratch.0, false, production.map(Production::Native), SuiteTarget::Native, Some(&mut run), checkouts.as_ref())?;
+        None
+    };
     check_manifest()?;
     if let Some(checkouts) = &checkouts && LocalTestCheckouts::read(input, production)? != *checkouts {
         return Err("checkout package listing or policy changed during checking".into());
@@ -489,6 +499,11 @@ pub fn run_private_native_package_tests(
             return Err("frozen packages changed during checking; test cases did not run".into());
         }
         author.check_current(production)?;
+    }
+    if let Some(report) = report {
+        if cancelled.stopped() { return Err("package test rejection check interrupted".into()); }
+        println!("{report}");
+        return Ok(if report.matched { NativeTestOutcome::Passed } else { NativeTestOutcome::Failed });
     }
     if run.selection.list {
         if cancelled.stopped() { return Err("package test listing interrupted".into()); }
