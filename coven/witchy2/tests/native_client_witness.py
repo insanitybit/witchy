@@ -161,10 +161,33 @@ def check(client, fixture, work):
             assert json.loads(retried.stdout) == {"digest": digest, "publisher": publisher, "snapshot": snapshot,
                                                  "snapshot_version": 2, "target": target}
             assert cancelled.read_bytes() == payload
+            catalog_begin = len(routes)
+            timestamp = pin(responses["/metadata/timestamp.json"])
+            catalog_args = [client, "tuf", "catalog", "--registry", origin, "--id", "test",
+                            "--root", root, "--root-pin", root_pin, "--trust", trust,
+                            "--trust-pin", trust_pin, "--ca-file", ca, "--ca-pin", ca_pin,
+                            "--expect-snapshot", snapshot, "--expect-timestamp", timestamp]
+            invalid_catalog = [*catalog_args[:-1], "not-a-pin"]
+            invalid = subprocess.run(invalid_catalog, env=environment, cwd=work,
+                                     capture_output=True, timeout=10)
+            assert invalid.returncode and not invalid.stdout and len(routes) == catalog_begin, invalid
+            listing = subprocess.run(catalog_args, env=environment, cwd=work, capture_output=True, timeout=30)
+            versions_file = fixture / "catalog-versions"
+            versions = versions_file.read_text().splitlines() if versions_file.is_file() else ["1.0.0"]
+            entries = [{"name": "lib", "version": version, "target": target, "length": len(bundle)}
+                       for version in versions]
+            catalog = {"ca_pin": ca_pin, "registry": "test", "releases": entries, "snapshot": snapshot,
+                       "snapshot_version": 2, "timestamp": timestamp}
+            assert (listing.returncode, listing.stdout, listing.stderr) == (0, wire(catalog) + b"\n", b""), listing
+            assert routes[catalog_begin:] == routes[1:6]
+            catalog_args[-1] = pin(b"another timestamp")
+            refused = subprocess.run(catalog_args, env=environment, cwd=work, capture_output=True, timeout=30)
+            assert refused.returncode and not refused.stdout, refused
+            assert (cache / "coven-fetch-history").read_bytes() == checkpoint
         finally:
             stopped.set()
             running.result(timeout=8)
-    print("Installed native Coven fetched the exact package and resumed from durable state without Python or Wasmtime on PATH")
+    print("Installed native Coven fetched the exact package and catalog without Python or Wasmtime on PATH")
 
 
 if __name__ == "__main__":

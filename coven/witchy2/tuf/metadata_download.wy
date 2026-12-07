@@ -35,7 +35,10 @@ fn metadata_filename(role: Span, version: U64, allocator: &Allocator) -> Result<
 
 pub fn stage_roles(tools: &Exec, args: &Args, cache: &Dir<Write>, roles: Span, allocator: &Allocator) -> Result<(), U64>:
     var at: U64 = 0
-    while at < roles.len():
+    // Bound each request's deadline. The verifier asks for the rest on the next pass.
+    for _ in 0..16:
+        if at == roles.len():
+            break
         let reference = requested_role(roles, &mut at)?
         let Ok(stage): Dir<Write> = cache.dir("fetch-stage") else Err(error):
             return Err(1)

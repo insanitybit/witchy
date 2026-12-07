@@ -31,5 +31,5 @@ tuf/release_trust.wy: nothing ; no unchecked ; digest sha384:9b9bea9e73a8730848a
 tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ac6176a5671edd09e7b5d943b103bc4c461c2d82b65021abd47527a8a122ce4d9a2725f1755f274d43eebaccf333b2c0
 <standard>/wasm-fs.wy: File<Write> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
 tuf/fetch_checkpoint.wy: Console<Write>, File<Write> ; no unchecked ; digest sha384:4ecfe056c2cf9377afe260fc5ffa66f754d1c9791a958c8a6a87fe266c448f811b78c309a33380d84fa74729928af030
-tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:0baf7642b2d7d2344b76dbb1a668020f9d027cdbbe3ef1f06333e39b0ba08911492c08b4a766984e31eeb8bf12798232
+tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:7b5cf331dae30e497f433ca67ffae8a4fcb21dafc3b4cec53514d5aa2c7082ded0f02903da267753ca7e01521ce94101
 tuf_checkpoint_root_file.wy: Allocator, Console<Read>, Console<Write>, File<Write> ; no unchecked ; digest sha384:1aeed044db8c9b9e6836100e04e3a217428cc32181bd8cf3a03e8b6e1a3ea023bfed68144df47277c09cd352481a6314

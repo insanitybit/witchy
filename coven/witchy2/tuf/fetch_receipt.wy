@@ -113,7 +113,7 @@ fn validate_role_requests(body: Span) -> Result<(), U64>:
             return Err(1)
     return Ok(())
 
-fn receipt_line(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
+pub fn receipt_line(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
     let Ok(parts): Halves = wire.part(*cursor, wire.len()).split(10) else Err(rest):
         return Err(1)
     *cursor += parts.head.len() + 1
@@ -144,7 +144,13 @@ fn target_route(route: Span, target: Span) -> Bool:
         return false
     return parts.tail.part(0, 96).same(target.part(7, 103)) && parts.tail.byte_or_end(96) == '.' && version_bundle(parts.tail.part(97, parts.tail.len()))
 
-fn check_catalog_row(line: Span) -> Result<(), U64>:
+pub type CatalogRow:
+    name: Span
+    version: Span
+    target: Span
+    length: U64
+
+pub fn catalog_row(line: Span) -> Result<CatalogRow, U64>:
     let Ok(fields): Halves = line.split(' ') else Err(rest):
         return Err(1)
     let Ok(coordinate): Halves = fields.head.split('/') else Err(rest):
@@ -155,7 +161,7 @@ fn check_catalog_row(line: Span) -> Result<(), U64>:
         return Err(1)
     let target = receipt_pin(digest_and_size.head)?
     let size = receipt_number(digest_and_size.tail, 2097152)?
-    return Ok(())
+    return Ok(CatalogRow(coordinate.head, coordinate.tail.part(0, coordinate.tail.len() - 6), target, size))
 
 fn catalog_snapshot(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
     let version = receipt_number(receipt_line(wire, cursor)?, 9007199254740991)?
@@ -165,7 +171,7 @@ fn catalog_snapshot(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
     while wire.len() - *cursor > 208:
         if releases == 4096:
             return Err(1)
-        check_catalog_row(receipt_line(wire, cursor)?)?
+        catalog_row(receipt_line(wire, cursor)?)?
         releases += 1
     return Ok(snapshot)
 

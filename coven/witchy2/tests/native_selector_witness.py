@@ -19,7 +19,7 @@ CATALOG_BYTES = 4096 * 216 + 1024
 FS_LIMIT = 1 << 40
 
 
-def generate(directory, library, signed_release=None):
+def generate(directory, library, signed_release=None, additional_versions=()):
     oracle = SigningOracle(library)
     handles = []
 
@@ -77,11 +77,17 @@ def generate(directory, library, signed_release=None):
         ]}
         top = signed("targets", 1, [targets], targets={}, delegations=delegations)
         offer = {"length": len(target), "hashes": {"sha384": sha384(target).hexdigest()}}
+        delegated_targets = {COORDINATE: offer}
+        for version in additional_versions:
+            delegated_targets[f"lib/{version}.coven"] = offer
+        if additional_versions:
+            ordered = sorted(["1.0.0", *additional_versions], key=lambda version: tuple(map(int, version.split("."))))
+            (directory / "catalog-versions").write_text("\n".join(ordered) + "\n")
         for version in (1, 2):
             cache = directory / f"cache-{version}"
             (cache / "root_history").mkdir(parents=True)
             (cache / "root_history/2.root.json").write_bytes(root_next)
-            role = signed("targets", version, [delegated], targets={COORDINATE: offer})
+            role = signed("targets", version, [delegated], targets=delegated_targets)
             # Exercise a supported snapshot and rollback checkpoint over 1 MiB.
             pad = ["p" * 8192] * 144 if version == 2 else []
             snap = signed("snapshot", version, [snapshot], fixture_padding=pad,

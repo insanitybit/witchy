@@ -1,0 +1,116 @@
+import "fetch_receipt.wy"
+import discard
+import discard_core
+import json_strings
+import sort
+import span
+import string
+import text
+import vec
+
+type CatalogEntry:
+    name: [U64; 8]
+    start: U64
+    end: U64
+    major: U64
+    minor: U64
+    patch: U64
+
+impl Discard for CatalogEntry:
+    fn discard(self: CatalogEntry):
+        let CatalogEntry(name, start, end, major, minor, patch) = move self
+
+impl Before for CatalogEntry:
+    fn before(self: &CatalogEntry, other: &CatalogEntry) -> Bool:
+        for i in 0..8:
+            let a = (*self).name[i]
+            let b = (*other).name[i]
+            if a != b:
+                return a < b
+        if (*self).major != (*other).major:
+            return (*self).major < (*other).major
+        if (*self).minor != (*other).minor:
+            return (*self).minor < (*other).minor
+        return (*self).patch < (*other).patch
+
+fn entry(row: CatalogRow, start: U64, end: U64) -> Result<CatalogEntry, U64>:
+    let Ok(major): Halves = row.version.split('.') else Err(rest):
+        return Err(1)
+    let Ok(minor): Halves = major.tail.split('.') else Err(rest):
+        return Err(1)
+    var name: [U64; 8] = [0; 8]
+    if row.name.len() > 64:
+        return Err(1)
+    // Eight big-endian, zero-padded words preserve ASCII name ordering.
+    for i in 0..8:
+        var word: U64 = 0
+        for j in 0..8:
+            let at = i * 8 + j
+            let byte = if at < row.name.len(): row.name.byte_or_end(at) else: 0
+            word = (word << 8) | byte
+        name[i] = word
+    return Ok(CatalogEntry(name, start, end, major.head.parse_u64()?, minor.head.parse_u64()?, minor.tail.parse_u64()?))
+
+pub fn render_catalog(receipt: &String, registry: &String, ca: &String, expected_snapshot: &String, expected_timestamp: &String, allocator: &Allocator) -> Result<String, U64>:
+    let wire = receipt.span()
+    let pins = selected_history(wire)?
+    if !matches(expected_snapshot, pins.snapshot) || !matches(expected_timestamp, pins.timestamp):
+        return Err(1)
+    var at: U64 = 0
+    if !receipt_line(wire, &mut at)?.equals_text("catalog"):
+        return Err(1)
+    let version = receipt_number(receipt_line(wire, &mut at)?, 9007199254740991)?
+    let snapshot = receipt_line(wire, &mut at)?
+    using var releases: Vec<CatalogEntry> = Vec.new(allocator, 32)?:
+        while wire.len() - at > 208:
+            let start = at
+            let row = catalog_row(receipt_line(wire, &mut at)?)?
+            let parsed = entry(row, start, at - 1)?
+            if let Err(full) = releases.push_mut(allocator, parsed):
+                return Err(1)
+        sort(&mut releases)
+        return encode(&releases, wire, registry, ca, snapshot, version, pins.timestamp, allocator)
+
+fn matches(expected: &String, actual: Span) -> Bool:
+    return expected.byte_len() == 0 || expected.span().same(actual)
+
+fn encode(releases: &Vec<CatalogEntry>, wire: Span, registry: &String, ca: &String, snapshot: Span, version: U64, timestamp: Span, allocator: &Allocator) -> Result<String, U64>:
+    using var result: String = String.with_capacity(allocator, 384 + releases.len() * 192)?:
+        result.push_text(allocator, "{")?
+        if ca.byte_len() != 0:
+            receipt_pin(ca.span())?
+            result.push_text(allocator, "\"ca_pin\":")?
+            append_json_string(&mut result, allocator, ca, JsonAscii)?
+            result.push_text(allocator, ",")?
+        result.push_text(allocator, "\"registry\":")?
+        append_json_string(&mut result, allocator, registry, JsonAscii)?
+        result.push_text(allocator, ",\"releases\":[")?
+        write_releases(&mut result, releases, wire, allocator)?
+        result.push_text(allocator, "],\"snapshot\":\"")?
+        result.push_utf8_slice(allocator, snapshot.as_bytes())?
+        result.push_text(allocator, "\",\"snapshot_version\":")?
+        result.push_u64(allocator, version)?
+        result.push_text(allocator, ",\"timestamp\":\"")?
+        result.push_utf8_slice(allocator, timestamp.as_bytes())?
+        result.push_text(allocator, "\"}\n")?
+        return Ok(move result)
+
+fn write_releases(result: &mut String, releases: &Vec<CatalogEntry>, wire: Span, allocator: &Allocator) -> Result<(), U64>:
+    let rows = releases.as_slice()
+    for index in 0..rows.len():
+        let item = &rows[index]
+        let row = catalog_row(wire.part((*item).start, (*item).end))?
+        if index > 0:
+            if !rows[index - 1].before(item):
+                return Err(1)
+            result.push_text(allocator, ",")?
+        result.push_text(allocator, "{\"length\":")?
+        result.push_u64(allocator, row.length)?
+        result.push_text(allocator, ",\"name\":\"")?
+        result.push_utf8_slice(allocator, row.name.as_bytes())?
+        result.push_text(allocator, "\",\"target\":\"")?
+        result.push_utf8_slice(allocator, row.target.as_bytes())?
+        result.push_text(allocator, "\",\"version\":\"")?
+        result.push_utf8_slice(allocator, row.version.as_bytes())?
+        result.push_text(allocator, "\"}")?
+    return Ok(())

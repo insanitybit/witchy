@@ -4,29 +4,31 @@ set -eu
 umask 077
 
 usage() {
-    printf '%s\n' 'Usage: coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]'
+    printf '%s\n' \
+        'Usage: coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
+        '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
 
 if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
     usage
     exit 0
 fi
-if [ "$#" -lt 2 ] || [ "$1" != tuf ] || [ "$2" != fetch ]; then
+if [ "$#" -lt 2 ] || [ "$1" != tuf ] || { [ "$2" != fetch ] && [ "$2" != catalog ]; }; then
     usage >&2
     exit 2
 fi
+action=$2
 shift 2
 if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
     usage
     exit 0
 fi
-if [ "$#" -lt 2 ]; then
-    usage >&2
-    exit 2
+coordinate=
+if [ "$action" = fetch ]; then
+    if [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
+    coordinate=$1/$2.coven
+    shift 2
 fi
-name=$1
-version=$2
-shift 2
 registry= id= root= root_pin= trust= trust_pin= output= ca= ca_pin= snapshot= target= source=
 while [ "$#" -gt 0 ]; do
     flag=$1
@@ -45,18 +47,19 @@ while [ "$#" -gt 0 ]; do
         --root-pin) root_pin=$value ;;
         --trust) trust=$value ;;
         --trust-pin) trust_pin=$value ;;
-        --out) output=$value ;;
+        --out) test "$action" = fetch || { usage >&2; exit 2; }; output=$value ;;
         --ca-file) ca=$value ;;
         --ca-pin) ca_pin=$value ;;
         --expect-snapshot) snapshot=$value ;;
-        --expect-target) target=$value ;;
-        --expect) source=$value ;;
+        --expect-target) test "$action" = fetch || { usage >&2; exit 2; }; target=$value ;;
+        --expect) test "$action" = fetch || { usage >&2; exit 2; }; source=$value ;;
+        --expect-timestamp) test "$action" = catalog || { usage >&2; exit 2; }; target=$value ;;
         *) usage >&2; exit 2 ;;
     esac
 done
 
 if [ -z "$registry" ] || [ -z "$id" ] || [ -z "$root" ] || [ -z "$root_pin" ] ||
-   [ -z "$trust" ] || [ -z "$trust_pin" ] || [ -z "$output" ]; then
+   [ -z "$trust" ] || [ -z "$trust_pin" ] || { [ "$action" = fetch ] && [ -z "$output" ]; }; then
     usage >&2
     exit 2
 fi
@@ -73,12 +76,14 @@ bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(realpath -- "$root")
 trust=$(realpath -- "$trust")
 ca=$(realpath -- "$ca")
-output_dir=$(CDPATH='' cd -- "$(dirname -- "$output")" && pwd -P)
-output=$output_dir/$(basename -- "$output")
+if [ "$action" = fetch ]; then
+    output_dir=$(CDPATH='' cd -- "$(dirname -- "$output")" && pwd -P)
+    output=$output_dir/$(basename -- "$output")
+fi
 trust_bytes=$(wc -c < "$trust" | tr -d '[:space:]')
 state=${XDG_STATE_HOME:-${HOME:?}/.local/state}/coven/tuf
 mkdir -p -- "$state/.native-client-lock"
 state=$(CDPATH='' cd -- "$state" && pwd -P)
 exec "$bin/coven-fetch-native" --state "$state" --guard "$state/.native-client-lock" --root "$root" --trust "$trust" -- \
-    "$registry" "$id" "$root_pin" "$trust_pin" "$name/$version.coven" \
+    "$registry" "$id" "$root_pin" "$trust_pin" "$coordinate" \
     "$ca" "$ca_pin" "$output" "$snapshot" "$target" "$source" "$trust_bytes"

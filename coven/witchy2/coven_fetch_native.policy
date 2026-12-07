@@ -13,7 +13,7 @@
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:d0626adff3485a27c1f6393dfae022195daa50a05beec28066d2ff83a56f30f67ec24e56cc2977d6abe3b3c1fcf928f6
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
-tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:0baf7642b2d7d2344b76dbb1a668020f9d027cdbbe3ef1f06333e39b0ba08911492c08b4a766984e31eeb8bf12798232
+tuf/fetch_receipt.wy: nothing ; no unchecked ; digest sha384:7b5cf331dae30e497f433ca67ffae8a4fcb21dafc3b4cec53514d5aa2c7082ded0f02903da267753ca7e01521ce94101
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:f83f9c37db8c199cec7e87059270ae8797aea0414cde8db41d62ea3252b743f93a177c62aecaf4ccad0468c387583052
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:641cdc64eeb5883cb12d949a82f18216978832a8c606d13a7426dfee310ba6efa1934d07b7f90c9940e8650d52383302
 <standard>/wasm-json.wy: nothing ; no unchecked ; digest sha384:89f2ed25d70165349c19f0630b2a99e2df6ddd95a13d7900bd589464a72e9aaf1b609a55af47c502bccebf0af1f7fd49
@@ -33,4 +33,5 @@ tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ac
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:8e5dd8845da141a5231ee83182cf9a8794817fd7e5856fe6d92d5d5f2f23ad6906dd6287fd48936712a52c5a390c919c
 <standard>/wasm-exec.wy: Allocator, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:814c1785aae6b49f3e64a0bcf82e337a3ee7cb04f8db2cb2dbb59d6551e2a25fa904fac3f4b0d736cdad439c9dd36c71
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:d755abb0455940da55e651d19371d7dac21bca9c3299aef6b721ed624465495a2bdad0d09d10370c5375c5fbd83c8c45
-coven_fetch_native.wy: Allocator, Args, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run, Stderr ; no unchecked ; digest sha384:a0b7cf143bb10dcf6fc78dbeac830884e19e74daf3a08b0b713a5522123e8f43b7cb123f87f59d6aef273edffc1313cb
+tuf/catalog_output.wy: Allocator ; no unchecked ; digest sha384:04fbc5238957f3aaff22968483fd00d0f957a4604c1b98e74438f1a7c4783e94a24627edbb483308a5a47b036dbb1575
+coven_fetch_native.wy: Allocator, Args, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run, Stderr ; no unchecked ; digest sha384:2b9cbae050ae9570675344de0e35201d0f5442828d9ee08b2e87d48388676e437430137c5b6dbe4c33e686ca44122b94

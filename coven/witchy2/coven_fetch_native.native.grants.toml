@@ -27,12 +27,12 @@ args = { count = 12, max-bytes = 10240 }
 err = true
 
 [limits]
-deadline-ms = 4800000
-exec-deadline-ms = 77000
+deadline-ms = 6000000
+exec-deadline-ms = 330000
 exec-processes = 270
-exec-bytes = 65536
+exec-bytes = 1048576
 heap-bytes = 8388608
 file-bytes = 512000
 input-bytes = 262145
 fs-bytes = 524288
-output-bytes = 1024
+output-bytes = 1048576

@@ -455,7 +455,7 @@ python3 coven/witchy2/tests/native_selection_checkpoint_witness.py \
   "$work/selector" "$work/selection-checkpoint" "$selector_fixture"
 ```
 
-### Install the native HTTPS fetch client
+### Install the native HTTPS client
 
 Run this from the repository root with a native `witchyc` built with the
 pinned AWS-LC FIPS provider and the pinned Lean SDK configured in
@@ -468,15 +468,21 @@ coven/install-native "$prefix" witchyc/target/release/witchyc
   --registry "$https_origin" --id "$registry_id" \
   --root root.json --root-pin "$root_pin" \
   --trust trust.json --trust-pin "$trust_pin" --out lib.coven
+
+"$prefix/bin/coven" tuf catalog \
+  --registry "$https_origin" --id "$registry_id" \
+  --root root.json --root-pin "$root_pin" \
+  --trust trust.json --trust-pin "$trust_pin"
 ```
 
 Use `--ca-file` and `--ca-pin` for a separately provisioned mirror CA,
-and `--expect-snapshot`, `--expect-target`, and `--expect` for lockfile
-pins. Installation claims a fresh prefix. The client reads and updates the
-existing Coven TUF cache under `XDG_STATE_HOME` or `~/.local/state`.
-Each fetch refreshes its working metadata from the mirror and leaves the
-durable rollback state available for the next command. This native
-installer provides `coven tuf fetch` for HTTPS origins.
+and `--expect-snapshot`, `--expect-target`, and `--expect` for fetch
+pins. Catalog accepts `--expect-snapshot` and `--expect-timestamp`.
+Installation claims a fresh prefix. The client updates the existing Coven
+TUF cache under `XDG_STATE_HOME` or `~/.local/state`. Both commands
+refresh their working metadata from the mirror and preserve the durable
+rollback state for the next command. Catalog returns canonical JSON with
+release coordinates sorted by package name and numeric version.
 
 ### Qualify locked selection from staged metadata
 
