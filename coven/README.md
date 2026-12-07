@@ -80,6 +80,9 @@ verified receipt as JSON. The signer and HTTPS worker use separate grants.
 Use `coven release init --staging-dir DIR` to provision a private staging
 database. `coven stage BUNDLE --staging-dir DIR` stages a local candidate
 and prints its digest and coordinates. Both commands use native SQLite workers.
+Use `coven release set-policy POLICY --staging-dir DIR` to install the
+maintainer approval policy. A replacement increments the revision and clears
+outstanding challenges while retaining enrolled credential counters.
 
 The native install also includes `coven ci serve`. Provision its CI
 configuration pin, OIDC keys, staging directory, nonce key, and P-384 TLS

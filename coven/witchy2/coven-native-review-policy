@@ -1,0 +1,115 @@
+#!/bin/sh
+set -eu
+umask 077
+
+bin=$1
+shift
+usage() {
+    printf '%s\n' 'usage: coven release set-policy POLICY --staging-dir DIR'
+}
+refuse() {
+    printf 'coven review: %s\n' "$*" >&2
+    exit 2
+}
+invalid() {
+    usage >&2
+    exit 2
+}
+
+policy= directory= operands=no
+while [ "$#" -gt 0 ]; do
+    if [ "$operands" = no ]; then
+        case "$1" in
+            --help|-h) usage; exit 0 ;;
+            --staging-dir=*) directory=${1#*=}; shift; continue ;;
+            --staging-dir) [ "$#" -ge 2 ] || invalid; directory=$2; shift 2; continue ;;
+            --) operands=yes; shift; continue ;;
+            -*) invalid ;;
+        esac
+    fi
+    [ -z "$policy" ] || invalid
+    policy=$1
+    shift
+done
+[ -n "$policy" ] && [ -n "$directory" ] || invalid
+case "$policy" in /*) ;; *) policy=$PWD/$policy ;; esac
+
+work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-review-policy.XXXXXX")
+child= feeder= starting=no cancelled=
+cleanup() {
+    if [ -n "$feeder" ]; then kill -TERM "$feeder" 2>/dev/null || :; fi
+    if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    if [ -n "$feeder" ]; then wait "$feeder" 2>/dev/null || :; fi
+    /bin/rm -rf -- "$work"
+}
+cancel() {
+    if [ "$starting" = yes ]; then cancelled=$1; else exit "$1"; fi
+}
+trap cleanup EXIT
+trap 'cancel 129' HUP
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+
+run() {
+    input=$1 output=$2
+    shift 2
+    starting=yes
+    "$@" < "$input" > "$output" 2> "$work/worker-error" &
+    child=$!
+    starting=no
+    if [ -n "$cancelled" ]; then exit "$cancelled"; fi
+    code=0
+    wait "$child" || code=$?
+    child=
+    if [ -s "$work/worker-error" ]; then /bin/cat -- "$work/worker-error" >&2; fi
+    return "$code"
+}
+
+exchange() {
+    request=$1 reply=$2 worker=$3
+    starting=yes
+    /bin/cat -- "$request" > "$work/channel" &
+    feeder=$!
+    run "$work/channel" "$reply" "$bin/$worker" --database "$database" || refuse 'native policy transaction stopped'
+    code=0
+    wait "$feeder" || code=$?
+    feeder=
+    [ "$code" -eq 0 ] || refuse 'could not send the native policy request'
+}
+
+run /dev/null "$work/policy" "$bin/witchy-local-relay" open --regular-input 6 1 65536 "$policy" -- \
+    /bin/sh -c 'exec /usr/bin/head -c 65537 <&6' || refuse 'cannot read the proposed policy'
+[ "$(/usr/bin/wc -c < "$work/policy")" -le 65536 ] || refuse 'release policy exceeds the size limit'
+run /dev/null "$work/provision" /bin/sh "$bin/coven-native-staging" "$bin" init --staging-dir "$directory" ||
+    refuse 'could not initialize the private staging database'
+directory=$(CDPATH='' cd -- "$directory" && pwd -P)
+database=$directory/coven-staging.sqlite3
+/usr/bin/mkfifo -- "$work/channel"
+printf R > "$work/read"
+
+for attempt in 1 2; do
+    exchange "$work/read" "$work/snapshot" review-policy-snapshot
+    run /dev/null "$work/write" "$bin/review_policy_frame_native" --spool "$work" || refuse 'cannot frame the current and proposed policies'
+    exchange "$work/write" "$work/result" review-policy-install
+    {
+        IFS= read -r status || refuse 'missing policy result'
+        case "$status" in
+            committed)
+                IFS= read -r receipt || refuse 'incomplete policy receipt'
+                if IFS= read -r extra || [ -n "$extra" ]; then refuse 'invalid policy receipt'; fi
+                printf '%s\n' "$receipt"
+                exit 0
+                ;;
+            refused)
+                IFS= read -r reason || refuse 'incomplete policy refusal'
+                if [ "$attempt" -eq 1 ] && [ "$reason" = 'release policy changed during installation' ]; then continue; fi
+                refuse "$reason"
+                ;;
+            *) refuse "$status" ;;
+        esac
+    } < "$work/result"
+done

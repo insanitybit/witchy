@@ -1,0 +1,40 @@
+import console
+import discard
+import fs
+import span
+import text
+import vec
+
+fn main(spool: Dir<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let result = frame(&spool, &out, &allocator)
+    spool.close()
+    return result
+
+fn frame(spool: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var previous: Vec<U8> = Vec.filled(allocator, 65546, 0)?:
+        using var proposed: Vec<U8> = Vec.filled(allocator, 65536, 0)?:
+            let saved_length = read(spool, "snapshot", previous.as_mut_slice())?
+            let next_length = read(spool, "policy", proposed.as_mut_slice())?
+            let saved = Span.of(previous.as_slice().part(0, saved_length))
+            if !saved.starts_with_text("snapshot\n") || saved_length == 9 || next_length == 0:
+                return Err(1)
+            out.print_byte('W')
+            length(out, saved_length - 9)
+            length(out, next_length)
+            out.write_bytes(saved.part(9, saved_length).as_bytes())
+            out.write_bytes(proposed.as_slice().part(0, next_length))
+            return Ok(())
+
+fn read(spool: &Dir<Read>, name: Text, bytes: &mut [U8]) -> Result<U64, U64>:
+    let Ok(file) = spool.open_snapshot(name) else Err(reason):
+        return Err(1)
+    let copied = file.read_to_end_into(bytes)
+    file.close()
+    let Ok(size) = copied else Err(reason):
+        return Err(1)
+    return Ok(size)
+
+fn length(out: &Console<Write>, size: U64):
+    out.print_byte(U8.truncate(size >> 16))
+    out.print_byte(U8.truncate(size >> 8))
+    out.print_byte(U8.truncate(size))
