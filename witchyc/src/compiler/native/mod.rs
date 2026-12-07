@@ -124,7 +124,7 @@ pub(super) fn compile(
     let (checked, measured) = analyze_gated(source, session.as_deref_mut(), Some(gate), || {
         super::compiler_session::analyze_target(source, modules, target)
     })?;
-    compile_checked(source, checked, measured, session, manifest)
+    compile_checked(source, checked, measured, session, manifest, None)
 }
 
 fn compile_checked(
@@ -133,6 +133,7 @@ fn compile_checked(
     measured: super::Measurements,
     session: Option<&mut proof_session::Session>,
     manifest: Option<Manifest<'_>>,
+    selected: Option<&mut super::proof::SelectedProofs<'_>>,
 ) -> Result<(NativeObject, Times)> {
     // The manifest is checked against this exact checked `main`, before any proof work.
     let launch = match manifest {
@@ -191,7 +192,7 @@ fn compile_checked(
     let unreached = catalog.unreached_by_plan(&plan);
     let (goals, left_out) = unreached.select(goals);
     let proved = goals.proved_arithmetic.clone();
-    let proofs = verify_build(&syntax, source, goals, session, &left_out)?;
+    let proofs = verify_build(&syntax, source, goals, session, &left_out, selected)?;
     times.proof_ns = phase.elapsed().as_nanos();
     times.lean_invocations = proofs.invocations;
     times.proof = proofs.measurements;

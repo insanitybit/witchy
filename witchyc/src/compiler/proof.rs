@@ -135,10 +135,29 @@ fn goals(program: &a::Program) -> Result<Vec<Goal>> {
 }
 
 pub(super) struct Checked { pub inventory: String, pub fresh: String, pub invocations: usize, pub measurements: super::proof_measure::Measurements }
+/// The selected declaration's checked statements, in the same order as the
+/// build inventory. A later image can update the outcome of the same statement.
+pub(super) struct SelectedProofs<'a> {
+    pub declaration: &'a str,
+    pub rows: Vec<(String, &'static str)>,
+}
+
+impl SelectedProofs<'_> {
+    fn complete(&mut self, statements: std::collections::BTreeMap<usize, (String, &'static str)>) {
+        for (digest, outcome) in statements.into_values() {
+            if let Some((_, old)) = self.rows.iter_mut().find(|(known, _)| *known == digest) {
+                *old = outcome;
+            } else {
+                self.rows.push((digest, outcome));
+            }
+        }
+    }
+}
+
 /// Call only after the entire runtime/type checker has succeeded. Every public
 /// compile/inspect route uses this same function; there is no unchecked mode.
 pub(super) fn check(program: &a::Program, source: &str, source_goals:Vec<Goal>) -> Result<Checked> {
-    check_prepared(program, source, super::proof_body::Prepared::goals_only(source_goals), None, &mut Refusal::default())
+    check_prepared(program, source, super::proof_body::Prepared::goals_only(source_goals), None, &mut Refusal::default(), None)
 }
 /// A refused obligation, recorded so the build can say what failed: where (a call's site), and
 /// how long the request that refused it ran.
@@ -851,7 +870,7 @@ pub(super) fn request_sizes(goals: &[Goal]) -> Result<Vec<usize>> {
         Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
     }).collect()
 }
-pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super::proof_body::Prepared, mut session: Option<&mut super::proof_session::Session>, refusal: &mut Refusal) -> Result<Checked> {
+pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super::proof_body::Prepared, mut session: Option<&mut super::proof_session::Session>, refusal: &mut Refusal, selected: Option<&mut SelectedProofs<'_>>) -> Result<Checked> {
     let super::proof_body::Prepared { goals:source_goals, sites, .. } = prepared;
     let phase = Instant::now();
     let mut measurements = super::proof_measure::Measurements::default();
@@ -892,6 +911,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         let model=if identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else{super::record_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
         format!(",\"goal_kind\":\"{}\",\"function\":\"{}\"{call}{model}",identity.kind,identity.function)
     }).unwrap_or_default();
+    let mut projected = std::collections::BTreeMap::new();
     let mut cached: Vec<Option<String>> = Vec::new();
     // Goals Lean refused before, with the same text and checker: refused again without asking it.
     let mut known: Vec<Failure> = Vec::new();
@@ -900,11 +920,14 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         let mut statuses = goals.iter().map(|g| cache.find(g)).collect::<Result<Vec<_>>>()?;
         _reservation = cache.reserve(&goals, &mut statuses)?;
         let mut fresh = Vec::new();
-        for (goal, status) in goals.into_iter().zip(statuses) {
+        for (index, (goal, status)) in goals.into_iter().zip(statuses).enumerate() {
             match status {
                 super::proof_cache::Found::Refused(message) => { known.push(failure(&goal, message)); }
                 super::proof_cache::Found::Accepted(axioms) => {
                     let goal_id = io(digest::bytes(goal.statement.as_bytes()))?;
+                    if selected.as_ref().is_some_and(|selection| selection.declaration == goal.source_name) {
+                        projected.insert(index, (goal_id.clone(), "cached_kernel_checked"));
+                    }
                     cached.push(Some(format!("{{\"declaration\":\"{}\",\"expected_statement\":\"{}\",\"statement_sha256\":\"{goal_id}\",\"checked_nodes\":{},\"outcome\":\"cached_kernel_checked\",\"axioms\":[{axioms}]{}}}", goal.source_name, goal.statement, goal.nodes, describe(&goal))));
                 }
                 super::proof_cache::Found::Missing => { cached.push(None); fresh.push(goal); }
@@ -928,6 +951,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     };
     if goals.is_empty() {
         if !known.is_empty() { return refuse_known(refusal, known); }
+        if let Some(selection) = selected { selection.complete(projected); }
         measurements.module_build_ns = phase.elapsed().as_nanos();
         return Ok(Checked { inventory: merged(Vec::new()), fresh: cache_note(0), invocations: 0, measurements });
     }
@@ -976,6 +1000,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         session.select_body(application.as_ref().map(|p|p.key.as_str()))?;
     }
     let mut inventory = Vec::new();
+    let mut uncached_positions = cached.iter().enumerate().filter_map(|(index, row)| row.is_none().then_some(index));
     for (origin, goal) in original.iter().enumerate() {
         let index = theorem_for[origin];
         let batch = batches.iter().position(|range| range.contains(&index)).expect("every goal is batched");
@@ -986,6 +1011,12 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             format!(",\"goal_kind\":\"{}\",\"function\":\"{}\"{call}{model}",identity.kind,identity.function)
         }).unwrap_or_default();
         let outcome = if application.as_ref().is_some_and(|p|p.index==index) { "kernel_typed_body_application" } else { "fresh_kernel_checked" };
+        if let Some(selection) = &selected {
+            let position = uncached_positions.next().unwrap_or(origin);
+            if selection.declaration == goal.source_name {
+                projected.insert(position, (goal_id.clone(), outcome));
+            }
+        }
         inventory.push(format!("{{\"declaration\":\"{}\",\"theorem\":\"WitchyScalar.goal_{}\"{},\"expected_statement\":\"{}\",\"statement_sha256\":\"{goal_id}\",\"checked_nodes\":{},\"outcome\":\"{outcome}\"{identity}}}", goal.source_name, index - batches[batch].start, if batches.len() > 1 { format!(",\"request\":{batch}") } else { String::new() }, goal.statement, goal.nodes));
     }
     // Resident support uses the existing bounded install slot. It applies to
@@ -1135,6 +1166,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         phase.elapsed().as_nanos()
     };
     measurements.compiler_hashes += 1;
+    if let Some(selection) = selected { selection.complete(projected); }
     if let Some((helper_id, (diagnostic_key, diagnostic_schema), trust, mode)) = native_id {
         let reused = application.is_some();
         return Ok(Checked { inventory: merged(inventory), invocations, measurements,

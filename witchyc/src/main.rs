@@ -20,7 +20,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{NativeTestInput, NativeTestProduction, NativeTestRejection, NativeTestSelection};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -36,6 +36,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--run" if !run => run = true,
             "--run-private" if !run => { run = true; private = true; }
             "--list" if !selection.list => selection.list = true,
+            "--proof" if selection.proof.is_none() => selection.proof = Some(options.next().ok_or(usage)?),
             "--reject" if reject.is_none() => reject = Some(options.next().ok_or(usage)?),
             "--expect" if expect.is_none() => expect = Some(options.next().ok_or(usage)?),
             "--lemma" if lemma.is_none() => lemma = Some(options.next().ok_or(usage)?),
@@ -70,12 +71,13 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
         }
     }
     match (reject, expect, lemma) {
-        (Some(entry), Some(expect), lemma) if private && !selection.list => {
+        (Some(entry), Some(expect), lemma) if private && !selection.list && selection.proof.is_none() => {
             selection.rejection = Some(NativeTestRejection { entry, expect, lemma });
         }
         (None, None, None) => {}
         _ => return Err("use --reject FILE with --expect CODE@LINE:COLUMN and an optional --lemma NAME"),
     }
+    if selection.proof.is_some() && (!private || selection.list) { return Err(usage); }
     if (!run && !inputs.is_empty()) || (!private && (
         manifest_snapshot.is_some() || case_deadline.is_some() || selection.list || selection.case.is_some() || selection.filter.is_some()
     )) { return Err(usage); }

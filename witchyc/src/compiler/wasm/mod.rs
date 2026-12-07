@@ -82,7 +82,7 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
     if cache_image && let Some(image) = compiler_session::image(source, modules, TARGET, allocator::heap()) {
         let start = Instant::now();
         let (goals, left_out) = image.unreached.select(checked_source.prepared()?.clone());
-        let proofs = verify_build(syntax, source, goals, session, &left_out)?;
+        let proofs = verify_build(syntax, source, goals, session, &left_out, None)?;
         let report = image.report(&proofs);
         measurements.proof_check_ns = start.elapsed().as_nanos();
         measurements.lean_invocations = proofs.invocations;
@@ -250,7 +250,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
         (result, start.elapsed().as_nanos())
     };
     let verify = || {
-        let result = verify_build(&syntax, source, source_goals, session, &left_out);
+        let result = verify_build(&syntax, source, source_goals, session, &left_out, None);
         measurements.proof_check_ns = start.elapsed().as_nanos();
         result
     };

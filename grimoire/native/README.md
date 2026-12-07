@@ -73,6 +73,11 @@ proofs and skip the manifest's executable cases. Combine either selector
 with `--list` to preview the matching IDs without opening any case inputs. A
 filtered run that selects no cases exits with status 2.
 
+Use `grimoire test PROJECT --proof DECLARATION` to see the statement
+digests and verification outcomes for a declaration. Grimoire checks the
+production entry and the suite, then reports the selected obligations as
+JSON with zero guest invocations.
+
 To check an ordinary consumer that should be refused, put it under
 `tests/reject/` and name the exact diagnostic code and source position.
 Use `--lemma NAME` when the expected refusal is an unproved lemma.

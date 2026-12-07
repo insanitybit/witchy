@@ -62,7 +62,7 @@ impl NativeTestRejection<'_> {
         }
 
         let (result, notes) = super::super::compiler_session::capture_diagnostics(|| {
-            check_native_production(&suite, &snapshot, false, None, releases)
+            check_native_production(&suite, &snapshot, false, None, releases, None)
         });
         if bytes != read()? || snapshot != read_bundle()? {
             return Err("rejection input changed during checking".into());

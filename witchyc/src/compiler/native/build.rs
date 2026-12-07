@@ -2,7 +2,7 @@
 
 use crate::compiler::{
     files::{BuildInput, display, policy_gate, policy_gate_with_releases, render_build_refusal, starts},
-    proof_digest, proof_session, read_manifest, read_manifest_bytes,
+    proof::{self, SelectedProofs}, proof_digest, proof_session, read_manifest, read_manifest_bytes,
 };
 use std::path::Path;
 
@@ -113,16 +113,17 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     Ok(times)
 }
 
-/// Link an adapter checked by the package-test driver. The enclosing private
+/// Check an adapter and optionally link an image. The enclosing private
 /// suite directory is published only after the complete source snapshot is rechecked.
 pub(in crate::compiler) fn build_test_image(
     input: &Path,
-    output: &Path,
+    output: Option<&Path>,
     source: &str,
     snapshot: &BuildInput,
     reviewed: std::sync::Arc<crate::compiler::compiler_session::CheckedSource>,
     manifest: &str,
     releases: Option<&[(String, String)]>,
+    selected: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
     let digest = proof_digest::bytes(manifest.as_bytes()).map_err(|error| error.to_string())?;
     let gate = policy_gate_with_releases(input, snapshot, releases);
@@ -137,14 +138,16 @@ pub(in crate::compiler) fn build_test_image(
             measured,
             session.as_mut(),
             Some(super::Manifest { text: manifest, digest: digest.as_str() }),
+            selected,
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
-        let image = super::link(output, &object, &mut times)?;
+        let image = output.map(|output| super::link(output, &object, &mut times)).transpose()?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;
             checker.finish().map_err(|error| display(&error))?;
         }
-        image.publish(output)
+        if let Some((image, output)) = image.zip(output) { image.publish(output)?; }
+        Ok(())
     })();
     if result.is_err() && let Some(checker) = &mut session {
         checker.refuse();
@@ -160,6 +163,7 @@ pub(in crate::compiler) fn check_test_production(
     library: bool,
     launch: Option<(&str, &str)>,
     releases: Option<&[(String, String)]>,
+    selected: Option<&mut proof::SelectedProofs<'_>>,
 ) -> Result<(), String> {
     let mut offsets = starts(&snapshot.parts);
     let mut synthetic = String::new();
@@ -182,7 +186,7 @@ pub(in crate::compiler) fn check_test_production(
             super::super::compiler_session::analyze_target(source, &offsets, target)
         }).map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         super::compile_checked(source, checked, measured, session.as_mut(),
-            launch.map(|(text, digest)| super::Manifest { text, digest }))
+            launch.map(|(text, digest)| super::Manifest { text, digest }), selected)
             .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;

@@ -312,11 +312,11 @@ pub fn build_native_reviewed_project(
 
 /// `source_goals` are those `proof_reach` selected; `left_out` is its account of the rest, for the report.
 fn verify_build(syntax: &crate::ast::Program, source: &str, source_goals: proof_body::Prepared,
-    session: Option<&mut proof_session::Session>, left_out: &str) -> Result<proof::Checked, Diagnostic> {
+    session: Option<&mut proof_session::Session>, left_out: &str, selected: Option<&mut proof::SelectedProofs<'_>>) -> Result<proof::Checked, Diagnostic> {
     let mut refusal = proof::Refusal::default();
     // A refused build's explanation probes take helpers started beside the refused one.
     let _spares = proof_session::Spares::open();
-    match proof::check_prepared(syntax, source, source_goals, session, &mut refusal) {
+    match proof::check_prepared(syntax, source, source_goals, session, &mut refusal, selected) {
         Ok(mut proofs) => { proofs.fresh.push_str(left_out); Ok(proofs) }
         Err(mut error) => {
             // Placed at the first function whose proof failed, which the explanation names.

@@ -4,7 +4,7 @@ mod origin;
 mod rejection;
 pub use rejection::NativeTestRejection;
 
-use crate::compiler::{compiler_session::CheckedSource, files, methods, proof_digest, proof_session};
+use crate::compiler::{compiler_session::CheckedSource, files, methods, proof::SelectedProofs, proof_digest, proof_session};
 use crate::ast::{Declaration, Expression, Statement};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -307,6 +307,7 @@ pub struct NativeTestSelection<'a> {
     pub list: bool,
     pub case: Option<&'a str>,
     pub filter: Option<&'a str>,
+    pub proof: Option<&'a str>,
     pub rejection: Option<NativeTestRejection<'a>>,
 }
 
@@ -318,6 +319,7 @@ struct NativeRun<'a> {
     releases: Option<&'a [(String, String)]>,
     selection: NativeTestSelection<'a>,
     listing: Vec<String>,
+    proofs: Option<SelectedProofs<'a>>,
 }
 
 #[derive(Default)]
@@ -373,7 +375,7 @@ pub fn native_package_tests_with_inputs(
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
     let mut run = NativeRun {
         bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE,
-        releases: None, selection: NativeTestSelection::default(), listing: Vec::new(),
+        releases: None, selection: NativeTestSelection::default(), listing: Vec::new(), proofs: None,
     };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
@@ -479,9 +481,10 @@ pub fn run_private_native_package_tests(
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
     let releases = frozen.as_ref().map(|(digests, _)| digests.as_slice());
+    let proofs = selection.proof.map(|declaration| SelectedProofs { declaration, rows: Vec::new() });
     let mut run = NativeRun {
         bindings, cases: Vec::new(), transient: true, case_deadline,
-        releases, selection, listing: Vec::new(),
+        releases, selection, listing: Vec::new(), proofs,
     };
     let report = if let Some(request) = &run.selection.rejection {
         let checkouts = checkouts.as_ref().ok_or("a rejection needs a reviewed project manifest")?;
@@ -504,6 +507,18 @@ pub fn run_private_native_package_tests(
         if cancelled.stopped() { return Err("package test rejection check interrupted".into()); }
         println!("{report}");
         return Ok(if report.matched { NativeTestOutcome::Passed } else { NativeTestOutcome::Failed });
+    }
+    if let Some(proofs) = run.proofs {
+        if cancelled.stopped() { return Err("package test proof inspection interrupted".into()); }
+        if proofs.rows.is_empty() {
+            return Err(format!("no checked obligation for {}", proofs.declaration));
+        }
+        let declaration = quoted(proofs.declaration);
+        let rows = proofs.rows.into_iter().map(|(digest, outcome)| {
+            format!("{{\"declaration\":{declaration},\"statement_sha256\":\"{digest}\",\"outcome\":\"{outcome}\"}}")
+        }).collect::<Vec<_>>().join(",");
+        println!("{{\"proofs\":[{rows}],\"guest_invocations\":0}}");
+        return Ok(true);
     }
     if run.selection.list {
         if cancelled.stopped() { return Err("package test listing interrupted".into()); }
@@ -717,6 +732,7 @@ fn check_ordinary(
     tests: &Path,
     checkout: Option<&(files::CheckoutReview, files::CheckoutPackages)>,
     releases: Option<&[(String, String)]>,
+    selected: Option<&mut SelectedProofs<'_>>,
 ) -> Result<Ordinary, String> {
     let (entry, grants) = match production {
         Production::Wasm(path) | Production::Native(NativeTestProduction::Library(path)) => (path, None),
@@ -769,7 +785,7 @@ fn check_ordinary(
             }
             let library = matches!(production, NativeTestProduction::Library(_));
             let grant = launch.as_ref().map(|(_, text, digest)| (text.as_str(), digest.as_str()));
-            check_native_production(&path, &source, library, grant, releases)?;
+            check_native_production(&path, &source, library, grant, releases, selected)?;
             ("{\"checked\":true}".into(), direct)
         }
     };
@@ -782,14 +798,14 @@ fn check_ordinary(
 #[cfg(witchy_native_host)]
 fn check_native_production(
     entry: &Path, source: &files::BuildInput, library: bool, grants: Option<(&str, &str)>,
-    releases: Option<&[(String, String)]>,
+    releases: Option<&[(String, String)]>, selected: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
-    super::native::build::check_test_production(entry, source, library, grants, releases)
+    super::native::build::check_test_production(entry, source, library, grants, releases, selected)
 }
 
 #[cfg(not(witchy_native_host))]
 fn check_native_production(
-    _: &Path, _: &files::BuildInput, _: bool, _: Option<(&str, &str)>, _: Option<&[(String, String)]>,
+    _: &Path, _: &files::BuildInput, _: bool, _: Option<(&str, &str)>, _: Option<&[(String, String)]>, _: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }
@@ -834,7 +850,10 @@ fn build_snapshot(
     let parts = &snapshot.parts;
     let production_checkouts = checkouts.and_then(|checkouts| checkouts.production.as_ref());
     let releases = run.as_ref().and_then(|run| run.releases);
-    let ordinary = production.map(|entry| check_ordinary(entry, output, root, &input, production_checkouts, releases)).transpose()?;
+    let ordinary = production.map(|entry| {
+        let selected = run.as_deref_mut().and_then(|run| run.proofs.as_mut());
+        check_ordinary(entry, output, root, &input, production_checkouts, releases, selected)
+    }).transpose()?;
     let production_module = ordinary.as_ref()
         .and_then(|ordinary| parts.iter().position(|part| part.identity == ordinary.path))
         .map(|i| i as u32);
@@ -1347,8 +1366,10 @@ fn build_snapshot(
                 .map(|&index| native_case_input_limit(&cases[index]))
                 .max().unwrap_or(1);
             let deadline = run.as_ref().map_or(DEFAULT_CASE_DEADLINE, |run| run.case_deadline);
-            build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit, deadline, releases)?;
-            if run.as_ref().is_some_and(|run| run.selection.list) { continue; }
+            let inspect = run.as_ref().is_some_and(|run| run.selection.list || run.proofs.is_some());
+            let proof_selection = run.as_deref_mut().and_then(|run| run.proofs.as_mut());
+            build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, input_limit, deadline, releases, proof_selection)?;
+            if inspect { continue; }
             for &index in selected {
                 let case = &cases[index];
                 let name = format!("{}::{}", case.member, case.name);
@@ -1465,6 +1486,9 @@ fn native_case_inputs(
         }
         return Ok(vec![None; cases.len()]);
     }
+    if run.as_ref().is_some_and(|run| run.proofs.is_some()) {
+        return Ok(vec![None; cases.len()]);
+    }
     let mut providers: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
     for &binding in run.iter().flat_map(|run| run.bindings) {
         let spec = match binding {
@@ -1555,7 +1579,7 @@ fn case_id(case: &Case) -> String {
 #[cfg(witchy_native_host)]
 fn build_native_image(
     input: &Path,
-    output: &Path,
+    output: Option<&Path>,
     group: usize,
     snapshot: &files::BuildInput,
     source: &str,
@@ -1564,6 +1588,7 @@ fn build_native_image(
     input_limit: usize,
     case_deadline: u32,
     releases: Option<&[(String, String)]>,
+    selected: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
     // Each invocation starts with a case selector and may carry bound fixture data.
     // It has no ambient I/O and receives a fresh native heap when needed.
@@ -1587,14 +1612,16 @@ fn build_native_image(
         }
     }
     super::native::build::build_test_image(
-        input, &output.join(format!("suite-{group}")), source, snapshot, checked, &manifest, releases,
+        input, output.map(|output| output.join(format!("suite-{group}"))).as_deref(),
+        source, snapshot, checked, &manifest, releases, selected,
     )
 }
 
 #[cfg(not(witchy_native_host))]
 fn build_native_image(
-    _: &Path, _: &Path, _: usize, _: &files::BuildInput, _: &str,
+    _: &Path, _: Option<&Path>, _: usize, _: &files::BuildInput, _: &str,
     _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize, _: u32, _: Option<&[(String, String)]>,
+    _: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }
