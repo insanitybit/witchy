@@ -77,9 +77,16 @@ impl PrivateKey {
 
     /// The ML-DSA-65 key that `seed` expands to.
     pub(super) fn mldsa65(seed: &[u8; 32]) -> Option<Self> {
-        const MLDSA65: c_int = 995;
+        Self::from_seed(995, seed)
+    }
+
+    pub(super) fn mldsa87(seed: &[u8; 32]) -> Option<Self> {
+        Self::from_seed(996, seed)
+    }
+
+    fn from_seed(algorithm: c_int, seed: &[u8; 32]) -> Option<Self> {
         // SAFETY: the call reads the 32 bytes of `seed` and keeps none of them.
-        NonNull::new(unsafe { pqdsa_private_key(MLDSA65, seed.as_ptr(), seed.len()) }).map(Self)
+        NonNull::new(unsafe { pqdsa_private_key(algorithm, seed.as_ptr(), seed.len()) }).map(Self)
     }
 
     /// Writes the raw public key to the front of `out`. Its length, or `None`

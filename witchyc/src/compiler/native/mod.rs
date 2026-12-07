@@ -149,7 +149,7 @@ fn compile_checked(
                     // What Linux implements, by name (review of round 5: a list of refusals
                     // would admit any record added later). Secrets need the AWS-LC FIPS module,
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
-                    let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "store" | "object");
+                    let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "private-seed" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "stderr" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net" | "net-arg"
                         | "listen" | "socket" | "dir" | "locked-dir" | "locked-link" | "file" | "input" | "exec" | "exec-env" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "sqlite" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for {TARGET} (native secrets need a compiler built with the AWS-LC FIPS module)")));
@@ -267,7 +267,7 @@ fn host_grant(host: super::host::Host) -> Option<u64> {
         Host::Env => 128,
         Host::Grants => 16384,
         #[cfg(witchy_native_aws_lc)]
-        Host::Signer | Host::Secret(Right::Read | Right::Write | Right::All) => SIGNER_OR_SECRET_GRANT,
+        Host::Signer | Host::Mldsa87Signer | Host::Secret(Right::Read | Right::Write | Right::All) => SIGNER_OR_SECRET_GRANT,
         #[cfg(witchy_native_aws_lc)]
         Host::TlsSigner => tls_grant::TLS_SIGNER,
         #[cfg(witchy_native_aws_lc)]

@@ -67,6 +67,17 @@ pub(in super::super) fn owner_only(fd: c_int) -> bool {
     }) && without_access_acl(fd)
 }
 
+#[cfg(witchy_native_aws_lc)]
+pub(in super::super) fn private_seed(fd: c_int) -> bool {
+    unsafe extern "C" {
+        safe fn getuid() -> u32;
+    }
+    stat(fd).is_some_and(|info| {
+        info.uid == getuid() && u32::from(info.mode) & 0o170077 == 0o100000
+            && info.links == 1 && info.size == 32
+    }) && without_access_acl(fd)
+}
+
 fn acquire(fd: c_int, wait_ms: u64) -> bool {
     unsafe extern "C" {
         safe fn flock(fd: c_int, operation: c_int) -> c_int;

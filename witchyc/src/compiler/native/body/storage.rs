@@ -66,9 +66,13 @@ pub(super) enum Runtime {
     #[cfg(witchy_native_aws_lc)]
     SignerSign,
     #[cfg(witchy_native_aws_lc)]
+    Mldsa87SignerSign,
+    #[cfg(witchy_native_aws_lc)]
     TlsSignerSign,
     #[cfg(witchy_native_aws_lc)]
     SignerPublic,
+    #[cfg(witchy_native_aws_lc)]
+    Mldsa87SignerPublic,
     FileByte,
     FileSnapshotRemaining,
     LocalExchange,
@@ -133,9 +137,13 @@ impl Runtime {
             #[cfg(witchy_native_aws_lc)]
             Self::SignerSign => aws_lc("witchy_signer_sign", 5, true),
             #[cfg(witchy_native_aws_lc)]
+            Self::Mldsa87SignerSign => aws_lc("witchy_mldsa87_signer_sign", 5, true),
+            #[cfg(witchy_native_aws_lc)]
             Self::TlsSignerSign => aws_lc("witchy_tls_signer_sign", 5, true),
             #[cfg(witchy_native_aws_lc)]
             Self::SignerPublic => aws_lc("witchy_signer_public", 3, true),
+            #[cfg(witchy_native_aws_lc)]
+            Self::Mldsa87SignerPublic => aws_lc("witchy_mldsa87_signer_public", 3, true),
             Self::PublicDigest => platform_crypto("witchy_public_digest", 5, true),
             Self::FileStatus => base("witchy_file_status", 1, true),
             Self::FileByte => base("witchy_file_byte", 1, true),

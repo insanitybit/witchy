@@ -8,7 +8,7 @@ use core::ffi::{CStr, c_char, c_int};
 
 use super::{
     digest::fips_mode,
-    signer_binding::{StoreSource, parse, witchy_native_secret_slot},
+    signer_binding::{DOMAIN_BYTES, StoreSource, TUF_TARGETS_PREFIX, application_domain, parse, witchy_native_secret_slot},
     sys,
     tls_signer::{self, Prehash, PrivateKey},
 };
@@ -236,10 +236,10 @@ mod provider {
     }
 }
 
-fn signer(handle: u64) -> (PrivateKey, [u8; 44], usize) {
-    let slot = slot(witchy_native_secret_slot(handle, 2));
+fn signer(handle: u64, operation: u32) -> (PrivateKey, [u8; DOMAIN_BYTES], usize) {
+    let slot = slot(witchy_native_secret_slot(handle, operation));
     match slot.key.get() {
-        Some(key) if slot.key_kind.get() == 3 => (key, slot.domain.get(), slot.domain_len.get()),
+        Some(key) if slot.key_kind.get() == operation + 1 => (key, slot.domain.get(), slot.domain_len.get()),
         _ => trap(),
     }
 }
@@ -247,9 +247,20 @@ fn signer(handle: u64) -> (PrivateKey, [u8; 44], usize) {
 /// The guest provides writable storage for the public key.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_signer_public(handle: u64, output: u64, capacity: u64) -> u64 {
-    let (key, _, _) = signer(handle);
-    let mut bytes = [0u8; 1952];
-    if capacity != bytes.len() as u64 {
+    // SAFETY: the guest passes the writable span through the emitter.
+    unsafe { signer_public::<1952>(handle, 2, output, capacity) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_mldsa87_signer_public(handle: u64, output: u64, capacity: u64) -> u64 {
+    // SAFETY: the guest passes the writable span through the emitter.
+    unsafe { signer_public::<2592>(handle, 4, output, capacity) }
+}
+
+unsafe fn signer_public<const KEY_BYTES: usize>(handle: u64, operation: u32, output: u64, capacity: u64) -> u64 {
+    let (key, _, _) = signer(handle, operation);
+    let mut bytes = [0u8; KEY_BYTES];
+    if capacity != KEY_BYTES as u64 {
         return 2;
     }
     let length = match key.raw_public(&mut bytes) {
@@ -271,28 +282,55 @@ unsafe extern "C" fn witchy_signer_sign(
     output: u64,
     capacity: u64,
 ) -> u64 {
-    let (key, domain, domain_len) = signer(handle);
-    let mut signature = [0u8; 3309];
-    if capacity != signature.len() as u64 {
+    // SAFETY: the guest passes both spans through the emitter.
+    unsafe { signer_sign::<3309>(handle, 2, message, length, output, capacity) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_mldsa87_signer_sign(
+    handle: u64, message: u64, length: u64, output: u64, capacity: u64,
+) -> u64 {
+    // SAFETY: the guest passes both spans through the emitter.
+    unsafe { signer_sign::<4627>(handle, 4, message, length, output, capacity) }
+}
+
+unsafe fn signer_sign<const SIGNATURE_BYTES: usize>(
+    handle: u64, operation: u32, message: u64, length: u64, output: u64, capacity: u64,
+) -> u64 {
+    let (key, domain, domain_len) = signer(handle, operation);
+    let domain = &domain[..domain_len];
+    let tuf = operation == 4 && domain == TUF_TARGETS_PREFIX;
+    let mut signature = [0u8; SIGNATURE_BYTES];
+    if capacity != SIGNATURE_BYTES as u64 {
         return 2;
     }
-    if length > 1024 * 1024 {
+    let maximum = if tuf { 2 * 1024 * 1024 } else { 1024 * 1024 };
+    if length > maximum {
         return 3;
     }
-    if length < domain_len as u64 {
+    if length < domain.len() as u64 {
         return 1;
     }
     let message = if length == 0 {
         &[]
     } else {
         // SAFETY: the guest passes `length` readable bytes at `message`, at
-        // most 1 MiB here. The signature goes to a local, and to the guest
+        // most 2 MiB here. The signature goes to a local, and to the guest
         // only after the last use of this borrow.
         unsafe { core::slice::from_raw_parts(message as *const u8, length as usize) }
     };
-    if (0..domain_len).any(|offset| message.get(offset) != domain.get(offset)) {
+    if !message.starts_with(domain) {
         return 1;
     }
+    // TAP 21 version 1 signs the tagged digest of the canonical targets bytes.
+    let mut transcript = [0; 68];
+    let message = if tuf {
+        let mut digest = [0; 64];
+        if !super::digest::sha512_into(message, &mut digest) { return 4; }
+        transcript[..4].copy_from_slice(b"tuf\x01");
+        transcript[4..].copy_from_slice(&digest);
+        &transcript
+    } else { message };
     let size = match key.sign(Prehash::None, message, &mut signature) {
         Some(size) if size as u64 == capacity => size,
         _ => return 4,
@@ -396,7 +434,7 @@ pub(super) struct SignerSlot {
     inode: Global<u64>,
     /// The environment variable the secret came from, in a copy that is never freed.
     environment: Global<Option<&'static CStr>>,
-    domain: Global<[u8; 44]>,
+    domain: Global<[u8; DOMAIN_BYTES]>,
     domain_len: Global<usize>,
 }
 
@@ -412,7 +450,7 @@ impl SignerSlot {
         device: Global::new(0),
         inode: Global::new(0),
         environment: Global::new(None),
-        domain: Global::new([0; 44]),
+        domain: Global::new([0; DOMAIN_BYTES]),
         domain_len: Global::new(0),
     };
 
@@ -523,7 +561,7 @@ extern "C" fn witchy_signers_bound() -> bool {
         let bound = match kind {
             1 => slot.revealed.get().is_some(),
             2 => slot.seal.get().is_some(),
-            3 | 4 => slot.key_kind.get() == u32::from(kind) && slot.key.get().is_some(),
+            3..=5 => slot.key_kind.get() == u32::from(kind) && slot.key.get().is_some(),
             _ => false,
         };
         if !bound {
@@ -774,7 +812,7 @@ unsafe extern "C" fn witchy_bind_signer(text: *const c_char) -> bool {
         return false;
     }
     let capacity = match binding.kind {
-        3 => 33,
+        3 | 5 => 33,
         4 => tls_signer::MAX_KEY_BYTES + 1,
         _ => 65_537,
     };
@@ -826,6 +864,27 @@ unsafe extern "C" fn witchy_bind_signer(text: *const c_char) -> bool {
             };
             slot.key.set(Some(key));
             slot.key_kind.set(4);
+        }
+        5 if length == 32 => {
+            let Ok(seed) = <&[u8; 32]>::try_from(seed.as_slice()) else {
+                return false;
+            };
+            let role = &bytes[binding.role_start..][..binding.role_len];
+            let (domain, length) = if role.is_empty() {
+                let mut domain = [0; DOMAIN_BYTES];
+                domain[..TUF_TARGETS_PREFIX.len()].copy_from_slice(TUF_TARGETS_PREFIX);
+                (domain, TUF_TARGETS_PREFIX.len())
+            } else {
+                let Some(domain) = application_domain(role) else { return false; };
+                domain
+            };
+            let Some(key) = PrivateKey::mldsa87(seed) else {
+                return false;
+            };
+            slot.domain.set(domain);
+            slot.domain_len.set(length);
+            slot.key.set(Some(key));
+            slot.key_kind.set(5);
         }
         _ => return false,
     }

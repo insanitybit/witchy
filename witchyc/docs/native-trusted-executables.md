@@ -186,6 +186,14 @@ checked `main`, before proof work:
   A `TlsSigner` loads a P-384 PKCS#8 key from a descriptor and can sign
   TLS server CertificateVerify transcripts. Its launch also excludes
   writable files and directories.
+  An `Mldsa87Signer` loads a 32-byte seed from a descriptor and exposes
+  signing and the public key. Its `use` fixes either an application domain
+  (`sign/ml-dsa-87/DOMAIN`, with spaces escaped as `%20`) or TUF targets
+  metadata (`sign/tuf/targets-ml-dsa-87`). Set `private_seed = true` when
+  binding the seed to a launch path argument. The broker then requires a
+  regular, singly linked file owned by the launching user, with no access
+  for group or other users and no access ACL. It opens the path without
+  following symbolic links.
 - `[launch]` siblings: `[limits]` carries `deadline-ms`, `heap-bytes`, `output-bytes`, `input-bytes`,
   `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes`, `exec-deadline-ms`, and for a socket-entry server
   `connections`, `waiting-connections`, `connection-deadline-ms`, `net-bytes-per-connection`,

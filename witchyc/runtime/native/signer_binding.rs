@@ -10,6 +10,42 @@ pub(super) struct Binding {
     pub(super) environment: bool,
 }
 
+const APPLICATION_PREFIX: &[u8] = b"sign/ml-dsa-87/";
+const TUF_USE: &[u8] = b"sign/tuf/targets-ml-dsa-87:";
+pub(super) const TUF_TARGETS_PREFIX: &[u8] = b"{\"_type\":\"targets\",";
+pub(super) const DOMAIN_BYTES: usize = 65;
+
+/// Application domains are lowercase role words separated by encoded spaces.
+/// Return the exact domain with its terminating zero, as signed on the wire.
+pub(super) fn application_domain(encoded: &[u8]) -> Option<([u8; DOMAIN_BYTES], usize)> {
+    let mut domain = [0; DOMAIN_BYTES];
+    let mut input = encoded;
+    let mut length = 0;
+    let mut word = 0;
+    while let Some((&byte, tail)) = input.split_first() {
+        if length == DOMAIN_BYTES - 1 {
+            return None;
+        }
+        if let Some(rest) = input.strip_prefix(b"%20") {
+            if word == 0 {
+                return None;
+            }
+            domain[length] = b' ';
+            word = 0;
+            input = rest;
+        } else {
+            if word == 32 || !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') {
+                return None;
+            }
+            domain[length] = byte;
+            word += 1;
+            input = tail;
+        }
+        length += 1;
+    }
+    (word != 0).then_some((domain, length + 1))
+}
+
 pub(super) fn parse(text: &[u8]) -> Option<Binding> {
     let name_len = text.iter().position(|&byte| byte == b':')?;
     let use_start = name_len + 1;
@@ -20,6 +56,13 @@ pub(super) fn parse(text: &[u8]) -> Option<Binding> {
         (2, 0, 0, use_start + b"seal:".len())
     } else if usage.starts_with(b"sign/tls13/server-p384:") {
         (4, 0, 0, use_start + b"sign/tls13/server-p384:".len())
+    } else if usage.starts_with(TUF_USE) {
+        (5, 0, 0, use_start + TUF_USE.len())
+    } else if let Some(rest) = usage.strip_prefix(APPLICATION_PREFIX) {
+        let role_len = rest.iter().position(|&byte| byte == b':')?;
+        application_domain(rest.get(..role_len)?)?;
+        let role_start = use_start + APPLICATION_PREFIX.len();
+        (5, role_start, role_len, role_start + role_len + 1)
     } else {
         let prefix = b"sign/witchy-2/";
         let rest = usage.strip_prefix(prefix)?;
@@ -81,6 +124,9 @@ fn signer_binding_syntax_and_source_bounds() {
     for invalid in [
         &b"slot:sign/witchy-2/up:env:KEY"[..],
         b"slot:sign/tls13/server-p384:env:KEY",
+        b"slot:sign/tuf/targets-ml-dsa-87:env:KEY",
+        b"slot:sign/ml-dsa-87/example%20%20domain:fd:4",
+        b"slot:sign/ml-dsa-87/example%20domain:env:KEY",
         b"slot:sign/witchy-2/:fd:4",
         b"slot:sign/witchy-2/Upper:fd:4",
         b"slot:seal:env:1KEY",
@@ -211,6 +257,7 @@ fn secret_slot(handle: u64, operation: u32) -> Option<usize> {
         1 => tag <= 1 && matches!(slot, 1..=64 | 129..=256),
         2 => tag == 2 && matches!(slot, 1..=64),
         3 => tag == 3 && matches!(slot, 1..=64),
+        4 => tag == 4 && matches!(slot, 1..=64),
         _ => false,
     };
     allowed.then(|| (slot - 1) as usize)

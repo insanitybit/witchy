@@ -60,6 +60,11 @@ fn hash(mode: u64, input: &[u8], output: &mut [u8; 64]) -> bool {
     !hashed.is_null()
 }
 
+#[cfg(witchy_native_aws_lc)]
+pub(super) fn sha512_into(input: &[u8], output: &mut [u8; 64]) -> bool {
+    hash(512, input, output)
+}
+
 #[inline(always)]
 fn span_error(mode: u64, length: u64, capacity: u64) -> Option<u64> {
     if capacity != mode / 8 {

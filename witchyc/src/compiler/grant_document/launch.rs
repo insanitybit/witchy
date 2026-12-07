@@ -244,7 +244,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         if ty == "Allocator" { records.push(vec!["allocator".into()]); review.push(format!("{name}: Allocator, heap memory")); continue; }
         let section = if parameter.grantable { "user_caps" } else { match ty {
             "Dir" | "Dir<Read>" | "Dir<Write>" => "dirs", "File<Read>" | "File<Write>" => "files", "Net" => "net", "Listener" => "listen",
-            "Env" => "env", "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "SecretStore" => "secrets", "Clock" => "clock", "Rand" => "rand",
+            "Env" => "env", "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" | "SecretStore" => "secrets", "Clock" => "clock", "Rand" => "rand",
             "Console<Read>" => "input", "Args" => "args",
             "Exec" => "exec",
             "Socket" => "listen",
@@ -524,14 +524,26 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 review.push(format!("{name}: SecretStore, {}; values from the launching environment's variables of those names, taken out at launch", granted.join(", ")));
             }
             ("secrets", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| *k != "use" && *k != "from" && *k != "object") {
+                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "use" | "from" | "object" | "private_seed")) {
                     wrong(&format!("a fixed secret in a launch manifest has `use` and `from`, not `{other}`{}", if other == "also_from" { " (a plan names one source)" } else { "" }));
                     continue;
                 }
                 let use_ = match secret_use(ty, table) { Ok(u) => u, Err(why) => { wrong(&why); continue } };
                 let Some(from) = table.get("from") else { wrong("a fixed secret states where it comes from (`from`)"); continue };
-                let from = match resolve(&mut flags, name, from, Want::Secret { signer: matches!(ty, "Signer" | "TlsSigner") }) { Ok(f) => f, Err(why) => { wrong(&why); continue } };
+                let private_seed = match table.get("private_seed") {
+                    None => false,
+                    Some(Value::Bool(true)) if ty == "Mldsa87Signer" => true,
+                    _ => { wrong("`private_seed = true` is for an Mldsa87Signer"); continue }
+                };
+                let want = if private_seed { Want::Path } else {
+                    Want::Secret { signer: matches!(ty, "Signer" | "TlsSigner" | "Mldsa87Signer") }
+                };
+                let from = match resolve(&mut flags, name, from, want) { Ok(f) => f, Err(why) => { wrong(&why); continue } };
                 let what = if use_ == TLS_SIGN { "signs TLS 1.3 server CertificateVerify transcripts".to_owned() }
+                else if use_ == super::TUF_TARGETS_SIGN { "signs TUF targets (ML-DSA-87, TAP 21)".to_owned() }
+                else if let Some(domain) = use_.strip_prefix(super::APPLICATION_SIGN) {
+                    format!("signs the `{}` domain (ML-DSA-87)", domain.replace("%20", " "))
+                }
                 else if use_ == "seal" { "signs with the secret".to_string() } else if let Some(role) = use_.strip_prefix(SIGN_PREFIX) {
                     format!("signs `witchy/v2/{role}` objects (ML-DSA-65, witchy-2) with the key")
                 } else { "reads the bytes of the secret".to_string() };
@@ -546,9 +558,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     records.push(vec!["object".into(), "arg".into(), flag_name.clone()]);
                     review.push(format!("{name}: the file given as --{flag_name} (DEVICE:INODE) is refused to every other grant"));
                 }
-                review.push(format!("{name}: {ty}, {what} from {}", from.2));
+                let source_check = if private_seed { " (a private 32-byte seed file owned by the launching user)" } else { "" };
+                review.push(format!("{name}: {ty}, {what} from {}{source_check}", from.2));
                 secret_sources.push((name.to_owned(), from.0.clone(), from.1.clone()));
-                records.push(vec!["secret".into(), name.to_owned(), use_, from.0, from.1]);
+                let record = if private_seed { "private-seed" } else { "secret" };
+                records.push(vec![record.into(), name.to_owned(), use_, from.0, from.1]);
             }
             // The programs are the binary author's, by name; the directory is the author's
             // too (no argument chooses it), opened without a link, and each program in it is
@@ -682,7 +696,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         if kinds.keys().any(|kind| match *kind {
             "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "File<Write>" |
             "Net" | "Socket" | "Listener" | "LocalService" | "Exec" | "Stderr" |
-            "Secret<Reveal>" | "Signer" | "TlsSigner" | "SecretStore" => true,
+            "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" | "SecretStore" => true,
             "Secret<Seal>" => !one_sealed_descriptor || provision,
             _ => false,
         }) {
@@ -701,7 +715,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     // The native runtime binds one grant of each of these kinds, so two parameters of one kind
     // would share one resource.
     for (kind, names) in &kinds {
-        if names.len() > 1 && !matches!(*kind, "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "grantable" | "Console<Write>" | "Allocator") {
+        if names.len() > 1 && !matches!(*kind, "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" | "grantable" | "Console<Write>" | "Allocator") {
             errors.push(format!("main takes {} parameters of type {kind} ({}); a native launch binds one", names.len(), names.join(", ")));
         }
     }
@@ -750,7 +764,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if flags.len() > 32 { errors.push(format!("{} declared arguments; a launch plan has at most 32", flags.len())); }
     if records.len() > 512 { errors.push(format!("{} launch plan records; a launch plan has at most 512", records.len())); }
     if !errors.is_empty() { return Err(errors); }
-    let requires_aws_lc = records.iter().any(|record| matches!(record[0].as_str(), "secret" | "store" | "object"));
+    let requires_aws_lc = records.iter().any(|record| matches!(record[0].as_str(), "secret" | "private-seed" | "store" | "object"));
     let mut wire = format!("witchy-launch-plan\t{PLAN_VERSION}\t{digest}\n");
     for record in &records {
         for value in record {
@@ -1058,6 +1072,26 @@ request = { stdin = true }
         assert!(refused(&tls.replace("fd:3", "env:KEY"), &server).contains("never a variable"));
         let writable = [parameter("socket", "Socket"), parameter("issuer", "TlsSigner"), parameter("data", "Dir<Write>")];
         assert!(refused(&format!("{tls}[dirs]\ndata = {{ root = \"/srv\" }}\n"), &writable).contains("without Exec or writable"));
+    }
+
+    #[test]
+    fn mldsa87_launch_pins_the_domain_and_private_seed_source() {
+        let signer = [parameter("publisher", "Mldsa87Signer")];
+        let manifest = r#"[launch]
+version = 1
+[flags]
+key = { type = "path" }
+[secrets]
+publisher = { use = "sign/ml-dsa-87/coven%20publisher", from = { from = "arg", name = "key" }, private_seed = true }
+"#;
+        let wire = planned(manifest, &signer).unwrap();
+        assert!(wire.contains("private-seed\tpublisher\tsign/ml-dsa-87/coven%20publisher\targ\tkey\n"));
+        let document = super::super::parse(manifest).unwrap();
+        let plan = super::plan(&document, &signer, "sign.grants.toml").unwrap();
+        assert!(plan.requires_aws_lc);
+
+        let invalid = manifest.replace("coven%20publisher", "coven%20%20publisher");
+        assert!(planned(&invalid, &signer).unwrap_err().contains("requires a domain"));
     }
 
     /// The shared document still renders the engine's flags, and refuses what only a launch

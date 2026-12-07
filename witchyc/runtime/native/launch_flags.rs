@@ -953,7 +953,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"listen" => 512,
         b"write-file" | b"write-file-sync" => 2048,
         b"grant" => 16384,
-        b"secret" => match record.field(2).map(CStr::to_bytes) {
+        b"secret" | b"private-seed" => match record.field(2).map(CStr::to_bytes) {
             Some(b"sign/tls13/server-p384") => super::tls_grant::TLS_SIGNER,
             _ => 32768,
         },
@@ -1515,7 +1515,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"secret" | b"store" => {
+            b"secret" | b"private-seed" | b"store" => {
                 #[cfg(not(witchy_native_aws_lc))]
                 return fail();
                 #[cfg(witchy_native_aws_lc)]
@@ -1538,7 +1538,20 @@ fn read_manifest(
                         // SAFETY (both calls): the buffer is writable for the
                         // length given, and validation showed that a secret
                         // record has the fields each format takes as strings.
-                        let size = if kind == b"env" {
+                        let size = if tag == b"private-seed" {
+                            let (Some(source), Some(value)) = (record.field(3), record.field(4)) else {
+                                return fail();
+                            };
+                            let fd = witchy_launch_open(launch, 1, source, value, c"-", c"-");
+                            if fd < 0 || !super::broker_socket::directory_lock::private_seed(fd) {
+                                if fd >= 0 { close(fd); }
+                                say(c"launch refused: the signing seed must be a private 32-byte file owned by this user\n", err);
+                                return Err(2);
+                            }
+                            unsafe {
+                                snprintf(buffer.as_mut_ptr(), buffer.len(), c"%s:%s:fd:%d".as_ptr(), record.raw(1), record.raw(2), fd)
+                            }
+                        } else if kind == b"env" {
                             unsafe {
                                 snprintf(
                                     buffer.as_mut_ptr(),

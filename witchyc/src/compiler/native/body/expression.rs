@@ -417,16 +417,19 @@ impl Body<'_, '_> {
                     &[handle, digest, len, signature, capacity])?
             }
             #[cfg(witchy_native_aws_lc)]
-            Logical::Host(op @ (crate::compiler::host::HostOp::SignerPublicKey | crate::compiler::host::HostOp::SignerSign), Some(receiver), operands) => {
-                use crate::compiler::host::HostOp;
+            Logical::Host(op @ (HostOp::SignerPublicKey | HostOp::SignerSign | HostOp::Mldsa87SignerPublicKey | HostOp::Mldsa87SignerSign), Some(receiver), operands) => {
+                use super::storage::Runtime;
                 let location = self.locate(receiver)?;
                 let handle = self.read_location(location)?[0];
                 let (output, length) = self.slice(operands.last().ok_or_else(|| error("signer output slice missing"))?)?;
-                if *op == HostOp::SignerSign {
-                    let (message, size) = self.slice(&operands[0])?;
-                    self.runtime_value(super::storage::Runtime::SignerSign, &[handle, message, size, output, length])?
-                } else {
-                    self.runtime_value(super::storage::Runtime::SignerPublic, &[handle, output, length])?
+                match op {
+                    HostOp::SignerSign | HostOp::Mldsa87SignerSign => {
+                        let (message, size) = self.slice(&operands[0])?;
+                        let runtime = if *op == HostOp::SignerSign { Runtime::SignerSign } else { Runtime::Mldsa87SignerSign };
+                        self.runtime_value(runtime, &[handle, message, size, output, length])?
+                    }
+                    HostOp::SignerPublicKey => self.runtime_value(Runtime::SignerPublic, &[handle, output, length])?,
+                    _ => self.runtime_value(Runtime::Mldsa87SignerPublic, &[handle, output, length])?,
                 }
             }
             #[cfg(not(witchy_native_aws_lc))]
@@ -713,9 +716,7 @@ impl Body<'_, '_> {
                 value
             }
             #[cfg(witchy_native_aws_lc)]
-            Logical::EntryHost(crate::compiler::host::Host::Signer | crate::compiler::host::Host::TlsSigner |
-                crate::compiler::host::Host::Secret(crate::compiler::host::Right::Read | crate::compiler::host::Right::Write),
-                crate::compiler::logical_body::EntryGrant::FixedSlot { ordinal, kind }) => {
+            Logical::EntryHost(_, crate::compiler::logical_body::EntryGrant::FixedSlot { ordinal, kind }) => {
                 // The native runtime resolves the ordinal and validates the kind on use.
                 self.constant(16 * (*ordinal + 1) + u64::from(super::super::secret_slot_tag(*kind)))
             }
