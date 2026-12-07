@@ -111,3 +111,28 @@ canonical `requires NAME VERSION\n` lines. It ends with `end` after the complete
 has passed preflight. Fetch authorization still depends on authenticating
 the registry and confirming its release evidence and dependency records
 against the plan.
+
+## Resolving and staging a frozen TUF graph
+
+`resolve_tuf.wy` uses the same lock preflight and runs the installed
+native Coven HTTPS client for each admitted package. It checks the
+publisher, target and payload pins, enforces the lock's snapshot floor,
+and holds every package to the same verified snapshot. The package stager
+checks the release's own dependency records before writing its source
+files. The resolver emits a compiler package listing only after the whole
+graph succeeds.
+
+Bind `coven` and `grimoire-stage-package` in the resolver's launch
+manifest. Pass a captured project directory and an empty private staging
+directory. Pass the corresponding absolute project path and the absolute
+Coven state directory after `--`. The caller owns the stage and can use
+the listing in its prepared build after checking the project's reviewed
+package policy. The installed Grimoire build entry point still needs that
+policy and preparation integration.
+
+The native resolver witness fetches a signed HTTPS fixture and builds a
+proof-checked executable from its staged files. It also checks refusal
+for a different publisher, snapshot rollback, and an unreachable lock
+entry. Use `--stage-only` in place of the prepared compiler path for
+sized archives that exercise the release staging limit independently
+of the compiler's separate bundled-source limit.

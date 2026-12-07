@@ -60,7 +60,7 @@ class SigningOracle:
             self.finish(context)
 
 
-def exercise(extractor, library, export=None):
+def exercise(extractor, library, export=None, *, payload_size=1 << 20):
     suite = "coven-target-1-ml-dsa-87"
     openssl = "/usr/bin/openssl"
     with TemporaryDirectory() as directory:
@@ -76,7 +76,8 @@ def exercise(extractor, library, export=None):
         policy = {"registry": "test", "revision": 1, "origin": "https://" + rp,
                   "credentials": {ident: {"public_key": b64(cose), "packages": ["lib"]}}}
         source = b"witchy-package 1\nname lib\nversion 1.0.0\n\npub fn answer() -> U64:\n    return 42\n//"
-        payload = source + b"x" * ((1 << 20) - len(source))
+        assert len(source) <= payload_size <= (1 << 20)
+        payload = source + b"x" * (payload_size - len(source))
         base = {"registry": "test", "name": "lib", "version": "1.0.0", "digest": pin(payload)}
         now = int(time.time()) - 3
         envelope = {"intent": {**base, "expires": now + 180, "operation": "release", "policy": pin(wire(policy))},
@@ -115,7 +116,9 @@ def exercise(extractor, library, export=None):
             return wire(request) + b"\n" + trust
 
         def run(bundle, expect):
-            assert (1 << 20) < len(bundle) < (2 << 20), len(bundle)
+            assert payload_size < len(bundle) < (2 << 20), len(bundle)
+            if payload_size == (1 << 20):
+                assert len(bundle) > (1 << 20), len(bundle)
             target.write_bytes(bundle)
             return subprocess.run([extractor, "--target-file", target, "--destination-file", destination],
                                   input=request_bytes(bundle, expect), env={}, capture_output=True, timeout=15)
@@ -140,7 +143,7 @@ def exercise(extractor, library, export=None):
             (export / "request").write_bytes(request_bytes(sealed, pin(payload)))
             (export / "expected").write_bytes(expected)
             (export / "payload").write_bytes(payload)
-        print(f"Verified a {len(sealed)}-byte signed envelope and extracted the exact 1 MiB release")
+        print(f"Verified a {len(sealed)}-byte signed envelope and extracted the exact {len(payload)}-byte release")
 
 
 if __name__ == "__main__":

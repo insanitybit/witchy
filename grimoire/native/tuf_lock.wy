@@ -277,7 +277,7 @@ fn emit_field<L: Brand>(lock: &Doc<L>, row: Table<L>, key: &str, out: &Console<W
     out.write(value)
     return Ok(())
 
-fn requirements_text<L: Brand>(lock: &Doc<L>, row: Table<L>, text: &mut String, allocator: &Allocator) -> Result<(), U64>:
+pub fn requirements_text<L: Brand>(lock: &Doc<L>, row: Table<L>, text: &mut String, allocator: &Allocator) -> Result<(), U64>:
     text.clear()
     let requires = array_at(lock, row, "requires")?
     var next = lock.first_element(requires)
@@ -312,23 +312,23 @@ fn emit_rows<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, out: &Console<Write>
                 out.write_string(&requires)
         return Ok(())
 
-fn graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &mut Vec<Table<L>>, package: Array<L>, snapshot: Span, sequence: U64, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn check_rows<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &mut Vec<Table<L>>, package: Array<L>, allocator: &Allocator) -> Result<(), U64>:
     using var index: HashMap<String, U64> = HashMap.for_entries(allocator, lock.array_len(package))?:
         index_rows(lock, package, &mut index, rows, allocator)?
-        check_graph(project, lock, rows, &index, allocator)?
-        out.write("manifest ")
-        out.line(project_pin.as_str())
-        out.write("lock ")
-        out.line(lock_pin.as_str())
-        out.write("snapshot ")
-        out.write_bytes(snapshot.as_bytes())
-        out.write(" ")
-        out.print_int(sequence)
-        emit_rows(lock, rows, out, allocator)?
-        out.line("end")
-        return Ok(())
+        return check_graph(project, lock, rows, &index, allocator)
 
-pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+pub type FrozenLock<L>:
+    rows: Vec<Table<L>>
+    snapshot: String
+    version: U64
+
+impl<L: Brand> FrozenLock<L>:
+    pub fn discard(self: FrozenLock<L>):
+        let FrozenLock(rows, snapshot, version) = move self
+        rows.close()
+        snapshot.close()
+
+pub fn checked_lock<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, allocator: &Allocator) -> Result<FrozenLock<L>, U64>:
     let tuf = table_at(lock, lock.root(), "tuf")?
     registry_matches(project, lock, tuf)?
     let snapshot_text_item = field(lock, tuf, "snapshot")?
@@ -343,6 +343,24 @@ pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin
     let Ok(empty): Vec<Table<L>> = Vec.new(allocator, lock.array_len(package)) else Err(_):
         return Err(4)
     var rows = move empty
-    let result = graph(project, lock, &mut rows, package, snapshot, sequence_u64, lock_pin, project_pin, out, allocator)
-    rows.close()
-    return result
+    if let Err(code) = check_rows(project, lock, &mut rows, package, allocator):
+        rows.close()
+        return Err(code)
+    let Ok(pin): String = snapshot.to_string(allocator) else Err(code):
+        rows.close()
+        return Err(code)
+    return Ok(FrozenLock(move rows, move pin, sequence_u64))
+
+pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using plan: FrozenLock<L> = checked_lock(project, lock, allocator)?:
+        out.write("manifest ")
+        out.line(project_pin.as_str())
+        out.write("lock ")
+        out.line(lock_pin.as_str())
+        out.write("snapshot ")
+        out.write_string(&plan.snapshot)
+        out.write(" ")
+        out.print_int(plan.version)
+        emit_rows(lock, &plan.rows, out, allocator)?
+        out.line("end")
+        return Ok(())

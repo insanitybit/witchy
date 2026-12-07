@@ -1,0 +1,294 @@
+import "@toml"
+import "@package-paths"
+import args
+import console
+import discard
+import exec
+import fs
+import span
+import string
+import time
+import "diagnostics.wy"
+import "digest.wy"
+import "fetch_evidence.wy"
+import "project.wy"
+import "tuf_lock.wy"
+
+type Registry:
+    origin: String
+    id: String
+    root: String
+    trust: String
+    root_pin: String
+    trust_pin: String
+    ca: String
+    ca_pin: String
+
+impl Registry:
+    fn discard(self: Registry):
+        let Registry(origin, id, root, trust, root_pin, trust_pin, ca, ca_pin) = move self
+        origin.close()
+        id.close()
+        root.close()
+        trust.close()
+        root_pin.close()
+        trust_pin.close()
+        ca.close()
+        ca_pin.close()
+
+type Snapshot:
+    pin: String
+    ca: String
+    version: U64
+
+impl Snapshot:
+    fn discard(self: Snapshot):
+        let Snapshot(pin, ca, version) = move self
+        pin.close()
+        ca.close()
+
+fn main(project: Dir<Read>, stage: Dir<Write>, tools: Exec, args: Args, clock: Clock, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = begin(&project, &stage, &tools, &args, &clock, &allocator)
+    project.close()
+    stage.close()
+    let Ok(text): String = move result else Err(code):
+        if code == 5:
+            err.line("the verified release receipt differs from witchy.lock")
+        else if code == 6:
+            err.line("could not fetch or stage the locked release")
+        else if code == 7:
+            err.line("TUF dependency resolution exceeded the configured deadline")
+        else:
+            err.line("could not resolve the frozen TUF dependency graph")
+        return Err(1)
+    out.write_string(&text)
+    text.close()
+    return Ok(())
+
+fn begin(project_dir: &Dir<Read>, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    if args.count() != 2:
+        return Err(1)
+    let Ok(project_text): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(error):
+        return Err(1)
+    let Ok(project_tree): Toml = Toml.parse_1_0(allocator, move project_text) else Err(error):
+        return Err(1)
+    let result = with_manifest(&project_tree, project_dir, stage, tools, args, clock, allocator)
+    project_tree.close()
+    return move result
+
+fn with_manifest(manifest: &Toml, project_dir: &Dir<Read>, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(lock_text): String = project.read_control(project_dir, allocator, "witchy.lock") else Err(error):
+        return Err(1)
+    let Ok(lock): Toml = Toml.parse_1_0(allocator, move lock_text) else Err(error):
+        return Err(1)
+    let result = with_documents(manifest, &lock, stage, tools, args, clock, allocator)
+    lock.close()
+    return move result
+
+fn with_documents(manifest: &Toml, lock: &Toml, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    brand manifest.doc() as project_doc:
+        brand lock.doc() as lock_doc:
+            return resolve(&project_doc, &lock_doc, stage, tools, args, clock, allocator)
+
+fn value<L: Brand>(doc: &Doc<L>, table: Table<L>, key: &str, allocator: &Allocator) -> Result<String, U64>:
+    let Some(item) = doc.get(table, key) else None:
+        return Err(1)
+    let Some(value) = doc.str(item) else None:
+        return Err(1)
+    return String.from_str(allocator, value)
+
+fn optional_value<L: Brand>(doc: &Doc<L>, table: Table<L>, key: &str, allocator: &Allocator) -> Result<String, U64>:
+    if let Some(item) = doc.get(table, key):
+        let Some(text) = doc.str(item) else None:
+            return Err(1)
+        return String.from_str(allocator, text)
+    return String.new(allocator)
+
+fn registry_path<P: Brand>(project: &Doc<P>, table: Table<P>, key: &str, base: &String, allocator: &Allocator) -> Result<String, U64>:
+    using path: String = optional_value(project, table, key, allocator)?:
+        if path.byte_len() == 0:
+            return Ok(move path)
+        return absolute(base, path.as_str(), allocator)
+
+fn absolute(project_root: &String, filename: &str, allocator: &Allocator) -> Result<String, U64>:
+    let path = Span.of(filename.as_bytes())
+    if path.starts_with_text("/"):
+        return String.from_str(allocator, filename)
+    using var full: String = String.with_capacity(allocator, project_root.byte_len() + path.len() + 1)?:
+        full.push_part(allocator, project_root, 0, project_root.byte_len())?
+        full.push_text(allocator, "/")?
+        full.push_text(allocator, filename)?
+        return Ok(move full)
+
+fn registry<P: Brand>(project: &Doc<P>, table: Table<P>, base: &String, allocator: &Allocator) -> Result<Registry, U64>:
+    using origin: String = value(project, table, "url", allocator)?:
+        using id: String = value(project, table, "id", allocator)?:
+            using root: String = registry_path(project, table, "root", base, allocator)?:
+                using trust: String = registry_path(project, table, "trust", base, allocator)?:
+                    using root_pin: String = value(project, table, "root-pin", allocator)?:
+                        using trust_pin: String = value(project, table, "trust-pin", allocator)?:
+                            using ca: String = registry_path(project, table, "ca-file", base, allocator)?:
+                                let ca_pin = optional_value(project, table, "ca-pin", allocator)?
+                                return Ok(Registry(move origin, move id, move root, move trust, move root_pin, move trust_pin, move ca, move ca_pin))
+
+fn budget<P: Brand>(project: &Doc<P>, table: Table<P>) -> Result<U64, U64>:
+    if let Some(item) = project.get(table, "resolution-deadline-ms"):
+        let Some(number) = project.i64(item) else None:
+            return Err(1)
+        return number.to_u64()
+    return Ok(60000)
+
+fn resolution_remaining(clock: &Clock, start: U64, budget: U64) -> Result<U64, U64>:
+    let now = clock.now_ms()
+    if now < start || now - start >= budget:
+        return Err(7)
+    let remaining = budget - (now - start)
+    if remaining > 600000:
+        return Ok(600000)
+    return Ok(remaining)
+
+fn resolve<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    using plan: FrozenLock<L> = checked_lock(project, lock, allocator)?:
+        let Some(item) = project.get(project.root(), "registry") else None:
+            return Err(1)
+        let Some(table) = project.table(item) else None:
+            return Err(1)
+        let Ok(project_path): String = args.get(allocator, 0) else Err(error):
+            return Err(1)
+        using base: String = move project_path:
+            let Ok(state_path): String = args.get(allocator, 1) else Err(error):
+                return Err(1)
+            using state: String = move state_path:
+                if !base.span().starts_with_text("/") || !state.span().starts_with_text("/"):
+                    return Err(1)
+                using mirror: Registry = registry(project, table, &base, allocator)?:
+                    let deadline = budget(project, table)?
+                    if let Err(error) = stage.make_dir("packages"):
+                        return Err(1)
+                    let Ok(packages): Dir<Write> = stage.dir("packages") else Err(error):
+                        return Err(1)
+                    let result = fetch_graph(lock, &plan, &mirror, &packages, tools, &state, clock, deadline, allocator)
+                    packages.close()
+                    return move result
+
+fn fetch_graph<L: Brand>(lock: &Doc<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, budget: U64, allocator: &Allocator) -> Result<String, U64>:
+    let start = clock.now_ms()
+    using snapshot: String = String.with_capacity(allocator, 103)?:
+        let ca = String.with_capacity(allocator, 103)?
+        using var current: Snapshot = Snapshot(move snapshot, move ca, 0):
+            using var listing: String = String.with_capacity(allocator, 1024)?:
+                for row in (*plan).rows.as_slice():
+                    let left = resolution_remaining(clock, start, budget)?
+                    fetch_package(lock, *row, plan, mirror, packages, tools, state, left, &mut current, &mut listing, allocator)?
+                resolution_remaining(clock, start, budget)?
+                return Ok(move listing)
+
+fn fetch_package<L: Brand>(lock: &Doc<L>, row: Table<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, deadline: U64, current: &mut Snapshot, listing: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    using name: String = value(lock, row, "name", allocator)?:
+        using version: String = value(lock, row, "version", allocator)?:
+            using source: String = value(lock, row, "digest", allocator)?:
+                using target: String = value(lock, row, "target", allocator)?:
+                    using publisher: String = value(lock, row, "publisher", allocator)?:
+                        return stage_locked(lock, row, plan, mirror, packages, tools, state, deadline, current, listing, name.as_str(), version.as_str(), source.as_str(), target.as_str(), publisher.as_str(), allocator)
+
+fn stage_locked<L: Brand>(lock: &Doc<L>, row: Table<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, deadline: U64, current: &mut Snapshot, listing: &mut String, name: &str, version: &str, source: &str, target: &str, publisher: &str, allocator: &Allocator) -> Result<(), U64>:
+    if let Err(error) = packages.make_dir(name):
+        return Err(6)
+    let result = verify_and_stage(lock, row, plan, mirror, packages, tools, state, deadline, current, listing, name, version, source, target, publisher, allocator)
+    let Ok(cleanup): Dir<Write> = packages.dir(name) else Err(error):
+        return Err(6)
+    let removed = cleanup.remove("release")
+    cleanup.close()
+    if let Err(error) = removed:
+        let absent: Bool = if let NotFound = error: true else: false
+        if !absent:
+            return Err(6)
+    return result
+
+fn verify_and_stage<L: Brand>(lock: &Doc<L>, row: Table<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, deadline: U64, current: &mut Snapshot, listing: &mut String, name: &str, version: &str, source: &str, target: &str, publisher: &str, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(location): Dir<Write> = packages.dir(name) else Err(error):
+        return Err(6)
+    using reply: String = receipt(fetch(move location, tools, mirror, state, name, version, source, target, current, deadline), allocator)?:
+        check_receipt(&reply, plan, mirror, current, source, target, publisher, allocator)?
+        using var requirements: String = String.new(allocator)?:
+            requirements_text(lock, row, &mut requirements, allocator)?
+            using pin: String = digest.sha384_pin(requirements.as_bytes(), allocator)?:
+                let Ok(stage_dir): Dir<Write> = packages.dir(name) else Err(error):
+                    return Err(6)
+                using entry: String = receipt(stage_package(move stage_dir, tools, name, version, source, &pin), allocator)?:
+                    append_package(listing, name, version, &entry, &requirements, allocator)?
+    return Ok(())
+
+fn fetch(location: Dir<Write>, tools: &Exec, mirror: &Registry, state: &String, name: &str, version: &str, source: &str, target: &str, current: &Snapshot, deadline: U64) -> Result<Run, ExecError>:
+    let base = tools.command("coven").cwd_writable(move location).arg("tuf").arg("fetch").arg(name).arg(version)
+    let pinned = base.arg("--registry").arg_string(&(*mirror).origin).arg("--id").arg_string(&(*mirror).id)
+    let roots = pinned.arg("--root").arg_string(&(*mirror).root).arg("--root-pin").arg_string(&(*mirror).root_pin)
+    let trust = roots.arg("--trust").arg_string(&(*mirror).trust).arg("--trust-pin").arg_string(&(*mirror).trust_pin)
+    var command = trust.arg("--out").arg("release").arg("--expect").arg(source).arg("--expect-target").arg(target)
+    if (*mirror).ca.byte_len() != 0:
+        command = command.arg("--ca-file").arg_string(&(*mirror).ca)
+    if (*current).ca.byte_len() != 0:
+        command = command.arg("--ca-pin").arg_string(&(*current).ca)
+    else if (*mirror).ca_pin.byte_len() != 0:
+        command = command.arg("--ca-pin").arg_string(&(*mirror).ca_pin)
+    if (*current).version != 0:
+        command = command.arg("--expect-snapshot").arg_string(&(*current).pin)
+    return command.env("XDG_STATE_HOME", state.as_str()).deadline_ms(deadline).run()
+
+fn stage_package(location: Dir<Write>, tools: &Exec, name: &str, version: &str, source: &str, pin: &String) -> Result<Run, ExecError>:
+    let command = tools.command("grimoire-stage-package").cwd_writable(move location).arg("--payload-file").arg("release").arg("--stage-root").arg(".").arg("--")
+    return command.arg(name).arg(version).arg(source).arg_string(pin).deadline_ms(30000).run()
+
+fn receipt(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(run): Run = move result else Err(error):
+        return Err(6)
+    if run.code() != 0:
+        return Err(6)
+    let Ok(text): String = run.read_text(allocator) else Err(error):
+        return Err(6)
+    return Ok(move text)
+
+fn check_receipt<L: Brand>(receipt: &String, plan: &FrozenLock<L>, mirror: &Registry, current: &mut Snapshot, source: &str, target: &str, publisher: &str, allocator: &Allocator) -> Result<(), U64>:
+    using evidence: FetchEvidence = fetch_evidence(receipt, source, target, publisher, allocator)?:
+        let version = evidence.version
+        if version < (*plan).version || version >= 9007199254740992:
+            return Err(5)
+        if version == (*plan).version && !evidence.snapshot.eq(&(*plan).snapshot):
+            return Err(5)
+        if (*mirror).ca_pin.byte_len() != 0 && !evidence.ca.eq(&(*mirror).ca_pin):
+            return Err(5)
+        if (*current).version != 0:
+            if (*current).version != version || !evidence.snapshot.eq(&(*current).pin) || !evidence.ca.eq(&(*current).ca):
+                return Err(5)
+        else:
+            (*current).pin.push_utf8_slice(allocator, evidence.snapshot.as_bytes())?
+            (*current).ca.push_utf8_slice(allocator, evidence.ca.as_bytes())?
+            (*current).version = version
+        return Ok(())
+
+fn append_package(listing: &mut String, name: &str, version: &str, entry: &String, requirements: &String, allocator: &Allocator) -> Result<(), U64>:
+    let result = entry.span()
+    if !result.starts_with_text("files/") || !result.ends_with_text("\n"):
+        return Err(6)
+    let file = result.part(6, result.len() - 1)
+    if !source_path(file):
+        return Err(6)
+    listing.push_text(allocator, name)?
+    listing.push_text(allocator, " ")?
+    listing.push_text(allocator, version)?
+    listing.push_text(allocator, ": packages/")?
+    listing.push_text(allocator, name)?
+    listing.push_text(allocator, "/files/")?
+    listing.push_utf8_slice(allocator, file.as_bytes())?
+    listing.push_text(allocator, " ; requires")?
+    var at: U64 = 0
+    let wire = requirements.span()
+    while at < wire.len():
+        let Ok(line): Halves = wire.part(at, wire.len()).split(10) else Err(rest):
+            return Err(6)
+        let Ok(words): Halves = line.head.part(9, line.head.len()).split(' ') else Err(rest):
+            return Err(6)
+        listing.push_text(allocator, " ")?
+        listing.push_utf8_slice(allocator, words.head.as_bytes())?
+        at += line.head.len() + 1
+    return listing.push_text(allocator, "\n")

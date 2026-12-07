@@ -72,7 +72,10 @@ if [ -z "$ca" ]; then
     printf '%s\n' 'coven: supply a PEM CA bundle with --ca-file' >&2
     exit 2
 fi
-bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+bin=${coven_installed_bin:-}
+if [ -z "$bin" ]; then
+    bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+fi
 root=$(realpath -- "$root")
 trust=$(realpath -- "$trust")
 ca=$(realpath -- "$ca")

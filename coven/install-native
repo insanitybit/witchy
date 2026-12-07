@@ -47,7 +47,15 @@ for entry in coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_sta
     if [ "$entry" = coven_fetch_native ]; then output=$stage/bin/coven-fetch-native; fi
     "$compiler" build "$source/$entry.wy" -o "$output" --target=native "--manifest=$manifest"
 done
-cp -- "$source/coven-native-launch" "$stage/bin/coven"
+# Exec may open a private copy of the launcher. Bind the installation's
+# directory as a shell literal so that copy uses the same pinned tools.
+quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
+{
+    IFS= read -r shebang
+    printf '%s\n' "$shebang"
+    printf "coven_installed_bin='%s'\n" "$quoted_bin"
+    cat
+} < "$source/coven-native-launch" > "$stage/bin/coven"
 chmod 700 "$stage/bin/coven"
 mkdir -- "$prefix"
 claimed=yes

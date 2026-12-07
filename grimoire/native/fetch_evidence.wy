@@ -1,0 +1,55 @@
+import discard
+import json
+import span
+import string
+
+pub type FetchEvidence:
+    snapshot: String
+    ca: String
+    version: U64
+
+impl FetchEvidence:
+    pub fn discard(self: FetchEvidence):
+        let FetchEvidence(snapshot, ca, version) = move self
+        snapshot.close()
+        ca.close()
+
+fn take_pin(receipt: &String, at: &mut U64, field: &str, allocator: &Allocator) -> Result<String, U64>:
+    let start = json_word(receipt, *at, field)?
+    let stop = start + 103
+    let wire = receipt.span().part(start, stop)
+    if wire.len() != 103 || !wire.starts_with_text("sha384:"):
+        return Err(5)
+    for byte in wire.part(7, 103).as_bytes():
+        if !(*byte >= '0' && *byte <= '9') && !(*byte >= 'a' && *byte <= 'f'):
+            return Err(5)
+    *at = json_expect(receipt, stop, 34)?
+    return wire.to_string(allocator)
+
+pub fn fetch_evidence(receipt: &String, source: &str, target: &str, publisher: &str, allocator: &Allocator) -> Result<FetchEvidence, U64>:
+    var at = json_expect(receipt, 0, 123)?
+    let has_ca = receipt.span().starts_with_text("{\"ca_pin\":")
+    let ca = if has_ca: take_pin(receipt, &mut at, "\"ca_pin\":\"", allocator) else: String.new(allocator)
+    let Ok(pin): String = move ca else Err(code):
+        return Err(code)
+    using anchor: String = move pin:
+        if has_ca:
+            at = json_expect(receipt, at, 44)?
+        using digest: String = take_pin(receipt, &mut at, "\"digest\":\"", allocator)?:
+            if !digest.span().same(Span.of(source.as_bytes())):
+                return Err(5)
+        using owner: String = take_pin(receipt, &mut at, ",\"publisher\":\"", allocator)?:
+            if !owner.span().same(Span.of(publisher.as_bytes())):
+                return Err(5)
+        using snapshot: String = take_pin(receipt, &mut at, ",\"snapshot\":\"", allocator)?:
+            let start = json_word(receipt, at, ",\"snapshot_version\":")?
+            let end = json_number(receipt, start)?
+            let version = json_u64(receipt, start, end)?
+            at = end
+            using object: String = take_pin(receipt, &mut at, ",\"target\":\"", allocator)?:
+                if !object.span().same(Span.of(target.as_bytes())):
+                    return Err(5)
+                let closing = json_expect(receipt, at, 125)?
+                if json_space(receipt, closing) != receipt.byte_len():
+                    return Err(5)
+            return Ok(FetchEvidence(move snapshot, move anchor, version))
