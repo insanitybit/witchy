@@ -6,6 +6,31 @@ fn is_native_target(argument: &str) -> bool {
     matches!(argument, "--target=native" | "--target=macos-arm64" | "--target=linux-arm64" | "--target=linux-x86-64")
 }
 
+fn native_test_options(options: &[String]) -> Result<(bool, Option<witchy_two::compiler::NativeTestProduction<'_>>), &'static str> {
+    use std::path::Path;
+    use witchy_two::compiler::NativeTestProduction;
+
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
+    let mut options = options.iter().map(String::as_str);
+    while let Some(option) = options.next() {
+        match option {
+            "--run" if !run => run = true,
+            "--production" if entry.is_none() && library.is_none() => entry = Some(Path::new(options.next().ok_or(usage)?)),
+            "--library" if entry.is_none() && library.is_none() => library = Some(Path::new(options.next().ok_or(usage)?)),
+            "--production-grants" if grants.is_none() => grants = Some(Path::new(options.next().ok_or(usage)?)),
+            _ => return Err(usage),
+        }
+    }
+    let production = if let Some(entry) = entry {
+        Some(NativeTestProduction::Executable { entry, grants })
+    } else {
+        if grants.is_some() { return Err(usage); }
+        library.map(NativeTestProduction::Library)
+    };
+    Ok((run, production))
+}
+
 fn main() -> ExitCode {
     // The front end recurses over the program's expressions and blocks. Its syntax limits bound
     // that, and this thread's stack is sized for them in any build: the main thread's 8 MiB was
@@ -132,17 +157,13 @@ fn run() -> ExitCode {
             Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
         };
     }
-    if let [command, entry, out] = args.as_slice() && command == "native-package-tests" {
-        return match witchy_two::compiler::build_native_package_tests(entry.as_ref(), out.as_ref()) {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+    if let [command, entry, out, options @ ..] = args.as_slice() && command == "native-package-tests" {
+        let (run, production) = match native_test_options(options) {
+            Ok(options) => options,
+            Err(error) => { eprintln!("{error}"); return ExitCode::FAILURE; }
         };
-    }
-    if let [command, entry, out, flag] = args.as_slice()
-        && command == "native-package-tests" && flag == "--run"
-    {
-        return match witchy_two::compiler::run_native_package_tests(entry.as_ref(), out.as_ref()) {
-            Ok(()) => ExitCode::SUCCESS,
+        return match witchy_two::compiler::native_package_tests(entry.as_ref(), out.as_ref(), production, run) {
+            Ok(_) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };
     }

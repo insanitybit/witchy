@@ -259,19 +259,53 @@ enum SuiteTarget {
     Native,
 }
 
+#[derive(Clone, Copy)]
+pub enum NativeTestProduction<'a> {
+    Library(&'a Path),
+    Executable { entry: &'a Path, grants: Option<&'a Path> },
+}
+
+#[derive(Clone, Copy)]
+enum Production<'a> {
+    Wasm(&'a Path),
+    Native(NativeTestProduction<'a>),
+}
+
+struct Ordinary {
+    entry: std::path::PathBuf,
+    path: std::path::PathBuf,
+    source: files::BuildInput,
+    direct: Option<String>,
+    launch: Option<(std::path::PathBuf, String)>,
+    catalog: String,
+}
+
 pub fn build_native_package_tests(input: &Path, output: &Path) -> Result<String, String> {
-    publish_package_tests(input, output, false, None, SuiteTarget::Native)
+    native_package_tests(input, output, None, false)
 }
 
 /// Run the just-published suite. The image's checked launch plan bounds stdin,
 /// stdout and execution. Each case starts in a fresh process.
 pub fn run_native_package_tests(input: &Path, output: &Path) -> Result<(), String> {
+    native_package_tests(input, output, None, true).map(|_| ())
+}
+
+pub fn native_package_tests(
+    input: &Path,
+    output: &Path,
+    production: Option<NativeTestProduction<'_>>,
+    run: bool,
+) -> Result<String, String> {
+    let production = production.map(Production::Native);
+    if !run {
+        return publish_package_tests(input, output, false, production, SuiteTarget::Native);
+    }
     let parent = super::beside(output).canonicalize().map_err(|error| error.to_string())?;
     if !super::proof_cache::trusted_output_directory(&parent) {
         return Err("native package tests need an output directory writable only by the invoking user".into());
     }
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    build_native_package_tests(input, &output)?;
+    let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native)?;
     let cancelled = super::build_signal::Signals::install()?;
     for index in 0.. {
         let case = output.join(format!("case-{index}"));
@@ -281,7 +315,7 @@ pub fn run_native_package_tests(input: &Path, output: &Path) -> Result<(), Strin
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         println!("ok {}", result?);
     }
-    Ok(())
+    Ok(catalog)
 }
 
 fn run_native_case(output: &Path, case: &Path) -> Result<String, String> {
@@ -309,14 +343,14 @@ pub fn build_package_tests(
     coverage: bool,
     production: Option<&Path>,
 ) -> Result<String, String> {
-    publish_package_tests(input, output, coverage, production, SuiteTarget::Wasm)
+    publish_package_tests(input, output, coverage, production.map(Production::Wasm), SuiteTarget::Wasm)
 }
 
 fn publish_package_tests(
     input: &Path,
     output: &Path,
     coverage: bool,
-    production: Option<&Path>,
+    production: Option<Production<'_>>,
     target: SuiteTarget,
 ) -> Result<String, String> {
     use std::os::unix::fs::DirBuilderExt;
@@ -359,11 +393,96 @@ fn source_identity(path: &Path) -> Result<std::path::PathBuf, String> {
     path.canonicalize().map_err(|e| e.to_string())
 }
 
+fn check_ordinary(
+    production: Production<'_>,
+    output: &Path,
+    root: &Path,
+    tests: &Path,
+) -> Result<Ordinary, String> {
+    let (entry, grants) = match production {
+        Production::Wasm(path) | Production::Native(NativeTestProduction::Library(path)) => (path, None),
+        Production::Native(NativeTestProduction::Executable { entry, grants }) => (entry, grants),
+    };
+    let path = source_identity(entry)?;
+    if !path.starts_with(root) || path == tests {
+        return Err("invalid production entry".into());
+    }
+    let start = Instant::now();
+    let source = files::BuildInput::read_under(&path, Some(root))?;
+    if source.parts.iter().any(|part| {
+        part.local() && (part.identity == tests || part.identity.starts_with(root.join("tests")))
+    }) {
+        return Err("production entry imports a package test member".into());
+    }
+    let launch = grants.map(|path| {
+        let (text, digest) = super::read_manifest(path)?;
+        Ok::<_, String>((path.to_path_buf(), text, digest))
+    }).transpose()?;
+    let (catalog, direct) = match production {
+        Production::Wasm(_) => {
+            let mut session = proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
+            let (receipt, work) = super::wasm::build::build_image(
+                &path, &output.join("production.wasm"), None, session.as_mut(), true, start,
+                &source, None, &|| Ok(()), &source.source, Some((root, &[])),
+            )?;
+            let direct = super::compiler_session::optional_text(&path.with_extension("direct"))?;
+            (format!("{{\"receipt\":{receipt},\"work\":{}}}", work.json()), direct)
+        }
+        Production::Native(production) => {
+            let direct = super::compiler_session::optional_text(&path.with_extension("direct"))?;
+            if let Some(authorized) = &direct {
+                for part in source.parts.iter().filter(|part| part.local()) {
+                    for (_, to) in &part.edges {
+                        if let Some(dep) = source.parts[*to as usize].package_name()
+                            && !authorized.lines().any(|name| name == dep)
+                        {
+                            return Err(format!("{} imports @{dep} outside its production dependencies", part.path.display()));
+                        }
+                    }
+                }
+            }
+            let library = matches!(production, NativeTestProduction::Library(_));
+            let grant = launch.as_ref().map(|(_, text, digest)| (text.as_str(), digest.as_str()));
+            check_native_production(&path, &source, library, grant)?;
+            ("{\"checked\":true}".into(), direct)
+        }
+    };
+    Ok(Ordinary {
+        entry: entry.to_path_buf(), path, source, direct, catalog,
+        launch: launch.map(|(path, text, _)| (path, text)),
+    })
+}
+
+#[cfg(witchy_native_host)]
+fn check_native_production(
+    entry: &Path, source: &files::BuildInput, library: bool, grants: Option<(&str, &str)>,
+) -> Result<(), String> {
+    super::native::build::check_test_production(entry, source, library, grants)
+}
+
+#[cfg(not(witchy_native_host))]
+fn check_native_production(
+    _: &Path, _: &files::BuildInput, _: bool, _: Option<(&str, &str)>,
+) -> Result<(), String> {
+    Err("native package tests need a supported native compiler host".into())
+}
+
+impl Ordinary {
+    fn unchanged(&self, root: &Path) -> Result<bool, String> {
+        Ok(source_identity(&self.entry)? == self.path
+            && files::BuildInput::read_under(&self.path, Some(root))? == self.source
+            && super::compiler_session::optional_text(&self.path.with_extension("direct"))? == self.direct
+            && self.launch.as_ref().is_none_or(|(path, text)| {
+                super::read_manifest_bytes(path).is_ok_and(|now| now == text.as_bytes())
+            }))
+    }
+}
+
 fn build_snapshot(
     input: &Path,
     output: &Path,
     coverage: bool,
-    production: Option<&Path>,
+    production: Option<Production<'_>>,
     target: SuiteTarget,
 ) -> Result<String, String> {
     let input = source_identity(input)?;
@@ -373,41 +492,10 @@ fn build_snapshot(
     let root = input.parent().unwrap();
     let snapshot = files::BuildInput::read_under(&input, Some(root))?;
     let parts = &snapshot.parts;
-    let mut ordinary = None;
-    let mut production_module = None;
-    if let Some(path) = production {
-        let path = source_identity(path)?;
-        if !path.starts_with(root) || path == input {
-            return Err("invalid production entry".into());
-        }
-        let start = Instant::now();
-        let release = files::BuildInput::read_under(&path, Some(root))?;
-        if release.parts.iter().any(|p| {
-            p.local() && (p.identity == input || p.identity.starts_with(root.join("tests")))
-        }) {
-            return Err("production entry imports a package test member".into());
-        }
-        let mut session =
-            proof_session::Session::publishing().map_err(|e| e.message.to_string())?;
-        let (receipt, work) = super::wasm::build::build_image(
-            &path,
-            &output.join("production.wasm"),
-            None,
-            session.as_mut(),
-            true,
-            start,
-            &release,
-            None,
-            &|| Ok(()),
-            &release.source,
-            Some((root, &[])),
-        )?;
-        production_module = parts
-            .iter()
-            .position(|p| p.identity == path)
-            .map(|i| i as u32);
-        ordinary = Some((path, release, receipt, work));
-    }
+    let ordinary = production.map(|entry| check_ordinary(entry, output, root, &input)).transpose()?;
+    let production_module = ordinary.as_ref()
+        .and_then(|ordinary| parts.iter().position(|part| part.identity == ordinary.path))
+        .map(|i| i as u32);
     let starts = files::starts(parts);
     let names = files::names(parts, root);
     let mut graph_bytes = Vec::new();
@@ -445,9 +533,8 @@ fn build_snapshot(
         .filter(|(i, p)| p.local() && (names[*i] == "test.wy" || names[*i].starts_with("tests/")))
         .map(|(i, _)| i as u32)
         .collect();
-    if let Some((path, _, _, _)) = &ordinary
-        && let Some(authorized) =
-            crate::compiler::compiler_session::optional_text(&path.with_extension("direct"))?
+    if let Some(ordinary) = &ordinary
+        && let Some(authorized) = &ordinary.direct
     {
         for (i, p) in parts
             .iter()
@@ -832,10 +919,11 @@ fn build_snapshot(
         }) {
             return Err("test members cannot use unchecked memory operations".into());
         }
-        if let Some((path, release, _, _)) = &ordinary
-            && let Some(rules) = &release.policy
+        if let Some(ordinary) = &ordinary
+            && let Some(rules) = &ordinary.source.policy
         {
-            let base = path.parent().unwrap();
+            let release = &ordinary.source;
+            let base = ordinary.path.parent().unwrap();
             let policy_names = files::names(parts, base);
             // Apply the production ceiling to the target code and its dependencies.
             // A fixture-only dependency has its own ceiling in the suite's policy.
@@ -946,7 +1034,8 @@ fn build_snapshot(
     }
     if target == SuiteTarget::Native
         && (files::BuildInput::read_under(&input, Some(root))? != snapshot
-            || crate::compiler::compiler_session::optional_text(&direct_path)? != direct)
+            || crate::compiler::compiler_session::optional_text(&direct_path)? != direct
+            || match &ordinary { Some(ordinary) => !ordinary.unchanged(root)?, None => false })
     {
         return Err("test inputs changed during checking; test images were not published".into());
     }
@@ -955,9 +1044,7 @@ fn build_snapshot(
         .map(|(n, site)| format!("\"{n}\":{site}"))
         .collect::<Vec<_>>()
         .join(",");
-    let production = ordinary.map_or("null".to_owned(), |(_, _, receipt, work)| {
-        format!("{{\"receipt\":{receipt},\"work\":{}}}", work.json())
-    });
+    let production = ordinary.map_or("null".to_owned(), |ordinary| ordinary.catalog);
     Ok(format!(
         "{{\"v\":1,\"production\":{production},\"graph\":\"{graph}\",\"schedule\":{schedule},\"cases\":[{}],\"modules\":[{}],\"sites\":{{{sites}}}}}",
         catalogs.join(","),

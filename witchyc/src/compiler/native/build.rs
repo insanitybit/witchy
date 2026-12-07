@@ -147,6 +147,47 @@ pub(in crate::compiler) fn build_test_image(
     result
 }
 
+/// Check and lower the ordinary production program without linking an image.
+/// The suite driver binds this exact snapshot to publication of the test image.
+pub(in crate::compiler) fn check_test_production(
+    input: &Path,
+    snapshot: &BuildInput,
+    library: bool,
+    launch: Option<(&str, &str)>,
+) -> Result<(), String> {
+    let mut offsets = starts(&snapshot.parts);
+    let mut synthetic = String::new();
+    let source = if library {
+        // Keep the original modules, including the library's own import
+        // edges and package list. The entry grants no synthetic authority.
+        synthetic.push_str(&snapshot.source);
+        synthetic.push('\n');
+        offsets.push(synthetic.len());
+        synthetic.push_str("fn main():\n    return\n");
+        &synthetic
+    } else {
+        &snapshot.source
+    };
+    let target = crate::parser::Target::native_host().expect("supported native backend");
+    let gate = policy_gate(input, snapshot);
+    let mut session = proof_session::Session::publishing().map_err(|error| display(&error))?;
+    let result = (|| {
+        let (checked, measured) = super::super::analyze_gated(source, session.as_mut(), Some(&gate), || {
+            super::super::compiler_session::analyze_target(source, &offsets, target)
+        }).map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
+        super::compile_checked(source, checked, measured, session.as_mut(),
+            launch.map(|(text, digest)| super::Manifest { text, digest }))
+            .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
+        if let Some(checker) = &mut session {
+            checker.validate_publication().map_err(|error| display(&error))?;
+            checker.finish().map_err(|error| display(&error))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() && let Some(checker) = &mut session { checker.refuse(); }
+    result
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
