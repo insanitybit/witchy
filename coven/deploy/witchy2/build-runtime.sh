@@ -3,15 +3,15 @@
 set -euo pipefail
 umask 022
 
-if [[ $# == 2 && "$1" == mirror-native ]]; then
-    role=$1
+if [[ $# == 2 && ( "$1" == mirror || "$1" == mirror-native ) ]]; then
+    role=mirror-native
     output=$2
 elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
     role=$1
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror-native NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
@@ -85,6 +85,10 @@ if [[ "$role" == mirror-native ]]; then
         "--target=$native_target" "--manifest=$src/tls-prepare.native.grants.toml"
     "$compiler" build "$src/tls_publish_native.wy" -o "$prefix/libexec/coven-tls-publish" \
         "--target=$native_target" "--manifest=$src/tls-publish.native.grants.toml"
+    "$compiler" build "$src/mirror_check.wy" -o "$prefix/libexec/mirror-check-native" \
+        "--target=$native_target" "--manifest=$src/mirror-check.native.grants.toml"
+    install -m 0755 "$src/coven-native-mirror-check" "$prefix/libexec/coven-mirror-check"
+    pin "$prefix/libexec/mirror-check-native" COVEN_MIRROR_CHECK_EXECUTABLE_PIN > "$tree/pins/probe.env"
     {
         pin "$prefix/libexec/coven-mirror" COVEN_MIRROR_EXECUTABLE_PIN
         pin "$prefix/libexec/coven-mirror-tls-check" COVEN_MIRROR_TLS_CHECK_PIN

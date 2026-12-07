@@ -2,11 +2,12 @@
 version = 1
 
 [flags]
+binding = { type = "endpoint", required = true }
 published-id = { type = "object", required = true }
 key-fd = { type = "fd", secret = true, required = true }
 
 [listen]
-connection = "127.0.0.1:8419"
+connection = { from = "arg", name = "binding", ready-stdout = true }
 
 [dirs]
 root = { root = { from = "cwd", path = "published" }, rights = ["Read"], policy = "data-only", identity = { from = "arg", name = "published-id" } }

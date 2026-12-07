@@ -74,6 +74,25 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         (published / relative).mkdir(parents=True, exist_ok=True)
     stamp = b'{"native":true}\n'
     (published / "metadata/timestamp.json").write_bytes(stamp)
+    source = Path(__file__).resolve().parents[3] / "grimoire"
+    catalog = b"<!doctype html><title>Disposable Coven catalog</title>\n"
+    web_assets = published / "web/assets"
+    web_assets.mkdir(parents=True)
+    assets = {
+        "/": catalog,
+        "/coven.css": b"body {}\n",
+        "/filter.wasm": b"\0asm",
+        "/glamour-browser.mjs": (source / "glamour-browser.mjs").read_bytes(),
+        "/glamour-worker.mjs": (source / "glamour-worker.mjs").read_bytes(),
+    }
+    rows = []
+    for route, content in sorted(assets.items()):
+        digest = hashlib.sha384(content).hexdigest()
+        (web_assets / digest).write_bytes(content)
+        rows.append(f"{route} {digest}\n")
+    (published / "web/routes").write_text(
+        f"coven-web-https-2\n{hashlib.sha384(stamp).hexdigest()}\n" + "".join(rows)
+    )
     conf = root / "leaf.conf"
     conf.write_text("[v3_leaf]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
     (root / "ca.conf").write_text("[req]\ndistinguished_name=dn\n[dn]\n[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n")
@@ -125,7 +144,8 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
     check_identity("localhost:8419", b"verified\n" + hashlib.sha384(trust.read_bytes()).digest())
     if bundle is None:
         with key_file.open("rb") as key, log.open("wb") as stderr:
-            process = subprocess.Popen([binary, "--published-id", identity, "--key-fd", str(key.fileno())],
+            process = subprocess.Popen([binary, "--binding", "127.0.0.1:8419",
+                                        "--published-id", identity, "--key-fd", str(key.fileno())],
                                        env={"PATH": "/nonexistent"}, cwd=root, stderr=stderr,
                                        stdout=subprocess.DEVNULL, pass_fds=(key.fileno(),))
     else:
@@ -147,9 +167,21 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
             assert checked.returncode and not checked.stdout and refusal in checked.stderr, checked
         if notify:
             notification = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-            notification.settimeout(10)
             notification.bind(str(root / "notify"))
             environment["NOTIFY_SOCKET"] = str(root / "notify")
+            with socket.socket() as occupied:
+                occupied.bind(("127.0.0.1", 8419))
+                occupied.listen()
+                rejected = subprocess.run(launch, cwd=root, env=environment, capture_output=True, timeout=8)
+                assert rejected.returncode and b"could not bind the granted listener" in rejected.stderr, rejected
+                notification.settimeout(0.2)
+                try:
+                    unexpected = notification.recv(4096)
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError(f"occupied port reported readiness: {unexpected!r}")
+            notification.settimeout(10)
         with log.open("wb") as stderr:
             process = subprocess.Popen(launch, env=environment, cwd=root, stderr=stderr,
                                        stdout=subprocess.DEVNULL)
@@ -186,6 +218,27 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         assert request("GET", "/metadata/timestamp.json", "other.invalid")[0] == 421
         assert request("POST", "/metadata/timestamp.json")[0] == 405
         assert request("GET", "/metadata/does-not-exist.json")[0] == 404
+        if bundle is not None:
+            name, checker_pin = (bundle / "pins/probe.env").read_text().strip().split("=")
+            assert name == "COVEN_MIRROR_CHECK_EXECUTABLE_PIN"
+            checker = [
+                libexec / "coven-mirror-check", "--origin", f"https://{authority}",
+                "--ca-file", trust, "--ca-pin", ca_pin, "--executable-pin", checker_pin,
+            ]
+            for route, size in (("timestamp", len(stamp)), ("catalog", len(catalog))):
+                expected = f'{{"content_length":{size},"status":200}}\n'.encode()
+                checked = subprocess.run(checker + ["--route", route], cwd=root, env=environment,
+                                         capture_output=True, timeout=8)
+                assert checked.returncode == 0 and checked.stdout == expected, checked
+            for argument, message in (
+                ("--ca-pin", b"CA bundle does not match its pin"),
+                ("--executable-pin", b"executable pin differs"),
+            ):
+                rejected = subprocess.run(checker + [argument, "sha384:" + "0" * 96], cwd=root,
+                                          env=environment, capture_output=True, timeout=8)
+                assert rejected.returncode and not rejected.stdout and message in rejected.stderr, rejected
+            assert not list(root.glob("coven-mirror-check.*")), "the checker left staging files"
+            print("Native bundled checker verified both HEAD routes and refused bad pins")
         print("Native mirror identity preflight, directory binding, verified HTTPS, and refusal cases passed")
     except BaseException:
         print(log.read_text(), file=sys.stderr)

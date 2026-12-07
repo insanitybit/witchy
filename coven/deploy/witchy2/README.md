@@ -14,51 +14,26 @@ On a trusted Linux build machine of the destination architecture, use
 pinned Lean SDK. From `coven/`, run:
 
 ```sh
-WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh mirror-native ./mirror-release
+WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh mirror ./mirror-release
 ```
 
 Use the archive verification and installation below with
 `mirror-release/coven-mirror-native.tar`. The bundle provides the native
-Witchy listener, the TLS identity checker and the systemd unit and launcher.
+Witchy listener, the TLS identity checker, the HTTPS probe, and the systemd unit and launcher.
 Install the two executable pins from `pins/mirror.env` and add the
 independently provisioned `COVEN_MIRROR_TLS_CA_PIN`. Systemd supplies the
 key and CA files as service credentials. The launcher checks the executable
 pins, validates the published identity and CA pin, and reports readiness
 after the listener binds in the service's private network namespace.
 
-The public tree, authority, certificate chain and key use the paths below.
-Prepare the native chain using the independently supplied trust bundle,
-the PEM full chain, and the service's private PKCS#8 DER key:
-
-```sh
-set -a
-. "$bundle/pins/tls.env"
-set +a
-/opt/coven/libexec/coven-tls-prepare "https://$public_host" trusted-issuers.pem \
-  fullchain.pem verified-chain.derlist 3< "$key_der"
-```
-
-The checker has the opaque signer and read-only certificate inputs. The
-publisher gets the verified chain and create-only access to the output
-file. The other bundle roles provide the remaining administration commands.
 To check an extracted native bundle in a disposable Linux environment,
 run the mirror witness with `--bundle EXTRACTED_BUNDLE --systemd-notify`.
 It exercises chain preparation, verifies HTTPS using an independent Python
-client, and checks the launcher's readiness notification.
+client, runs the bundled probe, and checks the launcher's readiness notification.
 
-## Build and install the runtime
+## Install the runtime
 
-On the trusted build machine use the matching Witchy compiler and Linux
-Wasmtime host for the destination architecture. The build command checks
-the mirror policy, compiles the Witchy worker, and packages the host,
-launcher, module pin, and systemd units.
-
-```sh
-WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh mirror \
-  /path/to/linux/witchy-wasmtime-host ./mirror-release
-```
-
-Transfer `mirror-release/coven-mirror.tar` and provision its SHA-384 digest
+Transfer `mirror-release/coven-mirror-native.tar` and provision its SHA-384 digest
 through the trusted release channel. The build records the digest in
 `SHA384SUMS`. On the destination set `archive_pin` to the independently
 provisioned `sha384:<digest>` value. Verify the archive before extracting it
@@ -66,7 +41,7 @@ into a private empty directory. Use a new `/opt/coven` on first install.
 
 ```sh
 set -e
-archive=./coven-mirror.tar
+archive=./coven-mirror-native.tar
 printf '%s  %s\n' "${archive_pin#sha384:}" "$archive" | sha384sum --check --strict
 bundle=$(mktemp -d)
 tar --same-permissions --no-same-owner -xf "$archive" -C "$bundle"
@@ -225,7 +200,7 @@ openssl pkcs8 -topk8 -nocrypt -in "$issued_key" -outform DER -out "$key_der"
 chmod 0400 "$key_der"
 ```
 
-Run `coven tls-prepare` as the owner of the new P-384 PKCS#8 DER key.
+Run the bundled `coven-tls-prepare` as the owner of the new P-384 PKCS#8 DER key.
 Give it a leaf-first PEM chain and the independently selected client trust
 anchors. The Witchy worker verifies the certificate path, DNS name, validity,
 and possession of the matching signing key. It creates a new public
@@ -239,6 +214,9 @@ The PEM loader admits up to 512 KiB and 256 certificates. Install the
 independently selected bundle as the mirror's startup trust anchors.
 The archive contains the verification worker and its pin, while the
 deployment machine supplies the trust anchors.
+The verifier receives the opaque signer and read-only certificate inputs.
+The publisher receives the verified chain and create-only access to the
+output file.
 
 Provision `mirror_ca_pin`, the SHA-384 digest of the approved issuer
 PEM bytes, independently with the trust material. Append it after
@@ -254,18 +232,16 @@ printf 'COVEN_MIRROR_TLS_CA_PIN=%s\n' "$mirror_ca_pin" | sudo tee -a /etc/coven/
 
 Review the candidate output before changing the live identity.
 
-On the deployment machine, load `pins/tls.env` from the verified runtime
-archive. Wasmtime checks the pin against the bytes it loads before the
-worker can use the signer. Use the real HTTPS service origin, including
-any nondefault port.
+On the deployment machine, export the executable pins from `pins/tls.env`
+in the verified runtime archive. Use the public HTTPS service origin and its
+port when the origin uses a nondefault port.
 
 ```sh
+set -a
 . "$bundle/pins/tls.env"
-WITCHY_WASMTIME_HOST=/opt/coven/bin/witchy-wasmtime-host \
-  /opt/coven/bin/coven tls-prepare --origin "https://$public_host" \
-  --fullchain fullchain.pem --ca-file trusted-issuers.pem --key "$key_der" \
-  --module /opt/coven/libexec/coven-tls-prepare.wasm --module-pin "$COVEN_TLS_PREPARE_PIN" \
-  --out verified-chain.derlist
+set +a
+/opt/coven/libexec/coven-tls-prepare "https://$public_host" trusted-issuers.pem \
+  fullchain.pem verified-chain.derlist 3< "$key_der"
 ```
 
 During renewal, stop the affected service and its ingress socket before
@@ -295,8 +271,8 @@ verifies the chain against `/etc/coven/mirror-ca.pem` and checks the
 hostname, current validity, and possession of the matching key. It
 reports the SHA-384 of the exact PEM bytes it used. The launcher compares
 that digest with `COVEN_MIRROR_TLS_CA_PIN` before it starts the listener.
-It waits up to ten seconds for the host's complete readiness token and
-relays readiness to systemd only while the host is still running.
+It waits up to ten seconds for the native listener's complete readiness
+marker and notifies systemd while that listener is running.
 
 From a client that can reach the public ingress, use the verified mirror
 archive for the client's architecture to check the timestamp and catalog
@@ -307,11 +283,10 @@ file is the client's trust input.
 ```sh
 . "$bundle/pins/probe.env"
 runtime="$bundle/opt/coven"
-export WITCHY_WASMTIME_HOST="$runtime/bin/witchy-wasmtime-host"
 for route in timestamp catalog; do
-  "$runtime/bin/coven" mirror-check --origin "https://$public_host" --route "$route" \
+  "$runtime/libexec/coven-mirror-check" --origin "https://$public_host" --route "$route" \
     --ca-file "$ca_file" --ca-pin "$ca_pin" \
-    --module "$runtime/libexec/coven-mirror-check.wasm" --module-pin "$COVEN_MIRROR_CHECK_PIN"
+    --executable-pin "$COVEN_MIRROR_CHECK_EXECUTABLE_PIN"
 done
 ```
 

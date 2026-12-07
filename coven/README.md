@@ -58,6 +58,11 @@ coven tls-prepare --origin https://mirror.example.com:8419 --fullchain fullchain
 
 The command verifies the identity and creates the chain file exclusively.
 
+From a client, check the served timestamp or catalog with
+`coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN`.
+The command verifies the mirror's TLS identity and reports the selected
+route's status and representation length as JSON.
+
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
 private CI and maintainer review entry points use the Wasmtime host for scoped sockets, cryptographic

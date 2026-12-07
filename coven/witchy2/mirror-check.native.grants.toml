@@ -1,0 +1,30 @@
+[launch]
+version = 1
+
+[flags]
+ca-file = { type = "path", required = true }
+endpoint = { type = "endpoint", required = true }
+
+[files]
+ca = { from = "arg", name = "ca-file" }
+
+[input]
+input = { stdin = true }
+
+[net]
+net = { from = "arg", name = "endpoint" }
+
+[clock]
+clock = true
+
+[rand]
+rng = true
+
+[limits]
+deadline-ms = 5000
+heap-bytes = 4194304
+input-bytes = 1025
+output-bytes = 64
+file-bytes = 524288
+fs-bytes = 524352
+net-bytes = 131072

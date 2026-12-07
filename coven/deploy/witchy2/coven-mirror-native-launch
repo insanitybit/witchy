@@ -31,6 +31,8 @@ ca_pin=${COVEN_MIRROR_TLS_CA_PIN:-}
 published=$(/usr/bin/stat -c '%d:%i' -- published)
 work=$(mktemp -d)
 child=
+starting=no
+cancelled=
 cleanup() {
     if [[ -n "$child" ]]; then
         kill -TERM "$child" 2>/dev/null || :
@@ -38,10 +40,17 @@ cleanup() {
     fi
     rm -rf -- "$work" 3<&- 4<&- 5<&-
 }
+cancel() {
+    if [[ "$starting" == yes ]]; then
+        cancelled=$1
+    else
+        exit "$1"
+    fi
+}
 trap cleanup EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
-trap 'exit 129' HUP
+trap 'cancel 143' TERM
+trap 'cancel 130' INT
+trap 'cancel 129' HUP
 
 # Reopen the same immutable systemd credential at offset zero for the
 # verifier. It consumes its copy independently of the listener.
@@ -59,20 +68,25 @@ receipt=$(
 [[ "$receipt" == "76657269666965640a${ca_pin#sha384:}" ]] \
     || die 'TLS identity was refused or the CA bundle differs from its pin'
 
+listener=("$mirror" --binding 127.0.0.1:8419 --published-id "$published" --key-fd 3)
 if [[ -z "${NOTIFY_SOCKET:-}" ]]; then
     cleanup
     trap - EXIT
-    exec /usr/bin/env -i "$mirror" --published-id "$published" --key-fd 3 </dev/null
+    exec /usr/bin/env -i "${listener[@]}" </dev/null >/dev/null
 fi
 
 # The unit starts in a private network namespace. The ingress joins it
 # after the mirror reports readiness.
-/usr/bin/env -i "$mirror" --published-id "$published" --key-fd 3 </dev/null &
+starting=yes
+/usr/bin/env -i "${listener[@]}" </dev/null > "$work/readiness" &
 child=$!
+starting=no
+[[ -z "$cancelled" ]] || exit "$cancelled"
 exec 3<&-
 deadline=$((SECONDS + 10))
 while (( SECONDS < deadline )) && kill -0 "$child" 2>/dev/null; do
-    if /usr/bin/env -i /usr/bin/timeout 0.2s /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8419' 2>/dev/null; then
+    if IFS= read -r marker < "$work/readiness"; then
+        [[ "$marker" == READY ]] || die 'native mirror returned an invalid readiness marker'
         kill -0 "$child" 2>/dev/null || die 'native mirror stopped during startup'
         /usr/bin/systemd-notify --ready
         status=0

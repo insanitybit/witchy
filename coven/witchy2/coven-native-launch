@@ -8,6 +8,7 @@ usage() {
         'Usage: coven inspect RELEASE' \
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
         '       coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE' \
+        '       coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN [--route timestamp|catalog] [--executable-pin PIN]' \
         '       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE' \
         '       coven tuf seal SHA384 --staging-dir DIR --publisher-signature FILE --trust FILE --witness-key FILE --out FILE' \
         '       coven tuf authorize [BUNDLE ...] --role ROLE --parent FILE --parent-pin PIN --trust FILE --trust-pin PIN --version N --valid-days N --key FILE [--key FILE ...] --out FILE' \
@@ -29,6 +30,10 @@ fi
 if [ "${1:-}" = tls-prepare ]; then
     shift
     exec /bin/sh "$bin/coven-native-tls-prepare" "$bin" "$@"
+fi
+if [ "${1:-}" = mirror-check ]; then
+    shift
+    exec /bin/sh "$bin/coven-native-mirror-check" "$@"
 fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = seal ]; then
     shift 2
