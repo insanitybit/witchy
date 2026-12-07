@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ "$#" -ne 4 ]; then
+    printf '%s\n' 'usage: t/build-coven-review-native WITCHYC LOCAL_RELAY NEW_DIRECTORY INSTALLED_WORKER_DIRECTORY' >&2
+    exit 2
+fi
+compiler=$1 relay=$2 destination=$3 installed=$4
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+source=$root/coven/witchy2
+mkdir -- "$destination"
+complete=no
+cleanup() {
+    if [ "$complete" = no ]; then /bin/rm -rf -- "$destination"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+for entry in review_service_configuration_native review_browser_request_native review_comparison_native tuf_review_baseline; do
+    "$compiler" build "$source/$entry.wy" -o "$destination/$entry" \
+        --target=native "--manifest=$source/$entry.native.grants.toml"
+done
+tool_path=$(printf '%s' "$installed" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
+sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
+    "$source/review_checkpoint_native.native.grants.toml" > "$destination/checkpoint.toml"
+"$compiler" build "$source/review_checkpoint_native.wy" -o "$destination/review_checkpoint_native" \
+    --target=native "--manifest=$destination/checkpoint.toml"
+rm -- "$destination/checkpoint.toml"
+"$compiler" wasm-caps --policy "$source/review_https.policy" "$source/review_https.wy"
+"$compiler" build "$source/review_https.wy" -o "$destination/review-serve-native" \
+    --target=native "--manifest=$source/review_https.native.grants.toml"
+set -- review-challenge-policy review-provenance-schema review-read-challenge review-inspection-snapshot \
+    review-legacy-inspection-snapshot review-inspect review-snapshot review-commit
+"$root/t/build-coven-sqlite-workers" "$compiler" "$destination/sqlite" "$@"
+for entry do mv -- "$destination/sqlite/$entry" "$destination/"; done
+/bin/rm -rf -- "$destination/sqlite"
+cp -- "$relay" "$destination/witchy-local-relay"
+chmod 700 "$destination/witchy-local-relay"
+cp -- "$source/coven-native-review-serve" "$source/coven-native-review-dispatch" "$destination/"
+mkdir -- "$destination/review-web"
+for asset in review.mjs review.css enroll.mjs; do
+    cp -- "$source/release_web/$asset" "$destination/review-web/"
+done
+complete=yes

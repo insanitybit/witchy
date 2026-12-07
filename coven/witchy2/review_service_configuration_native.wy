@@ -1,0 +1,93 @@
+// Check service identity and frame the comparison request from pinned inputs.
+import "review/cli_io.wy"
+import "tuf/delegated_input.wy"
+import "tuf/origin.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+
+fn main(spool: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = command(&spool, &args, &out, &err, &allocator)
+    spool.close()
+    return result
+
+fn command(spool: &Dir<Read>, args: &Args, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(mode) = args.get(allocator, 0) else Err(reason):
+        return Err(1)
+    using operation: String = move mode:
+        let Ok(root) = args.get(allocator, 1) else Err(reason):
+            return Err(1)
+        using root_pin: String = move root:
+            let Ok(trust) = args.get(allocator, 2) else Err(reason):
+                return Err(1)
+            using trust_pin: String = move trust:
+                return with_inputs(spool, &operation, &root_pin, &trust_pin, out, err, allocator)
+
+fn with_inputs(spool: &Dir<Read>, mode: &String, root_pin: &String, trust_pin: &String, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    using root: String = read_text(spool, "initial-root", 512000, allocator)?:
+        using trust: String = read_text(spool, "release-trust", 262144, allocator)?:
+            if root.byte_len() == 0 || trust.byte_len() == 0:
+                return Err(1)
+            if mode.equals_text("configure"):
+                let policy = read_reply(spool, "policy", err, allocator)?
+                let checked = configure(&policy, &root, &trust, root_pin, trust_pin, out, allocator)
+                policy.discard()
+                return checked
+            if !mode.equals_text("request"):
+                return Err(1)
+            using review: String = read_text(spool, "review", 262144, allocator)?:
+                using details: Json = parse_release_json(&review, allocator)?:
+                    return request(&details, &root, &trust, root_pin, trust_pin, out, allocator)
+
+fn configure(policy: &Json, root: &String, trust: &String, root_pin: &String, trust_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using actual: String = digest_text(root.as_bytes(), allocator)?:
+        if !actual.eq(root_pin) || !matches_delegated_pin(trust, trust_pin, allocator):
+            return Err(1)
+    let Ok(verified) = parse_release_trust(trust, allocator) else Err(reason):
+        return Err(1)
+    let checked = authority(policy, &verified, out)
+    verified.close()
+    return checked
+
+fn authority(policy: &Json, trust: &ReleaseTrust, out: &Console<Write>) -> Result<(), U64>:
+    let trusted_policy = trust.policy()?
+    let expected = string_field(trusted_policy, "registry")?
+    let actual = string_field(policy, "registry")?
+    let origin = string_field(policy, "origin")?
+    if !expected.eq(actual) || !origin.span().starts_with_text("https://"):
+        return Err(1)
+    relying_party(origin.span())?
+    out.write_bytes(origin.as_bytes().part(8, origin.byte_len()))
+    out.print_byte(10)
+    return Ok(())
+
+fn request(details: &Json, root: &String, trust: &String, root_pin: &String, trust_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let name = string_field(details, "name")?
+    let registry = string_field(details, "registry")?
+    let version = string_field(details, "version")?
+    using var wire: String = String.with_capacity(allocator, 512)?:
+        wire.push_text(allocator, "{\"name\":")?
+        quote(&mut wire, name, allocator)?
+        wire.push_text(allocator, ",\"registry\":")?
+        quote(&mut wire, registry, allocator)?
+        wire.push_text(allocator, ",\"root\":")?
+        quote(&mut wire, root_pin, allocator)?
+        wire.push_text(allocator, ",\"root_size\":")?
+        wire.push_u64(allocator, root.byte_len())?
+        wire.push_text(allocator, ",\"trust\":")?
+        quote(&mut wire, trust_pin, allocator)?
+        wire.push_text(allocator, ",\"trust_size\":")?
+        wire.push_u64(allocator, trust.byte_len())?
+        wire.push_text(allocator, ",\"version\":")?
+        quote(&mut wire, version, allocator)?
+        wire.push_text(allocator, "}\n")?
+        out.write_string(&wire)
+    out.write_string(root)
+    out.write_string(trust)
+    return Ok(())

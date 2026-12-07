@@ -9,6 +9,7 @@ usage() {
         '       coven pack PACKAGE [--manifest-pin SHA384]' \
         '       coven stage BUNDLE --staging-dir DIR' \
         '       coven release init --staging-dir DIR' \
+        '       coven release review-serve --listen ADDRESS --staging-dir DIR --mirror DIR --chain FILE --tls-key FILE --trust FILE --trust-pin PIN --root FILE --root-pin PIN' \
         '       coven release set-policy POLICY --staging-dir DIR' \
         '       coven release challenge|receipt|review-url SHA384 --staging-dir DIR' \
         '       coven release approve CHALLENGE ASSERTION --staging-dir DIR' \
@@ -48,6 +49,10 @@ if [ "${1:-}" = release ] && [ "${2:-}" = init ]; then
 fi
 if [ "${1:-}" = release ]; then
     case "${2:-}" in
+        review-serve)
+            shift 2
+            exec /bin/sh "$bin/coven-native-review-serve" "$bin" "$@"
+            ;;
         set-policy|challenge|receipt|review-url|approve|enroll-start|enroll-finish)
             shift
             exec /bin/sh "$bin/coven-native-review" "$bin" "$@"

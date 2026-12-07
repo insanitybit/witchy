@@ -35,34 +35,11 @@ export COVEN_RELEASE_TRUST_PIN=$trust_pin
 export COVEN_RELEASE_ROOT=/etc/coven/initial-root.json
 export COVEN_RELEASE_ROOT_PIN=$root_pin
 
-src="$prefix/libexec/coven"
-for entry in review_https review_read_challenge review_inspect review_commit tuf_review_baseline; do
-  witchyc wasm-caps --policy "$src/$entry.policy" "$src/$entry.wy"
-done
-witchyc build "$src/review_https.wy" -o review.wasm \
-  --heap-pages=352 --stack-bytes=65536
-witchyc build "$src/review_read_challenge.wy" -o review-challenge.wasm \
-  --heap-pages=128 --stack-bytes=65536
-witchyc build "$src/review_inspect.wy" -o review-inspect.wasm \
-  --heap-pages=64 --stack-bytes=65536
-witchyc build "$src/review_commit.wy" -o review-commit.wasm \
-  --heap-pages=64 --stack-bytes=65536
-witchyc build "$src/tuf_review_baseline.wy" -o review-baseline.wasm \
-  --heap-pages=448 --stack-bytes=65536
-review_pin="sha384:$(shasum -a 384 review.wasm | cut -d' ' -f1)"
-challenge_pin="sha384:$(shasum -a 384 review-challenge.wasm | cut -d' ' -f1)"
-inspect_pin="sha384:$(shasum -a 384 review-inspect.wasm | cut -d' ' -f1)"
-commit_pin="sha384:$(shasum -a 384 review-commit.wasm | cut -d' ' -f1)"
-baseline_pin="sha384:$(shasum -a 384 review-baseline.wasm | cut -d' ' -f1)"
 coven release review-serve --listen 127.0.0.1:8444 \
   --staging-dir "$COVEN_RELEASE_STAGING" --mirror "$COVEN_RELEASE_MIRROR" \
   --trust "$COVEN_RELEASE_TRUST" --trust-pin "$COVEN_RELEASE_TRUST_PIN" \
   --root "$COVEN_RELEASE_ROOT" --root-pin "$COVEN_RELEASE_ROOT_PIN" \
-  --chain "$chain" --tls-key "$tls_key" --module review.wasm --module-pin "$review_pin" \
-  --challenge-module review-challenge.wasm --challenge-pin "$challenge_pin" \
-  --inspect-module review-inspect.wasm --inspect-pin "$inspect_pin" \
-  --commit-module review-commit.wasm --commit-pin "$commit_pin" \
-  --baseline-module review-baseline.wasm --baseline-pin "$baseline_pin"
+  --chain "$chain" --tls-key "$tls_key"
 # In a separate shell with COVEN_RELEASE_STAGING set:
 coven release review-url --staging-dir "$COVEN_RELEASE_STAGING" "$digest"
 ```
@@ -96,9 +73,9 @@ recording the receipt and consuming the challenge. The commit worker returns
 the saved receipt from that transaction. `coven release receipt` uses a
 read-only Witchy worker to check the candidate bytes and their coordinates
 against the archived receipt. The receipt is also available for TUF sealing.
-Restart the review service when changing its baseline trust file. When
-upgrading the review service, deploy the matching Wasm host and rebuild the
-pinned `review-commit.wasm` together with the launcher.
+Restart the review service when changing its baseline trust file. For Linux
+deployments, install the verified native worker set and its inventory pin
+together. See the [private deployment instructions](../deploy/witchy2/PRIVATE.md#native-maintainer-review).
 Use the length-prefixed DER chain and owner-private P-384 PKCS#8 key format
 described in [CI staging](ci-staging.md). The Witchy listener serves public
 assets, renders the review and enrollment pages, verifies HTTP origin and framing, and sends a single action request

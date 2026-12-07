@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/bin:/bin
+
+refuse() {
+    printf 'coven review: %s\n' "$*" >&2
+    exit 2
+}
+
+runtime=$(cd -- "$(dirname -- "$0")/coven-review" && pwd -P)
+expected=${COVEN_REVIEW_EXECUTABLES_PIN:-}
+[[ "$expected" =~ ^sha384:[a-f0-9]{96}$ ]] || refuse 'a SHA-384 pin is required for the review worker inventory'
+digest=$(/usr/bin/sha384sum < "$runtime/WORKERS.sha384")
+[[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'review worker inventory pin differs'
+if ! (cd -- "$runtime" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
+    refuse 'a review worker, launcher or asset differs from its pin'
+fi
+exec /bin/sh "$runtime/coven-native-review-serve" "$runtime" "$@"

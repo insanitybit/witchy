@@ -32,50 +32,28 @@ The CI service uses the existing `coven-ci.service` name and CI ingress socket.
 Stop the CI backend and ingress socket before replacing their files and pins.
 The maintainer review service uses its own runtime and ingress unit.
 
+## Native maintainer review
+
+Use the same pinned compiler, relay, Lean SDK, and native crypto provider
+used for CI staging to build the review runtime.
+
+```sh
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh review-native ./review-release
+```
+
+Verify `coven-review-native.tar` against a SHA-384 pin provisioned through
+an independent channel. The archive supplies its own workers under
+`opt/coven/libexec/coven-review`, the launcher, and the review systemd
+and ingress units. Install the verified files under root ownership at the
+archive paths. The launcher checks the exact executable inventory and
+browser assets against the inventory pin in `pins/review.env`.
+
+The review service uses the existing `coven-review.service` name and
+review ingress socket. Stop the review backend and ingress socket before
+replacing their files and pins. Preserve `.review-baseline/history`
+inside the staging directory.
+
 ## Provision accounts and inputs
-
-Build the private runtime archive on the trusted build machine.
-
-```sh
-WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh private \
-  /path/to/linux/witchy-wasmtime-host ./private-release
-```
-
-Verify `coven-private.tar` using the same independent archive-pin procedure
-as the [mirror deployment](README.md#build-and-install-the-runtime).
-For a dedicated private host, install the extracted `opt/coven` and
-`systemd` trees as shown there. If the host already runs the public mirror
-from the same build, compare the shared files with the verified private
-bundle and install the private files separately. Run the following
-checks in a shell with `set -e` before copying anything:
-
-```sh
-shared="$bundle/opt/coven"
-cmp "$shared/bin/witchy-wasmtime-host" /opt/coven/bin/witchy-wasmtime-host
-cmp "$shared/libexec/coven-tls-prepare.wasm" /opt/coven/libexec/coven-tls-prepare.wasm
-for file in "$shared"/libexec/coven/coven "$shared"/libexec/coven/*.py; do
-    cmp "$file" "/opt/coven/libexec/coven/${file##*/}"
-done
-sudo cp -a --no-preserve=ownership "$shared/libexec/coven-private" /opt/coven/libexec/
-sudo cp -a --no-preserve=ownership "$shared/libexec/coven/release_web" /opt/coven/libexec/coven/
-sudo install -m 0644 "$bundle/systemd/"* /etc/systemd/system/
-```
-
-If a comparison differs, schedule a coordinated replacement of the
-shared runtime. Stop the public and private services and their ingress
-sockets before replacing the runtime or its module pins. The CI and review
-launchers use the matching host's readiness signal to tell systemd when
-their private listeners have bound. The host opens each listener module as
-a bounded regular file and verifies its independent SHA-384 pin against
-the bytes it compiles. Install the module and its pin together.
-The CI identity and storage launchers and the maintainer review
-launchers also pass their pins to the host on every invocation. This
-covers challenge, inspection, approval, and TUF baseline workers.
-The host refuses changed module bytes before guest execution.
-
-The private archive includes the listener, CI identity, and review workers
-as well as the schema, policy provisioning, backup manifest, and recovery workers. The builder checks
-every worker against its checked-in capability policy before building it.
 
 Create a `coven-staging` system user and group and an owner-only
 `/var/lib/coven-private/staging` directory. Use this account when running
@@ -105,33 +83,24 @@ the resulting chains as `chain.derlist`. Stop the affected private service
 and socket before replacing the pair.
 Keep publisher, witness, and TUF signing keys outside both services.
 
-Install the verified archive's `pins/ci.env` and `pins/review.env` as the
-root-owned `pins.env` files for the two services. Add the independently
-provisioned `COVEN_CI_CONFIG_PIN` to the CI pin file, and
+Install each verified archive's `pins/ci.env` or `pins/review.env` as
+the corresponding root-owned `pins.env`. Add the independently
+provisioned `COVEN_CI_CONFIG_PIN` to the CI pin file and
 `COVEN_RELEASE_TRUST_PIN` and `COVEN_RELEASE_ROOT_PIN` to the review pin
 file. Use SHA-384 pins in the `VAR=sha384:<digest>` form.
 
-Load `pins/provision.env` from the verified archive into the operator shell.
 Initialize or upgrade the staging store and install the review policy as
-`coven-staging` before starting the listeners. Set `review_policy` to the
-approved policy JSON file, readable by the staging account.
+`coven-staging` before starting the listeners. Set `coven` to the installed
+native Coven executable and `review_policy` to the approved policy JSON
+file, readable by the staging account.
 
 ```sh
-. "$bundle/pins/provision.env"
-modules=/opt/coven/libexec/coven-private
-sudo -u coven-staging env WITCHY_WASMTIME_HOST=/opt/coven/bin/witchy-wasmtime-host \
-  /opt/coven/bin/coven release init --staging-dir /var/lib/coven-private/staging \
-  --module "$modules/staging-schema.wasm" --module-pin "$COVEN_STAGING_SCHEMA_PIN"
-sudo -u coven-staging env WITCHY_WASMTIME_HOST=/opt/coven/bin/witchy-wasmtime-host \
-  /opt/coven/bin/coven release set-policy --staging-dir /var/lib/coven-private/staging \
-  --module "$modules/review-set-policy.wasm" --module-pin "$COVEN_REVIEW_POLICY_MODULE_PIN" "$review_policy"
+sudo -u coven-staging "$coven" release init --staging-dir /var/lib/coven-private/staging
+sudo -u coven-staging "$coven" release set-policy   "$review_policy" --staging-dir /var/lib/coven-private/staging
 ```
 
-Use the [pinned operator commands](../../witchy2/approval.md#operate-without-a-compiler)
-to prepare the local staging, enrollment, approval and receipt workers
-used for administration. The local challenge issuer has a different scope
-from the browser challenge worker in the runtime archive.
-Distribute [pinned publisher and witness workers](../../witchy2/tuf.md#sign-and-seal-without-a-compiler)
+The local challenge issuer has a different scope from the browser challenge
+worker. Distribute [pinned publisher and witness workers](../../witchy2/tuf.md#sign-and-seal-without-a-compiler)
 to the release signing machines.
 
 ## Start the private services
@@ -153,19 +122,17 @@ distinct ingress addresses. Each backend binds `127.0.0.1:8443` in
 its own namespace.
 
 The ingress service waits for its backend's readiness notification. The
-launcher sends readiness after the Witchy host is accepting loopback
-connections. [systemd startup notification](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Type=)
+relay sends readiness after the native listener has bound loopback.
+[systemd startup notification](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Type=)
 
-CI identity and storage workers and maintainer transaction and comparison
-workers receive a pipe whose writing end belongs to the launcher. If
-the launcher exits, Wasmtime sees EOF and stops the worker, including
-during a blocked read. Workers also have their own deadlines. A
-transaction already committed before shutdown retains its receipt.
+The relay supervises the listener and request workers. On shutdown it
+terminates live workers and collects them before the launcher removes its
+temporary files. Committed transactions retain their receipts.
 
 Exercise the [CI staging and receipt flow](../../witchy2/ci-staging.md#stage-and-recover-a-receipt)
 and the [maintainer review ceremony](../../witchy2/approval.md#maintainer-browser-review)
 against their configured origins. Restart the affected backend after
-replacing its TLS identity, pinned configuration, or worker modules.
+replacing its TLS identity, pinned configuration, or worker inventory.
 The public catalog and TUF distribution use their own
 [mirror deployment](README.md).
 
@@ -197,21 +164,30 @@ done
 
 ## Back up and recover private staging
 
-Run these commands as the `coven-staging` account. Load the recovery
-worker pins from the independently verified private runtime archive.
+Run the recovery commands as the `coven-staging` account. The recovery
+tools still use the Wasmtime-based private runtime archive. Build and
+verify that archive separately for operator use, and load its
+`pins/recovery.env`.
+
+```sh
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh private \
+  /path/to/linux/witchy-wasmtime-host ./private-recovery
+```
+
 Store the backup on private storage and retain the manifest pin returned
 by `backup` through an independent channel.
 
 ```sh
 . "$bundle/pins/recovery.env"
-modules=/opt/coven/libexec/coven-private
-coven release backup --staging-dir /var/lib/coven-private/staging \
+modules="$bundle/opt/coven/libexec/coven-private"
+export WITCHY_WASMTIME_HOST="$bundle/opt/coven/bin/witchy-wasmtime-host"
+"$bundle/opt/coven/bin/coven" release backup --staging-dir /var/lib/coven-private/staging \
   --out "$backup_directory" \
   --manifest-module "$modules/staging-backup-manifest.wasm" \
   --manifest-pin "$COVEN_STAGING_BACKUP_MANIFEST_PIN" \
   --database-module "$modules/staging-recovery.wasm" \
   --database-pin "$COVEN_STAGING_RECOVERY_PIN"
-coven release restore --backup "$backup_directory" --backup-pin "$backup_pin" \
+"$bundle/opt/coven/bin/coven" release restore --backup "$backup_directory" --backup-pin "$backup_pin" \
   --staging-dir "$recovered_directory" \
   --manifest-module "$modules/staging-backup-manifest.wasm" \
   --manifest-pin "$COVEN_STAGING_BACKUP_MANIFEST_PIN" \

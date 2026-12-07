@@ -12,8 +12,8 @@ elif [[ $# == 2 && ( "$1" == publisher || "$1" == publisher-native ) ]]; then
 elif [[ $# == 2 && ( "$1" == release || "$1" == release-native ) ]]; then
     role=release-native
     output=$2
-elif [[ $# == 2 && "$1" == ci-native ]]; then
-    role=ci-native
+elif [[ $# == 2 && ( "$1" == ci-native || "$1" == review-native ) ]]; then
+    role=$1
     output=$2
 elif [[ $# == 2 && ( "$1" == runner || "$1" == runner-native ) ]]; then
     role=runner-native
@@ -23,7 +23,7 @@ elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1"
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|runner NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|review-native|runner NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
@@ -136,6 +136,25 @@ elif [[ "$role" == ci-native ]]; then
     install -m 0644 "$deploy/coven-ci-native.service" "$tree/systemd/coven-ci.service"
     install -m 0644 "$deploy/coven-private-ingress@.service" "$tree/systemd/"
     install -m 0644 "$deploy/coven-private-ingress@ci.socket" "$tree/systemd/"
+elif [[ "$role" == review-native ]]; then
+    compiler=$(realpath -- "$(command -v "$compiler")")
+    relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
+    [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
+    workers="$prefix/libexec/coven-review"
+    "$src/../../t/build-coven-review-native" "$compiler" "$relay" "$workers" /opt/coven/libexec/coven-review
+    launchers=(coven-native-review-serve coven-native-review-dispatch)
+    entries=(witchy-local-relay review-serve-native review_service_configuration_native review_browser_request_native
+             review_comparison_native review_checkpoint_native tuf_review_baseline review-challenge-policy review-provenance-schema
+             review-read-challenge review-inspection-snapshot review-legacy-inspection-snapshot review-inspect review-snapshot review-commit)
+    assets=(review-web/review.mjs review-web/review.css review-web/enroll.mjs)
+    chmod 0755 "$workers" "$workers/review-web"
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 "${launchers[@]}" "${assets[@]}" &&
+        hash "${entries[@]}" "${launchers[@]}" "${assets[@]}" > WORKERS.sha384)
+    pin "$workers/WORKERS.sha384" COVEN_REVIEW_EXECUTABLES_PIN > "$tree/pins/review.env"
+    install -m 0755 "$deploy/coven-review-native-launch" "$prefix/libexec/"
+    install -m 0644 "$deploy/coven-review-native.service" "$tree/systemd/coven-review.service"
+    install -m 0644 "$deploy/coven-private-ingress@.service" "$tree/systemd/"
+    install -m 0644 "$deploy/coven-private-ingress@review.socket" "$tree/systemd/"
 elif [[ "$role" == private ]]; then
     install -m 0644 "$deploy"/coven-{ci.service,review.service,private-ingress@.service,private-ingress@ci.socket,private-ingress@review.socket} "$tree/systemd/"
     mkdir -p "$prefix/libexec/coven/release_web" "$prefix/libexec/coven-private"

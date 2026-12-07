@@ -1,0 +1,107 @@
+#!/bin/sh
+set -eu
+umask 077
+
+bin=$1 database=$2 has_provenance=$3 mirror=$4 history=$5 root_pin=$6 trust_pin=$7
+work=$(/usr/bin/mktemp -d "$8/request.XXXXXX")
+trap '/bin/rm -rf -- "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+
+refused() {
+    printf '\001'
+    exit 0
+}
+unavailable() {
+    printf '\002'
+    exit 0
+}
+frame() {
+    "$bin/review_browser_request_native" --spool "$work" -- "$1"
+}
+phase() {
+    frame "$1" </dev/null
+}
+exchange() {
+    /bin/cat -- "$2" | "$bin/$1" --database "$database" > "$3"
+}
+checked() {
+    IFS= read -r status < "$1" || unavailable
+    case "$status" in
+        committed|snapshot) ;;
+        unavailable) unavailable ;;
+        *) refused ;;
+    esac
+}
+retry_counter() {
+    [ "$1" -eq 1 ] && [ "$(/bin/cat -- "$work/transaction")" = "$(printf 'refused\n%s' "$2")" ]
+}
+reply() {
+    [ -s "$work/reply" ] || unavailable
+    /bin/cat -- "$work/reply"
+    exit 0
+}
+
+frame frame > "$work/frame" || refused
+IFS= read -r action < "$work/frame" || refused
+/usr/bin/tail -c +3 "$work/frame" > "$work/action"
+
+case "$action" in
+    C)
+        printf '%s\n' '{"mode":"challenge-policy"}' | "$bin/review-challenge-policy" --database "$database" > "$work/policy" || unavailable
+        checked "$work/policy"
+        phase issue-request > "$work/request" || refused
+        exchange review-read-challenge "$work/request" "$work/transaction" || unavailable
+        checked "$work/transaction"
+        phase challenge-result > "$work/reply" || unavailable
+        reply
+        ;;
+    A)
+        phase approve-snapshot > "$work/read" || refused
+        for attempt in 1 2; do
+            exchange review-snapshot "$work/read" "$work/snapshot" || unavailable
+            checked "$work/snapshot"
+            phase approve-request > "$work/request" || refused
+            exchange review-commit "$work/request" "$work/transaction" || unavailable
+            if retry_counter "$attempt" 'maintainer counter changed during approval'; then continue; fi
+            checked "$work/transaction"
+            phase approval-result > "$work/reply" || unavailable
+            reply
+        done
+        ;;
+    I)
+        if [ "$has_provenance" = yes ]; then
+            snapshot=review-inspection-snapshot
+            phase inspect-snapshot > "$work/read" || refused
+        else
+            snapshot=review-legacy-inspection-snapshot
+            phase legacy-inspect-snapshot > "$work/read" || refused
+        fi
+        for attempt in 1 2; do
+            exchange "$snapshot" "$work/read" "$work/snapshot" || unavailable
+            checked "$work/snapshot"
+            phase inspect-request > "$work/request" || refused
+            exchange review-inspect "$work/request" "$work/transaction" || unavailable
+            if retry_counter "$attempt" 'maintainer counter changed during review'; then continue; fi
+            checked "$work/transaction"
+            phase inspection-result > "$work/review" || unavailable
+            break
+        done
+        /usr/bin/head -c 512001 <&6 > "$work/initial-root" || unavailable
+        /usr/bin/head -c 262145 <&7 > "$work/release-trust" || unavailable
+        exec 6<&- 7<&-
+        "$bin/review_service_configuration_native" --spool "$work" -- request "$root_pin" "$trust_pin" > "$work/comparison-request" || unavailable
+        [ ! -L "$history" ] || refused
+        if [ ! -d "$history" ]; then
+            /bin/mkdir -m 700 -- "$history" 2>/dev/null || [ -d "$history" ] || refused
+        fi
+        (CDPATH='' cd -- "$history" && exec "$bin/review_checkpoint_native" --spool "$work" -- "$mirror") \
+            < "$work/comparison-request" > "$work/baseline-receipt" || refused
+        "$bin/review_comparison_native" --spool "$work" > "$work/reply" || refused
+        reply
+        ;;
+    *) refused ;;
+esac
+unavailable

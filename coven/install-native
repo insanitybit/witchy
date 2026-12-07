@@ -74,15 +74,16 @@ done
     --target=native "--manifest=$source/ci-post.native.grants.toml"
 "$source/../../t/build-coven-ci-native" "$compiler" "$relay" "$stage/ci"
 mv -- "$stage/ci/"* "$stage/bin/"
+"$source/../../t/build-coven-review-native" "$compiler" "$relay" "$stage/review" "$prefix/bin"
+mv -- "$stage/review/"* "$stage/bin/"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish \
     staging-schema stage-candidate review-policy-snapshot review-policy-install \
-    review-staged-release review-issue-challenge review-receipt review-snapshot review-commit \
+    review-staged-release review-issue-challenge review-receipt \
     review-enrollment-policy review-enrollment-snapshot review-enroll
 mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" \
     "$stage/sqlite/staging-schema" "$stage/sqlite/stage-candidate" \
     "$stage/sqlite/review-policy-snapshot" "$stage/sqlite/review-policy-install" \
     "$stage/sqlite/review-staged-release" "$stage/sqlite/review-issue-challenge" "$stage/sqlite/review-receipt" \
-    "$stage/sqlite/review-snapshot" "$stage/sqlite/review-commit" \
     "$stage/sqlite/review-enrollment-policy" "$stage/sqlite/review-enrollment-snapshot" "$stage/sqlite/review-enroll" "$stage/bin/"
 # Exec may open a private copy of the launcher. Bind the installation's
 # directory as a shell literal so that copy uses the same pinned tools.

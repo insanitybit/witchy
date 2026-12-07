@@ -1,0 +1,33 @@
+[Unit]
+Description=Coven private maintainer review over native Witchy HTTPS
+
+[Service]
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=20s
+User=coven-staging
+Group=coven-staging
+EnvironmentFile=/etc/coven/review/pins.env
+ExecStart=/opt/coven/libexec/coven-review-native-launch --listen 127.0.0.1:8443 \
+    --staging-dir /var/lib/coven-private/staging --mirror /srv/coven/published \
+    --chain /etc/coven/review/chain.derlist --tls-key /etc/coven/review/tls.der \
+    --trust /etc/coven/review/release-trust.json --trust-pin ${COVEN_RELEASE_TRUST_PIN} \
+    --root /etc/coven/review/initial-root.json --root-pin ${COVEN_RELEASE_ROOT_PIN}
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=10s
+SuccessExitStatus=143
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/coven-private/staging
+InaccessiblePaths=-/etc/coven/ci -/etc/coven/keys
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

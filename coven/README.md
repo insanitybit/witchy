@@ -96,8 +96,9 @@ identity before starting it. See the [native CI service guide](witchy2/ci-stagin
 
 Witchy implements TLS and HTTP, validates GitHub OIDC tokens, and authorizes
 release and staging transactions. SQLite stores private staging state. The
-maintainer review entry point uses the Wasmtime host for scoped sockets,
-cryptographic operations, and SQLite access.
+installed `coven release review-serve` command uses native Witchy for TLS,
+WebAuthn, SQLite transactions, and authenticated source comparisons.
+See the [browser review instructions](witchy2/approval.md#maintainer-browser-review).
 
 ## Local registry
 
