@@ -128,6 +128,10 @@ fn stage(args: &Args, output: &Console<Write>, folder: &Dir<Write>, payload: Vec
                     using edge_pin: String = move requirements:
                         let Ok(release): ReleaseFiles = release_files(move bytes, package.span(), exact.span(), allocator) else Err(_):
                             return Err(1)
+                        if edge_pin.span().equals_text("--requirements"):
+                            output.write_bytes(release.requirements().as_bytes())
+                            release.close()
+                            return Ok(())
                         if !matches_pin(release.requirements(), &edge_pin, allocator):
                             release.close()
                             return Err(5)

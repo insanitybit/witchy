@@ -1,0 +1,20 @@
+[launch]
+version = 1
+
+[flags]
+project-root = { type = "path", required = true }
+
+[dirs]
+project = { root = { from = "arg", name = "project-root" }, rights = ["Read", "Write"] }
+
+[args]
+args = { count = 1, max-bytes = 1024 }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 30000
+heap-bytes = 268435456
+fs-bytes = 134217728
+output-bytes = 4096

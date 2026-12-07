@@ -1,0 +1,31 @@
+[launch]
+version = 1
+
+[flags]
+project-root = { type = "path", required = true }
+stage-root = { type = "path", required = true }
+
+[dirs]
+project_dir = { root = { from = "arg", name = "project-root" }, rights = ["Read"] }
+stage = { root = { from = "arg", name = "stage-root" }, rights = ["Write"] }
+
+[exec]
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["coven", "grimoire-stage-package"], env = ["XDG_STATE_HOME"] }
+
+[args]
+args = { count = 2, max-bytes = 8192 }
+
+[clock]
+clock = true
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 2147483647
+exec-deadline-ms = 600000
+exec-processes = 65536
+exec-bytes = 67108864
+fs-bytes = 536870912
+heap-bytes = 268435456
+output-bytes = 67108864

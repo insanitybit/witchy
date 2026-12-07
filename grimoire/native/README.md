@@ -53,6 +53,13 @@ coven/install-native "$coven_prefix" witchyc/target/release/witchyc
 grimoire/install-native "$prefix" witchyc/target/release/witchyc --coven-prefix "$coven_prefix"
 ```
 
+Run `grimoire lock PROJECT` to create or refresh `witchy.lock`. The
+native command reads explicit registry trust from `witchy.toml`, follows
+requirements from signed release payloads, and retains the existing pins
+for unchanged versions. It updates the lock only if the project manifest
+and previous lock still match the bytes it examined. Toolchain pinning
+and explicit snapshot recovery still use the existing CLI.
+
 With a frozen TUF lock and reviewed policy, use the same `grimoire build`,
 `grimoire run`, and `grimoire test` commands. Grimoire snapshots the local
 source and controls into a private directory and fetches the locked releases

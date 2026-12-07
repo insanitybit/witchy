@@ -89,8 +89,12 @@ if [ -n "$coven" ]; then
     build_worker resolve_tuf grimoire-resolve-tuf
     build_worker stage_package grimoire-stage-package
     build_worker build_prepared grimoire-build-prepared
+    build_worker create_tuf_lock grimoire-create-tuf-lock
+    build_worker publish_tuf_lock grimoire-publish-tuf-lock
+    build_worker commit_tuf_lock grimoire-commit-tuf-lock
     cp -- "$source/build-installed" "$stage/bin/grimoire-build-installed"
     cp -- "$source/build-frozen" "$stage/bin/grimoire-build-frozen"
+    cp -- "$source/lock-installed" "$stage/bin/grimoire-lock-installed"
 fi
 
 # Claim the prefix exclusively before publishing the complete bin directory.

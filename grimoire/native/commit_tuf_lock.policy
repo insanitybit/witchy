@@ -1,0 +1,3 @@
+<standard>/: *
+commit_tuf_lock.wy: Allocator, Args, Dir<Read>, Exec, Run, Stderr ; no unchecked
+diagnostics.wy: Stderr ; no unchecked

@@ -1,0 +1,236 @@
+// Discover exact dependencies from the same authenticated release bytes
+// that a frozen build will fetch. The candidate still has to pass preflight.
+import "@toml"
+import "@coordinate"
+import discard
+import discard_core
+import exec
+import fs
+import hashmap
+import json_strings
+import option
+import sort
+import span
+import string
+import text
+import time
+import vec
+import "fetch_evidence.wy"
+import "tuf_fetch.wy"
+import "tuf_lock.wy"
+
+type Coordinate:
+    name: String
+    version: String
+
+impl Discard for Coordinate:
+    fn discard(self: Coordinate):
+        let Coordinate(name, version) = move self
+        name.close()
+        version.close()
+
+type Graph:
+    pending: Vec<Coordinate>
+    index: HashMap<String, U64>
+    rows: Vec<String>
+
+impl Graph:
+    fn discard(self: Graph):
+        let Graph(pending, index, rows) = move self
+        pending.discard()
+        index.discard()
+        rows.discard()
+
+type LockRow:
+    text: String
+    requires: String
+
+impl LockRow:
+    fn discard(self: LockRow):
+        let LockRow(text, requires) = move self
+        text.close()
+        requires.close()
+
+fn add(graph: &mut Graph, name: Span, version: Span, allocator: &Allocator) -> Result<(), U64>:
+    if !package_name(name) || !release_version(version):
+        return Err(3)
+    let count = (*graph).pending.len()
+    let Ok(known) = (*graph).index.get_or_insert(allocator, &name, count) else Err(failure):
+        match move failure:
+            NoRoom(key, _):
+                key.close()
+            NoKey(_, _):
+                ()
+        return Err(6)
+    if *known != count:
+        let admitted = (*graph).pending.at(*known)?
+        if !(*admitted).version.span().same(version):
+            return Err(3)
+        return Ok(())
+    using local: String = name.to_string(allocator)?:
+        let exact = version.to_string(allocator)?
+        if let Err(unused) = (*graph).pending.push_mut(allocator, Coordinate(move local, move exact)):
+            unused.discard()
+            return Err(3)
+    return Ok(())
+
+fn declared<P: Brand>(project: &Doc<P>, graph: &mut Graph, allocator: &Allocator) -> Result<(), U64>:
+    let Some(entry) = project.get(project.root(), "dependencies") else None:
+        return Err(3)
+    let Some(dependencies) = project.table(entry) else None:
+        return Err(3)
+    if project.table_len(dependencies) == 0:
+        return Err(3)
+    var next = project.first(dependencies)
+    while let Some(item) = next:
+        let Some(exact) = project.str(item) else None:
+            return Err(3)
+        add(graph, Span.of(project.key(item).as_bytes()), Span.of(exact.as_bytes()), allocator)?
+        next = project.next(item)
+    return Ok(())
+
+fn add_edges(graph: &mut Graph, requires: Span, allocator: &Allocator) -> Result<(), U64>:
+    var at: U64 = 0
+    while at < requires.len():
+        let Ok(line): Halves = requires.part(at, requires.len()).split(10) else Err(_):
+            return Err(3)
+        let name = edge(line.head.part(9, line.head.len()))?
+        add(graph, name.head, name.tail, allocator)?
+        at += line.head.len() + 1
+    return Ok(())
+
+fn check_snapshot<L: Brand>(evidence: &FetchEvidence, prior: &FrozenLock<L>, active: &mut Snapshot, mirror: &Registry, allocator: &Allocator) -> Result<(), U64>:
+    let version = (*evidence).version
+    if version < (*prior).version || (version == (*prior).version && !(*evidence).snapshot.eq(&(*prior).snapshot)):
+        return Err(5)
+    if (*mirror).ca_pin.byte_len() != 0 && !(*evidence).ca.eq(&(*mirror).ca_pin):
+        return Err(5)
+    if (*active).version != 0:
+        if version != (*active).version || !(*evidence).snapshot.eq(&(*active).pin) || !(*evidence).ca.eq(&(*active).ca):
+            return Err(5)
+        return Ok(())
+    (*active).pin.push_utf8_slice(allocator, (*evidence).snapshot.as_bytes())?
+    (*active).ca.push_utf8_slice(allocator, (*evidence).ca.as_bytes())?
+    (*active).version = version
+    return Ok(())
+
+fn quoted(text: &mut String, field: &str, value: &String, allocator: &Allocator) -> Result<(), U64>:
+    text.push_text(allocator, field)?
+    text.push_text(allocator, " = ")?
+    append_json_string(text, allocator, value, JsonUtf8)?
+    return text.push_text(allocator, "\n")
+
+fn requirement_array(text: &mut String, requires: Span, allocator: &Allocator) -> Result<(), U64>:
+    text.push_text(allocator, "requires = [")?
+    var at: U64 = 0
+    while at < requires.len():
+        let Ok(line): Halves = requires.part(at, requires.len()).split(10) else Err(_):
+            return Err(3)
+        if at != 0:
+            text.push_text(allocator, ", ")?
+        text.push_text(allocator, "\"")?
+        text.push_utf8_slice(allocator, line.head.part(9, line.head.len()).as_bytes())?
+        text.push_text(allocator, "\"")?
+        at += line.head.len() + 1
+    return text.push_text(allocator, "]\n")
+
+fn row(coord: &Coordinate, evidence: &FetchEvidence, requires: Span, allocator: &Allocator) -> Result<LockRow, U64>:
+    using var text: String = String.from_str(allocator, "\n[[package]]\n")?:
+        quoted(&mut text, "name", &(*coord).name, allocator)?
+        quoted(&mut text, "version", &(*coord).version, allocator)?
+        quoted(&mut text, "digest", &(*evidence).source, allocator)?
+        requirement_array(&mut text, requires, allocator)?
+        quoted(&mut text, "publisher", &(*evidence).publisher, allocator)?
+        quoted(&mut text, "target", &(*evidence).target, allocator)?
+        let edges = requires.to_string(allocator)?
+        return Ok(LockRow(move text, move edges))
+
+fn release_requirements(stage: &Dir<Write>, tools: &Exec, coord: &Coordinate, evidence: &FetchEvidence, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(location): Dir<Write> = stage.dir("fetch") else Err(_):
+        return Err(6)
+    let command = tools.command("grimoire-stage-package").cwd_writable(move location).arg("--payload-file").arg("release").arg("--stage-root").arg(".").arg("--")
+    return receipt(command.arg_string(&(*coord).name).arg_string(&(*coord).version).arg_string(&(*evidence).source).arg("--requirements").deadline_ms(30000).run(), allocator)
+
+fn fetch_row<L: Brand>(lock: &Doc<L>, record: Option<Table<L>>, prior: &FrozenLock<L>, active: &mut Snapshot, mirror: &Registry, stage: &Dir<Write>, tools: &Exec, state: &String, coord: &Coordinate, deadline: U64, allocator: &Allocator) -> Result<LockRow, U64>:
+    if let Some(pinned) = record:
+        using digest: String = value(lock, pinned, "digest", allocator)?:
+            using target: String = value(lock, pinned, "target", allocator)?:
+                using publisher: String = value(lock, pinned, "publisher", allocator)?:
+                    return fetch_checked(prior, active, mirror, stage, tools, state, coord, digest.as_str(), target.as_str(), publisher.as_str(), deadline, allocator)
+    return fetch_checked(prior, active, mirror, stage, tools, state, coord, "", "", "", deadline, allocator)
+
+fn fetch_checked<L: Brand>(prior: &FrozenLock<L>, active: &mut Snapshot, mirror: &Registry, stage: &Dir<Write>, tools: &Exec, state: &String, coord: &Coordinate, source: &str, target: &str, publisher: &str, deadline: U64, allocator: &Allocator) -> Result<LockRow, U64>:
+    let Ok(location): Dir<Write> = stage.dir("fetch") else Err(_):
+        return Err(6)
+    using reply: String = receipt(fetch(move location, tools, mirror, state, (*coord).name.as_str(), (*coord).version.as_str(), source, target, active, deadline), allocator)?:
+        using evidence: FetchEvidence = fetch_evidence(&reply, allocator)?:
+            if source.as_bytes().len() != 0:
+                if !evidence.source.span().same(Span.of(source.as_bytes())) || !evidence.target.span().same(Span.of(target.as_bytes())) || !evidence.publisher.span().same(Span.of(publisher.as_bytes())):
+                    return Err(5)
+            check_snapshot(&evidence, prior, active, mirror, allocator)?
+            using requirements: String = release_requirements(stage, tools, coord, &evidence, allocator)?:
+                return row(coord, &evidence, requirements.span(), allocator)
+
+fn encode(graph: &mut Graph, active: &Snapshot, mirror: &Registry, allocator: &Allocator) -> Result<String, U64>:
+    sort(&mut (*graph).rows)
+    using var lock: String = String.from_str(allocator, "# Written by `grimoire lock`: every package the dependencies require, with its exact\n# version, content digest and own requirements. `grimoire run` builds from exactly these.\n\n[tuf]\n")?:
+        quoted(&mut lock, "snapshot", &(*active).pin, allocator)?
+        lock.push_text(allocator, "snapshot-version = ")?
+        lock.push_u64(allocator, (*active).version)?
+        lock.push_text(allocator, "\n")?
+        quoted(&mut lock, "url", &(*mirror).origin, allocator)?
+        quoted(&mut lock, "id", &(*mirror).id, allocator)?
+        quoted(&mut lock, "root-pin", &(*mirror).root_pin, allocator)?
+        quoted(&mut lock, "trust-pin", &(*mirror).trust_pin, allocator)?
+        if (*mirror).ca_pin.byte_len() != 0:
+            quoted(&mut lock, "ca-pin", &(*active).ca, allocator)?
+        for entry in &(*graph).rows:
+            lock.push_utf8_slice(allocator, entry.as_bytes())?
+        return Ok(move lock)
+
+fn discover<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, prior: &FrozenLock<L>, mirror: &Registry, stage: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, limit: U64, allocator: &Allocator) -> Result<String, U64>:
+    using pending: Vec<Coordinate> = Vec.new(allocator, 16)?:
+        using index: HashMap<String, U64> = HashMap.for_entries(allocator, 16)?:
+            using rows: Vec<String> = Vec.new(allocator, 16)?:
+                using var graph: Graph = Graph(move pending, move index, move rows):
+                    declared(project, &mut graph, allocator)?
+                    return discover_rows(&mut graph, lock, prior, mirror, stage, tools, state, clock, limit, allocator)
+
+fn fetch_next<L: Brand>(pending: &Vec<Coordinate>, cursor: U64, lock: &Doc<L>, prior: &FrozenLock<L>, active: &mut Snapshot, mirror: &Registry, stage: &Dir<Write>, tools: &Exec, state: &String, deadline: U64, allocator: &Allocator) -> Result<LockRow, U64>:
+    let coordinate = pending.at(cursor)?
+    let pinned = same_release(lock, prior, (*coordinate).name.span(), (*coordinate).version.span())?
+    let result = fetch_row(lock, pinned, prior, active, mirror, stage, tools, state, coordinate, deadline, allocator)
+    if let Err(failure) = stage.remove("fetch/release"):
+        let missing: Bool = if let NotFound = failure: true else: false
+        if !missing:
+            if let Ok(unused) = move result:
+                unused.discard()
+            return Err(6)
+    return move result
+
+fn discover_rows<L: Brand>(graph: &mut Graph, lock: &Doc<L>, prior: &FrozenLock<L>, mirror: &Registry, stage: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, limit: U64, allocator: &Allocator) -> Result<String, U64>:
+    if let Err(_) = stage.make_dir("fetch"):
+        return Err(6)
+    let start = clock.now_ms()
+    using snapshot: String = String.new(allocator)?:
+        let ca = String.new(allocator)?
+        using var active: Snapshot = Snapshot(move snapshot, move ca, 0):
+            var cursor: U64 = 0
+            while cursor < (*graph).pending.len():
+                let deadline = resolution_remaining(clock, start, limit)?
+                using next: LockRow = fetch_next(&(*graph).pending, cursor, lock, prior, &mut active, mirror, stage, tools, state, deadline, allocator)?:
+                    add_edges(graph, next.requires.span(), allocator)?
+                    let LockRow(text, requires) = move next
+                    requires.close()
+                    if let Err(unused) = (*graph).rows.push_mut(allocator, move text):
+                        unused.close()
+                        return Err(6)
+                cursor += 1
+            resolution_remaining(clock, start, limit)?
+            return encode(graph, &active, mirror, allocator)
+
+pub fn lock_graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, prior: &FrozenLock<L>, base: &String, stage: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    let table = registry_table(project)?
+    let limit = budget(project, table)?
+    using mirror: Registry = registry(project, table, base, allocator)?:
+        return discover(project, lock, prior, &mirror, stage, tools, state, clock, limit, allocator)

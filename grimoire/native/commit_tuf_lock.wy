@@ -1,0 +1,31 @@
+// Hold the project's private writer lock while checking and replacing the
+// control file. Lock ownership survives the guest transferring its Dir.
+import args
+import exec
+import fs
+import string
+import "diagnostics.wy"
+
+fn commit(args: &Args, tools: &Exec, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(root): String = args.get(allocator, 0) else Err(_):
+        return Err(2)
+    using project: String = move root:
+        let Ok(path): String = args.get(allocator, 1) else Err(_):
+            return Err(2)
+        using request: String = move path:
+            let command = tools.command("grimoire-publish-tuf-lock").arg("--project-root").arg_string(&project).arg("--").arg_string(&request)
+            let Ok(done): Run = command.deadline_ms(30000).run() else Err(_):
+                err.line("could not invoke the lock publisher")
+                return Err(1)
+            var byte = done.raw_err_byte()
+            while byte < 256:
+                err.print_byte(U8.truncate(byte))
+                byte = done.raw_err_byte()
+            if done.code() != 0:
+                return Err(done.code())
+            return Ok(())
+
+fn main(gate: Dir<Read>, args: Args, tools: Exec, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = commit(&args, &tools, &err, &allocator)
+    gate.close()
+    return result

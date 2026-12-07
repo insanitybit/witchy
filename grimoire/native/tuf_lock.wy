@@ -102,10 +102,8 @@ fn registry_options<P: Brand>(project: &Doc<P>, registry: Table<P>) -> Result<()
         next = project.next(item)
     return Ok(())
 
-fn registry_matches<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, tuf: Table<L>) -> Result<(), U64>:
+pub fn registry_table<P: Brand>(project: &Doc<P>) -> Result<Table<P>, U64>:
     if let Some(_) = project.get(project.root(), "owners"):
-        return Err(1)
-    if let Some(_) = lock.get(lock.root(), "snapshot"):
         return Err(1)
     let registry = table_at(project, project.root(), "registry")?
     let protocol_item = field(project, registry, "protocol")?
@@ -134,18 +132,27 @@ fn registry_matches<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, tuf: Ta
     pin_at(project, registry, "root-pin")?
     pin_at(project, registry, "trust-pin")?
     registry_options(project, registry)?
-    same_field(project, registry, lock, tuf, "url")?
-    same_field(project, registry, lock, tuf, "id")?
-    same_field(project, registry, lock, tuf, "root-pin")?
-    same_field(project, registry, lock, tuf, "trust-pin")?
     if let Some(_) = project.get(registry, "ca-pin"):
         if !https:
             return Err(1)
         pin_at(project, registry, "ca-pin")?
+    return Ok(registry)
+
+fn registry_matches<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, tuf: Table<L>, refresh: Bool) -> Result<(), U64>:
+    if let Some(_) = lock.get(lock.root(), "snapshot"):
+        return Err(1)
+    let registry = registry_table(project)?
+    same_field(project, registry, lock, tuf, "url")?
+    same_field(project, registry, lock, tuf, "id")?
+    same_field(project, registry, lock, tuf, "root-pin")?
+    same_field(project, registry, lock, tuf, "trust-pin")?
     var fields: U64 = 6
     if let Some(_) = lock.get(tuf, "ca-pin"):
         fields += 1
-        same_field(project, registry, lock, tuf, "ca-pin")?
+        pin_at(project, registry, "ca-pin")?
+        pin_at(lock, tuf, "ca-pin")?
+        if !refresh:
+            same_field(project, registry, lock, tuf, "ca-pin")?
     if lock.table_len(tuf) != fields:
         return Err(1)
     return Ok(())
@@ -196,7 +203,7 @@ fn target_row<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, index: &HashMap<Str
         return Err(3)
     return Ok(number)
 
-fn edge(value: Span) -> Result<Halves, U64>:
+pub fn edge(value: Span) -> Result<Halves, U64>:
     let Ok(pair) = value.split(' ') else Err(_):
         return Err(3)
     if !package_name(pair.head) || !release_version(pair.tail):
@@ -312,25 +319,29 @@ fn emit_rows<L: Brand>(lock: &Doc<L>, rows: &Vec<Table<L>>, out: &Console<Write>
                 out.write_string(&requires)
         return Ok(())
 
-fn check_rows<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &mut Vec<Table<L>>, package: Array<L>, allocator: &Allocator) -> Result<(), U64>:
-    using var index: HashMap<String, U64> = HashMap.for_entries(allocator, lock.array_len(package))?:
-        index_rows(lock, package, &mut index, rows, allocator)?
-        return check_graph(project, lock, rows, &index, allocator)
-
 pub type FrozenLock<L>:
     rows: Vec<Table<L>>
+    index: HashMap<String, U64>
     snapshot: String
     version: U64
 
 impl<L: Brand> FrozenLock<L>:
     pub fn discard(self: FrozenLock<L>):
-        let FrozenLock(rows, snapshot, version) = move self
+        let FrozenLock(rows, index, snapshot, version) = move self
         rows.close()
+        index.discard()
         snapshot.close()
 
 pub fn checked_lock<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, allocator: &Allocator) -> Result<FrozenLock<L>, U64>:
+    using pinned: FrozenLock<L> = lock_pins(project, lock, false, allocator)?:
+        check_graph(project, lock, &pinned.rows, &pinned.index, allocator)?
+        return Ok(move pinned)
+
+// A prior lock's versions may differ from today's manifest. Keep its trust
+// identity and individual pins even when the requested graph has changed.
+pub fn lock_pins<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, refresh: Bool, allocator: &Allocator) -> Result<FrozenLock<L>, U64>:
     let tuf = table_at(lock, lock.root(), "tuf")?
-    registry_matches(project, lock, tuf)?
+    registry_matches(project, lock, tuf, refresh)?
     let snapshot_text_item = field(lock, tuf, "snapshot")?
     let Some(snapshot_text) = lock.str(snapshot_text_item) else None:
         return Err(1)
@@ -340,16 +351,32 @@ pub fn checked_lock<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, allocat
         return Err(1)
     let sequence_u64 = sequence.to_u64()?
     let package = array_at(lock, lock.root(), "package")?
-    let Ok(empty): Vec<Table<L>> = Vec.new(allocator, lock.array_len(package)) else Err(_):
-        return Err(4)
-    var rows = move empty
-    if let Err(code) = check_rows(project, lock, &mut rows, package, allocator):
-        rows.close()
-        return Err(code)
-    let Ok(pin): String = snapshot.to_string(allocator) else Err(code):
-        rows.close()
-        return Err(code)
-    return Ok(FrozenLock(move rows, move pin, sequence_u64))
+    using digest: String = snapshot.to_string(allocator)?:
+        using var index: HashMap<String, U64> = HashMap.for_entries(allocator, lock.array_len(package))?:
+            let Ok(empty): Vec<Table<L>> = Vec.new(allocator, lock.array_len(package)) else Err(code):
+                return Err(code)
+            var rows = move empty
+            if let Err(code) = index_rows(lock, package, &mut index, &mut rows, allocator):
+                rows.close()
+                return Err(code)
+            return Ok(FrozenLock(move rows, move index, move digest, sequence_u64))
+
+pub fn same_release<L: Brand>(lock: &Doc<L>, pins: &FrozenLock<L>, name: Span, version: Span) -> Result<Option<Table<L>>, U64>:
+    if let Ok(index) = get_by_span(&(*pins).index, name):
+        let located = (*pins).rows.at(*index)?
+        let row = *located
+        let exact_item = field(lock, row, "version")?
+        let Some(exact) = lock.str(exact_item) else None:
+            return Err(2)
+        if Span.of(exact.as_bytes()).same(version):
+            return Ok(Some(row))
+    return Ok(None)
+
+pub fn empty_pins<L: Brand>(lock: &Doc<L>, allocator: &Allocator) -> Result<FrozenLock<L>, U64>:
+    using snapshot: String = String.new(allocator)?:
+        using index: HashMap<String, U64> = HashMap.for_entries(allocator, 0)?:
+            let rows: Vec<Table<L>> = Vec.new(allocator, 0)?
+            return Ok(FrozenLock(move rows, move index, move snapshot, 0))
 
 pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using plan: FrozenLock<L> = checked_lock(project, lock, allocator)?:

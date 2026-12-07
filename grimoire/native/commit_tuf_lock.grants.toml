@@ -1,0 +1,23 @@
+[launch]
+version = 1
+
+[flags]
+lock-root = { type = "path", required = true }
+
+[dirs]
+gate = { root = { from = "arg", name = "lock-root" }, rights = ["Read"], lock-ms = 30000 }
+
+[exec]
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["grimoire-publish-tuf-lock"] }
+
+[args]
+args = { count = 2, max-bytes = 8192 }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 61000
+exec-deadline-ms = 30000
+exec-bytes = 4096
+output-bytes = 4096

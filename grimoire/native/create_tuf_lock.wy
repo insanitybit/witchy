@@ -1,0 +1,137 @@
+import "@toml"
+import args
+import console
+import discard
+import exec
+import fs
+import span
+import string
+import time
+import "diagnostics.wy"
+import "digest.wy"
+import "lock_graph.wy"
+import "project.wy"
+import "tuf_lock.wy"
+
+type CapturedLock:
+    wire: String
+    exists: Bool
+
+impl CapturedLock:
+    fn discard(self: CapturedLock):
+        let CapturedLock(wire, exists) = move self
+        wire.close()
+
+fn capture_lock(project_dir: &Dir<Read>, allocator: &Allocator) -> Result<CapturedLock, U64>:
+    let opened = project_dir.open_snapshot("witchy.lock")
+    match move opened:
+        Ok(file):
+            let Ok(wire): String = file.read_text_bounded(allocator, 33554432) else Err(_):
+                return Err(1)
+            return Ok(CapturedLock(move wire, true))
+        Err(NotFound):
+            let empty = String.new(allocator)?
+            return Ok(CapturedLock(move empty, false))
+        Err(_):
+            return Err(1)
+
+fn parse(text: &String, allocator: &Allocator) -> Result<Toml, U64>:
+    let copy = String.from_str(allocator, text.as_str())?
+    let Ok(parsed): Toml = Toml.parse_1_0(allocator, move copy) else Err(_):
+        return Err(1)
+    return Ok(move parsed)
+
+fn validate<P: Brand>(project_doc: &Doc<P>, wire: &String, allocator: &Allocator) -> Result<(), U64>:
+    if wire.byte_len() > 33554432:
+        return Err(9)
+    let candidate = parse(wire, allocator)?
+    brand candidate.doc() as lock_doc:
+        let Ok(plan) = checked_lock(project_doc, &lock_doc, allocator) else Err(code):
+            candidate.close()
+            return Err(code)
+        plan.discard()
+        candidate.close()
+        return Ok(())
+
+fn resolve<P: Brand, L: Brand>(project_doc: &Doc<P>, lock_doc: &Doc<L>, exists: Bool, base: &String, stage: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    if let Some(_) = lock_doc.get(lock_doc.root(), "toolchain"):
+        return Err(8)
+    let previous = if exists: lock_pins(project_doc, lock_doc, true, allocator) else: empty_pins(lock_doc, allocator)
+    let Ok(found): FrozenLock<L> = move previous else Err(code):
+        return Err(code)
+    using prior: FrozenLock<L> = move found:
+        using wire: String = lock_graph(project_doc, lock_doc, &prior, base, stage, tools, state, clock, allocator)?:
+            validate(project_doc, &wire, allocator)?
+            return Ok(move wire)
+
+fn generate(manifest: &Toml, lock: &Toml, exists: Bool, args: &Args, stage: &Dir<Write>, tools: &Exec, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(base): String = args.get(allocator, 0) else Err(_):
+        return Err(2)
+    using project_path: String = move base:
+        let Ok(state): String = args.get(allocator, 1) else Err(_):
+            return Err(2)
+        using state_path: String = move state:
+            if !project_path.span().starts_with_text("/") || !state_path.span().starts_with_text("/"):
+                return Err(2)
+            brand manifest.doc() as project_doc:
+                brand lock.doc() as lock_doc:
+                    return resolve(&project_doc, &lock_doc, exists, &project_path, stage, tools, &state_path, clock, allocator)
+
+fn candidate(project_text: &String, prior: &CapturedLock, args: &Args, stage: &Dir<Write>, tools: &Exec, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    let manifest = parse(project_text, allocator)?
+    let parsed = parse(&(*prior).wire, allocator)
+    let Ok(previous): Toml = move parsed else Err(code):
+        manifest.close()
+        return Err(code)
+    let result = generate(&manifest, &previous, (*prior).exists, args, stage, tools, clock, allocator)
+    previous.close()
+    manifest.close()
+    return move result
+
+fn create_lock(project_dir: &Dir<Read>, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
+    if args.count() != 2:
+        return Err(2)
+    let Ok(text): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(_):
+        return Err(1)
+    using manifest: String = move text:
+        using previous: CapturedLock = capture_lock(project_dir, allocator)?:
+            using wire: String = candidate(&manifest, &previous, args, stage, tools, clock, allocator)?:
+                write_binding(stage, &manifest, &previous, allocator)?
+                return Ok(move wire)
+
+fn write_binding(stage: &Dir<Write>, manifest: &String, previous: &CapturedLock, allocator: &Allocator) -> Result<(), U64>:
+    using var binding: String = digest.sha384_pin(manifest.as_bytes(), allocator)?:
+        binding.push_text(allocator, "\n")?
+        if (*previous).exists:
+            using pin: String = digest.sha384_pin((*previous).wire.as_bytes(), allocator)?:
+                binding.push_utf8_slice(allocator, pin.as_bytes())?
+        else:
+            binding.push_text(allocator, "-")?
+        binding.push_text(allocator, "\n")?
+        if let Err(_) = stage.write_text("binding", &binding):
+            return Err(6)
+        return Ok(())
+
+fn main(project_dir: Dir<Read>, stage: Dir<Write>, tools: Exec, args: Args, clock: Clock, err: Stderr, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let result = create_lock(&project_dir, &stage, &tools, &args, &clock, &allocator)
+    project_dir.close()
+    stage.close()
+    let Ok(wire): String = move result else Err(code):
+        if code == 3:
+            err.line("dependency versions conflict or do not form a reachable acyclic graph")
+        else if code == 5:
+            err.line("verified release evidence conflicts with the lock or selected snapshot")
+        else if code == 6:
+            err.line("could not fetch or inspect a release from the registry")
+        else if code == 7:
+            err.line("TUF dependency resolution exceeded the configured deadline")
+        else if code == 8:
+            err.line("native locking cannot refresh the existing toolchain pins")
+        else if code == 9:
+            err.line("the generated lock exceeds the control file size limit")
+        else:
+            err.line("could not read the TUF registry configuration or prior lock")
+        return Err(1)
+    out.write_string(&wire)
+    wire.close()
+    return Ok(())

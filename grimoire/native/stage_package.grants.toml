@@ -22,4 +22,4 @@ deadline-ms = 30000
 heap-bytes = 16777216
 fs-bytes = 2097152
 fs-entries = 576
-output-bytes = 1024
+output-bytes = 65536

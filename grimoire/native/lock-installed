@@ -1,0 +1,32 @@
+#!/bin/sh
+# Resolve outside the writer lock. Only the compare and publication hold it.
+set -eu
+umask 077
+bin=$1
+shift
+if [ "$#" -gt 1 ]; then
+    printf '%s\n' 'usage: grimoire lock [PROJECT]' >&2
+    exit 2
+fi
+case "${1:-.}" in
+    -*) printf '%s\n' 'usage: grimoire lock [PROJECT]' >&2; exit 2 ;;
+    /*) project=$1 ;;
+    *) project=./${1:-.} ;;
+esac
+case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+project=$(CDPATH='' cd -- "$project" && pwd -P)
+state=${XDG_STATE_HOME:-${HOME:?}/.local/state}
+case "$state" in /*) ;; *) state=$PWD/$state ;; esac
+. "$bin/grimoire-workers"
+scope=$project/.grimoire
+gate=$scope/lock-writer
+if [ -L "$scope" ] || [ -L "$gate" ]; then
+    printf '%s\n' 'the lock directory must be inside the project' >&2
+    exit 1
+fi
+/bin/mkdir -p -- "$gate"
+work=$(/usr/bin/mktemp -d "$scope/lock-update.XXXXXX")
+run_worker "$bin/grimoire-create-tuf-lock" --project-root "$project" --stage-root "$work" -- "$project" "$state" > "$work/lock"
+/bin/cat -- "$work/binding" "$work/lock" > "$work/request"
+run_worker "$bin/grimoire-commit-tuf-lock" --lock-root "$gate" -- "$project" ".grimoire/${work##*/}/request"
+printf '%s\n' witchy.lock

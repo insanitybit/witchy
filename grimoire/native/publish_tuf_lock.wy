@@ -1,0 +1,61 @@
+import args
+import fs
+import span
+import string
+import "diagnostics.wy"
+import "digest.wy"
+
+fn matches(root: &Dir<Read>, path: &str, expected: Span, allocator: &Allocator) -> Result<(), U64>:
+    let opened = root.open_snapshot(path)
+    match move opened:
+        Ok(file):
+            let Ok(text): String = file.read_text_bounded(allocator, 33554432) else Err(_):
+                return Err(1)
+            using captured: String = move text:
+                using current: String = digest.sha384_pin(captured.as_bytes(), allocator)?:
+                    if current.span().same(expected):
+                        return Ok(())
+        Err(NotFound):
+            if expected.equals_text("-"):
+                return Ok(())
+        Err(_):
+            return Err(1)
+    return Err(1)
+
+fn publish(project: &Dir, request: Span, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(manifest): Halves = request.split(10) else Err(_):
+        return Err(1)
+    let Ok(previous): Halves = manifest.tail.split(10) else Err(_):
+        return Err(1)
+    if manifest.head.len() != 103 || previous.tail.is_empty() || previous.tail.len() > 33554432:
+        return Err(1)
+    matches(project, "witchy.toml", manifest.head, allocator)?
+    matches(project, "witchy.lock", previous.head, allocator)?
+    let missing = previous.head.equals_text("-")
+    let opened = if missing: project.create_new("witchy.lock") else: project.create("witchy.lock")
+    let Ok(file): File<Write> = move opened else Err(_):
+        return Err(1)
+    if let Err(_) = file.write_bytes(previous.tail.as_bytes()):
+        file.abandon()
+        return Err(1)
+    if let Err(_) = file.finish():
+        return Err(1)
+    return Ok(())
+
+fn publish_request(project: &Dir, args: &Args, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(name): String = args.get(allocator, 0) else Err(_):
+        return Err(1)
+    using path: String = move name:
+        let Ok(request): File<Read> = project.open_snapshot_path(&path) else Err(_):
+            return Err(1)
+        let Ok(text): String = request.read_text_bounded(allocator, 33554688) else Err(_):
+            return Err(1)
+        using wire: String = move text:
+            return publish(project, wire.span(), allocator)
+
+fn main(project: Dir, args: Args, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = publish_request(&project, &args, &allocator)
+    project.close()
+    if let Err(_) = result:
+        err.line("could not publish witchy.lock or the project changed during locking")
+    return result
