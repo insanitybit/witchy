@@ -1,4 +1,5 @@
 import args
+import console
 import env
 import exec
 import fs
@@ -11,12 +12,25 @@ fn output_leaf(name: &String) -> Bool:
     let path = name.span()
     return name.byte_len() != 0 && !path.contains_text("/") && !path.equals_text(".") && !path.equals_text("..") && !path.ends_with_text(".wasm") && !path.ends_with_text(".coven")
 
-fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, allocator: Allocator) -> Result<(), U64>:
-    if args.count() != 1:
+fn run_output(args: &Args, allocator: &Allocator) -> Result<Bool, U64>:
+    if args.count() == 1:
+        return Ok(false)
+    if args.count() == 2:
+        let Ok(option): String = args.get(allocator, 0) else Err(_):
+            return Err(2)
+        let run = option.span().equals_text("--run")
+        option.close()
+        if run:
+            return Ok(true)
+    return Err(2)
+
+fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let Ok(run) = run_output(&args, &allocator) else Err(_):
         project.close()
-        err.line("usage: grimoire-build-prepared --project-root DIRECTORY -- OUTPUT-NAME")
+        err.line("usage: grimoire-build-prepared --project-root DIRECTORY -- [--run] OUTPUT-NAME")
         return Err(2)
-    let Ok(saved): String = args.get(&allocator, 0) else Err(_):
+    let index: U64 = if run: 1 else: 0
+    let Ok(saved): String = args.get(&allocator, index) else Err(_):
         project.close()
         err.line("could not read the output directory entry")
         return Err(2)
@@ -30,4 +44,6 @@ fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, allocat
             err.line("the pinned Lean SDK is required")
             return Err(1)
         using sdk_root: String = move sdk:
+            if run:
+                return build.build_for_run(&tools, &err, &out, &allocator, move project, sdk_root.as_str(), output.as_str(), false, false)
             return build.build_prepared(&tools, &err, &allocator, move project, sdk_root.as_str(), output.as_str())

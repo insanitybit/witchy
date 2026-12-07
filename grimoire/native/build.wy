@@ -46,9 +46,7 @@ fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: 
             err.line("invalid [dependencies] in witchy.toml")
             return Err(1)
         frozen = doc.table_len(dependencies) != 0
-    if local && frozen:
-        if fallback:
-            return Err(75)
+    if local && frozen && !fallback:
         err.line("build requires a prepared dependency graph for this project")
         return Err(1)
     let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
@@ -64,6 +62,9 @@ fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: 
         using manifest: String = move path:
             let Ok(launch): LaunchPlan = project.admit_native_plan(dir, allocator, manifest.as_str(), run) else Err(error):
                 return reject_plan(error, err)
+            if local && frozen:
+                launch.digest.close()
+                return Err(75)
             return Ok(BuildPlan(move source, move manifest, move launch, frozen))
 
 fn read_plan(tree: &Toml, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool, run: Bool, fallback: Bool) -> Result<BuildPlan, U64>:
@@ -118,11 +119,11 @@ fn make_target(cwd: &Dir<Write>, err: &Stderr) -> Result<(), U64>:
     return Ok(())
 
 // Build into the launcher's private output and return the verified launch mode.
-pub fn build_for_run(exec: &Exec, err: &Stderr, out: &Console<Write>, allocator: &Allocator, cwd: Dir, sdk: &str, output: &str) -> Result<(), U64>:
-    let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, true, true, false) else Err(code):
+pub fn build_for_run(exec: &Exec, err: &Stderr, out: &Console<Write>, allocator: &Allocator, cwd: Dir, sdk: &str, output: &str, local: Bool, fallback: Bool) -> Result<(), U64>:
+    let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, local, true, fallback) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str(), false)
+    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.digest.as_str(), plan.frozen)
     let arguments = plan.launch.arguments
     let input = plan.launch.input
     plan.close()

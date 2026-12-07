@@ -71,6 +71,7 @@ cp -- "$source/launch" "$stage/bin/grimoire"
 chmod 700 "$stage/bin/grimoire"
 cp -- "$source/run-local" "$stage/bin/grimoire-run-local"
 cp -- "$source/run-child" "$stage/bin/grimoire-run-child"
+cp -- "$source/workers" "$stage/bin/grimoire-workers"
 cp -- "$source/test-local" "$stage/bin/grimoire-test-local"
 
 if [ -n "$coven" ]; then
@@ -89,6 +90,7 @@ if [ -n "$coven" ]; then
     build_worker stage_package grimoire-stage-package
     build_worker build_prepared grimoire-build-prepared
     cp -- "$source/build-installed" "$stage/bin/grimoire-build-installed"
+    cp -- "$source/build-frozen" "$stage/bin/grimoire-build-frozen"
 fi
 
 # Claim the prefix exclusively before publishing the complete bin directory.

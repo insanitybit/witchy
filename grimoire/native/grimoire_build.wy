@@ -40,7 +40,8 @@ fn build_with_option(args: &Args, workspace: Dir, tools: &Exec, config: &Env, ou
     let Ok(option): String = args.get(allocator, 0) else Err(_):
         workspace.close()
         return args_error(err)
-    let is_run = option.span().equals_text("--run-output")
+    let run_fallback = option.span().equals_text("--run-frozen-fallback")
+    let is_run = run_fallback || option.span().equals_text("--run-output")
     let fallback = option.span().equals_text("--frozen-fallback")
     option.close()
     if !is_run && !fallback:
@@ -60,7 +61,7 @@ fn build_with_option(args: &Args, workspace: Dir, tools: &Exec, config: &Env, ou
             err.line("the pinned Lean SDK is required")
             return Err(1)
         using sdk: String = move saved_sdk:
-            return build.build_for_run(tools, err, out, allocator, move workspace, sdk.as_str(), output.as_str())
+            return build.build_for_run(tools, err, out, allocator, move workspace, sdk.as_str(), output.as_str(), true, run_fallback)
 
 fn build_here(workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator, fallback: Bool) -> Result<(), U64>:
     let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):

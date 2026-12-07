@@ -54,8 +54,8 @@ def check(resolver, builder, fixture, work, installed=None):
             requests.append(self.path)
             if pause.is_set() and self.path == "/metadata/timestamp.json":
                 waiting.set()
-                if not resume.wait(30):
-                    return
+                resume.wait(30)
+                return
             wire = files.get(self.path)
             self.send_response(200 if wire is not None else 404)
             self.send_header("Content-Length", str(len(wire or b"")))
@@ -202,7 +202,9 @@ def check_installed(binary, project, manifest_text, lock_text, policy, state, sd
     (project / "witchy.toml").write_text(manifest_text.replace('"main.wy"', '"src/main.wy"'))
     (project / "witchy.lock").write_text(lock_text)
     (project / "launch.toml").write_text("[launch]\nversion = 1\n")
-    env = {**sdk, "XDG_STATE_HOME": str(state), "PATH": "/usr/bin:/bin"}
+    tmp = project.parent / "runs"
+    tmp.mkdir()
+    env = {**sdk, "XDG_STATE_HOME": str(state), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp)}
     command = [binary, "build", project.name]
 
     def build():
@@ -256,6 +258,91 @@ def check_installed(binary, project, manifest_text, lock_text, policy, state, sd
             if running.poll() is None:
                 running.kill()
     print("Installed Grimoire built a frozen HTTPS project and preserved its artifact on refusal")
+    pause.clear()
+    waiting.clear()
+    resume.clear()
+
+    # The launcher must run in the project, with the checked stdin and Args
+    # modes. The data file is deliberately absent from the build snapshot.
+    (project / "data").mkdir()
+    (project / "data/token").write_text("project-data")
+    main.write_text(program.split("\n\n")[0] + """
+import args
+import fs
+import string
+
+fn main(args: Args, input: Console<Read>, out: Console<Write>, assets: Dir<Read>, allocator: Allocator) -> Result<(), U64>:
+    let Ok(word): String = args.get(&allocator, 0) else Err(_):
+        return Err(21)
+    out.line(word.as_str())
+    word.close()
+    let Ok(data): String = assets.read_text(&allocator, "token") else Err(_):
+        return Err(22)
+    out.line(data.as_str())
+    data.close()
+    let Ok(byte) = input.read_byte() else Err(_):
+        return Err(23)
+    out.print_byte(byte)
+    out.print_int(lib.answer() + helper.extra())
+    return Ok(())
+""")
+    control.write_text(reviewed_policy.replace("main.wy: Console<Write>", "main.wy: Allocator, Args, Console<Read>, Console<Write>, Dir<Read>"))
+    grant_path = project / "launch.toml"
+    grants = """[launch]
+version = 1
+[args]
+args = { count = 1, max-bytes = 256 }
+[input]
+input = { stdin = true }
+[dirs]
+assets = { root = { from = "cwd", path = "data" }, rights = ["Read"] }
+"""
+    grant_path.write_text(grants)
+    expected = b"lead \nproject-data\n!42\n"
+
+    def invoke(*args, input=None):
+        return subprocess.run([binary, *args], cwd=project.parent, env=env, input=input,
+                              capture_output=True, timeout=125)
+
+    result = invoke("run", project.name, "--", "lead ", input=b"!")
+    assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
+    assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
+
+    project_control = project / "witchy.toml"
+    with project_control.open("a") as document:
+        for name in ("first", "second"):
+            document.write(f'\n[[test]]\nname = "{name}"\nproject = "."\nargs = ["lead "]\n'
+                           'stdin = "!"\nstdout = "lead \\nproject-data\\n!42\\n"\n')
+    before = requests.count("/metadata/timestamp.json")
+    result = invoke("test", project.name)
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"ok first\nok second\n", b""), result
+    assert requests.count("/metadata/timestamp.json") == before + 1
+    assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
+
+    grant_path.write_text(grants.replace('from = "cwd"', 'from = "home"'))
+    count = len(requests)
+    for verb in ("run", "test"):
+        result = invoke(verb, project.name)
+        assert result.returncode and not result.stdout and b"requires a local launch plan" in result.stderr, result
+        assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
+    assert len(requests) == count
+    grant_path.write_text(grants)
+
+    pause.set()
+    with subprocess.Popen([binary, "run", project.name, "--", "lead "], cwd=project.parent,
+                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as running:
+        try:
+            assert waiting.wait(20), "run did not reach the delayed registry request"
+            running.terminate()
+            output, error = running.communicate(timeout=8)
+            assert running.returncode == 143 and not output, (running.returncode, output, error)
+            assert not list(tmp.iterdir()) and artifact.read_bytes() == prior
+        finally:
+            resume.set()
+            if running.poll() is None:
+                running.kill()
+    print("Installed Grimoire ran and tested the frozen project with checked arguments, stdin and directory scope")
 
 
 if __name__ == "__main__":

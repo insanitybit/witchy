@@ -1,0 +1,21 @@
+# Prepare a private project snapshot and fetch its locked dependency graph.
+# The caller owns the stage and uses the completed executable for build or run.
+build_frozen() {
+    frozen=$2
+    state=${XDG_STATE_HOME:-${HOME:?}/.local/state}
+    case "$state" in /*) ;; *) state=$invocation/$state ;; esac
+    /bin/mkdir -- "$frozen/app"
+    run_worker "$bin/grimoire-prepare-frozen" --project-root "$1" --stage-root "$frozen/app" > "$frozen/entry"
+    IFS= read -r entry < "$frozen/entry"
+    sidecar=$frozen/app/${entry%.wy}.packages
+    deps=$(/usr/bin/mktemp -d "${sidecar%/*}/.grimoire-deps.XXXXXX")
+    run_worker "$bin/grimoire-resolve-tuf" --project-root "$frozen/app" --stage-root "$deps" -- "$1" "$state" > "$frozen/list"
+    # The resolver emits paths relative to its staging root. Rebase them beside the
+    # consumer's entry without reserving any name in the author's source tree.
+    (set -C; /usr/bin/sed "s|: packages/|: ${deps##*/}/packages/|" "$frozen/list" > "$sidecar")
+    if [ "$3" = run ]; then
+        run_worker "$bin/grimoire-build-prepared" --project-root "$frozen/app" -- --run program
+    else
+        run_worker "$bin/grimoire-build-prepared" --project-root "$frozen/app" -- program
+    fi
+}

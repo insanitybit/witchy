@@ -11,6 +11,7 @@ fi
 project=${1:-.}
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
 case "$project" in /*) ;; *) project=./$project ;; esac
+invocation=$PWD
 CDPATH='' cd -- "$project"
 suite=$(pwd -P)
 . "$bin/grimoire-run-child"
@@ -48,9 +49,9 @@ run_case() {
         *) printf '%s\n' 'test.project must be inside the suite' >&2; return 1 ;;
     esac
     if [ ! -f "$binary" ]; then
-        "$bin/grimoire-build" --run-output "$binary" > "$binary.mode"
+        build_for_execution "$binary"
     fi
-    mode=$(/bin/cat "$binary.mode")
+    IFS= read -r mode < "$binary.mode"
     status=0
     run_child "$binary" "$mode" "$@" < "$input" > "$work/actual" || status=$?
     CDPATH='' cd -- "$suite"

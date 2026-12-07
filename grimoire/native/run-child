@@ -1,23 +1,27 @@
 # Sourced by the installed launchers inside an invocation-private workspace.
+. "$bin/grimoire-workers"
 parent=${TMPDIR:-/tmp}
 case "$parent" in /*) ;; *) parent=/tmp ;; esac
 parent=$(CDPATH='' cd -- "$parent" && pwd -P)
 work=$(/usr/bin/mktemp -d "$parent/grimoire-run.XXXXXX")
-child=
-cleanup() {
-    /bin/rm -rf -- "$work"
-}
-stop() {
-    if [ -n "$child" ]; then
-        kill -TERM "$child" 2>/dev/null || :
-        wait "$child" 2>/dev/null || :
+if [ -f "$bin/grimoire-build-frozen" ]; then
+    . "$bin/grimoire-build-frozen"
+fi
+
+# Return a checked executable and the launch mode read from its bound manifest.
+build_for_execution() {
+    if [ ! -f "$bin/grimoire-build-frozen" ]; then
+        run_worker "$bin/grimoire-build" --run-output "$1" > "$1.mode"
+        return
     fi
-    exit "$1"
+    if run_worker "$bin/grimoire-build" --run-frozen-fallback "$1" > "$1.mode"; then
+        return 0
+    fi
+    if [ "$status" -ne 75 ]; then return "$status"; fi
+    stage=$(/usr/bin/mktemp -d "$work/frozen.XXXXXX")
+    build_frozen "$(pwd -P)" "$stage" run > "$1.mode"
+    /bin/mv -- "$stage/app/program" "$1"
 }
-trap cleanup EXIT
-trap 'stop 130' INT
-trap 'stop 143' TERM
-trap 'stop 129' HUP
 
 run_child() {
     program=$1

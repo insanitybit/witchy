@@ -28,8 +28,7 @@ places the executable at `target/main` in the project. `run` builds a fresh
 artifact in a private temporary directory, starts it in the project
 directory, and forwards its exit status. Pass program arguments after
 `--`. The run plan supports console input, arguments, directories rooted
-in the project, and loopback listeners. Native `run` currently handles local
-projects without declared dependencies. `test` runs the executable cases in `[[test]]`
+in the project, and loopback listeners. `test` runs the executable cases in `[[test]]`
 from `witchy.toml`. It checks exact stdout bytes, accepts optional stdin and
 arguments, and compiles each case project once per suite. Use the existing
 installer for other commands while native `test.wy` package cases and
@@ -54,11 +53,13 @@ coven/install-native "$coven_prefix" witchyc/target/release/witchyc
 grimoire/install-native "$prefix" witchyc/target/release/witchyc --coven-prefix "$coven_prefix"
 ```
 
-With a frozen TUF lock and reviewed policy, use the same `grimoire build`
-command. Grimoire snapshots the local source and controls into a private
-directory, fetches the locked releases over HTTPS, and publishes
-`target/main` after the policy and proof checks pass. Registry cache state
-uses `XDG_STATE_HOME` or `$HOME/.local/state`.
+With a frozen TUF lock and reviewed policy, use the same `grimoire build`,
+`grimoire run`, and `grimoire test` commands. Grimoire snapshots the local
+source and controls into a private directory and fetches the locked releases
+over HTTPS. `build` publishes `target/main` after checking the policy and
+proofs. `run` and executable test cases launch privately built executables
+from their original project directories under the checked launch manifests.
+Registry cache state uses `XDG_STATE_HOME` or `$HOME/.local/state`.
 
 ## Prepared native builds
 

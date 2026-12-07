@@ -26,7 +26,7 @@ comparison detects an intervening edit.
 
 The [native Grimoire installer](native/README.md) provides project creation,
 local builds and runs, and executable tests without Python or Wasmtime. Install
-it with native Coven to build projects with frozen TUF registry dependencies.
+it with native Coven to use those commands with frozen TUF registry dependencies.
 
 To install the tools into a prefix under your home directory, use `install.py` (docs/coven-http.md, "Install the pre-release tools"): it builds both binaries offline with MBX, places the engine's crypto library beside it, installs Grimoire and Coven with every module they load, and checks the result. To run from checkouts instead:
 
