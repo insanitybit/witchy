@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ "$#" -ne 4 ]; then
+    printf '%s\n' 'usage: t/build-coven-recovery-native WITCHYC LOCAL_RELAY NEW_DIRECTORY INSTALLED_WORKER_DIRECTORY' >&2
+    exit 2
+fi
+compiler=$1 relay=$2 destination=$3 installed=$4
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+source=$root/coven/witchy2
+mkdir -- "$destination"
+complete=no
+cleanup() {
+    if [ "$complete" = no ]; then /bin/rm -rf -- "$destination"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+mbx build --release --locked --manifest-path "$root/witchyc/runtime/Cargo.toml" \
+    --package witchy-sqlite-scope --bin witchy-staging-sqlite --target-dir "$destination/host"
+cp -- "$destination/host/release/witchy-staging-sqlite" "$destination/"
+/bin/rm -rf -- "$destination/host"
+"$compiler" wasm-caps --policy "$source/staging_backup_manifest.policy" "$source/staging_backup_manifest.wy"
+for entry in staging_backup_archive_native staging_backup_manifest; do
+    "$compiler" build "$source/$entry.wy" -o "$destination/$entry" \
+        --target=native "--manifest=$source/$entry.native.grants.toml"
+done
+tool_path=$(printf '%s' "$installed" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
+sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
+    "$source/staging_backup_capture_native.native.grants.toml" > "$destination/capture.toml"
+"$compiler" build "$source/staging_backup_capture_native.wy" -o "$destination/staging_backup_capture_native" \
+    --target=native "--manifest=$destination/capture.toml"
+rm -- "$destination/capture.toml"
+"$root/t/build-coven-sqlite-workers" "$compiler" "$destination/sqlite" staging-recovery-check staging-recovery-clear
+mv -- "$destination/sqlite/staging-recovery-check" "$destination/sqlite/staging-recovery-clear" "$destination/"
+/bin/rm -rf -- "$destination/sqlite"
+cp -- "$relay" "$destination/witchy-local-relay"
+chmod 700 "$destination/witchy-local-relay"
+cp -- "$source/coven-native-staging-recovery" "$destination/"
+complete=yes

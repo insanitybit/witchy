@@ -164,36 +164,29 @@ done
 
 ## Back up and recover private staging
 
-Run the recovery commands as the `coven-staging` account. The recovery
-tools still use the Wasmtime-based private runtime archive. Build and
-verify that archive separately for operator use, and load its
-`pins/recovery.env`.
+Run the recovery commands as the `coven-staging` account. Build the native
+recovery archive with the same pinned Linux toolchain used for review.
 
 ```sh
-WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh private \
-  /path/to/linux/witchy-wasmtime-host ./private-recovery
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh recovery-native ./recovery-release
 ```
 
-Store the backup on private storage and retain the manifest pin returned
-by `backup` through an independent channel.
+Verify `coven-recovery-native.tar` against its independently supplied
+SHA-384 digest and install its files under root ownership at their archive
+paths. Provision the verified archive's `COVEN_RECOVERY_EXECUTABLES_PIN`
+from `pins/recovery.env` in the operator environment. Store the backup on
+private storage and retain the manifest pin returned by `backup` through
+an independent channel.
 
 ```sh
-. "$bundle/pins/recovery.env"
-modules="$bundle/opt/coven/libexec/coven-private"
-export WITCHY_WASMTIME_HOST="$bundle/opt/coven/bin/witchy-wasmtime-host"
-"$bundle/opt/coven/bin/coven" release backup --staging-dir /var/lib/coven-private/staging \
-  --out "$backup_directory" \
-  --manifest-module "$modules/staging-backup-manifest.wasm" \
-  --manifest-pin "$COVEN_STAGING_BACKUP_MANIFEST_PIN" \
-  --database-module "$modules/staging-recovery.wasm" \
-  --database-pin "$COVEN_STAGING_RECOVERY_PIN"
-"$bundle/opt/coven/bin/coven" release restore --backup "$backup_directory" --backup-pin "$backup_pin" \
-  --staging-dir "$recovered_directory" \
-  --manifest-module "$modules/staging-backup-manifest.wasm" \
-  --manifest-pin "$COVEN_STAGING_BACKUP_MANIFEST_PIN" \
-  --database-module "$modules/staging-recovery.wasm" \
-  --database-pin "$COVEN_STAGING_RECOVERY_PIN"
+recovery=/opt/coven/libexec/coven-recovery-native-launch
+"$recovery" backup --staging-dir /var/lib/coven-private/staging --out "$backup_directory"
+"$recovery" restore --backup "$backup_directory" --backup-pin "$backup_pin" \
+  --staging-dir "$recovered_directory"
 ```
+
+The installed Coven CLI provides the same operations as `coven release backup`
+and `coven release restore`.
 
 Restore creates a new directory. It verifies the manifest and every restored
 file before publication. The database snapshot includes committed candidates,

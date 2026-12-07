@@ -12,7 +12,7 @@ elif [[ $# == 2 && ( "$1" == publisher || "$1" == publisher-native ) ]]; then
 elif [[ $# == 2 && ( "$1" == release || "$1" == release-native ) ]]; then
     role=release-native
     output=$2
-elif [[ $# == 2 && ( "$1" == ci-native || "$1" == review-native ) ]]; then
+elif [[ $# == 2 && ( "$1" == ci-native || "$1" == review-native || "$1" == recovery-native ) ]]; then
     role=$1
     output=$2
 elif [[ $# == 2 && ( "$1" == runner || "$1" == runner-native ) ]]; then
@@ -23,7 +23,7 @@ elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1"
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|review-native|runner NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|review-native|recovery-native|runner NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
@@ -155,6 +155,19 @@ elif [[ "$role" == review-native ]]; then
     install -m 0644 "$deploy/coven-review-native.service" "$tree/systemd/coven-review.service"
     install -m 0644 "$deploy/coven-private-ingress@.service" "$tree/systemd/"
     install -m 0644 "$deploy/coven-private-ingress@review.socket" "$tree/systemd/"
+elif [[ "$role" == recovery-native ]]; then
+    compiler=$(realpath -- "$(command -v "$compiler")")
+    relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
+    [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
+    workers="$prefix/libexec/coven-recovery"
+    "$src/../../t/build-coven-recovery-native" "$compiler" "$relay" "$workers" /opt/coven/libexec/coven-recovery
+    entries=(witchy-local-relay witchy-staging-sqlite staging_backup_archive_native staging_backup_capture_native
+             staging_backup_manifest staging-recovery-check staging-recovery-clear)
+    chmod 0755 "$workers"
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 coven-native-staging-recovery &&
+        hash "${entries[@]}" coven-native-staging-recovery > WORKERS.sha384)
+    pin "$workers/WORKERS.sha384" COVEN_RECOVERY_EXECUTABLES_PIN > "$tree/pins/recovery.env"
+    install -m 0755 "$deploy/coven-recovery-native-launch" "$prefix/libexec/"
 elif [[ "$role" == private ]]; then
     install -m 0644 "$deploy"/coven-{ci.service,review.service,private-ingress@.service,private-ingress@ci.socket,private-ingress@review.socket} "$tree/systemd/"
     mkdir -p "$prefix/libexec/coven/release_web" "$prefix/libexec/coven-private"

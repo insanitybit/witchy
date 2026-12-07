@@ -99,6 +99,9 @@ release and staging transactions. SQLite stores private staging state. The
 installed `coven release review-serve` command uses native Witchy for TLS,
 WebAuthn, SQLite transactions, and authenticated source comparisons.
 See the [browser review instructions](witchy2/approval.md#maintainer-browser-review).
+Use `coven release backup` and `coven release restore` for private staging
+archives. The backup prints the SHA-384 manifest pin required for restore.
+See the [staging recovery instructions](deploy/witchy2/PRIVATE.md#back-up-and-recover-private-staging).
 
 ## Local registry
 

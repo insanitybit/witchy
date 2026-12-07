@@ -1,0 +1,72 @@
+// Frame trusted paths through the compatible backup manifest worker.
+import "review/cli_io.wy"
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import json_tree
+import span
+import string
+import text
+
+fn main(spool: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let result = dispatch(&spool, &args, &out, &allocator)
+    spool.close()
+    return result
+
+fn dispatch(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(mode) = args.get(allocator, 0) else Err(reason):
+        return Err(1)
+    using operation: String = move mode:
+        if operation.equals_text("verify-request"):
+            let Ok(selected) = args.get(allocator, 1) else Err(reason):
+                return Err(1)
+            using pin: String = move selected:
+                using manifest: String = read_text(spool, "manifest", 1024, allocator)?:
+                    return verify_request(&manifest, &pin, out, allocator)
+        if operation.equals_text("expected"):
+            using receipt: String = read_text(spool, "verified", 1024, allocator)?:
+                return verified(receipt.span(), out, allocator)
+        return Err(1)
+
+fn verify_request(manifest: &String, pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using var request: String = String.with_capacity(allocator, 8192)?:
+        request.push_text(allocator, "{\"manifest\":")?
+        quote(&mut request, manifest, allocator)?
+        request.push_text(allocator, ",\"mode\":\"verify\",\"pin\":")?
+        quote(&mut request, pin, allocator)?
+        request.push_text(allocator, "}")?
+        out.write_string(&request)
+        out.print_byte(10)
+        return Ok(())
+
+fn verified(receipt: Span, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(header) = receipt.split(10) else Err(reason):
+        return Err(1)
+    if !header.head.equals_text("verified"):
+        return Err(1)
+    let Ok(body) = header.tail.split(10) else Err(reason):
+        return Err(1)
+    if !body.tail.is_empty():
+        return Err(1)
+    using source: String = body.head.to_string(allocator)?:
+        let document = parse_release_json(&source, allocator)?
+        let result = emit_pins(&document, out)
+        document.discard()
+        return result
+
+fn emit_pins(document: &Json, out: &Console<Write>) -> Result<(), U64>:
+    let database = string_field(document, "database")?
+    let history = document.field("review_history")?
+    out.write_string(database)
+    out.print_byte(10)
+    match history:
+        Str(pin):
+            out.write_string(pin)
+        Null:
+            ()
+        _:
+            return Err(1)
+    out.print_byte(10)
+    return Ok(())

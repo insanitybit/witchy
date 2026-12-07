@@ -15,6 +15,9 @@ use std::ptr::null_mut;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod archive;
+pub use archive::{copy_database, publish_directory};
+
 const DEADLINE: Duration = Duration::from_secs(30);
 const BUSY_LIMIT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(20);
@@ -25,12 +28,7 @@ const DATABASE_FILES: [&str; 3] = ["-journal", "-wal", "-shm"];
 pub fn snapshot_database(source: &Path, destination: &Path) -> Result<(), &'static str> {
     let source = validate_source(source)?;
     validate_destination(destination)?;
-    let opened = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(destination)
-        .map_err(|_| "cannot reserve the staging backup database")?;
+    let opened = create_destination(destination)?;
     let result = snapshot(&source, destination, &opened);
     if result.is_err() {
         drop(opened);
@@ -44,6 +42,15 @@ pub fn verify_database(path: &Path) -> Result<(), &'static str> {
     let path = validate_source(path)?;
     let db = configured(&path, true, 5000).ok_or("cannot open the staging backup database")?;
     check_integrity(&db)
+}
+
+fn create_destination(destination: &Path) -> Result<File, &'static str> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(destination)
+        .map_err(|_| "cannot reserve the staging backup database")
 }
 
 fn validate_source(path: &Path) -> Result<CString, &'static str> {
@@ -97,6 +104,13 @@ fn absent(path: &Path) -> bool {
 }
 
 fn safe_acl(path: &Path, optional: bool) -> bool {
+    match open_nofollow(path) {
+        Ok(file) => without_access_acl(&file),
+        Err(error) => optional && error.kind() == ErrorKind::NotFound,
+    }
+}
+
+fn open_nofollow(path: &Path) -> std::io::Result<File> {
     // Open without following links, and never wait on a replaced FIFO.
     #[cfg(target_os = "macos")]
     const FLAGS: i32 = 0x0020_0000 | 4;
@@ -104,10 +118,7 @@ fn safe_acl(path: &Path, optional: bool) -> bool {
     const FLAGS: i32 = 0o100000 | 0o4000;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     const FLAGS: i32 = 0o400000 | 0o4000;
-    match OpenOptions::new().read(true).custom_flags(FLAGS).open(path) {
-        Ok(file) => without_access_acl(&file),
-        Err(error) => optional && error.kind() == ErrorKind::NotFound,
-    }
+    OpenOptions::new().read(true).custom_flags(FLAGS).open(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -172,7 +183,7 @@ fn snapshot(source: &CStr, destination: &Path, output: &File) -> Result<(), &'st
         CString::new(destination.as_os_str().as_bytes()).map_err(|_| "invalid backup path")?;
     let destination_db =
         configured(&destination_name, false, 0).ok_or("cannot open the staging backup output")?;
-    copy_database(&source, &destination_db, deadline)?;
+    copy_online(&source, &destination_db, deadline)?;
     check_text_result(&destination_db, "PRAGMA journal_mode=DELETE", c"delete")
         .ok_or("staging backup database could not be made standalone")?;
     check_integrity(&destination_db)?;
@@ -182,7 +193,7 @@ fn snapshot(source: &CStr, destination: &Path, output: &File) -> Result<(), &'st
         .map_err(|_| "cannot sync the staging backup database")
 }
 
-fn copy_database(source: &Db, destination: &Db, deadline: Instant) -> Result<(), &'static str> {
+fn copy_online(source: &Db, destination: &Db, deadline: Instant) -> Result<(), &'static str> {
     // SAFETY: both connections outlive the backup, which is finished exactly once.
     let backup = unsafe {
         sql::sqlite3_backup_init(

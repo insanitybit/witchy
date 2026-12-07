@@ -76,6 +76,8 @@ done
 mv -- "$stage/ci/"* "$stage/bin/"
 "$source/../../t/build-coven-review-native" "$compiler" "$relay" "$stage/review" "$prefix/bin"
 mv -- "$stage/review/"* "$stage/bin/"
+"$source/../../t/build-coven-recovery-native" "$compiler" "$relay" "$stage/recovery" "$prefix/bin"
+mv -- "$stage/recovery/"* "$stage/bin/"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish \
     staging-schema stage-candidate review-policy-snapshot review-policy-install \
     review-staged-release review-issue-challenge review-receipt \

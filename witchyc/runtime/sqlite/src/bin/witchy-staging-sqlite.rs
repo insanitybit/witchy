@@ -9,7 +9,9 @@
 ))]
 mod native {
     use std::path::Path;
-    use witchy_sqlite_scope::{snapshot_database, verify_database};
+    use witchy_sqlite_scope::{
+        copy_database, publish_directory, snapshot_database, verify_database,
+    };
 
     pub fn run() {
         let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -17,8 +19,16 @@ mod native {
             [mode, source, destination] if mode == "snapshot" => {
                 snapshot_database(Path::new(source), Path::new(destination))
             }
+            [mode, source, destination] if mode == "copy" => {
+                copy_database(Path::new(source), Path::new(destination))
+            }
+            [mode, source, destination] if mode == "publish" => {
+                publish_directory(Path::new(source), Path::new(destination))
+            }
             [mode, source] if mode == "verify" => verify_database(Path::new(source)),
-            _ => Err("usage: witchy-staging-sqlite snapshot SOURCE DESTINATION | verify DATABASE"),
+            _ => Err(
+                "usage: witchy-staging-sqlite snapshot|copy|publish SOURCE DESTINATION | verify DATABASE",
+            ),
         };
         if let Err(error) = outcome {
             eprintln!("coven staging: {error}");
