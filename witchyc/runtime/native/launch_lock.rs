@@ -58,7 +58,7 @@ fn without_access_acl(fd: c_int) -> bool {
     })
 }
 
-fn owner_only(fd: c_int) -> bool {
+pub(in super::super) fn owner_only(fd: c_int) -> bool {
     unsafe extern "C" {
         safe fn getuid() -> u32;
     }

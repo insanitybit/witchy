@@ -83,6 +83,7 @@ mod c_directory {
     unsafe extern "C" {
         pub fn mkdirat(parent: c_int, name: *const c_char, mode: u16) -> c_int;
         pub fn renameat(from: c_int, source: *const c_char, to: c_int, target: *const c_char) -> c_int;
+        pub fn symlinkat(target: *const c_char, parent: c_int, name: *const c_char) -> c_int;
         #[cfg(target_os = "macos")]
         pub fn renameatx_np(
             from: c_int,
@@ -102,6 +103,11 @@ mod c_directory {
 pub fn mkdirat(parent: c_int, name: &CStr, mode: u16) -> c_int {
     // SAFETY: `name` is a C string, and the call keeps nothing of it.
     unsafe { c_directory::mkdirat(parent, name.as_ptr(), mode) }
+}
+
+pub fn symlinkat(target: &CStr, parent: c_int, name: &CStr) -> c_int {
+    // SAFETY: both strings are NUL-terminated and the call keeps neither pointer.
+    unsafe { c_directory::symlinkat(target.as_ptr(), parent, name.as_ptr()) }
 }
 
 /// Moves `source` under `from` to `target` under `to`, replacing what is there.

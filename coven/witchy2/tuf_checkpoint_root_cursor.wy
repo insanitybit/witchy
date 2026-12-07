@@ -1,0 +1,62 @@
+// Advance the cursor to a durable root verified by the coordinator's selector.
+import "tuf/fetch_checkpoint.wy"
+import "tuf/fetch_receipt.wy"
+import "tuf/metadata.wy"
+import "tuf/release_trust.wy"
+import console
+import console_bytes
+import discard
+import fs
+import span
+import string
+import text
+
+fn main(cache: Dir<Read>, input: Console<Read>, output: Console<Write>, cursor: File<Write>, allocator: Allocator):
+    let staged = stage_cursor(&cache, &input, &cursor, &allocator)
+    cache.close()
+    finish_checkpoint(move cursor, &output, staged)
+
+fn stage_cursor(cache: &Dir<Read>, input: &Console<Read>, cursor: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
+    let Ok(version_line): String = input.read_text_frame(allocator, 16) else Err(error):
+        return Err(1)
+    let revision = receipt_number(version_line.span(), 9007199254740991)
+    version_line.close()
+    let version = revision?
+    let Ok(kind): String = input.read_text_frame(allocator, 4) else Err(error):
+        return Err(1)
+    let is_root = kind.equals_text("root")
+    kind.close()
+    if !is_root:
+        return Err(1)
+    let Ok(pin): String = input.read_text_frame(allocator, 103) else Err(error):
+        return Err(1)
+    using expected: String = move pin:
+        if expected.byte_len() != 103 || input.next_byte() <= 255:
+            return Err(1)
+        using var path: String = String.with_capacity(allocator, 39)?:
+            path.push_text(allocator, "root_history/")?
+            path.push_u64(allocator, version)?
+            path.push_text(allocator, ".root.json")?
+            check_root(cache, &path, version, &expected, allocator)?
+            if let Err(error) = cursor.write_string(&path):
+                return Err(1)
+            return Ok(true)
+
+fn check_root(cache: &Dir<Read>, path: &String, version: U64, expected: &String, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(file): File<Read> = cache.open_path(path) else Err(error):
+        return Err(1)
+    let Ok(wire): String = file.read_text_bounded(allocator, 512000) else Err(error):
+        return Err(1)
+    using root: String = move wire:
+        using pin: String = digest_text(root.as_bytes(), allocator)?:
+            if !pin.span().same(expected.span()):
+                return Err(1)
+        let Ok(metadata): Metadata = parse_metadata(&root, allocator, Root) else Err(error):
+            return Err(1)
+        let revision = metadata.version()
+        metadata.close()
+        let Ok(actual): U64 = revision else Err(error):
+            return Err(1)
+        if actual != version:
+            return Err(1)
+        return Ok(())

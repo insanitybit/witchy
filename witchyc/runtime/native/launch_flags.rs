@@ -1289,12 +1289,18 @@ fn read_manifest(
                 let Some(mode) = record.field(1).map(CStr::to_bytes) else {
                     return fail();
                 };
-                if mode != b"replace" && mode != b"create" {
+                let link = mode == b"replace-link" && tag == b"write-file-sync";
+                if mode != b"replace" && mode != b"create" && !link {
                     return fail();
                 }
                 let Some([kind, value, within_kind, within_value]) = four(&record, 2) else {
                     return fail();
                 };
+                if link && (kind.to_bytes() != b"cwd"
+                    || !super::broker_transport::file_limits::locked_link_name(value.to_bytes()))
+                {
+                    return fail();
+                }
                 let mut name = [0; 256];
                 let fd = witchy_launch_open_parent(
                     launch,
@@ -1306,6 +1312,13 @@ fn read_manifest(
                 );
                 if fd < 0 {
                     return fail();
+                }
+                if link {
+                    if !super::broker_socket::directory_lock::owner_only(fd) {
+                        close(fd);
+                        return fail();
+                    }
+                    super::broker_directory::set_root_output_link();
                 }
                 OUTPUT_NAME.clear();
                 for byte in name {

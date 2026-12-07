@@ -160,7 +160,7 @@ checked `main`, before proof work:
   with `lock-ms`. The launcher reads the entry after acquiring the lock
   and follows no link. An absent entry yields an empty snapshot. A non-link
   entry or a target beyond 1024 bytes, `file-bytes`, or `fs-bytes` is refused.
-- `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create", within =
+- `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create" | "replace-link", within =
   SOURCE, sync = BOOL }`. The directory part is resolved as a directory source is; the leaf is a plain
   name. `replace` (the default) makes or replaces the file whole when it is closed; `create`
   makes it only if absent. A descriptor cannot name a written file. An output can stage up to
@@ -168,6 +168,13 @@ checked `main`, before proof work:
   from 1 to 2113728. The run's `fs-bytes` budget also applies. With `sync = true`,
   the broker syncs the containing directory after publishing. A directory sync failure
   is reported even if the atomic replacement has already taken effect.
+  `replace-link` names one fixed leaf in an owner-only current directory
+  without an access ACL. Bytes written to the capability name a relative
+  data path of at most 1023 bytes. Every path component must be free of
+  symbolic links and the target must be an existing regular file with one
+  hard link in the same filesystem. Finishing creates or atomically replaces
+  the symbolic link itself, then syncs its containing directory. An existing
+  regular file or directory at the output name is refused.
   Combinations the runtime cannot keep apart are refused: two parameters of one
   kind (other than secrets and user capabilities), any directory pair other than one
   `Dir<Read>` with one `Dir<Write>`, data-only with two directories, and native secrets with

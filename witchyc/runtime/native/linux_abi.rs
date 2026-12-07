@@ -75,6 +75,7 @@ syscalls! {
     MADVISE: 233, 28;
     ACCEPT4: 242, 288;
     RENAMEAT2: 276, 316;
+    SYMLINKAT: 36, 266;
     SECCOMP: 277, 317;
     GETRANDOM: 278, 318;
     STATX: 291, 332;

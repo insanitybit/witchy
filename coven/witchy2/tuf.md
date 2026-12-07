@@ -477,6 +477,23 @@ python3 coven/witchy2/tests/native_staged_fetch_witness.py \
   "$(command -v witchyc)" "$selector_fixture"
 ```
 
+### Qualify native root cursor publication
+
+While the coordinator holds the cache lock, it can invoke
+`tuf_checkpoint_root_cursor` in the owner-only cache directory. The worker
+takes the decimal revision followed by the selector's `root` receipt on
+standard input. It checks the SHA-384 and metadata revision of the already
+durable `root_history/VERSION.root.json` before replacing and syncing the
+`root.json` link. The coordinator is responsible for authenticating the
+receipt and choosing the next revision under the lock.
+
+```sh
+src=coven/witchy2/tuf_checkpoint_root_cursor
+witchyc build "$src.wy" -o "$work/cursor" --target=native \
+  --manifest="$src.native.grants.toml"
+python3 coven/witchy2/tests/native_root_cursor_witness.py "$work/cursor" "$selector_fixture"
+```
+
 ### Qualify the native HTTPS downloader
 
 Build `tuf_get.wy` with `tuf_get.native.grants.toml`. Pass

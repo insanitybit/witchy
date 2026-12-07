@@ -14,6 +14,15 @@ pub(super) use super::broker_transport::file_limits::{DEFAULT_BYTES, MAX_WRITE_B
 
 static ROOT_OUTPUT_LIMIT: Global<usize> = Global::new(DEFAULT_BYTES as usize);
 static SYNC_ROOT_OUTPUT: Global<bool> = Global::new(false);
+static ROOT_OUTPUT_LINK: Global<bool> = Global::new(false);
+
+pub(super) fn set_root_output_link() {
+    ROOT_OUTPUT_LINK.set(true);
+}
+
+pub(super) fn root_output_is_link() -> bool {
+    ROOT_OUTPUT_LINK.get()
+}
 
 pub(super) fn require_root_output_sync() {
     SYNC_ROOT_OUTPUT.set(true);
@@ -1140,6 +1149,9 @@ fn witchy_broker_commit_output(
     } else {
         None
     };
+    if mode == 3 {
+        return publish_relative_link(channel, parent, name, length, scratch, temp, entries);
+    }
     let fd = temp.map_or(-1, |temp| super::sys::openat_mode(staging, temp, FLAGS | access, 0o600));
     let mut ok = fd >= 0;
     while length != 0 {
@@ -1178,6 +1190,80 @@ fn witchy_broker_commit_output(
         }
     }
     publish(staging, temp, parent, name, fd, scratch, mode, entries, ok)
+}
+
+/// Publish one link to an existing data file within the same private directory.
+/// Receive and validate the entire target before creating the staging link.
+fn publish_relative_link(
+    channel: c_int,
+    parent: c_int,
+    name: &CStr,
+    length: usize,
+    scratch: &mut [u8; 16384],
+    temp: Option<&CStr>,
+    entries: &mut u64,
+) -> u8 {
+    const MAX_TARGET: usize = 1023;
+    // Drain even an oversized frame so the guest and broker cannot deadlock.
+    if length > MAX_TARGET {
+        let mut remaining = length;
+        while remaining != 0 {
+            let chunk = remaining.min(scratch.len());
+            if !super::broker_transport::witchy_broker_receive(channel, &mut scratch[..chunk]) {
+                return 5;
+            }
+            remaining -= chunk;
+        }
+        return 3;
+    }
+    if !super::broker_transport::witchy_broker_receive(channel, &mut scratch[..length]) {
+        return 5;
+    }
+    scratch[length] = 0;
+    let Some(target) = text(&scratch[..=length]).filter(|target| {
+        target.to_bytes().len() == length
+            && target != &name
+            && super::broker_path::relative_path(target.to_bytes(), 2)
+    }) else {
+        return 2;
+    };
+    let Some(temp) = temp else { return 5 };
+    let mut path = [0; MAX_TARGET + 1];
+    path[..=length].copy_from_slice(target.to_bytes_with_nul());
+    let mut kind = 0;
+    let mut failure = 5;
+    let fd = witchy_broker_open_rooted(parent, &mut path[..=length], &mut kind, &mut failure, true);
+    if fd < 0 {
+        return failure;
+    }
+    let admissible = kind == 1 && stat(fd).is_some_and(|info| !protected_identity(&info));
+    close(fd);
+    if !admissible {
+        return 2;
+    }
+    let replace = match entry_stat(parent, name) {
+        Ok(info) if info.mode & 0o170000 == 0o120000 && info.links == 1 && !protected_identity(&info) => true,
+        Ok(_) => return 2,
+        Err(2) if !super::entry_budget::available(*entries) => return 3,
+        Err(2) => false,
+        Err(_) => return 5,
+    };
+    if super::sys::symlinkat(target, parent, temp) != 0 {
+        return 5;
+    }
+    let published = if replace {
+        super::sys::renameat(parent, temp, parent, name) == 0
+    } else {
+        rename_with(parent, temp, parent, name, RENAME_EXCLUSIVE)
+    };
+    if !published {
+        super::sys::unlinkat(parent, temp, 0);
+        return 5;
+    }
+    if !replace {
+        super::entry_budget::spend(entries);
+    }
+    0
 }
 
 /// `bytes` is null, or `length` bytes from `malloc` (one byte when `length`
@@ -1494,7 +1580,7 @@ pub(super) fn witchy_broker_output_request(
     }
 
     let (parent, name, mode) = if slot == 16 {
-        (root_output, None, u32::from(root_exclusive))
+        (root_output, None, if root_output_is_link() { 3 } else { u32::from(root_exclusive) })
     } else if let Some(output) = outputs.get_mut(slot) {
         (&mut output.parent, Some(&output.name), output.mode)
     } else {

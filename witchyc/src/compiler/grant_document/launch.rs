@@ -332,11 +332,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let (path, within) = match value {
                     // A source table (`from`) may itself have a `path` (home, cwd).
                     Value::Table(t) if t.contains_key("path") && !t.contains_key("from") => {
-                        if let Some(other) = t.keys().find(|k| *k != "path" && *k != "within" && !(writes && matches!(k.as_str(), "mode" | "sync")) && !(!writes && *k == "identity")) { wrong(&format!("a file is `{{ path = SOURCE, within = SOURCE{} }}`, without `{other}`", if writes { ", mode = \"replace\" | \"create\", sync = BOOL" } else { "" })); continue; }
+                        if let Some(other) = t.keys().find(|k| *k != "path" && *k != "within" && !(writes && matches!(k.as_str(), "mode" | "sync")) && !(!writes && *k == "identity")) { wrong(&format!("a file is `{{ path = SOURCE, within = SOURCE{} }}`, without `{other}`", if writes { ", mode = \"replace\" | \"create\" | \"replace-link\", sync = BOOL" } else { "" })); continue; }
                         match t.get("mode") {
                             None => {}
-                            Some(Value::Text(m)) if m == "replace" || m == "create" => mode = if m == "create" { "create" } else { "replace" },
-                            Some(_) => { wrong("a written file's `mode` is \"replace\" (made or replaced whole when closed) or \"create\" (made only if absent)"); continue }
+                            Some(Value::Text(m)) if matches!(m.as_str(), "replace" | "create" | "replace-link") => mode = m,
+                            Some(_) => { wrong("a written file's `mode` is \"replace\", \"create\", or \"replace-link\""); continue }
                         }
                         match t.get("sync") {
                             None => {}
@@ -358,7 +358,19 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let shown = match &within { Some(w) => format!("the file given as --{} (restricted to {}, one link)", path.1, w.2), None => path.2.clone() };
                 let (wk, wv) = within.map(|w| (w.0, w.1)).unwrap_or(("-".into(), "-".into()));
                 if writes {
-                    review.push(format!("{name}: {ty}, written to {shown} ({})", if mode == "create" { "made only if absent" } else { "made or replaced whole when closed" }));
+                    let behavior = match mode {
+                        "create" => "made only if absent",
+                        "replace-link" => {
+                            if path.0 != "cwd" || !file_limits::locked_link_name(path.1.as_bytes()) {
+                                wrong("`replace-link` requires a fixed, plain filename in the current directory");
+                                continue;
+                            }
+                            sync = true;
+                            "atomic relative symbolic link in an owner-only directory"
+                        }
+                        _ => "made or replaced whole when closed",
+                    };
+                    review.push(format!("{name}: {ty}, written to {shown} ({behavior})"));
                     if sync {
                         review.push(format!("{name}: sync the containing directory after publishing"));
                     }
@@ -867,6 +879,26 @@ mod tests {
         }
         let writer = [parameter("cache", "Dir<Read>"), parameter("cursor", "File<Write>")];
         assert!(planned(text, &writer).unwrap_err().contains("a locked-directory link is a File<Read>"));
+    }
+
+    #[test]
+    fn link_output_is_durable_and_has_a_fixed_name_in_the_current_directory() {
+        let text = r#"
+[launch]
+version = 1
+[files]
+cursor = { path = { from = "cwd", path = "root.json" }, mode = "replace-link" }
+"#;
+        let entry = [parameter("cursor", "File<Write>")];
+        assert!(planned(text, &entry).unwrap().contains(
+            "write-file-sync\treplace-link\tcwd\troot.json\t-\t-\n",
+        ));
+        for invalid in [
+            text.replace("root.json", "state/root.json"),
+            text.replace("\"cwd\"", "\"home\""),
+        ] {
+            assert!(planned(&invalid, &entry).unwrap_err().contains("fixed, plain filename"));
+        }
     }
 
     #[test]

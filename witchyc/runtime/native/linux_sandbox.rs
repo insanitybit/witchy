@@ -452,7 +452,7 @@ impl FilterBuilder {
     }
 }
 
-fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sqlite: bool) -> bool {
+fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sqlite: bool, output_link: bool) -> bool {
     const ALLOW: u32 = 0x7fff_0000;
     const DENY: u32 = 0x0005_0001;
     const KILL: u32 = 0x8000_0000;
@@ -466,6 +466,9 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
         abi::FDATASYNC, abi::FTRUNCATE, abi::FCNTL, abi::DUP, abi::DUP3,
     ] {
         code.syscall(number, &[result(ALLOW)]);
+    }
+    if output_link {
+        code.syscall(abi::SYMLINKAT, &[result(ALLOW)]);
     }
     if sqlite {
         // SQLite uses the effective owner, POSIX locks and journal setup. Landlock
@@ -605,6 +608,7 @@ unsafe fn confine_broker(
     const WRITE: u64 =
         READ | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
     const OUTPUT: u64 = (1 << 1) | (1 << 5) | (1 << 8);
+    const LINK_OUTPUT: u64 = READ | (1 << 5) | (1 << 12);
     const DATABASE: u64 = READ | OUTPUT | (1 << 14);
     #[repr(C)]
     struct Ruleset {
@@ -638,10 +642,11 @@ unsafe fn confine_broker(
     }
     let rules = rules as c_int;
     let mut ok = true;
+    let output_link = output_parent >= 0 && super::broker_directory::root_output_is_link();
     for (parent, rights) in [
         (read_root, READ),
         (write_root, if sqlite { DATABASE } else { WRITE }),
-        (output_parent, OUTPUT),
+        (output_parent, if output_link { LINK_OUTPUT } else { OUTPUT }),
     ] {
         if parent >= 0 {
             let rule = PathRule { rights, parent };
@@ -664,7 +669,7 @@ unsafe fn confine_broker(
         && clear_dumpable() == 0
         && landlock_restrict_self(rules) == 0;
     close(rules);
-    ok && restrict_broker_syscalls(port_count != 0, signal_fd, message_fd, sqlite)
+    ok && restrict_broker_syscalls(port_count != 0, signal_fd, message_fd, sqlite, output_link)
 }
 
 #[unsafe(no_mangle)]
