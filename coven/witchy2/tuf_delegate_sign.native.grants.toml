@@ -1,0 +1,22 @@
+[launch]
+version = 1
+
+[flags]
+stage = { type = "path" }
+stage-bytes = { type = "byte-limit" }
+key = { type = "path" }
+
+[dirs]
+source = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "data-only" }
+
+[clock]
+clock = true
+
+[secrets]
+signer = { use = "sign/tuf/targets-ml-dsa-87", from = { from = "arg", name = "key" }, private_seed = true }
+
+[limits]
+deadline-ms = 600000
+heap-bytes = 29360128
+fs-bytes = { from = "arg", name = "stage-bytes", max = 51539607552 }
+output-bytes = 9320

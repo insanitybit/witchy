@@ -147,6 +147,22 @@ coven tuf authorize approved.coven --role my-package \
   --key delegated.seed --version 2 --valid-days 7 --out 2.my-package.json
 ```
 
+To qualify the native delegation workers directly, use the same compiler and
+AWS-LC provider as the native extractor qualification below.
+
+```sh
+src=coven/witchy2
+work=$(mktemp -d)
+for worker in tuf_delegate_prepare tuf_delegate_sign tuf_delegate_finalize tuf_extract; do
+  witchyc build "$src/$worker.wy" -o "$work/$worker" --target=native \
+    --manifest="$src/$worker.native.grants.toml"
+done
+python3 "$src/tests/native_delegate_witness.py" "$work" "$work/tuf_extract" "$aws_lc_dylib"
+```
+
+The fixture checks the target's length and SHA-384 digest, refusal of an
+incorrect parent pin, and the two-signature threshold on the exact metadata.
+
 ## Publish a signed update
 
 Use independently held roles to sign top-level targets, snapshot, and timestamp
