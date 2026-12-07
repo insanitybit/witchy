@@ -6,12 +6,18 @@ fn is_native_target(argument: &str) -> bool {
     matches!(argument, "--target=native" | "--target=macos-arm64" | "--target=linux-arm64" | "--target=linux-x86-64")
 }
 
-fn native_test_options(options: &[String]) -> Result<(bool, Option<witchy_two::compiler::NativeTestProduction<'_>>), &'static str> {
-    use std::path::Path;
-    use witchy_two::compiler::NativeTestProduction;
+struct NativeTestOptions<'a> {
+    production: Option<witchy_two::compiler::NativeTestProduction<'a>>,
+    inputs: Option<Vec<witchy_two::compiler::NativeTestInput<'a>>>,
+}
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'static str> {
+    use std::path::Path;
+    use witchy_two::compiler::{NativeTestInput, NativeTestProduction};
+
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
+    let mut inputs = Vec::new();
     let mut options = options.iter().map(String::as_str);
     while let Some(option) = options.next() {
         match option {
@@ -19,16 +25,19 @@ fn native_test_options(options: &[String]) -> Result<(bool, Option<witchy_two::c
             "--production" if entry.is_none() && library.is_none() => entry = Some(Path::new(options.next().ok_or(usage)?)),
             "--library" if entry.is_none() && library.is_none() => library = Some(Path::new(options.next().ok_or(usage)?)),
             "--production-grants" if grants.is_none() => grants = Some(Path::new(options.next().ok_or(usage)?)),
+            "--word" => inputs.push(NativeTestInput::Word(options.next().ok_or(usage)?)),
+            "--bytes" => inputs.push(NativeTestInput::Bytes(options.next().ok_or(usage)?)),
             _ => return Err(usage),
         }
     }
+    if !run && !inputs.is_empty() { return Err(usage); }
     let production = if let Some(entry) = entry {
         Some(NativeTestProduction::Executable { entry, grants })
     } else {
         if grants.is_some() { return Err(usage); }
         library.map(NativeTestProduction::Library)
     };
-    Ok((run, production))
+    Ok(NativeTestOptions { production, inputs: run.then_some(inputs) })
 }
 
 fn main() -> ExitCode {
@@ -158,11 +167,13 @@ fn run() -> ExitCode {
         };
     }
     if let [command, entry, out, options @ ..] = args.as_slice() && command == "native-package-tests" {
-        let (run, production) = match native_test_options(options) {
+        let options = match native_test_options(options) {
             Ok(options) => options,
             Err(error) => { eprintln!("{error}"); return ExitCode::FAILURE; }
         };
-        return match witchy_two::compiler::native_package_tests(entry.as_ref(), out.as_ref(), production, run) {
+        return match witchy_two::compiler::native_package_tests_with_inputs(
+            entry.as_ref(), out.as_ref(), options.production, options.inputs.as_deref(),
+        ) {
             Ok(_) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };

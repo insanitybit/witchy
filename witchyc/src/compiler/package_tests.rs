@@ -271,6 +271,16 @@ enum Production<'a> {
     Native(NativeTestProduction<'a>),
 }
 
+/// An explicit binding for one public case slot. The case and slot are named
+/// by the same `CASE:SLOT=VALUE` syntax as Grimoire's test command.
+#[derive(Clone, Copy)]
+pub enum NativeTestInput<'a> {
+    Word(&'a str),
+    Bytes(&'a str),
+}
+
+const MAX_FIXTURE_BYTES: usize = 65536;
+
 struct Ordinary {
     entry: std::path::PathBuf,
     path: std::path::PathBuf,
@@ -296,16 +306,25 @@ pub fn native_package_tests(
     production: Option<NativeTestProduction<'_>>,
     run: bool,
 ) -> Result<String, String> {
+    native_package_tests_with_inputs(input, output, production, run.then_some(&[]))
+}
+
+pub fn native_package_tests_with_inputs(
+    input: &Path,
+    output: &Path,
+    production: Option<NativeTestProduction<'_>>,
+    bindings: Option<&[NativeTestInput<'_>]>,
+) -> Result<String, String> {
     let production = production.map(Production::Native);
-    if !run {
-        return publish_package_tests(input, output, false, production, SuiteTarget::Native);
-    }
+    let Some(bindings) = bindings else {
+        return publish_package_tests(input, output, false, production, SuiteTarget::Native, None);
+    };
     let parent = super::beside(output).canonicalize().map_err(|error| error.to_string())?;
     if !super::proof_cache::trusted_output_directory(&parent) {
         return Err("native package tests need an output directory writable only by the invoking user".into());
     }
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
-    let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native)?;
+    let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(bindings))?;
     let cancelled = super::build_signal::Signals::install()?;
     for index in 0.. {
         let case = output.join(format!("case-{index}"));
@@ -343,7 +362,7 @@ pub fn build_package_tests(
     coverage: bool,
     production: Option<&Path>,
 ) -> Result<String, String> {
-    publish_package_tests(input, output, coverage, production.map(Production::Wasm), SuiteTarget::Wasm)
+    publish_package_tests(input, output, coverage, production.map(Production::Wasm), SuiteTarget::Wasm, None)
 }
 
 fn publish_package_tests(
@@ -352,6 +371,7 @@ fn publish_package_tests(
     coverage: bool,
     production: Option<Production<'_>>,
     target: SuiteTarget,
+    bindings: Option<&[NativeTestInput<'_>]>,
 ) -> Result<String, String> {
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -373,7 +393,7 @@ fn publish_package_tests(
         }
     };
     let result = (|| {
-        let catalog = build_snapshot(input, &temporary, coverage, production, target)?;
+        let catalog = build_snapshot(input, &temporary, coverage, production, target, bindings)?;
         std::fs::write(temporary.join("catalog.json"), &catalog).map_err(|e| e.to_string())?;
         std::fs::rename(&temporary, output)
             .map_err(|e| format!("publish test images to a fresh or empty directory: {e}"))?;
@@ -484,6 +504,7 @@ fn build_snapshot(
     coverage: bool,
     production: Option<Production<'_>>,
     target: SuiteTarget,
+    bindings: Option<&[NativeTestInput<'_>]>,
 ) -> Result<String, String> {
     let input = source_identity(input)?;
     if input.file_name().and_then(|n| n.to_str()) != Some("test.wy") {
@@ -774,9 +795,9 @@ fn build_snapshot(
             return Err("test.wy imports no package test cases".into());
         }
         if cases.iter().any(|case| case.slots.iter().any(|(_, slot)| {
-            !matches!(slot, Slot::Allocator | Slot::OwnedAllocator)
+            matches!(slot, Slot::ReadDir | Slot::WriteDir)
         })) {
-            return Err("native package tests currently admit fixtures that only require an allocator".into());
+            return Err("native package tests do not yet support directory fixtures".into());
         }
         if groups.len() > 1 {
             // These cases can share one adapter. A case receives only the
@@ -820,6 +841,11 @@ fn build_snapshot(
     if groups.is_empty() {
         groups.insert(vec![], vec![]);
     }
+    let native_inputs = if target == SuiteTarget::Native {
+        native_case_inputs(&cases, bindings)?
+    } else {
+        Vec::new()
+    };
     let mut catalogs = Vec::new();
     let mut images = Vec::new();
     for (group, (dirs, selected)) in groups.iter().enumerate() {
@@ -993,7 +1019,10 @@ fn build_snapshot(
         }
         let catalog = group_catalog.join(",");
         if target == SuiteTarget::Native {
-            build_native_image(&input, output, group, &snapshot, &source, checked, dirs)?;
+            let input_limit = selected.iter()
+                .map(|&index| native_case_input_limit(&cases[index]))
+                .max().unwrap_or(1);
+            build_native_image(&input, output, group, &snapshot, &source, checked, dirs, input_limit)?;
             for &index in selected {
                 let case = &cases[index];
                 let prefix = output.join(format!("case-{}", case.number));
@@ -1001,7 +1030,9 @@ fn build_snapshot(
                 std::fs::write(prefix.join("name"), format!("{}::{}", case.member, case.name))
                     .map_err(|error| error.to_string())?;
                 std::fs::write(prefix.join("group"), group.to_string()).map_err(|error| error.to_string())?;
-                std::fs::write(prefix.join("input"), [case.number as u8]).map_err(|error| error.to_string())?;
+                if let Some(bytes) = &native_inputs[index] {
+                    std::fs::write(prefix.join("input"), bytes).map_err(|error| error.to_string())?;
+                }
             }
             catalogs.extend(group_catalog);
             continue;
@@ -1052,6 +1083,82 @@ fn build_snapshot(
     ))
 }
 
+fn native_case_input_limit(case: &Case) -> usize {
+    1 + case.slots.iter().map(|(_, kind)| match kind {
+        Slot::Word => 8,
+        Slot::Input => MAX_FIXTURE_BYTES,
+        _ => 0,
+    }).sum::<usize>()
+}
+
+fn native_case_inputs(
+    cases: &[Case],
+    bindings: Option<&[NativeTestInput<'_>]>,
+) -> Result<Vec<Option<Vec<u8>>>, String> {
+    let mut providers: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for binding in bindings.into_iter().flatten() {
+        let (spec, word) = match *binding {
+            NativeTestInput::Word(spec) => (spec, true),
+            NativeTestInput::Bytes(spec) => (spec, false),
+        };
+        let (target, value) = spec.split_once('=').ok_or("expected CASE:SLOT=VALUE")?;
+        let (case, slot) = target.rsplit_once(':').ok_or("expected CASE:SLOT=VALUE")?;
+        if case.is_empty() || slot.is_empty() {
+            return Err("expected CASE:SLOT=VALUE".into());
+        }
+        if providers.entry(case).or_default().insert(slot, (word, value)).is_some() {
+            return Err(format!("duplicate provider for {case}:{slot}"));
+        }
+    }
+    let mut inputs = Vec::with_capacity(cases.len());
+    for case in cases {
+        if bindings.is_none() && native_case_input_limit(case) > 1 {
+            inputs.push(None);
+            continue;
+        }
+        let id = format!("{}::{}", case.member, case.name);
+        let mut provided = providers.remove(id.as_str()).unwrap_or_default();
+        let mut input = vec![case.number as u8];
+        let mut fixture = Vec::new();
+        for (slot, kind) in &case.slots {
+            if !matches!(kind, Slot::Word | Slot::Input) {
+                continue;
+            }
+            let (word, value) = provided.remove(slot.as_str())
+                .ok_or_else(|| format!("missing provider for {id}:{slot}"))?;
+            match (kind, word) {
+                (Slot::Word, true) => {
+                    let number = value.parse::<u64>().ok()
+                        .filter(|number| number.to_string() == value)
+                        .ok_or_else(|| format!("{id}:{slot} requires a canonical decimal U64"))?;
+                    input.extend(number.to_be_bytes());
+                }
+                (Slot::Input, false) => {
+                    if value.len() > MAX_FIXTURE_BYTES * 2 || value.len() % 2 != 0
+                        || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return Err(format!("{id}:{slot} requires bounded whole hex bytes"));
+                    }
+                    for pair in value.as_bytes().chunks_exact(2) {
+                        let pair = std::str::from_utf8(pair).unwrap();
+                        fixture.push(u8::from_str_radix(pair, 16).unwrap());
+                    }
+                }
+                _ => return Err(format!("wrong provider for {id}:{slot}")),
+            }
+        }
+        if let Some((slot, _)) = provided.first_key_value() {
+            return Err(format!("unexpected provider for {id}:{slot}"));
+        }
+        input.extend(fixture);
+        inputs.push(Some(input));
+    }
+    if let Some((case, _)) = providers.first_key_value() {
+        return Err(format!("provider names unknown case {case}"));
+    }
+    Ok(inputs)
+}
+
 #[cfg(witchy_native_host)]
 fn build_native_image(
     input: &Path,
@@ -1061,11 +1168,12 @@ fn build_native_image(
     source: &str,
     checked: std::sync::Arc<CheckedSource>,
     slots: &[Slot],
+    input_limit: usize,
 ) -> Result<(), String> {
-    // Match the package runner's default bound. Each invocation has one byte of
-    // control input, no ambient I/O, and a fresh native heap when the case needs one.
+    // Each invocation starts with a case selector and may carry bound fixture data.
+    // It has no ambient I/O and receives a fresh native heap when needed.
     let heap = if slots.is_empty() { "" } else { "heap-bytes = 196608\n" };
-    let manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = 1\noutput-bytes = 32\ndeadline-ms = 100\n{heap}");
+    let manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = {input_limit}\noutput-bytes = 32\ndeadline-ms = 100\n{heap}");
     super::native::build::build_test_image(
         input, &output.join(format!("suite-{group}")), source, snapshot, checked, &manifest,
     )
@@ -1074,7 +1182,7 @@ fn build_native_image(
 #[cfg(not(witchy_native_host))]
 fn build_native_image(
     _: &Path, _: &Path, _: usize, _: &files::BuildInput, _: &str,
-    _: std::sync::Arc<CheckedSource>, _: &[Slot],
+    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }
