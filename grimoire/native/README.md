@@ -47,6 +47,19 @@ Each case uses a 100 ms deadline and can bind one private directory fixture
 of each right. Registry-backed suites, configurable deadlines and the full
 package test command line remain available through the existing installer.
 
+To build and run the generated HTTP service, use:
+
+```sh
+grimoire new sample-service --service
+grimoire build sample-service
+grimoire test --package sample-service
+grimoire run sample-service
+```
+
+The generated launch document listens at `127.0.0.1:8080`. The service's
+request log lives in `sample-service/data/requests.log`. Stop the service
+with Ctrl-C.
+
 For a local checkout dependency, add a sibling listing beside each source
 entry that imports it. For example, add this line to `main.packages` and
 `test.packages` if both `main.wy` and `test.wy` import `"@shared"`.
