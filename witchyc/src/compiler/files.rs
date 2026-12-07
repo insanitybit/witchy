@@ -39,9 +39,15 @@ pub(super) fn read_bundle(input: &Path) -> Result<(String, Vec<Part>), String> {
     read_bundle_under(input, None)
 }
 
-fn read_bundle_under(input: &Path, test_root: Option<&Path>) -> Result<(String, Vec<Part>), String> {
+#[derive(Clone, Copy)]
+enum BundleScope<'a> {
+    Test(&'a Path),
+    Frozen(&'a Path),
+}
+
+fn read_bundle_under(input: &Path, scope: Option<BundleScope<'_>>) -> Result<(String, Vec<Part>), String> {
     let (mut text, mut parts, mut seen) = (String::new(), Vec::new(), Vec::new());
-    include(input, input, None, test_root, &mut text, &mut parts, &mut seen, 0)?;
+    include(input, input, None, scope, &mut text, &mut parts, &mut seen, 0)?;
     Ok((text, parts))
 }
 
@@ -320,8 +326,6 @@ pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, Stri
     File::open(&listing).and_then(|file| file.take(LIST_LIMIT as u64 + 1).read_to_string(&mut text)).map_err(read)?;
     if text.is_empty() || text.len() > LIST_LIMIT { return Err("invalid frozen package list size".into()); }
     let parent = listing.parent().unwrap_or_else(|| Path::new("."));
-    let packages = parent.join("packages");
-    require_release_dir(&packages)?;
     let mut names = std::collections::BTreeSet::new();
     let mut digests = Vec::new();
     for line in text.lines() {
@@ -334,6 +338,19 @@ pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, Stri
             return Err("invalid or repeated frozen package coordinate".into());
         }
         let Some((path, _)) = tail.split_once(" ; requires") else { return Err("missing frozen package requirements".into()); };
+        let (packages, path) = if path.starts_with(".grimoire-deps.") {
+            let Some((dir, path)) = path.split_once('/') else { return Err("invalid frozen package directory".into()); };
+            let suffix = &dir[".grimoire-deps.".len()..];
+            if suffix.len() != 6 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err("invalid frozen package directory".into());
+            }
+            let parent = parent.join(dir);
+            require_release_dir(&parent)?;
+            (parent.join("packages"), path)
+        } else {
+            (parent.join("packages"), path)
+        };
+        require_release_dir(&packages)?;
         let Some(entry) = path.strip_prefix(&format!("packages/{name}/files/")) else { return Err("invalid frozen package entry".into()); };
         let entry = Path::new(entry);
         if entry.as_os_str().is_empty() || entry.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
@@ -405,7 +422,7 @@ impl ReleaseScan<'_> {
 fn import_at(line: usize) -> String {
     if crate::diagnostic::offsets_shown() { ": W0100 0..0: ".into() } else { format!(":{line}:1: W0100: ") }
 }
-fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Option<&Path>, text: &mut String, parts: &mut Vec<Part>, seen: &mut Vec<(PathBuf, Option<String>)>, depth: usize) -> Result<(), String> {
+fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<BundleScope<'_>>, text: &mut String, parts: &mut Vec<Part>, seen: &mut Vec<(PathBuf, Option<String>)>, depth: usize) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     let limit = super::MAX_PROGRAM_BYTES as u64 + 1;
     let mut source = String::new();
@@ -413,9 +430,12 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
         Some(shipped) => source.push_str(shipped),
         None => {
             use std::os::unix::fs::MetadataExt;
-            if test_root.is_some() {
+            if scope.is_some() {
                 let m=fs::symlink_metadata(path).map_err(fail)?;
-                if !m.is_file() || m.nlink()!=1 { return Err("test source needs a singly linked regular file".into()); }
+                if !m.is_file() || m.nlink()!=1 {
+                    let kind = if matches!(scope, Some(BundleScope::Test(_))) { "test" } else { "frozen build" };
+                    return Err(format!("{kind} source needs a singly linked regular file"));
+                }
             }
             File::open(path).map_err(fail)?.take(limit).read_to_string(&mut source).map_err(fail)?;
         }
@@ -459,8 +479,12 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
                     }
                     let (target, requires) = package(&seen[0].0, name).map_err(|e| format!("{}{}import \"@{name}\": {e}", path.display(), import_at(number)))?;
                     let identity = fs::canonicalize(&target).map_err(|e| format!("{}{}import \"@{name}\" ({}): {e}", path.display(), import_at(number), target.display()))?;
-                    if test_root.is_some_and(|root| identity.starts_with(root)) {
-                        return Err("a test dependency needs a separate resolved package root".into());
+                    match scope {
+                        Some(BundleScope::Test(root)) if identity.starts_with(root) =>
+                            return Err("a test dependency needs a separate resolved package root".into()),
+                        Some(BundleScope::Frozen(root)) if !identity.starts_with(root) =>
+                            return Err("frozen package path crosses the prepared project directory".into()),
+                        _ => {}
                     }
                     let root = identity.parent().map(Path::to_path_buf).unwrap_or_default();
                     let package = Package { name: name.to_string(), entry: identity.clone(), root, requires };
@@ -478,7 +502,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
                     if let Some(owner) = owner && !identity.starts_with(&owner.root) {
                         return Err(format!("{}{}import {relative}: package @{} may import only files in its own directory, or packages by name", path.display(), import_at(number), owner.name));
                     }
-                    if let Some(root) = test_root {
+                    if let Some(BundleScope::Test(root) | BundleScope::Frozen(root)) = scope {
                         let base = owner.map_or(root, |p| p.root.as_path());
                         let mut walk = path.parent().unwrap().to_path_buf();
                         let mut escaped = Path::new(&relative).is_absolute();
@@ -492,7 +516,8 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
                             if walk.is_symlink() || (walk != base && walk.join("witchy.toml").exists()) { escaped = true; break; }
                         }
                         if escaped || !identity.starts_with(base) {
-                            return Err(format!("test import {relative} crosses its resolved owner or a symbolic link"));
+                            let kind = if matches!(scope, Some(BundleScope::Test(_))) { "test" } else { "frozen build" };
+                            return Err(format!("{kind} import {relative} crosses its resolved owner or a symbolic link"));
                         }
                     }
                     (target, identity, owner.cloned())
@@ -508,7 +533,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, test_root: Opt
                     None => {
                         if depth >= 16 || seen.len() >= 64 { return Err(format!("{}: import nesting or file count limit exceeded", path.display())); }
                         seen.push((identity.clone(), package_name));
-                        include(&target, &identity, package.as_ref(), test_root, text, parts, seen, depth + 1)?;
+                        include(&target, &identity, package.as_ref(), scope, text, parts, seen, depth + 1)?;
                     }
                 }
                 // The parser learns which file this name means here (`import NAME FILE`), on
@@ -672,8 +697,19 @@ pub(super) struct BuildInput {
 impl BuildInput {
     pub fn read(input: &Path) -> Result<Self, String> { Self::read_under(input, None) }
     pub fn read_under(input: &Path, root: Option<&Path>) -> Result<Self, String> {
-        let (source, parts) = read_bundle_under(input, root)?;
-        if root.is_none() {
+        Self::read_scoped(input, root.map(BundleScope::Test))
+    }
+    pub fn read_frozen(input: &Path) -> Result<Self, String> {
+        let root = std::env::current_dir().and_then(fs::canonicalize).map_err(|e| e.to_string())?;
+        let entry = input.canonicalize().map_err(|e| format!("{}: {e}", input.display()))?;
+        if !entry.starts_with(&root) || (root.join(input) != entry) {
+            return Err("frozen build entry needs a plain path in the prepared project directory".into());
+        }
+        Self::read_scoped(&entry, Some(BundleScope::Frozen(&root)))
+    }
+    fn read_scoped(input: &Path, scope: Option<BundleScope<'_>>) -> Result<Self, String> {
+        let (source, parts) = read_bundle_under(input, scope)?;
+        if scope.is_none() {
             for part in parts.iter().filter(|p| standard(&p.path).is_none()) {
                 let identity=part.path.canonicalize().map_err(|e|e.to_string())?;
                 if let Some(owner)=identity.ancestors().skip(1).find(|p|p.join("witchy.toml").is_file())

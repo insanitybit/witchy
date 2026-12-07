@@ -7,6 +7,9 @@ esac
 case "${1:-}" in
     build)
         shift
+        if [ -f "$bin/grimoire-build-installed" ]; then
+            exec /bin/sh "$bin/grimoire-build-installed" "$bin" "$@"
+        fi
         exec "$bin/grimoire-build" "$@"
         ;;
     run)

@@ -27,7 +27,7 @@ pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bo
         let _ = releases.set(digests);
         Ok(())
     };
-    let result = build_native_snapshot(input, output, None, session.as_mut(), true, manifest, expected_manifest, &current);
+    let result = build_native_snapshot(input, output, None, session.as_mut(), true, manifest, expected_manifest, &current, frozen_packages);
     if result.is_err() && let Some(checker) = &mut session { checker.refuse(); }
     let times = result?;
     if measure { println!("{}", times.json()); }
@@ -38,7 +38,7 @@ pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected
     session: Option<&mut proof_session::Session>, finish: bool,
     manifest: Option<&Path>, expected_manifest: Option<&str>,
 ) -> Result<super::Times, String> {
-    build_native_snapshot(input, output, expected, session, finish, manifest, expected_manifest, &|_| Ok(()))
+    build_native_snapshot(input, output, expected, session, finish, manifest, expected_manifest, &|_| Ok(()), false)
 }
 
 /// The resident compiler's manifest-bound native build: `current` checks the request's input
@@ -46,16 +46,18 @@ pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected
 pub(in crate::compiler) fn build_native_checked(input: &Path, output: &Path, session: Option<&mut proof_session::Session>,
     manifest: &Path, expected_manifest: &str, current: &dyn Fn(&BuildInput) -> Result<(), String>,
 ) -> Result<super::Times, String> {
-    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current)
+    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current, false)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     mut session: Option<&mut proof_session::Session>, finish: bool,
     manifest: Option<&Path>, expected_manifest: Option<&str>, current: &dyn Fn(&BuildInput) -> Result<(), String>,
+    frozen_packages: bool,
 ) -> Result<super::Times, String> {
     let start = std::time::Instant::now();
-    let snapshot = BuildInput::read(input)?;
+    let read_input = if frozen_packages { BuildInput::read_frozen } else { BuildInput::read };
+    let snapshot = read_input(input)?;
     current(&snapshot)?;
     if let Some(expected) = expected {
         let actual = proof_digest::bytes(snapshot.source.as_bytes()).map_err(|e| e.to_string())?;
@@ -91,7 +93,7 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     times.proof_ns += start.elapsed().as_nanos();
 
     let start = std::time::Instant::now();
-    let reread = BuildInput::read(input)?;
+    let reread = read_input(input)?;
     if reread != snapshot {
         return Err("source or policy changed during checking; output preserved".into());
     }

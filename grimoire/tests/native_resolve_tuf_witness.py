@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 
 from native_tuf_lock_witness import fields, lockfile, manifest
 
@@ -18,7 +18,7 @@ sys.path.insert(0, str(repository / "grimoire"))
 from witchy_release import parse_payload
 
 
-def check(resolver, builder, fixture, work):
+def check(resolver, builder, fixture, work, installed=None):
     project = work / "project"
     project.mkdir()
     metadata = project / "metadata"
@@ -42,6 +42,7 @@ def check(resolver, builder, fixture, work):
         f"/targets/lib/{target[7:]}.1.0.0.coven": sealed,
     }
     requests = []
+    pause, waiting, resume = Event(), Event(), Event()
 
     class Mirror(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -51,6 +52,10 @@ def check(resolver, builder, fixture, work):
 
         def do_GET(self):
             requests.append(self.path)
+            if pause.is_set() and self.path == "/metadata/timestamp.json":
+                waiting.set()
+                if not resume.wait(30):
+                    return
             wire = files.get(self.path)
             self.send_response(200 if wire is not None else 404)
             self.send_header("Content-Length", str(len(wire or b"")))
@@ -165,6 +170,12 @@ def check(resolver, builder, fixture, work):
             rejected, invalid = resolve("unreachable", [row, dict(row, name="unreachable")])
             assert invalid.returncode and not invalid.stdout and not list(rejected.iterdir()), invalid
             assert len(requests) == before
+            if installed is not None:
+                accepted_lock = lockfile([row], registry, 1).replace(
+                    'snapshot = "sha384:' + "4" * 96, 'snapshot = "' + floor,
+                )
+                check_installed(installed, project, project_text, accepted_lock, policy,
+                                state, sdk, requests, pause, waiting, resume)
         finally:
             http.shutdown()
             thread.join(5)
@@ -172,8 +183,84 @@ def check(resolver, builder, fixture, work):
     print(f"Native Grimoire resolved a signed frozen lock over HTTPS and staged its exact files{built}")
 
 
+def check_installed(binary, project, manifest_text, lock_text, policy, state, sdk, requests,
+                    pause, waiting, resume):
+    source = project / "src"
+    source.mkdir()
+    (source / "packages").mkdir()
+    helper = source / "packages/helper.wy"
+    proved = ("pub fn extra() -> U64:\n    ensures result == 0\n"
+              "    proof:\n        auto\n    return 0\n")
+    helper.write_text(proved)
+    main = source / "main.wy"
+    program = ('import "@lib"\nimport "packages/helper.wy"\nimport console\n\n'
+               'fn main(out: Console<Write>):\n    out.print_int(lib.answer() + helper.extra())\n')
+    main.write_text(program)
+    control = source / "main.policy"
+    reviewed_policy = policy + "packages/helper.wy: nothing\n"
+    control.write_text(reviewed_policy)
+    (project / "witchy.toml").write_text(manifest_text.replace('"main.wy"', '"src/main.wy"'))
+    (project / "witchy.lock").write_text(lock_text)
+    (project / "launch.toml").write_text("[launch]\nversion = 1\n")
+    env = {**sdk, "XDG_STATE_HOME": str(state), "PATH": "/usr/bin:/bin"}
+    command = [binary, "build", project.name]
+
+    def build():
+        return subprocess.run(command, cwd=project.parent,
+                              env=env, capture_output=True, timeout=125)
+
+    result = build()
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"target/main\n", b""), result
+    artifact = project / "target/main"
+    prior = artifact.read_bytes()
+    assert subprocess.check_output([artifact], env={}, timeout=8) == b"42\n"
+
+    def refuses(message):
+        result = build()
+        assert result.returncode and not result.stdout and message in result.stderr, result
+        assert artifact.read_bytes() == prior
+        assert list(artifact.parent.iterdir()) == [artifact]
+
+    count = len(requests)
+    listing = source / "main.packages"
+    listing.write_text("local: packages/helper.wy\n")
+    refuses(b"cannot also list local packages")
+    listing.unlink()
+    control.unlink()
+    refuses(b"requires a readable policy")
+    control.write_text(reviewed_policy)
+    assert len(requests) == count
+
+    control.write_text(reviewed_policy.replace(" ; digest sha384:", " ; digest sha384:1", 1))
+    refuses(b"digest sha384:<96 lowercase hex digits>")
+    control.write_text(reviewed_policy)
+    main.write_text(f'import "{project / "src/packages/helper.wy"}"\n' + program)
+    refuses(b"crosses its resolved owner")
+    main.write_text(program)
+    helper.write_text(proved.replace("return 0", "return 1"))
+    refuses(b"proof did not go through")
+    helper.write_text(proved)
+
+    pause.set()
+    with subprocess.Popen(command, cwd=project.parent, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as running:
+        try:
+            assert waiting.wait(20), "installed build did not reach the delayed registry request"
+            running.terminate()
+            output, error = running.communicate(timeout=8)
+            assert running.returncode == 143 and not output, (running.returncode, output, error)
+            assert artifact.read_bytes() == prior
+            assert list(artifact.parent.iterdir()) == [artifact]
+        finally:
+            resume.set()
+            if running.poll() is None:
+                running.kill()
+    print("Installed Grimoire built a frozen HTTPS project and preserved its artifact on refusal")
+
+
 if __name__ == "__main__":
-    resolver, builder, fixture = sys.argv[1:]
+    resolver, builder, fixture, *installed = sys.argv[1:]
     build_tool = None if builder == "--stage-only" else Path(builder).resolve()
+    command = Path(installed[0]).resolve() if installed else None
     with TemporaryDirectory(prefix="grimoire-native-frozen-witness-") as directory:
-        check(Path(resolver).resolve(), build_tool, Path(fixture).resolve(), Path(directory).resolve())
+        check(Path(resolver).resolve(), build_tool, Path(fixture).resolve(), Path(directory).resolve(), command)

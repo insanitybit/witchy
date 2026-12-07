@@ -1,0 +1,31 @@
+import args
+import fs
+import span
+import string
+import "diagnostics.wy"
+
+fn publish(args: &Args, target: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(stage): String = args.get(allocator, 0) else Err(_):
+        return Err(2)
+    using var name: String = move stage:
+        let path = name.span()
+        let stem = ".grimoire-build."
+        var valid = path.starts_with_text(stem) && path.len() == stem.byte_len() + 6
+        if valid:
+            for value in path.part(stem.byte_len(), path.len()).as_bytes():
+                let byte = *value
+                if !(byte >= 'a' && byte <= 'z') && !(byte >= 'A' && byte <= 'Z') && !(byte >= '0' && byte <= '9'):
+                    valid = false
+        if !valid:
+            return Err(2)
+        name.push_text(allocator, "/app/program")?
+        if let Err(_) = target.rename(name.as_str(), "main"):
+            return Err(1)
+        return Ok(())
+
+fn main(args: Args, target: Dir<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = publish(&args, &target, &allocator)
+    target.close()
+    if let Err(_) = result:
+        err.line("could not publish the frozen build as target/main")
+    return result

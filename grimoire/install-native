@@ -3,8 +3,8 @@
 set -eu
 umask 077
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: grimoire/install-native PREFIX WITCHYC" >&2
+if [ "$#" -ne 2 ] && { [ "$#" -ne 4 ] || [ "${3:-}" != --coven-prefix ]; }; then
+    echo "usage: grimoire/install-native PREFIX WITCHYC [--coven-prefix COVEN-PREFIX]" >&2
     exit 2
 fi
 : "${WITCHY_WASM_LEAN_ROOT:?set WITCHY_WASM_LEAN_ROOT to the pinned Lean SDK}"
@@ -17,6 +17,15 @@ esac
 if [ ! -x "$compiler" ]; then
     echo "native installer needs an executable witchyc" >&2
     exit 2
+fi
+coven=
+if [ "$#" -eq 4 ]; then
+    coven=$(CDPATH='' cd -- "$4" && pwd -P)/bin/coven
+    if [ ! -x "$coven" ] || [ ! -x "${coven%/*}/coven-fetch-native" ] ||
+        ! LC_ALL=C grep -q "^coven_installed_bin='" "$coven"; then
+        echo "registry builds require a native Coven installation" >&2
+        exit 2
+    fi
 fi
 
 parent=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)
@@ -63,6 +72,24 @@ chmod 700 "$stage/bin/grimoire"
 cp -- "$source/run-local" "$stage/bin/grimoire-run-local"
 cp -- "$source/run-child" "$stage/bin/grimoire-run-child"
 cp -- "$source/test-local" "$stage/bin/grimoire-test-local"
+
+if [ -n "$coven" ]; then
+    cp -- "$coven" "$stage/bin/coven"
+    build_worker() {
+        worker=$1
+        output=$2
+        sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
+            "$source/$worker.grants.toml" > "$stage/$worker.toml"
+        "$stage/bin/witchyc" build "$source/$worker.wy" -o "$stage/bin/$output" \
+            --target=native "--manifest=$stage/$worker.toml"
+    }
+    build_worker prepare_frozen grimoire-prepare-frozen
+    build_worker publish_frozen grimoire-publish-frozen
+    build_worker resolve_tuf grimoire-resolve-tuf
+    build_worker stage_package grimoire-stage-package
+    build_worker build_prepared grimoire-build-prepared
+    cp -- "$source/build-installed" "$stage/bin/grimoire-build-installed"
+fi
 
 # Claim the prefix exclusively before publishing the complete bin directory.
 mkdir -- "$prefix"

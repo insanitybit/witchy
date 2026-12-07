@@ -28,12 +28,12 @@ places the executable at `target/main` in the project. `run` builds a fresh
 artifact in a private temporary directory, starts it in the project
 directory, and forwards its exit status. Pass program arguments after
 `--`. The run plan supports console input, arguments, directories rooted
-in the project, and loopback listeners. Both commands handle local projects
-without declared dependencies. `test` runs the executable cases in `[[test]]`
+in the project, and loopback listeners. Native `run` currently handles local
+projects without declared dependencies. `test` runs the executable cases in `[[test]]`
 from `witchy.toml`. It checks exact stdout bytes, accepts optional stdin and
 arguments, and compiles each case project once per suite. Use the existing
-installer for the full CLI while native `test.wy` package cases and registry
-workflows are being integrated.
+installer for other commands while native `test.wy` package cases and
+registry management are being integrated.
 
 The installer does not replace existing prefixes. Building an executable
 checks proofs with the pinned Lean SDK. To verify a fresh installation and
@@ -42,6 +42,23 @@ check failure preservation in a temporary workspace, run:
 ```sh
 grimoire/tests/native_install_witness.sh witchyc/target/release/witchyc
 ```
+
+## Building with frozen registry dependencies
+
+Install native Coven and bind its prefix when you install Grimoire. Both
+prefixes must remain available to the generated executables.
+
+```sh
+coven_prefix="$HOME/.local/coven-native"
+coven/install-native "$coven_prefix" witchyc/target/release/witchyc
+grimoire/install-native "$prefix" witchyc/target/release/witchyc --coven-prefix "$coven_prefix"
+```
+
+With a frozen TUF lock and reviewed policy, use the same `grimoire build`
+command. Grimoire snapshots the local source and controls into a private
+directory, fetches the locked releases over HTTPS, and publishes
+`target/main` after the policy and proof checks pass. Registry cache state
+uses `XDG_STATE_HOME` or `$HOME/.local/state`.
 
 ## Prepared native builds
 

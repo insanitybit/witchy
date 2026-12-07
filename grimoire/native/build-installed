@@ -1,0 +1,65 @@
+#!/bin/sh
+# Dispatch local builds immediately. For a frozen graph, prepare and compile a
+# private invocation and publish its executable through a directory grant.
+set -eu
+umask 077
+bin=$1
+shift
+if [ "$#" -gt 1 ]; then
+    printf '%s\n' 'usage: grimoire build [PROJECT]' >&2
+    exit 2
+fi
+project=${1:-.}
+case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+work=
+child=
+cleanup() {
+    if [ -n "$work" ]; then /bin/rm -rf -- "$work"; fi
+}
+stop() {
+    if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'stop 130' INT
+trap 'stop 143' TERM
+trap 'stop 129' HUP
+run_worker() {
+    "$@" &
+    child=$!
+    status=0
+    wait "$child" || status=$?
+    child=
+    return "$status"
+}
+
+# The local planner returns 75 for a syntactically valid dependency table
+# with entries. Other statuses are the outcome of the local build.
+if run_worker "$bin/grimoire-build" --frozen-fallback "$project"; then exit 0; fi
+if [ "$status" -ne 75 ]; then exit "$status"; fi
+case "$project" in /*) ;; *) project=./$project ;; esac
+project=$(CDPATH='' cd -- "$project" && pwd -P)
+state=${XDG_STATE_HOME:-${HOME:?}/.local/state}
+case "$state" in /*) ;; *) state=$PWD/$state ;; esac
+target=$project/target
+if [ ! -d "$target" ]; then /bin/mkdir -- "$target" 2>/dev/null || :; fi
+if [ ! -d "$target" ] || [ -L "$target" ]; then
+    printf '%s\n' 'target must be a project directory' >&2
+    exit 1
+fi
+work=$(/usr/bin/mktemp -d "$target/.grimoire-build.XXXXXX")
+/bin/mkdir -- "$work/app"
+run_worker "$bin/grimoire-prepare-frozen" --project-root "$project" --stage-root "$work/app" > "$work/entry"
+IFS= read -r entry < "$work/entry"
+sidecar=$work/app/${entry%.wy}.packages
+deps=$(/usr/bin/mktemp -d "${sidecar%/*}/.grimoire-deps.XXXXXX")
+run_worker "$bin/grimoire-resolve-tuf" --project-root "$work/app" --stage-root "$deps" -- "$project" "$state" > "$work/list"
+# The resolver emits paths relative to its staging root. Rebase them beside the
+# consumer's entry without reserving any name in the author's source tree.
+(set -C; /usr/bin/sed "s|: packages/|: ${deps##*/}/packages/|" "$work/list" > "$sidecar")
+run_worker "$bin/grimoire-build-prepared" --project-root "$work/app" -- program
+run_worker "$bin/grimoire-publish-frozen" --target-root "$target" -- "${work##*/}"
+printf '%s\n' target/main

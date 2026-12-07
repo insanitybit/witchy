@@ -1,0 +1,3 @@
+<standard>/: *
+publish_frozen.wy: Allocator, Args, Dir<Write>, Stderr
+diagnostics.wy: Stderr

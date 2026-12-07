@@ -1,0 +1,19 @@
+[launch]
+version = 1
+
+[flags]
+target-root = { type = "path", required = true }
+
+[args]
+args = { count = 1, max-bytes = 32 }
+
+[dirs]
+target = { root = { from = "arg", name = "target-root" }, rights = ["Write"] }
+
+[stderr]
+err = true
+
+[limits]
+deadline-ms = 5000
+fs-entries = 4
+output-bytes = 4096

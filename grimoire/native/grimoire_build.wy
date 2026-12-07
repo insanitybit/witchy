@@ -14,9 +14,9 @@ fn args_error(err: &Stderr) -> Result<(), U64>:
 
 fn build_project(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     if args.count() == 0:
-        return build_here(move workspace, tools, config, out, err, allocator)
+        return build_here(move workspace, tools, config, out, err, allocator, false)
     if args.count() == 2:
-        return build_run(args, move workspace, tools, config, out, err, allocator)
+        return build_with_option(args, move workspace, tools, config, out, err, allocator)
     if args.count() != 1:
         workspace.close()
         return args_error(err)
@@ -24,28 +24,34 @@ fn build_project(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &
         workspace.close()
         return args_error(err)
     using path: String = move saved:
-        if path.span().equals_text("."):
-            return build_here(move workspace, tools, config, out, err, allocator)
-        let opened = workspace.dir(path.as_str())
-        workspace.close()
-        let Ok(project): Dir = move opened else Err(_):
-            err.line("could not open the local project directory")
-            return Err(1)
-        return build_here(move project, tools, config, out, err, allocator)
+        return build_named(&path, move workspace, tools, config, out, err, allocator, false)
 
-fn build_run(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+fn build_named(path: &String, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator, fallback: Bool) -> Result<(), U64>:
+    if path.span().equals_text("."):
+        return build_here(move workspace, tools, config, out, err, allocator, fallback)
+    let opened = workspace.dir(path.as_str())
+    workspace.close()
+    let Ok(project): Dir = move opened else Err(_):
+        err.line("could not open the local project directory")
+        return Err(1)
+    return build_here(move project, tools, config, out, err, allocator, fallback)
+
+fn build_with_option(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     let Ok(option): String = args.get(allocator, 0) else Err(_):
         workspace.close()
         return args_error(err)
     let is_run = option.span().equals_text("--run-output")
+    let fallback = option.span().equals_text("--frozen-fallback")
     option.close()
-    if !is_run:
+    if !is_run && !fallback:
         workspace.close()
         return args_error(err)
     let Ok(saved): String = args.get(allocator, 1) else Err(_):
         workspace.close()
         return args_error(err)
     using output: String = move saved:
+        if fallback:
+            return build_named(&output, move workspace, tools, config, out, err, allocator, true)
         if !output.span().starts_with_text("/"):
             workspace.close()
             return args_error(err)
@@ -56,13 +62,13 @@ fn build_run(args: &Args, workspace: Dir, tools: &Exec, config: &Env, out: &Cons
         using sdk: String = move saved_sdk:
             return build.build_for_run(tools, err, out, allocator, move workspace, sdk.as_str(), output.as_str())
 
-fn build_here(workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+fn build_here(workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator, fallback: Bool) -> Result<(), U64>:
     let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
         workspace.close()
         err.line("the pinned Lean SDK is required")
         return Err(1)
     using sdk: String = move saved_sdk:
-        let built = build.build_local(tools, err, allocator, move workspace, sdk.as_str())
+        let built = build.build_local(tools, err, allocator, move workspace, sdk.as_str(), fallback)
         built?
         out.line("target/main")
         return Ok(())
