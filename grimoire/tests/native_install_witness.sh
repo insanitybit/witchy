@@ -23,7 +23,14 @@ grimoire() {
         "$prefix/bin/grimoire" "$@"
 }
 grimoire new fixture-library --lib
-test "$(grimoire test fixture-library)" = 'ok test.wy::doubles'
+test "$(grimoire test fixture-library/witchy.toml)" = 'ok test.wy::doubles'
+mkdir linked-project
+ln -s ../fixture-library/witchy.toml linked-project/witchy.toml
+if grimoire test linked-project/witchy.toml > "$work/output" 2> "$work/error"; then
+    echo "test accepted a symlinked project manifest" >&2
+    exit 1
+fi
+grep -q 'project manifest must be a regular witchy.toml file' "$work/error"
 work=$(CDPATH='' cd -- "$work" && pwd -P)
 mkdir -p "$work/operator/input" "$work/operator/output"
 printf x > "$work/operator/input/marker"
@@ -109,7 +116,7 @@ test ! -s "$work/output"
 grep -q 'unchecked.wy' "$work/error"
 test -z "$(ls -A "$work/runs")"
 grimoire new fixture-app
-test "$(grimoire run fixture-app)" = 'hello from fixture-app'
+test "$(grimoire run "$PWD/fixture-app/witchy.toml")" = 'hello from fixture-app'
 cat >> fixture-app/witchy.toml <<'CASE'
 [[test]]
 name = "greets again"
@@ -132,7 +139,7 @@ test "$(grimoire test --projects fixture-app)" = 'ok greets
 ok greets again'
 test ! -e fixture-app/target
 test -z "$(ls -A "$work/runs")"
-grimoire build fixture-app
+grimoire build "$PWD/fixture-app"
 cd fixture-app
 test "$(env -i PATH=/nonexistent ./target/main)" = 'hello from fixture-app'
 cp target/main "$work/previous"

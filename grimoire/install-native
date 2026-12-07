@@ -73,6 +73,7 @@ cp -- "$source/run-local" "$stage/bin/grimoire-run-local"
 cp -- "$source/run-child" "$stage/bin/grimoire-run-child"
 cp -- "$source/workers" "$stage/bin/grimoire-workers"
 cp -- "$source/test-local" "$stage/bin/grimoire-test-local"
+cp -- "$source/project-directory" "$stage/bin/grimoire-project-directory"
 
 if [ -n "$coven" ]; then
     cp -- "$coven" "$stage/bin/coven"

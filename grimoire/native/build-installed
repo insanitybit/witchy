@@ -9,18 +9,18 @@ if [ "$#" -gt 1 ]; then
     printf '%s\n' 'usage: grimoire build [PROJECT]' >&2
     exit 2
 fi
-project=${1:-.}
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+invocation=$PWD
+. "$bin/grimoire-project-directory"
+enter_project "${1-.}"
 . "$bin/grimoire-workers"
 . "$bin/grimoire-build-frozen"
-invocation=$PWD
 
 # The local planner returns 75 for a syntactically valid dependency table
 # with entries. Other statuses are the outcome of the local build.
-if run_worker "$bin/grimoire-build" --frozen-fallback "$project"; then exit 0; fi
+if run_worker "$bin/grimoire-build" --frozen-fallback .; then exit 0; fi
 if [ "$status" -ne 75 ]; then exit "$status"; fi
-case "$project" in /*) ;; *) project=./$project ;; esac
-project=$(CDPATH='' cd -- "$project" && pwd -P)
+project=$(pwd -P)
 target=$project/target
 if [ ! -d "$target" ]; then /bin/mkdir -- "$target" 2>/dev/null || :; fi
 if [ ! -d "$target" ] || [ -L "$target" ]; then

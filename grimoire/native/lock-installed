@@ -8,13 +8,12 @@ if [ "$#" -gt 1 ]; then
     printf '%s\n' 'usage: grimoire lock [PROJECT]' >&2
     exit 2
 fi
-case "${1:-.}" in
+case "${1-.}" in
     -*) printf '%s\n' 'usage: grimoire lock [PROJECT]' >&2; exit 2 ;;
-    /*) project=$1 ;;
-    *) project=./${1:-.} ;;
 esac
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
-project=$(CDPATH='' cd -- "$project" && pwd -P)
+. "$bin/grimoire-project-directory"
+project=$(enter_project "${1-.}" && pwd -P)
 state=${XDG_STATE_HOME:-${HOME:?}/.local/state}
 case "$state" in /*) ;; *) state=$PWD/$state ;; esac
 . "$bin/grimoire-workers"

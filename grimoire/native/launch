@@ -10,7 +10,14 @@ case "${1:-}" in
         if [ -f "$bin/grimoire-build-installed" ]; then
             exec /bin/sh "$bin/grimoire-build-installed" "$bin" "$@"
         fi
-        exec "$bin/grimoire-build" "$@"
+        if [ "$#" -gt 1 ]; then
+            printf '%s\n' 'usage: grimoire build [PROJECT]' >&2
+            exit 2
+        fi
+        case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+        . "$bin/grimoire-project-directory"
+        enter_project "${1-.}" || exit "$?"
+        exec "$bin/grimoire-build"
         ;;
     run)
         shift

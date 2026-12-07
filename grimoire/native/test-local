@@ -70,9 +70,9 @@ case "${1:-}" in
         ;;
 esac
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
-case "$project" in /*) ;; *) project=./$project ;; esac
 invocation=$PWD
-CDPATH='' cd -- "$project"
+. "$bin/grimoire-project-directory"
+enter_project "$project"
 
 package=false
 case "$mode" in

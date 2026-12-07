@@ -25,6 +25,9 @@ grimoire run sample
 grimoire test sample
 ```
 
+Pass a project directory or its `witchy.toml` to `build`, `run`, `test`, or
+`lock`. Both relative and absolute project paths work.
+
 `new` creates executable, library, service and tool scaffolds. The default
 executable scaffold uses a native launch manifest. `build` checks proofs and
 places the executable at `target/main` in the project. `run` builds a fresh

@@ -17,9 +17,9 @@ if [ "$#" -ne 0 ]; then
     shift
 fi
 case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
-case "$project" in /*) ;; *) project=./$project ;; esac
 invocation=$PWD
-CDPATH='' cd -- "$project"
+. "$bin/grimoire-project-directory"
+enter_project "$project"
 . "$bin/grimoire-run-child"
 build_for_execution "$work/program"
 IFS= read -r mode < "$work/program.mode"
