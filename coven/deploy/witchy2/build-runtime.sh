@@ -15,12 +15,15 @@ elif [[ $# == 2 && ( "$1" == release || "$1" == release-native ) ]]; then
 elif [[ $# == 2 && "$1" == ci-native ]]; then
     role=ci-native
     output=$2
+elif [[ $# == 2 && ( "$1" == runner || "$1" == runner-native ) ]]; then
+    role=runner-native
+    output=$2
 elif [[ $# == 3 && ( "$1" == mirror || "$1" == private || "$1" == runner || "$1" == publisher || "$1" == release ) ]]; then
     role=$1
     host=$2
     output=$3
 else
-    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native NEW_OUTPUT_DIRECTORY" >&2
+    echo "usage: WITCHYC=/path/to/witchyc $0 mirror|publisher|release|ci-native|runner NEW_OUTPUT_DIRECTORY" >&2
     echo "usage: WITCHYC=/path/to/witchyc $0 mirror|private|runner|publisher|release LINUX_WASMTIME_HOST NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
@@ -170,6 +173,30 @@ elif [[ "$role" == private ]]; then
         pin "$modules/staging-backup-manifest.wasm" COVEN_STAGING_BACKUP_MANIFEST_PIN
         pin "$modules/staging-recovery.wasm" COVEN_STAGING_RECOVERY_PIN
     } > "$tree/pins/recovery.env"
+elif [[ "$role" == runner-native ]]; then
+    workers="$prefix/libexec/coven-runner"
+    mkdir -p "$prefix/bin" "$workers"
+    install -m 0755 "$deploy/coven-runner-native-launch" "$prefix/bin/coven"
+    launchers=(coven-native-launch coven-native-pack coven-native-ci)
+    for entry in "${launchers[@]}"; do
+        install -m 0644 "$src/$entry" "$workers/"
+    done
+    for entry in pack_release_native ci_ca_native; do
+        "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
+            "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
+    done
+    for entry in ci-sign ci-post; do
+        "$compiler" wasm-caps --policy "$src/${entry/-/_}.policy" "$src/${entry/-/_}.wy"
+        "$compiler" build "$src/${entry/-/_}.wy" -o "$workers/$entry-native" \
+            "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
+    done
+    sed 's|{ from = "home", path = ".local/witchy/bin" }|"/opt/coven/libexec/coven-runner"|' \
+        "$src/coven_ci_native.native.grants.toml" > "$stage/runner.grants.toml"
+    "$compiler" build "$src/coven_ci_native.wy" -o "$workers/coven_ci_native" \
+        "--target=$native_target" "--manifest=$stage/runner.grants.toml"
+    entries=(pack_release_native ci_ca_native ci-sign-native ci-post-native coven_ci_native)
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" && hash "${launchers[@]}" "${entries[@]}" > WORKERS.sha384)
+    pin "$workers/WORKERS.sha384" COVEN_CI_RUNNER_EXECUTABLES_PIN > "$tree/pins/runner.env"
 elif [[ "$role" == runner ]]; then
     modules="$prefix/libexec/coven-runner"
     mkdir -p "$modules"

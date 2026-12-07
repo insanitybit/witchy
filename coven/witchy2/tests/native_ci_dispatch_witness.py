@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha384
 from http.client import HTTPSConnection
 import json
+import os
 from pathlib import Path
 import select
 import socket
@@ -239,8 +240,9 @@ def check(coven, workers=None, relay=None, listener=None, *, bundle=None, client
                     seed.chmod(0o600)
                     ca_path = root / "ca.pem"
                     options = ["--origin", origin, "--key", seed, "--ca-file", ca_path, "--ca-pin", pin(ca_path.read_bytes())]
+                    client_env = {name: os.environ[name] for name in ("COVEN_CI_RUNNER_EXECUTABLES_PIN",) if name in os.environ}
                     for invocation in (["stage", root / "release"], ["receipt", "demo", digest]):
-                        result = subprocess.run([client, "ci", *invocation, *options], env={}, capture_output=True,
+                        result = subprocess.run([client, "ci", *invocation, *options], env=client_env, capture_output=True,
                                                 input=identity_token().encode() + b"\n", timeout=32)
                         assert (result.returncode, result.stdout, result.stderr) == (0, receipt + b"\n", b""), result
         else:

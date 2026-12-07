@@ -42,12 +42,11 @@ On the trusted build machine, build the runner archive for the runner's
 Linux architecture.
 
 ```sh
-WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh runner \
-  /path/to/linux/witchy-wasmtime-host ./runner-release
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh runner ./runner-release
 ```
 
 Use the [independent archive digest procedure](../README.md#build-and-install-the-runtime)
-to verify and extract `coven-runner.tar`. Install the extracted
+to verify and extract `coven-runner-native.tar`. Install the extracted
 `opt/coven` as the root-owned runtime tree on the runner. This role has no
 systemd services. Keep the runtime and configuration writable only by
 operators and the signing seed readable only by the dedicated runner user.
@@ -58,8 +57,8 @@ operators and the signing seed readable only by the dedicated runner user.
 - Install the independent staging CA bundle at `/etc/coven/runner-ca.pem`.
   Provision its approved SHA-384 digest separately as `ca_pin` in the runner configuration.
 - Install `/etc/coven/runner.json` as a root-owned file readable by the
-  runner. Copy the two independent module pins from the verified archive's
-  `pins/runner.env`. Set `origin` and `registry` to the enrolled values.
+  runner. Copy `COVEN_CI_RUNNER_EXECUTABLES_PIN` from the verified archive's
+  `pins/runner.env` into `runner_pin`. Set `origin` and `registry` to the enrolled values.
   Set `package_dir` to a directory inside the checkout, or `.` for its root.
 
 ```json
@@ -68,8 +67,7 @@ operators and the signing seed readable only by the dedicated runner user.
   "registry": "my-registry",
   "package_dir": ".",
   "ca_pin": "sha384:<approved CA bundle digest>",
-  "signer_pin": "sha384:<COVEN_CI_SIGNER_PIN digest>",
-  "transport_pin": "sha384:<COVEN_CI_TRANSPORT_PIN digest>"
+  "runner_pin": "sha384:<COVEN_CI_RUNNER_EXECUTABLES_PIN digest>"
 }
 ```
 

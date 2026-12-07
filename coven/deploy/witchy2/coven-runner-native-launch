@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/bin:/bin
+
+usage() {
+    printf '%s\n' 'usage: coven pack PACKAGE [--manifest-pin SHA384]' \
+        '       coven ci public-key|stage|receipt [OPTIONS]'
+}
+refuse() {
+    printf 'coven runner: %s\n' "$*" >&2
+    exit 2
+}
+
+case "${1:-}:${2:-}" in
+    --help:|-h:) usage; exit 0 ;;
+    pack:*|ci:public-key|ci:stage|ci:receipt) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+runtime=$(cd -- "$(dirname -- "$0")/../libexec/coven-runner" && pwd -P)
+[[ "$runtime" == /opt/coven/libexec/coven-runner ]] || refuse 'install the runner archive under /opt/coven'
+expected=${COVEN_CI_RUNNER_EXECUTABLES_PIN:-}
+[[ "$expected" =~ ^sha384:[a-f0-9]{96}$ ]] || refuse 'a SHA-384 pin is required for the runner inventory'
+digest=$(/usr/bin/sha384sum < "$runtime/WORKERS.sha384")
+[[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'runner inventory pin differs'
+if ! (cd -- "$runtime" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
+    refuse 'a runner worker or launcher differs from its pin'
+fi
+
+export coven_installed_bin="$runtime"
+exec /bin/sh "$runtime/coven-native-launch" "$@"

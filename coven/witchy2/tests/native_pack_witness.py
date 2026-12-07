@@ -26,8 +26,12 @@ def check(binary, workspace):
         return control
 
     def invoke(*args):
+        env = {"PATH": "/usr/bin:/bin"}
+        runner_pin = os.environ.get("COVEN_CI_RUNNER_EXECUTABLES_PIN")
+        if runner_pin:
+            env["COVEN_CI_RUNNER_EXECUTABLES_PIN"] = runner_pin
         return subprocess.run(
-            [binary, "pack", *args], cwd=workspace, env={"PATH": "/usr/bin:/bin"},
+            [binary, "pack", *args], cwd=workspace, env=env,
             capture_output=True, timeout=30, check=False,
         )
 
