@@ -4,8 +4,7 @@ use super::global::{Global, State, Table};
 use super::sys::{self, PollFd};
 use core::ffi::{CStr, c_char, c_int};
 
-#[path = "launch_lock.rs"]
-pub(super) mod directory_lock;
+use super::launch_lock;
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
@@ -62,6 +61,11 @@ fn confine_linux(root: c_int, write_root: c_int, output: c_int, endpoints: &[End
             used += 1;
         }
     }
+    super::linux_sandbox::configure_broker_files(
+        super::read_aliases::descriptors(),
+        super::broker_directory::root_output_is_link(),
+        super::broker_directory::public_directory_output(),
+    );
     witchy_exec_start_runner()
         // SAFETY: the first `used` places of `ports` are filled.
         && unsafe {
@@ -391,15 +395,17 @@ pub(super) unsafe fn witchy_net_start(
             worker
         };
         let output_parent = OUTPUT_PARENT.get();
-        let lock = directory_lock::descriptor();
-        let mut keep = [-1; 5 + super::exec_programs::MAX_PROGRAMS];
+        let lock = launch_lock::descriptor();
+        const FIXED: usize = 5 + super::read_aliases::CAPACITY;
+        let mut keep = [-1; FIXED + super::exec_programs::MAX_PROGRAMS];
         keep[..5].copy_from_slice(&[worker, root_fd, write_root_fd, output_parent, lock]);
-        let count = super::exec_programs::witchy_exec_descriptors(&mut keep[5..]);
+        keep[5..FIXED].copy_from_slice(&super::read_aliases::descriptors());
+        let count = super::exec_programs::witchy_exec_descriptors(&mut keep[FIXED..]);
         if worker < 0
             || [root_fd, write_root_fd, output_parent, lock]
                 .iter()
                 .any(|&fd| (0..=2).contains(&fd))
-            || !close_inherited(false, false, &keep[..5 + count])
+            || !close_inherited(false, false, &keep[..FIXED + count])
         {
             _exit(2)
         }
@@ -836,7 +842,8 @@ pub(super) unsafe fn launch_broker(
             &mut relay,
         )
     };
-    directory_lock::release_launcher_copy();
+    launch_lock::release_launcher_copy();
+    super::read_aliases::close_launcher_copy();
     super::exec_programs::close_program_descriptors();
     if root_fd >= 0 {
         close(root_fd);

@@ -153,6 +153,12 @@ checked `main`, before proof work:
   directories with modes `0644` and `0755`, and syncs the containing
   directory before acknowledging publication. Use `lock-ms` for private
   state and locked-link inputs.
+- A process can attach up to two read-only directory aliases under a
+  `Dir<Read>` grant. Use `read-aliases = { incoming = { root = SOURCE } }`
+  inside the directory grant and open the alias by name. The launcher
+  requires separate roots, and the broker follows no symbolic links.
+  An alias can take the process's one public directory lock with
+  `lock-public-ms`, which also checks the published metadata and targets.
 - Files opened through a writable directory have a per-file write budget of
   1 MiB by default. Set `[limits].directory-write-file-bytes` from 1 to
   2113728 to change it. The run's `fs-bytes` budget still applies.

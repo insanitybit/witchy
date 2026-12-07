@@ -1,18 +1,19 @@
 //! Hold the existing whole-directory state lock in the launch broker.
 
-use super::{Global, close, sys};
-use super::super::{deadline, errno};
+use super::{deadline, errno, global::Global, sys};
 #[cfg(target_os = "linux")]
-use super::super::linux_stat::stat;
+use super::linux_stat::stat;
 #[cfg(target_os = "macos")]
-use super::super::seatbelt::stat;
+use super::seatbelt::stat;
 use core::ffi::c_int;
+
+unsafe extern "C" { safe fn close(fd: c_int) -> c_int; }
 
 static LOCK: Global<c_int> = Global::new(-1);
 
-pub(in super::super) const MAX_WAIT_MS: u64 = 30_000;
+pub(super) const MAX_WAIT_MS: u64 = 30_000;
 
-pub(in super::super) fn descriptor() -> c_int {
+pub(super) fn descriptor() -> c_int {
     LOCK.get()
 }
 
@@ -25,7 +26,7 @@ pub(super) fn release_launcher_copy() {
 }
 
 #[cfg(target_os = "macos")]
-pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
+pub(super) fn without_access_acl(fd: c_int) -> bool {
     use core::ffi::c_void;
     unsafe extern "C" {
         safe fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
@@ -42,7 +43,7 @@ pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
 
 #[cfg(target_os = "linux")]
 #[inline(never)]
-pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
+pub(super) fn without_access_acl(fd: c_int) -> bool {
     use core::ffi::c_char;
     unsafe extern "C" {
         fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;
@@ -58,7 +59,7 @@ pub(in super::super) fn without_access_acl(fd: c_int) -> bool {
     })
 }
 
-pub(in super::super) fn owner_only(fd: c_int) -> bool {
+pub(super) fn owner_only(fd: c_int) -> bool {
     owner_controlled(fd, false)
 }
 
@@ -73,7 +74,7 @@ fn owner_controlled(fd: c_int, public: bool) -> bool {
 }
 
 #[cfg(witchy_native_aws_lc)]
-pub(in super::super) fn private_seed(fd: c_int) -> bool {
+pub(super) fn private_seed(fd: c_int) -> bool {
     unsafe extern "C" {
         safe fn getuid() -> u32;
     }
@@ -110,7 +111,7 @@ fn acquire(fd: c_int, wait_ms: u64) -> bool {
 
 /// Keep a distinct open description of the admitted directory. Closing the
 /// guest's directory capability does not release this lock.
-pub(in super::super) fn bind(root: c_int, wait_ms: u64, public: bool) -> bool {
+pub(super) fn bind(root: c_int, wait_ms: u64, public: bool) -> bool {
     if descriptor() >= 0 || wait_ms > MAX_WAIT_MS {
         return false;
     }

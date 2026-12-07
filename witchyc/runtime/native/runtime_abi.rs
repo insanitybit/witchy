@@ -8,6 +8,7 @@ extern crate std;
 extern crate witchy_sqlite_scope;
 
 mod broker_directory;
+mod read_aliases;
 mod broker_endpoint;
 mod broker_loop;
 mod broker_path;
@@ -82,6 +83,7 @@ mod io_budget;
 mod launch_args;
 mod launch_env;
 mod launch_flags;
+mod launch_lock;
 mod launch_option;
 mod launch_plan;
 mod launch_plan_validate;

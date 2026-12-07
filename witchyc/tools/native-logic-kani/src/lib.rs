@@ -21,6 +21,8 @@ mod broker_transport;
 mod budget;
 #[path = "../../../runtime/native/connection_queue.rs"]
 mod connection_queue;
+#[path = "../../../runtime/native/clock_random.rs"]
+mod clock_random;
 #[path = "../../../runtime/native/deadline.rs"]
 mod deadline;
 #[path = "../../../runtime/native/directory.rs"]
@@ -57,6 +59,10 @@ mod file_identity;
 mod file_reader;
 #[path = "../../../runtime/native/global.rs"]
 mod global;
+#[path = "../../../runtime/native/read_aliases.rs"]
+mod read_aliases;
+#[path = "../../../runtime/native/launch_lock.rs"]
+mod launch_lock;
 #[path = "../../../runtime/native/input_stream.rs"]
 mod input_stream;
 #[path = "../../../runtime/native/io_budget.rs"]

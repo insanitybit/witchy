@@ -155,7 +155,7 @@ fn witchy_broker_open_data_path(root: c_int, path: &mut [u8], directory: bool) -
     };
     let mut parent = root;
     let sync_existing = public_directory_output() && !directory
-        && stat(super::broker_socket::directory_lock::descriptor()).is_some_and(|locked| {
+        && stat(super::launch_lock::descriptor()).is_some_and(|locked| {
             locked.device == base.device && locked.inode == base.inode
         });
     let Some(end) = path.iter().position(|&byte| byte == 0) else {
@@ -454,7 +454,7 @@ fn check_publication_directory(fd: c_int, base: &Stat, depth: u32) -> bool {
         info.device == base.device && info.uid == base.uid && info.mode & 0o022 == 0
     };
     if !stat(fd).is_some_and(|info| eligible(&info))
-        || !super::broker_socket::directory_lock::without_access_acl(fd)
+        || !super::launch_lock::without_access_acl(fd)
     {
         close(fd);
         return false;
@@ -483,7 +483,7 @@ fn check_publication_directory(fd: c_int, base: &Stat, depth: u32) -> bool {
                 }
                 let safe = stat(child).is_some_and(|opened| eligible(&opened)
                     && opened.mode & 0o170000 == 0o100000 && opened.links == 1)
-                    && super::broker_socket::directory_lock::without_access_acl(child);
+                    && super::launch_lock::without_access_acl(child);
                 close(child);
                 if !safe {
                     return false;
@@ -1892,13 +1892,30 @@ pub(super) unsafe fn witchy_broker_file_request(
                 && super::broker_path::relative_path(&bytes[path..count], mode)
             {
                 bytes[count] = 0;
-                witchy_broker_open_rooted(
-                    base,
-                    &mut bytes[path..=count],
-                    &mut opened_kind,
-                    &mut code,
-                    mode != 0,
-                )
+                let alias = if source == 16 && !write {
+                    super::read_aliases::resolve(&bytes[path..count])
+                } else {
+                    None
+                };
+                match alias {
+                    Some((root, skip)) if path + skip == count => {
+                        let fd = open_checked(root, c".", DIRECTORY | NO_LINK_READ);
+                        if fd >= 0 {
+                            opened_kind = 2;
+                        }
+                        fd
+                    }
+                    alias => {
+                        let (root, skip) = alias.unwrap_or((base, 0));
+                        witchy_broker_open_rooted(
+                            root,
+                            &mut bytes[path + skip..=count],
+                            &mut opened_kind,
+                            &mut code,
+                            mode != 0,
+                        )
+                    }
+                }
             } else {
                 code = 2;
                 -1

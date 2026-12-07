@@ -2,6 +2,10 @@
 mod errno;
 #[path = "../../../runtime/native/global.rs"]
 mod global;
+#[path = "../../../runtime/native/read_aliases.rs"]
+mod read_aliases;
+#[path = "../../../runtime/native/launch_lock.rs"]
+mod launch_lock;
 #[path = "../../../runtime/native/sys.rs"]
 mod sys;
 #[path = "../../../runtime/native/broker_directory.rs"]

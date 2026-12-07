@@ -494,6 +494,7 @@ pub(super) fn witchy_launch_arguments(
         let at = match record.field(0).map_or(&b""[..], CStr::to_bytes) {
             b"dir" | b"locked-dir" | b"locked-public-dir" | b"secret" | b"private-seed" => 3,
             b"file" | b"input" | b"exec" | b"local-service" => 1,
+            b"read-alias" => 2,
             _ => continue,
         };
         if at + 1 >= record.count as usize {

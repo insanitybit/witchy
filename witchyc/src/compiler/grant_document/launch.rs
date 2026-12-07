@@ -262,7 +262,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         let mut wrong = |what: &str| errors.push(format!("[{section}].{name}: {what}"));
         match (section, value) {
             ("dirs", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms" | "lock-public-ms")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity`, `lock-ms` and `lock-public-ms`, not `{other}`")); continue; }
+                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "root" | "rights" | "policy" | "within" | "identity" | "lock-ms" | "lock-public-ms" | "read-aliases")) { wrong(&format!("a directory has `root`, `rights`, `policy`, `within`, `identity`, `lock-ms` `lock-public-ms` and `read-aliases`, not `{other}`")); continue; }
                 let public_lock = table.get("lock-public-ms");
                 if public_lock.is_some() && table.contains_key("lock-ms") {
                     wrong("choose one of `lock-ms` and `lock-public-ms`");
@@ -311,6 +311,54 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 records.push(record);
                 if let Some(value) = table.get("identity") {
                     match identity(&mut flags, name, value) { Ok(record) => { review.push(format!("{name}: opened only if it is the object given as --{} (DEVICE:INODE)", record[2])); records.push(record) } Err(why) => wrong(&why) }
+                }
+                if let Some(value) = table.get("read-aliases") {
+                    let Value::Table(aliases) = value else { wrong("`read-aliases` is a table"); continue; };
+                    if code != "read" || aliases.is_empty() || aliases.len() > 2 {
+                        wrong("`read-aliases` requires a read-only directory and one or two aliases");
+                        continue;
+                    }
+                    for (alias, value) in aliases {
+                        if alias.len() > 32 || !alias.starts_with(|c: char| c.is_ascii_lowercase())
+                            || !alias.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        {
+                            wrong("an alias is a plain name of at most 32 lowercase letters, digits or hyphens");
+                            continue;
+                        }
+                        let Value::Table(alias_spec) = value else { wrong("an alias needs a root table"); continue; };
+                        let Some(root) = alias_spec.get("root") else { wrong("an alias needs a root"); continue; };
+                        if alias_spec.keys().any(|key| !matches!(key.as_str(), "root" | "lock-public-ms" | "identity")) {
+                            wrong("an alias takes only `root`, `identity` and `lock-public-ms`");
+                            continue;
+                        }
+                        let wait = match alias_spec.get("lock-public-ms") {
+                            None => "-".into(),
+                            Some(Value::Number(ms)) if *ms <= 30_000 && !locks_directory => {
+                                locks_directory = true;
+                                ms.to_string()
+                            }
+                            Some(_) => { wrong("an alias lock needs a unique directory lock with a maximum wait of 30000 ms"); continue; }
+                        };
+                        match resolve(&mut flags, &format!("{name}/{alias}"), root, Want::Path) {
+                            Ok((kind, source, shown)) => {
+                                review.push(format!("{name}/{alias}: read-only directory alias at {shown}"));
+                                if wait != "-" {
+                                    review.push(format!("{name}/{alias}: checked, locked public repository, waiting up to {wait} ms"));
+                                }
+                                records.push(vec!["read-alias".into(), alias.clone(), kind, source, wait]);
+                                if let Some(value) = alias_spec.get("identity") {
+                                    match identity(&mut flags, &format!("{name}/{alias}"), value) {
+                                        Ok(record) => {
+                                            review.push(format!("{name}/{alias}: opened only as --{} (DEVICE:INODE)", record[2]));
+                                            records.push(record);
+                                        }
+                                        Err(why) => wrong(&why),
+                                    }
+                                }
+                            }
+                            Err(why) => wrong(&why),
+                        }
+                    }
                 }
             }
             ("files", Value::Table(table)) if table.contains_key("link-in-locked-directory") => {
@@ -721,8 +769,8 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if kinds.contains_key("LocalService") && !kinds.contains_key("Socket") {
         errors.push("a LocalService requires a Socket entry".into());
     }
-    if locks_directory && kinds.contains_key("Socket") {
-        errors.push("a directory lock requires a process entry, without a Socket parameter".into());
+    if (locks_directory || records.iter().any(|r| r[0] == "read-alias")) && kinds.contains_key("Socket") {
+        errors.push("a directory lock or alias requires a process entry, without a Socket parameter".into());
     }
     if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Stderr" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner" | "LocalService")) {
         errors.push("a socket-entry server takes only directories, File<Read>, Console<Read>, Console<Write>, Net, Exec, Allocator, Clock, Rand, Args, Env, TlsSigner and user capabilities beside its Socket".into());
@@ -947,6 +995,19 @@ mod tests {
         let two = format!("{text}output = {{ root = \"/tmp/output\", lock-ms = 0 }}\n");
         assert!(planned(&two, &[parameter("state", "Dir<Read>"), parameter("output", "Dir<Write>")])
             .unwrap_err().contains("lock only one directory"));
+    }
+
+    #[test]
+    fn read_aliases_attach_to_one_read_only_directory_grant() {
+        let text = "[launch]\nversion = 1\n[dirs]\nsource = { root = \"/tmp/staging\", read-aliases = { incoming = { root = \"/tmp/incoming\" }, published = { root = \"/tmp/mirror\", lock-public-ms = 30 } } }\n";
+        let reader = [parameter("source", "Dir<Read>")];
+        let wire = planned(text, &reader).unwrap();
+        assert!(wire.contains("read-alias\tincoming\tliteral\t/tmp/incoming\t-\n"));
+        assert!(wire.contains("read-alias\tpublished\tliteral\t/tmp/mirror\t30\n"));
+        let writer = [parameter("source", "Dir")];
+        assert!(planned(text, &writer).unwrap_err().contains("requires a read-only directory"));
+        let second_lock = text.replace("root = \"/tmp/staging\"", "root = \"/tmp/staging\", lock-ms = 1");
+        assert!(planned(&second_lock, &reader).unwrap_err().contains("unique directory lock"));
     }
 
     #[test]

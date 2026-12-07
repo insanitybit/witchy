@@ -1098,6 +1098,7 @@ fn read_manifest(
     let mut grants = 0u64;
     let mut last_opened = -1;
     let mut state_lock = None;
+    let mut alias_lock = false;
     let mut link_name = None;
     #[cfg(feature = "sqlite")]
     let mut sqlite = None;
@@ -1229,7 +1230,7 @@ fn read_manifest(
                 last_opened = fd;
                 if tag != b"dir" {
                     let public = tag == b"locked-public-dir";
-                    use super::broker_socket::directory_lock::MAX_WAIT_MS;
+                    use super::launch_lock::MAX_WAIT_MS;
                     let Some(wait) = record.field(7)
                         .and_then(|text| super::budget::parse_limit(text.to_bytes()))
                         .filter(|&wait| wait <= MAX_WAIT_MS)
@@ -1263,6 +1264,30 @@ fn read_manifest(
                         mac.paths.combined = true;
                     }
                     _ => return fail(),
+                }
+            }
+            b"read-alias" => {
+                let Some([name, kind, value, lock]) = four(&record, 1) else { return fail(); };
+                if planned & 1024 == 0 || planned & ENTRY_SOCKET != 0 {
+                    return fail();
+                }
+                let fd = witchy_launch_open(launch, 0, kind, value, c"-", c"-");
+                if fd < 0 {
+                    return fail();
+                }
+                if !super::read_aliases::bind(name, fd) {
+                    close(fd);
+                    return fail();
+                }
+                last_opened = fd;
+                if lock != c"-" {
+                    let Some(wait) = super::budget::parse_limit(lock.to_bytes()).filter(|&ms|
+                        ms <= super::launch_lock::MAX_WAIT_MS)
+                    else { return fail(); };
+                    if state_lock.replace((fd, wait, true, false)).is_some() {
+                        return fail();
+                    }
+                    alias_lock = true;
                 }
             }
             b"locked-link" => {
@@ -1331,7 +1356,7 @@ fn read_manifest(
                     return fail();
                 }
                 if link {
-                    if !super::broker_socket::directory_lock::owner_only(fd) {
+                    if !super::launch_lock::owner_only(fd) {
                         close(fd);
                         return fail();
                     }
@@ -1565,7 +1590,7 @@ fn read_manifest(
                                 return fail();
                             };
                             let fd = witchy_launch_open(launch, 1, source, value, c"-", c"-");
-                            if fd < 0 || !super::broker_socket::directory_lock::private_seed(fd) {
+                            if fd < 0 || !super::launch_lock::private_seed(fd) {
                                 if fd >= 0 { close(fd); }
                                 say(c"launch refused: the signing seed must be a private 32-byte file owned by this user\n", err);
                                 return Err(2);
@@ -1662,6 +1687,15 @@ fn read_manifest(
     } else if sqlite_publication.is_some() {
         return fail();
     }
+    let aliases = super::read_aliases::descriptors();
+    for (index, fd) in aliases.into_iter().enumerate().filter(|&(_, fd)| fd >= 0) {
+        if mac.dir_fd < 0 || [mac.dir_fd, mac.write_dir_fd].into_iter().chain(aliases[..index].iter().copied())
+            .filter(|&other| other >= 0).any(|other| !super::read_aliases::disjoint(fd, other))
+        {
+            say(c"launch refused: read alias and directory roots must be separate\n", err);
+            return Err(2);
+        }
+    }
     if launch.cwd >= 0 {
         close(launch.cwd);
         launch.cwd = -1;
@@ -1670,7 +1704,7 @@ fn read_manifest(
         if public && link_name.is_some() {
             return fail();
         }
-        if !super::broker_socket::directory_lock::bind(fd, wait, public) {
+        if !super::launch_lock::bind(fd, wait, public) {
             let message = if public {
                 c"launch refused: the public state directory is unsafe or its lock is unavailable\n"
             } else {
@@ -1679,12 +1713,14 @@ fn read_manifest(
             say(message, err);
             return Err(2);
         }
-        if public && writable {
-            if !mac.paths.data_only || !super::broker_directory::check_publication_tree(fd) {
+        if alias_lock || public && writable {
+            if (!alias_lock && !mac.paths.data_only) || !super::broker_directory::check_publication_tree(fd) {
                 say(c"launch refused: the public repository contains an unsafe object\n", err);
                 return Err(2);
             }
-            super::broker_directory::enable_public_directory_output();
+            if writable {
+                super::broker_directory::enable_public_directory_output();
+            }
         }
         mac.locked_link = link_name.map(|name| (fd, name));
     } else if link_name.is_some() {

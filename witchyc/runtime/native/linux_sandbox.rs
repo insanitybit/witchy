@@ -452,6 +452,23 @@ impl FilterBuilder {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BrokerFiles {
+    aliases: [c_int; 2],
+    output_link: bool,
+    public_output: bool,
+}
+
+static BROKER_FILES: super::global::Global<BrokerFiles> = super::global::Global::new(BrokerFiles {
+    aliases: [-1; 2],
+    output_link: false,
+    public_output: false,
+});
+
+pub(super) fn configure_broker_files(aliases: [c_int; 2], output_link: bool, public_output: bool) {
+    BROKER_FILES.set(BrokerFiles { aliases, output_link, public_output });
+}
+
 fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sqlite: bool, output_link: bool) -> bool {
     const ALLOW: u32 = 0x7fff_0000;
     const DENY: u32 = 0x0005_0001;
@@ -470,7 +487,7 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     if output_link {
         code.syscall(abi::SYMLINKAT, &[result(ALLOW)]);
     }
-    if super::broker_directory::public_directory_output() && !sqlite {
+    if BROKER_FILES.get().public_output && !sqlite {
         code.syscall(abi::FCHMOD, &[result(ALLOW)]);
     }
     if sqlite {
@@ -645,12 +662,12 @@ unsafe fn confine_broker(
     }
     let rules = rules as c_int;
     let mut ok = true;
-    let output_link = output_parent >= 0 && super::broker_directory::root_output_is_link();
+    let output_link = output_parent >= 0 && BROKER_FILES.get().output_link;
     for (parent, rights) in [
         (read_root, READ),
         (write_root, if sqlite { DATABASE } else { WRITE }),
         (output_parent, if output_link { LINK_OUTPUT } else { OUTPUT }),
-    ] {
+    ].into_iter().chain(BROKER_FILES.get().aliases.map(|alias| (alias, READ))) {
         if parent >= 0 {
             let rule = PathRule { rights, parent };
             ok = ok
