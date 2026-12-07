@@ -1,6 +1,8 @@
 import "tuf/fetch_receipt.wy"
 import "tuf/release_trust.wy"
+import "tuf/root_download.wy"
 import "tuf/signing_input.wy"
+import args
 import console
 import console_bytes
 import discard
@@ -26,7 +28,7 @@ impl StagedRequest:
         header.close()
         body.close()
 
-fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exec, input: Console<Read>, out: Console<Write>, allocator: Allocator):
+fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exec, args: Args, input: Console<Read>, out: Console<Write>, allocator: Allocator):
     let Ok(parsed): StagedRequest = read_request(&input, &allocator) else Err(code):
         cache.close()
         checkpoint.close()
@@ -35,13 +37,19 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
         return
     using request: StagedRequest = move parsed:
         if request.rotation:
-            let result = rotate(&tools, move cache, move checkpoint, move cursor, &request, &allocator)
+            let result = rotate(&tools, &args, move cache, move checkpoint, move cursor, &request, &allocator)
             match move result:
                 Ok(receipt):
                     out.write_string(&receipt)
                     receipt.close()
                 Err(code):
                     refuse(&out, code)
+            return
+        if args.count() != 0:
+            cache.close()
+            checkpoint.close()
+            cursor.close()
+            out.line("refused")
             return
         let Ok(pinned): String = durable_root(&cache, move cursor, request.version, &allocator) else Err(code):
             cache.close()
@@ -146,29 +154,56 @@ fn refuse(out: &Console<Write>, code: U64):
     else:
         out.line("refused")
 
-fn rotate(tools: &Exec, cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
+fn rotate(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
     let version = (*request).version
-    let Ok(candidate): String = rotation_candidate(&cache, move cursor, request, allocator) else Err(code):
+    let live = args.count() != 0
+    let checked = validate_rotation_base(&cache, move cursor, request, allocator)
+    let Ok(ready): Bool = prepare_rotation(checked, tools, args, &checkpoint, version, allocator) else Err(code):
         cache.close()
         checkpoint.close()
         return Err(code)
-    using root: String = move candidate:
-        let Ok(answer): String = select(tools, move cache, request, allocator) else Err(code):
-            checkpoint.close()
-            return Err(code)
-        using receipt: String = move answer:
-            let authorized = authorizes_rotation(&root, &receipt, allocator)
-            if let Err(code) = authorized:
+    if !ready:
+        cache.close()
+        checkpoint.close()
+        return Span.of("root end\n".as_bytes()).to_string(allocator)
+    let result = verify_and_store_root(tools, move cache, &checkpoint, request, allocator)
+    let Ok(receipt): String = move result else Err(code):
+        if live && version > 1:
+            let cleaned = remove_staged_root(&checkpoint, version, allocator)
+            if let Err(error) = cleaned:
                 checkpoint.close()
-                return Err(code)
-            let stored = store_root(tools, &checkpoint, version, &root, allocator)
-            if let Err(code) = stored:
-                checkpoint.close()
-                return Err(code)
-            advance_cursor(tools, move checkpoint, version, &receipt, allocator)?
+                return Err(error)
+        checkpoint.close()
+        return Err(code)
+    using answer: String = move receipt:
+        advance_cursor(tools, move checkpoint, version, &answer, allocator)?
+        return Ok(move answer)
+
+fn prepare_rotation(base: Result<(), U64>, tools: &Exec, args: &Args, checkpoint: &Dir<Write>, version: U64, allocator: &Allocator) -> Result<Bool, U64>:
+    base?
+    if args.count() == 0:
+        return Ok(true)
+    ensure_directory(checkpoint, "fetch-stage")?
+    ensure_directory(checkpoint, "fetch-stage/root_history")?
+    return download_root(tools, args, checkpoint, version, allocator)
+
+fn verify_and_store_root(tools: &Exec, cache: Dir<Read>, checkpoint: &Dir<Write>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
+    let version = (*request).version
+    let initial = Span.of((*request).body.as_slice().part(0, (*request).root_size))
+    let candidate = if version == 1:
+        initial.to_string(allocator)
+    else:
+        read_staged_root(&cache, version, allocator)
+    let Ok(root): String = move candidate else Err(code):
+        cache.close()
+        return Err(code)
+    using bytes: String = move root:
+        using receipt: String = select(tools, move cache, request, allocator)?:
+            authorizes_rotation(&bytes, &receipt, allocator)?
+            store_root(tools, checkpoint, version, &bytes, allocator)?
             return Ok(move receipt)
 
-fn rotation_candidate(cache: &Dir<Read>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
+fn validate_rotation_base(cache: &Dir<Read>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<(), U64>:
     let Ok(target): String = cursor.read_text_bounded(allocator, 39) else Err(error):
         return Err(1)
     let version = (*request).version
@@ -177,7 +212,7 @@ fn rotation_candidate(cache: &Dir<Read>, cursor: File<Read>, request: &StagedReq
         if link.byte_len() == 0:
             if version != 1:
                 return Err(1)
-            return initial.to_string(allocator)
+            return Ok(())
         let recorded = cursor_revision(link.span())?
         if version <= recorded:
             return Err(2)
@@ -191,7 +226,7 @@ fn rotation_candidate(cache: &Dir<Read>, cursor: File<Read>, request: &StagedReq
                 using staged: String = read_staged_root(cache, recorded, allocator)?:
                     if !previous.span().same(staged.span()):
                         return Err(2)
-        return read_staged_root(cache, version, allocator)
+        return Ok(())
 
 fn read_staged_root(cache: &Dir<Read>, version: U64, allocator: &Allocator) -> Result<String, U64>:
     using var path: String = String.with_capacity(allocator, 51)?:
@@ -212,13 +247,8 @@ fn authorizes_rotation(root: &String, receipt: &String, allocator: &Allocator) -
         return Ok(())
 
 fn store_root(tools: &Exec, cache: &Dir<Write>, version: U64, root: &String, allocator: &Allocator) -> Result<(), U64>:
-    using var name: String = String.with_capacity(allocator, 26)?:
-        name.push_u64(allocator, version)?
-        name.push_text(allocator, ".root.json")?
-        if let Err(error) = cache.make_dir("root_history"):
-            let exists: Bool = if let AlreadyExists = error: true else: false
-            if !exists:
-                return Err(1)
+    using name: String = root_filename(version, allocator)?:
+        ensure_directory(cache, "root_history")?
         let Ok(directory): Dir<Write> = cache.dir("root_history") else Err(error):
             return Err(1)
         return write_root(tools, move directory, &name, root, allocator)

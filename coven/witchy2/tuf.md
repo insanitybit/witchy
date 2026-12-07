@@ -476,8 +476,18 @@ subsequent revisions, stage the signed successor under `fetch-stage/root_history
 and request exactly one revision after the cursor. The selector checks the
 root chain before the coordinator writes the exact verified bytes and
 advances the cursor. Both writes finish before the coordinator returns the
-root receipt or releases the lock. Network refresh still needs to drive
-these requests from the installed fetch command.
+root receipt or releases the lock.
+
+For live root refresh, use the same request and pass
+`-- HTTPS_ORIGIN ABSOLUTE_CA_FILE [CA_PIN]` to the native coordinator.
+Revision 1 uses the pinned bootstrap bytes in the request. Later revisions
+use `tuf_get` from the manifest's tool directory to fetch
+`/metadata/VERSION.root.json` over HTTPS. The coordinator continues to hold
+the cache lock through downloading, verification, and cursor publication.
+HTTP 403 or 404 returns `root end` and retains the current cursor. Earlier
+revisions used to verify the chain must be present in the stage. A
+successful live rotation retains its verified staged copy for the next
+request. The installed fetch command still needs to drive this protocol.
 
 ```sh
 python3 coven/witchy2/tests/native_staged_fetch_witness.py \

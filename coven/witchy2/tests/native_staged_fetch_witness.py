@@ -1,16 +1,20 @@
 """Exercise locked native selection with signed metadata and durable floors."""
 
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 from shutil import copytree
+import socket
+import ssl
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 from native_selector_witness import COORDINATE, pin, wire
+from native_download_witness import test_certificates
 
 
 def build(compiler, source, output, manifest):
@@ -74,6 +78,7 @@ def check(coordinator, fixture, work):
     run(rotation, b"refused rollback\n", root_one)
     run(rotation, expected)
     assert (rotation / "coven-fetch-history").read_bytes() == expected_history
+    check_https_rotation(coordinator, fixture, work, request)
 
     cache = work / "cache"
     cache.mkdir(mode=0o700)
@@ -203,6 +208,71 @@ def check(coordinator, fixture, work):
     print("Locked native fetch rotated its root and selected and checkpointed signed metadata")
 
 
+def check_https_rotation(coordinator, fixture, work, request):
+    certificates = work / "https"
+    certificates.mkdir()
+    context = test_certificates(certificates)
+    ca = certificates / "ca.pem"
+    ca_pin = pin(ca.read_bytes())
+    cache = work / "https-cache"
+    cache.mkdir(mode=0o700)
+    cursor = cache / "root.json"
+    stage = cache / "fetch-stage/root_history"
+    history = cache / "root_history"
+
+    with socket.create_server(("127.0.0.1", 0)) as server, ThreadPoolExecutor(max_workers=1) as worker:
+        server.settimeout(5)
+        authority = f"localhost:{server.getsockname()[1]}"
+        origin = f"https://{authority}"
+
+        def reply(version, body, status):
+            connection, _ = server.accept()
+            with connection:
+                connection.settimeout(5)
+                with context.wrap_socket(connection, server_side=True) as tls:
+                    assert tls.version() == "TLSv1.3" and tls.selected_alpn_protocol() == "http/1.1"
+                    head = bytearray()
+                    while not head.endswith(b"\r\n\r\n"):
+                        part = tls.recv(256)
+                        assert part and len(head) + len(part) < 4096
+                        head.extend(part)
+                    expected = f"GET /metadata/{version}.root.json HTTP/1.1\r\nHost: {authority}\r\n"
+                    assert head.startswith(expected.encode()), head
+                    response = f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n"
+                    tls.sendall(response.encode() + body)
+                    try:
+                        tls.unwrap().close()
+                    except (ssl.SSLEOFError, ConnectionResetError):
+                        pass
+
+        def run(version, wanted, trust=ca_pin):
+            result = subprocess.run([coordinator, "--", origin, ca, trust], cwd=cache,
+                                    input=request(mode="root", version=version), env={},
+                                    capture_output=True, timeout=25)
+            assert (result.returncode, result.stdout, result.stderr) == (0, wanted, b""), result
+
+        first = (fixture / "root").read_bytes()
+        second = (fixture / "cache-1/root_history/2.root.json").read_bytes()
+        run(1, f"root\n{pin(first)}\n".encode())
+        original = cursor.lstat().st_ino
+        run(2, b"refused\n", "sha384:" + "0" * 96)
+        peer = worker.submit(reply, 2, (fixture / "root-insufficient").read_bytes(), "200 OK")
+        run(2, b"refused\n")
+        peer.result(timeout=6)
+        assert not (stage / "2.root.json").exists() and not (history / "2.root.json").exists()
+        assert cursor.lstat().st_ino == original and cursor.read_bytes() == first
+        peer = worker.submit(reply, 2, second, "200 OK")
+        run(2, f"root\n{pin(second)}\n".encode())
+        peer.result(timeout=6)
+        assert os.readlink(cursor) == "root_history/2.root.json"
+        assert cursor.read_bytes() == second and (stage / "2.root.json").read_bytes() == second
+        peer = worker.submit(reply, 3, b"", "404 Not Found")
+        run(3, b"root end\n")
+        peer.result(timeout=6)
+        assert not (stage / "3.root.json").exists() and cursor.read_bytes() == second
+    print("Locked native root rotation verified a live TLS 1.3 mirror and preserved the prior root on refusal")
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         raise SystemExit("usage: native_staged_fetch_witness.py WITCHYC SELECTOR_FIXTURE")
@@ -213,7 +283,7 @@ if __name__ == "__main__":
         tools.mkdir()
         coven = Path(__file__).resolve().parents[1]
         for name in ("tuf_fetch_staged_selector", "tuf_checkpoint_selection",
-                     "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor"):
+                     "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor", "tuf_get"):
             build(compiler, coven / f"{name}.wy", tools / name, coven / f"{name}.native.grants.toml")
         manifest = work / "coordinator.toml"
         plan = (coven / "tuf_fetch_staged.native.grants.toml").read_text()
