@@ -27,7 +27,7 @@ diagnostics.wy: Stderr ; no unchecked ; digest sha384:ed7bce9583da15601f2c854933
 digest.wy: Allocator ; no unchecked ; digest sha384:257b01534ae54aea9433977d834ebb4dbe2e51562b17346d2cd9ddc446294bfa20130e8cb1b357bbf5f672546b7a6d5e
 <standard>/wasm-json.wy: nothing ; no unchecked ; digest sha384:89f2ed25d70165349c19f0630b2a99e2df6ddd95a13d7900bd589464a72e9aaf1b609a55af47c502bccebf0af1f7fd49
 fetch_evidence.wy: Allocator ; no unchecked ; digest sha384:0eb016d3dd07069d2a3b9236aefb0cb39ec0e0416cc7362baec231fc43eb689fa3d18c276fa083777892e1ff37323dc9
-project.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:b601234347bc902a48417222e81e92c47fe867eb6d1244419d92e2b9efbfb5c229e8acdc753fdef0941e91b717152219
+project.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:6c36b155e09b48db85fc1b2b418b667824247d27ba51928a8f01f356bc4672b485085c1937c59bafcfb6ac352e38f701
 @coordinate: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 tuf_lock.wy: Allocator ; no unchecked ; digest sha384:04fe930f8eb284415f91298b5688b4dd339d9d1b9e34e1812df3d81317452d54e650749cf1789ddcd78c8068d7eab9f5
 resolve_tuf.wy: Allocator, Args, Clock, Console<Write>, Dir<Read>, Dir<Write>, Exec, Run, Stderr ; no unchecked ; digest sha384:29d97968fa4c02205640adf4f64d91de6dd300dd5a9f0ab94b19bc34a407323eb6a596fdecc606e4280915f79b4e76e5
