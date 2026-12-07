@@ -7,7 +7,7 @@ stage-bytes = { type = "byte-limit" }
 key = { type = "path" }
 
 [dirs]
-source = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "data-only" }
+source = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "data-only", lock-ms = 1000 }
 
 [clock]
 clock = true

@@ -1,0 +1,37 @@
+import "tuf/release_trust.wy"
+import args
+import console
+import discard
+import fs
+import string
+import text
+
+fn main(input: File<Read>, stage: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let captured = capture(move input, &args, &out, &allocator)
+    stage.close()
+    return captured
+
+fn capture(input: File<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(mode) = args.get(allocator, 0) else Err(_):
+        input.close()
+        return Err(1)
+    using selected: String = move mode:
+        let limit: U64 = if selected.equals_text("trust"): 262144 else: 2097152
+        let Ok(captured) = input.read_text_bounded(allocator, limit) else Err(_):
+            return Err(1)
+        using wire: String = move captured:
+            if wire.byte_len() == 0:
+                return Err(1)
+            if selected.equals_text("bundle"):
+                return bundle_record(&wire, out, allocator)
+            if selected.equals_text("trust") || selected.equals_text("parent"):
+                out.write_string(&wire)
+                return Ok(())
+            return Err(1)
+
+fn bundle_record(wire: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using pin: String = digest_text(wire.as_bytes(), allocator)?:
+        out.write_bytes(pin.as_bytes().part(7, pin.byte_len()))
+        out.print_byte(10)
+        out.write_string(wire)
+        return Ok(())

@@ -8,8 +8,8 @@ TUF client downloads the same target and verifies the TUF chain.
 Keep the staging store and release signing machines separate from the public
 mirror. Provision the initial TUF root and release trust file independently.
 Use [the approval setup](approval.md) for commands that still use the
-Python environment. The native Coven installation runs `sign-package` and
-`seal` directly.
+Python environment. The native Coven installation runs `sign-package`,
+`seal`, and `authorize` directly.
 
 ## Approve and seal a candidate
 
@@ -162,6 +162,8 @@ python3 "$src/tests/native_delegate_witness.py" "$work" "$work/tuf_extract" "$aw
 
 The fixture checks the target's length and SHA-384 digest, refusal of an
 incorrect parent pin, and the two-signature threshold on the exact metadata.
+Pass `--coven /path/to/bin/coven` to also verify the installed command,
+exclusive publication, and cancellation cleanup.
 
 ## Publish a signed update
 

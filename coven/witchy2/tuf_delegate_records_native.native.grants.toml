@@ -1,0 +1,17 @@
+[launch]
+version = 1
+
+[flags]
+stage = { type = "path" }
+
+[dirs]
+stage = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "data-only", lock-ms = 1000 }
+
+[args]
+args = { count = 7, max-bytes = 1024 }
+
+[limits]
+deadline-ms = 10000
+heap-bytes = 16777216
+fs-bytes = 2097161
+output-bytes = 2097152

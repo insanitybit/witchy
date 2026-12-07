@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from textwrap import fill
+import time
 
 from native_extract_witness import SigningOracle, exercise, pin, wire
 
@@ -78,7 +79,64 @@ def check_delegation(workers, extractor, library, coven):
         assert approved == b'finalized\n' + wanted, approved[:100]
         listed = json.loads(wanted)['signed']['targets']['lib/1.0.0.coven']
         assert listed['length'] == len(target) and listed['hashes'] == {'sha384': target_pin}, listed
+        if coven:
+            check_authorize_cli(coven, root, target, parent, trust, seeds, json.loads(wanted)['signed'])
         print('Prepared, signed and finalized the exact native delegated metadata with two independent signing keys')
+
+
+def check_authorize_cli(coven, root, target, parent, trust, seeds, expected):
+    bundle = root / 'witnessed release.coven'
+    parent_file = root / 'parent metadata.json'
+    trust_file = root / 'release trust.json'
+    output = root / 'delegated metadata.json'
+    for path, data in ((bundle, target), (parent_file, parent), (trust_file, trust)):
+        path.write_bytes(data)
+    command = [coven, 'tuf', 'authorize', '--role=lib', '--parent', parent_file, '--trust', trust_file,
+               '--trust-pin', pin(trust), '--version', '1', '--valid-days', '1', '--out', output]
+    keys = [seeds[key] for key in sorted(seeds, reverse=True)]
+
+    environment = {'PATH': '/nonexistent', 'TMPDIR': str(root)}
+
+    def invocation(parent_pin, keys, bundles):
+        flags = [arg for seed in keys for arg in ('--key', seed)]
+        return [*command, '--parent-pin', parent_pin, *flags, '--', *bundles]
+
+    def run(parent_pin, keys, *bundles):
+        return subprocess.run(invocation(parent_pin, keys, bundles), env=environment, capture_output=True, timeout=30)
+
+    for parent_pin, selected_keys, bundles in ((pin(parent), keys[:1], (bundle,)),
+                                               (pin(parent), [keys[0]] * 2, (bundle,)),
+                                               (pin(parent), keys, (bundle, bundle)),
+                                               (pin(b'other parent'), keys, (bundle,))):
+        refused = run(parent_pin, selected_keys, *bundles)
+        assert refused.returncode and not refused.stdout and not output.exists(), refused
+    accepted = run(pin(parent), keys, bundle)
+    assert (accepted.returncode, accepted.stdout, accepted.stderr) == (0, b'', b''), accepted
+    document = output.read_bytes()
+    metadata = json.loads(document)
+    assert [signature['keyid'] for signature in metadata['signatures']] == sorted(seeds)
+    assert wire(metadata) == document
+    assert {k: v for k, v in metadata['signed'].items() if k != 'expires'} == {
+        k: v for k, v in expected.items() if k != 'expires'
+    }, metadata
+    occupied = run(pin(parent), keys, bundle)
+    assert occupied.returncode and output.read_bytes() == document, occupied
+
+    with subprocess.Popen(invocation(pin(parent), keys, [bundle] * 32), env=environment,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
+        try:
+            deadline = time.monotonic() + 5
+            while not list(root.glob('coven-authorize.*/parent.json')):
+                assert pending.poll() is None and time.monotonic() < deadline
+                time.sleep(0.005)
+            pending.terminate()
+            pending.communicate(timeout=5)
+            assert pending.returncode and output.read_bytes() == document
+        finally:
+            if pending.poll() is None:
+                pending.kill()
+                pending.communicate(timeout=5)
+    assert not list(root.glob('coven-authorize.*')), list(root.iterdir())
 
 
 if __name__ == '__main__':

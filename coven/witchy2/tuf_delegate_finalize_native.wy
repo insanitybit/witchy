@@ -1,0 +1,32 @@
+import "tuf/delegated_finalize.wy"
+import console
+import discard
+import fs
+import string
+import text
+
+fn main(source: Dir<Read>, destination: File<Write>, clock: Clock, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let metadata = finalize(&source, clock.now_ms(), &allocator)
+    source.close()
+    let Ok(envelope) = move metadata else Err(code):
+        destination.abandon()
+        if code == 2:
+            report(&err, "coven: delegated TUF signature threshold not met\n")
+        else:
+            report(&err, "coven: delegated TUF finalizer refused\n")
+        return Err(code)
+    let staged = destination.write_bytes(envelope.as_bytes())
+    envelope.close()
+    if let Err(_) = staged:
+        destination.abandon()
+        report(&err, "coven: could not stage the delegated TUF metadata\n")
+        return Err(1)
+    if let Err(_) = destination.finish():
+        report(&err, "coven: could not create the delegated TUF metadata file\n")
+        return Err(1)
+    return Ok(())
+
+fn report(err: &Stderr, message: Text):
+    for index in 0..message.byte_len():
+        if let Ok(byte) = message.byte_at(index):
+            err.print_byte(byte)

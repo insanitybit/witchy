@@ -1,0 +1,4 @@
+<standard>/: *
+tuf/: Allocator, Dir<Read> ; no unchecked
+review/: Allocator ; no unchecked
+tuf_delegate_finalize_native.wy: Allocator, Clock, Dir<Read>, File<Write>, Stderr ; no unchecked

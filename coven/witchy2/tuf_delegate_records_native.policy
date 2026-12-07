@@ -1,0 +1,3 @@
+<standard>/: *
+tuf/: Allocator ; no unchecked
+tuf_delegate_records_native.wy: Allocator, Args, Console<Write>, Dir<Read> ; no unchecked

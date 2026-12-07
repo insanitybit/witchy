@@ -1,0 +1,158 @@
+import "tuf/coordinate.wy"
+import args
+import console
+import discard
+import fs
+import sort
+import span
+import string
+import text
+import vec
+
+fn main(stage: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let prepared = prepare(&stage, &args, &out, &allocator)
+    stage.close()
+    return prepared
+
+fn prepare(stage: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using mode: String = argument(args, 0, allocator)?:
+        if args.count() == 1:
+            if mode.equals_text("unsigned"):
+                return unsigned(stage, out, allocator)
+            if mode.equals_text("signatures"):
+                return signatures(stage, out, allocator)
+        if !mode.equals_text("prepare") && !mode.equals_text("sign") && !mode.equals_text("finalize"):
+            return Err(1)
+        return request(args, &mode, out, allocator)
+
+fn argument(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(value) = args.get(allocator, index) else Err(_):
+        return Err(1)
+    return Ok(move value)
+
+fn request(args: &Args, mode: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using role: String = argument(args, 1, allocator)?:
+        using parent: String = argument(args, 2, allocator)?:
+            if !delegated_name(role.span()) || !digest_pin(parent.span()):
+                return Err(1)
+            if mode.equals_text("finalize") && args.count() == 3:
+                out.write("{\"parent_pin\":\"")
+                out.write_string(&parent)
+                out.write("\",\"role\":\"")
+                out.write_string(&role)
+                out.write("\"}")
+                return Ok(())
+            using trust: String = argument(args, 3, allocator)?:
+                if !digest_pin(trust.span()):
+                    return Err(1)
+                if mode.equals_text("sign") && args.count() == 4:
+                    start_request(&parent, &role, &trust, out)
+                    out.write("\"}")
+                    return Ok(())
+                if mode.equals_text("prepare") && args.count() == 7:
+                    return prepare_request(args, &parent, &role, &trust, out, allocator)
+                return Err(1)
+
+fn prepare_request(args: &Args, parent: &String, role: &String, trust: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using version_text: String = argument(args, 4, allocator)?:
+        using days_text: String = argument(args, 5, allocator)?:
+            using count_text: String = argument(args, 6, allocator)?:
+                let version = version_text.span().parse_u64()?
+                let days = days_text.span().parse_u64()?
+                let count = count_text.span().parse_u64()?
+                if version == 0 || version >= 9007199254740992 || days == 0 || days > 90 || count > 21620:
+                    return Err(1)
+                out.write("{\"count\":")
+                out.write_u64(count)
+                out.write(",\"parent_pin\":\"")
+                out.write_string(parent)
+                out.write("\",\"role\":\"")
+                out.write_string(role)
+                out.write("\",\"trust_pin\":\"")
+                out.write_string(trust)
+                out.write("\",\"valid_days\":")
+                out.write_u64(days)
+                out.write(",\"version\":")
+                out.write_u64(version)
+                out.write("}")
+                return Ok(())
+
+fn start_request(parent: &String, role: &String, trust: &String, out: &Console<Write>):
+    out.write("{\"parent_pin\":\"")
+    out.write_string(parent)
+    out.write("\",\"role\":\"")
+    out.write_string(role)
+    out.write("\",\"trust_pin\":\"")
+    out.write_string(trust)
+
+fn digest_pin(value: Span) -> Bool:
+    return value.len() == 103 && value.starts_with_text("sha384:") && lowercase_hex(value.part(7, 103))
+
+fn lowercase_hex(value: Span) -> Bool:
+    for byte in value.as_bytes():
+        if !(*byte >= '0' && *byte <= '9') && !(*byte >= 'a' && *byte <= 'f'):
+            return false
+    return true
+
+fn read(stage: &Dir<Read>, name: &str, limit: U64, allocator: &Allocator) -> Result<String, U64>:
+    let Ok(file) = stage.open(name) else Err(_):
+        return Err(1)
+    let Ok(wire) = file.read_text_bounded(allocator, limit) else Err(_):
+        return Err(1)
+    return Ok(move wire)
+
+fn unsigned(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using reply: String = read(stage, "prepared", 2097161, allocator)?:
+        if !reply.span().starts_with_text("prepared\n{"):
+            return Err(1)
+        out.write_bytes(reply.as_bytes().part(9, reply.byte_len()))
+        return Ok(())
+
+fn signatures(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using wire: String = read(stage, "signatures.raw", 2087680, allocator)?:
+        using var sorted: Vec<String> = Vec.new(allocator, 2)?:
+            collect_signatures(wire.span(), &mut sorted, allocator)?
+            sort(&mut sorted)
+            return write_signatures(&sorted, out)
+
+fn collect_signatures(data: Span, sorted: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    if data.len() == 0 || data.len() % 9320 != 0:
+        return Err(1)
+    for index in 0..data.len() / 9320:
+        let start = index * 9320
+        let item = data.part(start, start + 9320)
+        if item.byte_or_end(64) != 10 || item.byte_or_end(9319) != 10:
+            return Err(1)
+        if !lowercase_hex(item.part(0, 64)) || !lowercase_hex(item.part(65, 9319)):
+            return Err(1)
+        let entry = item.to_string(allocator)?
+        if let Err(unused) = sorted.push_mut(allocator, move entry):
+            unused.close()
+            return Err(1)
+    return Ok(())
+
+fn write_signatures(sorted: &Vec<String>, out: &Console<Write>) -> Result<(), U64>:
+    out.write("[")
+    for index in 0..sorted.len():
+        let Ok(item) = sorted.at(index) else Err(_):
+            return Err(1)
+        let key = item.span().part(0, 64)
+        if index > 0:
+            let Ok(previous) = sorted.at(index - 1) else Err(_):
+                return Err(1)
+            if same_key(previous.span().part(0, 64), key):
+                return Err(1)
+            out.write(",")
+        out.write("{\"keyid\":\"")
+        out.write_bytes(key.as_bytes())
+        out.write("\",\"sig\":\"")
+        out.write_bytes(item.span().part(65, 9319).as_bytes())
+        out.write("\"}")
+    out.write("]")
+    return Ok(())
+
+fn same_key(left: Span, right: Span) -> Bool:
+    for index in 0..64:
+        if left.byte_or_end(index) != right.byte_or_end(index):
+            return false
+    return true

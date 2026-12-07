@@ -10,7 +10,8 @@ separate Witchy HTTPS origins.
 - [Authorize, publish, and fetch TUF releases](witchy2/tuf.md)
 
 The native Coven installer includes `coven pack PACKAGE`,
-`coven inspect RELEASE`, `coven tuf sign-package`, and `coven tuf seal`.
+`coven inspect RELEASE`, `coven tuf sign-package`, `coven tuf seal`,
+and `coven tuf authorize`.
 Pack writes the canonical release bytes to stdout. Inspect reports the
 coordinate, requirements, source manifest for multi-file releases, and
 SHA-384 digest. Both release formats use the same canonical parser as the
