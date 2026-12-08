@@ -2,7 +2,6 @@
 // between. It is not `suspends`, so it cannot wait, and a state that waited would be seen
 // half changed.
 import tasks
-import discard_core
 import http_server
 
 type Command:

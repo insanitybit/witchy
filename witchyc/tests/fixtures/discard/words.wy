@@ -2,7 +2,6 @@
 import "../../../library/wasm-string.wy"
 import "../../../library/wasm-hashmap.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
 
 fn word(allocator: &Allocator, scalar: U64) -> String:
     match String.new(allocator):

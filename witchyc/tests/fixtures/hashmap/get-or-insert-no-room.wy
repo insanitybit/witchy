@@ -3,7 +3,6 @@
 // back with the key it made (`NoRoom`) and is as it was; a present key is still found and changed.
 import console
 import hashmap
-import discard
 import vec
 
 fn main(console: Console<Write>, allocator: Allocator):

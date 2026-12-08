@@ -1,11 +1,9 @@
 # Reviewed capabilities for Coven staging backup and recovery.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:c67035411b761e00cfeb03dabac90cc4e076c82e4226cf72ab4e1e5d7662f1de29856e15b4693c876ebe31c0851ef895
+<standard>/wasm-vec.wy: Allocator ; digest sha384:4892100113a485cdd9a34ca9aecf21989148313bcf2619a8b705b98f908d866696cf9e1bc39a96ed1f16fc1fe51f3a42
 <standard>/wasm-vec-text.wy: Allocator ; no unchecked ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
-<standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb
-<standard>/wasm-discard.wy: nothing ; no unchecked ; digest sha384:6d061add8d8385896a93123e6729737ce5e91b563a9e58e28928f5e3ef419bc08fa1ba23b16c38e844f1bbd34319568d
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
-<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b16da1218ad867cf3bc6513fc8f82fee36f9d74a9025f8a2b17a90848e039b27cc0e65fdc7db38acb23ec70bfee0990d
+<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:2351386412d7131478d99d7858b098bac60f464bf4c98550e9810a3745a848eea03cf8bc47c44dbfaa2ce2f2a724df75
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:42451ddbb30a0fbb24c3aa3d9561488e0ea429c23a7a6a8976120c162ea3aab55d4573f4e4eb898b7ba8297344d55956
 @sqlite: Sqlite ; no unchecked ; digest sha384:9163e5c382011b4807298892fb2569c55b14eb9e124b6ccae5a09b45f73ecca547f89a5eab9f42788465f6f8ed0ebc33
 staging_recovery.wy: Allocator, Console<Read>, Console<Write>, Sqlite ; no unchecked ; digest sha384:362bb02cfdd6fbf8cbc9cb20cd803f0d439179f8eaddd556581abf87bc39fdcb72cc695b26507a6a06d4e62243c80453

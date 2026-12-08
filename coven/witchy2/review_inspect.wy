@@ -4,7 +4,6 @@ import "review/inspect_plan.wy"
 import "sqlite_reply.wy"
 import "review/commit_request.wy"
 import console
-import discard
 import json_tree
 import rand
 import "@sqlite"

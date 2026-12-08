@@ -6,7 +6,6 @@ import tasks
 import vec
 import string
 import rand
-import discard
 import http_client
 
 fn fetch(api: HttpClient) suspends:

@@ -1,8 +1,6 @@
 // Refused: a helper given `&mut Scope` starts no borrowing task unless it says `keeps`:
 // its caller would not know the scope now borrows.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

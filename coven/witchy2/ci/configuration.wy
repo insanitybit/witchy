@@ -4,7 +4,6 @@ import "scope.wy"
 import "../tuf/canonical.wy"
 import "../tuf/origin.wy"
 import "../tuf/release_trust.wy"
-import discard
 import json_tree
 import span
 import string

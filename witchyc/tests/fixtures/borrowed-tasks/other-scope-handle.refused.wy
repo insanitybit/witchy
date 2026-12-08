@@ -1,7 +1,5 @@
 // Refused: a handle is joined in the scope of its own opening, not in another's.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

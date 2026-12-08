@@ -2,8 +2,6 @@
 import "wasm-vec.wy"
 import "wasm-simd.wy"
 import "wasm-hash.wy"
-import "wasm-discard.wy"
-import "wasm-discard-core.wy"
 
 // A hash table owns its vacancy state alongside the entries. Every vector element
 // is initialized, including the empty variant of a bucket.

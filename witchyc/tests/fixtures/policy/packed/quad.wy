@@ -1,7 +1,6 @@
 // A key of four U32 fields fed as two packed words, and a query that packs its paired fields the
 // same way: the shapes the key law reads (one `state.word` of two U32 fields, low first).
 import hash
-import discard
 
 pub type Quad derive(Discard):
     a: U32

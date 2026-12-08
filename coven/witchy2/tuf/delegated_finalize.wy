@@ -4,7 +4,6 @@ import "metadata.wy"
 import "release_trust.wy"
 import "signatures.wy"
 import "../review/commit_request.wy"
-import discard
 import fs
 import json_tree
 import string

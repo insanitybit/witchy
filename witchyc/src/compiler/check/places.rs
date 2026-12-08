@@ -152,10 +152,16 @@ impl Checker<'_> {
                 // A temporary: it gets a local of its own for the reference to point at.
                 if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
                 let value = self.expect(target, pointee.ty())?;
-                if !self.layouts.properties(value.ty).copy {
-                    return Err(error("a borrowed temporary must be a Copy value: bind an owner with `let`, so that it can be consumed afterwards"));
+                let owner = !self.layouts.properties(value.ty).copy;
+                if owner && !self.droppable(value.ty) {
+                    return Err(error("a borrowed temporary that must be ended by a call is bound with `let` first, so that it can be"));
                 }
                 let local = self.new_local(value.ty, false, None)?;
+                if owner {
+                    let name = format!("?temporary{}", local.id);
+                    self.scope.insert(name.clone(), local);
+                    self.temporaries.push(name);
+                }
                 self.addressed.insert(local.id);
                 self.loan(local.id, false)?;
                 let place = Place { root: local.id, identity: local.id, root_ty: value.ty, ty: value.ty, pointer: false, mutable: false, projections: Vec::new() };

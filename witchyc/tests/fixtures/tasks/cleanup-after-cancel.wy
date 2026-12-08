@@ -4,7 +4,6 @@
 import console
 import fs
 import tasks
-import discard
 
 fn keep(file: File<Write>):
     let wrote = file.write("kept")

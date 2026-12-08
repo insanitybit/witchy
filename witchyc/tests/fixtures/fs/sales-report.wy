@@ -8,7 +8,6 @@ import sort
 import span
 import string
 import vec
-import discard
 
 type Total derive(Discard):
     region: U64

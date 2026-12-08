@@ -8,7 +8,6 @@ import "tls13/http_client.wy"
 import url
 import "tuf/release_trust.wy"
 import console
-import discard
 import fs
 import json_tree
 import net

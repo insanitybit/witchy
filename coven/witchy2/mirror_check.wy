@@ -3,7 +3,6 @@ import "tls13/http_client.wy"
 import "tuf/download_request.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import fs
 import http
 import https

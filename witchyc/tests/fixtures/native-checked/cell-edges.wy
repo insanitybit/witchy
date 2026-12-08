@@ -5,7 +5,6 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 import "../../../library/wasm-deque.wy"
 import "../../../library/wasm-string.wy"
-import "../../../library/wasm-discard.wy"
 
 fn word(allocator: &Allocator, text: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):

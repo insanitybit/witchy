@@ -1,7 +1,6 @@
 import "@release-files"
 import args
 import console
-import discard
 import fs
 import span
 import string

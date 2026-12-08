@@ -11,8 +11,6 @@
 // 5. One opening run three times lends a new value each time.
 // 6. A helper that says `keeps` starts a task for its caller's scope.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

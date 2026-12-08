@@ -123,7 +123,7 @@ def maps_program(r, upsert=True):
     absent): keys hashed so that runs wrap and collide, small and growing tables."""
     keys = r.randint(2, 24)
     hashing = r.choice(['(*self).id', '1000 - ((*self).id % 3)', '(*self).id % 2', '7', '(*self).id * 2654435761'])
-    lines = ['import console', 'import hash', 'import hashmap', 'import discard', 'import vec', '',
+    lines = ['import console', 'import hash', 'import hashmap', 'import vec', '',
              'type Key derive(Discard):', '    id: U64', '',
              'impl Hash for Key:', '    fn hash(self: &Key) -> U64:', f'        return {hashing}', '',
              'impl Eq for Key:', '    fn eq(self: &Key, other: &Key) -> Bool:', '        return (*self).id == (*other).id', '',

@@ -1,6 +1,5 @@
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 100003) else Err(code):

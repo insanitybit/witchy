@@ -8,7 +8,6 @@ import "tuf/signing_input.wy"
 import args
 import console
 import console_bytes
-import discard
 import exec
 import fs
 import json_tree

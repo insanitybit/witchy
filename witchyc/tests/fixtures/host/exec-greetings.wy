@@ -6,7 +6,6 @@ import exec
 import sort
 import string
 import vec
-import discard
 
 fn greetings(greet: &Exec, allocator: &Allocator, names: &[Text]) -> Result<Vec<String>, ExecError>:
     using var kept: Vec<String> = Vec.with_capacity(allocator, 0)?:

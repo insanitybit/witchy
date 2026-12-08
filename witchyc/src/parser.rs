@@ -320,6 +320,34 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             declarations.push(declaration);
         }
     }
+    // `Discard` is the language's: it is what the end of a scope calls, so it is in every
+    // file's reach and needs no import. Each type's way of it is in the type's own file.
+    {
+        let declares = declarations.iter().any(|d| matches!(d, Declaration::Trait { name, .. } if name == "Discard"));
+        // Only a program that names it carries it.
+        let wanted = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == "Discard" || name == "discard"));
+        let mut text = String::new();
+        if !declares && wanted {
+            text.push_str("pub trait Discard:\n    fn discard(self: Self)\n\n");
+            // A value that owns nothing is discarded by doing nothing, so it can sit beside owners.
+            let text_type = declarations.iter().any(|d| matches!(d, Declaration::Record { name, .. } if name == text_literal::TYPE));
+            for plain in ["U64", "Bool", "U8", "U16", "U32", "F64"].into_iter().chain(text_type.then_some(text_literal::TYPE)) {
+                text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n"));
+            }
+            text.push_str("impl<T: Any + Discard, E: Any + Discard> Discard for Result<T, E>:\n    fn discard(self: Result<T, E>):\n        match self:\n            Ok(item):\n                item.discard()\n            Err(error):\n                error.discard()\n\n");
+        }
+        if !text.is_empty() {
+            let mut written = Parser::written(lex(&text)?, modules);
+            while !written.at(&Kind::End) {
+                let mut declaration = written.declaration()?;
+                if let Declaration::Impl { methods, .. } = &mut declaration { for (m, _) in methods { m.public = true; } }
+                declarations.push(declaration);
+            }
+        }
+        language.insert("Discard".into());
+        language.insert("Discard.discard".into());
+        language.insert("Vec.discard".into());
+    }
     grants::desugar(&mut declarations, &parser.grantable, modules)?;
     // `WitchyFn<n>` is the language's call trait, which closures and the checker's rules for
     // them rely on: a program implements it, never declares it (also private, `name@file`).

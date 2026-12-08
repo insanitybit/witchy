@@ -13,7 +13,6 @@
 // Last the exchange shuts with `e` and `f` waiting to be taken (`Dropped`, 500 each) and `g`
 // waiting for room (`Closed`, 400 + its amount): none is applied, and the counter stays 9.
 import console
-import discard_core
 import tasks
 import scheduler
 import task_group

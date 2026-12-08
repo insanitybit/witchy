@@ -2,7 +2,6 @@ import "@toml"
 import "@package-paths"
 import args
 import console
-import discard
 import exec
 import fs
 import span

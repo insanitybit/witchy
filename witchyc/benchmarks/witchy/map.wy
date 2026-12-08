@@ -1,7 +1,6 @@
 // A million random keys counted in a HashMap<U64, U64>, then a million lookups.
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 666667) else Err(code):

@@ -1,7 +1,6 @@
 // Parse JSON text into a document, walk it, and release it.
 import "../../../library/wasm-json-tree.wy"
 import "../../../library/wasm-format.wy"
-import "../../../library/wasm-discard.wy"
 import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
 

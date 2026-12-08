@@ -6,8 +6,6 @@ import option
 import vec
 import string
 import text
-import discard
-import discard_core
 
 pub sealed type Ring<T>:
     slots: Vec<Option<T>>

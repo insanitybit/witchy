@@ -4,7 +4,6 @@ import console
 import vec
 import string
 import sort
-import discard
 import hash
 
 type Shape derive(Eq, Hash, Before):

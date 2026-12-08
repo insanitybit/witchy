@@ -4,7 +4,6 @@ import "tuf/release_trust.wy"
 import "tuf/repository_preparation.wy"
 import args
 import console
-import discard
 import encoding
 import fs
 import span

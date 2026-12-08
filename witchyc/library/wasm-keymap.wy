@@ -2,9 +2,7 @@
 // so a program that uses only HashMap does not parse and check it (2026-11-19: KeyMap in
 // wasm-hashmap.wy added 17 KB to every HashMap user's build). Entries are HashMap's `Entry`.
 import "wasm-hash.wy"
-import "wasm-discard.wy"
 import "wasm-hashmap.wy"
-import "wasm-discard-core.wy"
 
 // `HashMap` with the hash chosen by the map (docs/plan-derive-laws.md, slice 2): the map holds a
 // `Policy` (library/wasm-hash.wy) and every probe, borrowed lookup, removal's backward shift and

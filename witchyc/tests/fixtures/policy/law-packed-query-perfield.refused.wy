@@ -2,7 +2,6 @@
 // but not the same calls, and the law does not lean on how a policy splits its input (refused).
 import console
 import hash
-import discard
 import keymap
 
 type Key derive(Discard):

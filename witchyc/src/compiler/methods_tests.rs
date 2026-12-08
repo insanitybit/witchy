@@ -43,5 +43,4 @@ fn a_copy_value_with_no_name_is_borrowed_where_it_is_written(){
 fn a_borrowed_temporary_is_shared_and_copy(){
     assert!(refused("fn bump(value: &mut U64):\n    *value += 1\n\nfn run():\n    bump(&mut 3)\n").contains("bind it with `var`"));
     assert!(refused("fn run():\n    Counter(1).bump()\n").contains("bind it with `var`"));
-    assert!(refused("fn size(holder: &Holder) -> U64:\n    return 1\n\nfn pass(holder: Holder) -> Holder:\n    return move holder\n\nfn run(holder: Holder) -> U64:\n    return size(&pass(move holder))\n").contains("must be a Copy value"));
 }

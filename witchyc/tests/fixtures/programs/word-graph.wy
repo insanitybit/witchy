@@ -7,7 +7,6 @@ import hashmap
 import span
 import string
 import vec
-import discard
 
 // Breadth-first steps from the first node; unreached nodes stay at `far`.
 fn steps<G: Brand>(nodes: &Nodes<G>, allocator: &Allocator, far: U64) -> Result<Distances<G>, U64>:

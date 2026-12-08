@@ -1,7 +1,5 @@
 // Refused: a scope does not leave its opening.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

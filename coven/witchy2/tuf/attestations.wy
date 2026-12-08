@@ -3,7 +3,6 @@ import "package.wy"
 import "release_trust.wy"
 import "webauthn.wy"
 import crypto
-import discard
 import json_tree
 import span
 import string

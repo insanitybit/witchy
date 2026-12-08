@@ -3,7 +3,6 @@
 import console
 import heap
 import sort
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Heap<U64> = Heap.new(&allocator) else Err(c):

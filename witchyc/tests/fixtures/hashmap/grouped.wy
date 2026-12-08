@@ -2,7 +2,6 @@
 import console
 import hashmap
 import grouped_hashmap
-import discard
 
 fn exercise(allocator: &Allocator, capacity: U64, filled: U64) -> U64:
     let Ok(made): HashMap<U64, U64> = HashMap.new(allocator, capacity) else Err(code):

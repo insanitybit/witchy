@@ -4,7 +4,6 @@ import "tuf/rotation_document.wy"
 import "tuf/rotation_targets.wy"
 import "review/commit_request.wy"
 import console
-import discard
 import fs
 import json_tree
 import sort

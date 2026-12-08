@@ -2,7 +2,6 @@ import "../tuf/base64url.wy"
 import "../tuf/coordinate.wy"
 import "../tuf/origin.wy"
 import "../tuf/release_trust.wy"
-import discard
 import json_tree
 import sort
 import span

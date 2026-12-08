@@ -1,8 +1,6 @@
 // Shapes behind a trait: areas summed by a generic function, and a generic Stack over a Vec.
 import console
 import vec
-import discard
-import discard_core
 
 trait Shape:
     fn area(self: &Self) -> U64

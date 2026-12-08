@@ -2,7 +2,6 @@
 // visit each key held exactly once, with its value, and nothing else.
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.new(&allocator, 16) else Err(c):

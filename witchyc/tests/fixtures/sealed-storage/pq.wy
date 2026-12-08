@@ -8,8 +8,6 @@
 // and each push into the storage or take out of it has no arm that runs: its `Err` is
 // `unreachable`, which the proof shows is never taken.
 import console
-import discard
-import discard_core
 import string
 import text
 import vec

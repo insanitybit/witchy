@@ -1,5 +1,4 @@
 // Write the verified chain from the launcher's private spool exclusively.
-import discard
 import fs
 import tls_certificates
 import vec

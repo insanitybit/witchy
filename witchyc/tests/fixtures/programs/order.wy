@@ -3,7 +3,6 @@
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-deque.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
 
 let TASKS = 8
 

@@ -8,7 +8,6 @@ import "tuf/package_record.wy"
 import "tuf/release_trust.wy"
 import args
 import console
-import discard
 import exec
 import fs
 import json_tree

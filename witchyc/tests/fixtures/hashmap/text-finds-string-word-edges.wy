@@ -5,7 +5,6 @@ import console
 import string
 import hash
 import hashmap
-import discard
 
 fn add(map: &mut HashMap<String, U64>, allocator: &Allocator, key: Text, value: U64):
     let Ok(made): String = String.new(allocator) else Err(e):

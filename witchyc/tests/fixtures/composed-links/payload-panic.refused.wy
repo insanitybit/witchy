@@ -1,6 +1,4 @@
 import cell_list
-import discard
-import discard_core
 
 type Item:
     word: U64

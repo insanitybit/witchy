@@ -2,8 +2,6 @@
 // A request to cancel does not end the loan. The scope's drain does, and it waits for the
 // acknowledgement (late-acknowledge.wy).
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

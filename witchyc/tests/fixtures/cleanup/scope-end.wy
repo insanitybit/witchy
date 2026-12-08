@@ -1,10 +1,9 @@
 // Owners are disposed of where their scope ends, as a destructor would: at the end of the
 // block, at an early `return`, and at a `?` that hands an error back. Nothing is closed by
-// hand. A `Vec` is disposed of by `import discard`, which holds how; a `String` by its own file.
+// hand.
 import console
 import vec
 import string
-import discard
 
 fn numbers(allocator: &Allocator, count: U64) -> Result<Vec<U64>, U64>:
     var made: Vec<U64> = Vec.with_capacity(allocator, count)?

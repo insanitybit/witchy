@@ -6,7 +6,6 @@
 // 3. Nothing is lent after `update` returns: the next one runs.
 // 4. `into_inner` ends the cell and gives the value back.
 import console
-import discard
 import shared
 
 fn add(n: &mut U64, by: U64) -> U64:

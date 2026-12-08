@@ -2,8 +2,6 @@
 // Safe code on Vec's public methods; elements may be owners.
 import "wasm-sort.wy"
 import "wasm-vec.wy"
-import "wasm-discard.wy"
-import "wasm-discard-core.wy"
 
 // `items` is a heap: no element comes before the one at half its index.
 pub sealed type Heap<T>:

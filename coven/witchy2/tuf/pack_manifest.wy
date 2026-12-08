@@ -3,8 +3,6 @@ import "@toml"
 import "coordinate.wy"
 import "package_encode.wy"
 import crypto
-import discard
-import discard_core
 import encoding
 import fs
 import option

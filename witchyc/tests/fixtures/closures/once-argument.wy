@@ -1,7 +1,6 @@
 // A closure that takes over what it captured may take arguments too; it runs once, given them.
 import console
 import vec
-import discard
 
 fn total(numbers: Vec<U64>, extra: U64) -> U64:
     var sum: U64 = extra

@@ -4,7 +4,6 @@
 // As a fixture no client connects, so `accept` gives up after the host's wait and the program
 // says how many it served. With a client: `curl http://127.0.0.1:PORT/a` answers `/a: 1`.
 import console
-import discard
 import hashmap
 import http
 import net

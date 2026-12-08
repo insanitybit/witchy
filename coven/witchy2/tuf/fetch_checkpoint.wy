@@ -2,7 +2,6 @@
 import "release_trust.wy"
 import "signing_input.wy"
 import console
-import discard
 import fs
 import json_tree
 import span

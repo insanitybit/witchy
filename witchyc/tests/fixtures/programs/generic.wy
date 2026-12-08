@@ -3,8 +3,6 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-sort.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
-import "../../../library/wasm-discard-core.wy"
 
 trait Area:
     fn area(self: &Self) -> U64

@@ -3,7 +3,6 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-heap.wy"
 import "../../../library/wasm-string.wy"
 import "../../../library/wasm-sort.wy"
-import "../../../library/wasm-discard-core.wy"
 
 type Event:
     time: U64

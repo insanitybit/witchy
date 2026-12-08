@@ -1,2 +1,0 @@
-pub trait Discard:
-    fn discard(self: Self)

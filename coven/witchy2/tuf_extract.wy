@@ -3,7 +3,6 @@ import "tuf/attestations.wy"
 import "tuf/release_trust.wy"
 import "tuf/signing_input.wy"
 import console
-import discard
 import encoding
 import fs
 import json_tree

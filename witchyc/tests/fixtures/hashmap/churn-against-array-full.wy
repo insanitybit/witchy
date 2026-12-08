@@ -3,7 +3,6 @@
 // there; every lookup is compared, and at the end every key.
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.new(&allocator, 8) else Err(c):

@@ -4,7 +4,6 @@ import "review/enrollment_policy.wy"
 import "review/enrollment_read.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import json_tree
 import "@sqlite"
 import string

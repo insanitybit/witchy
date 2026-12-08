@@ -131,7 +131,7 @@ impl Checker<'_> {
                 converting = target;
             }
             // A value that owns nothing may be left unused; an owner needs a name so it can be closed.
-            if payloads[0] != Ty::Unit && matches!(arms[0].binding.as_deref(), None | Some("_")) && !self.layouts.properties(payloads[0]).copy { return Err(error("`?` on a Result that holds an owner needs a `let` to hold it")); }
+            if payloads[0] != Ty::Unit && matches!(arms[0].binding.as_deref(), None | Some("_")) && !self.layouts.properties(payloads[0]).copy && !self.droppable(payloads[0]) { return Err(error("`?` on a Result that holds an owner needs a `let` to hold it")); }
         }
         // The tags of an anonymous sum are written with their dot.
         let anonymous = self.layouts.sum(matched).expect("a sum").anonymous;
@@ -177,7 +177,7 @@ impl Checker<'_> {
             if selected.iter().all(Option::is_some) && arms[at].variant == "_" { return Err(error("the `_` arm is never taken: every variant has an arm of its own")); }
             for tag in 0..names.len() {
                 if selected[tag].is_some() { continue; }
-                if !self.unnamed(payloads[tag]) {
+                if !self.unnamed(payloads[tag]) && !self.droppable(payloads[tag]) {
                     return Err(error(format!("the `_` arm would lose the owner that `{}` holds: give `{}` an arm of its own", names[tag], names[tag])));
                 }
                 selected[tag] = Some(&arms[at]);

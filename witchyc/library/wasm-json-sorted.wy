@@ -1,5 +1,4 @@
 // Parse JSON with a single value for each decoded object key.
-import discard
 import json_tree
 import sort
 import string

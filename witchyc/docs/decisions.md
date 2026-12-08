@@ -4287,3 +4287,26 @@ Not a type another file seals, nor one with an invariant. `let _ = value`
 and the fields of a destructuring `let` are disposed of as bindings are.
 `examples/http/users.wy` is rewritten with these rules, `main` returning a
 `Result`: no `move`, no hand-written close, no `(*self).field`.
+
+## `Discard` is the language's trait; unnamed owners are disposed of (2026-12-08)
+
+`library/wasm-discard.wy` and `wasm-discard-core.wy` are deleted, with every
+`import discard` and `import discard_core`. The trait and its impls for the
+numbers, `Text` and `Result` are declared by the compiler in a program that
+names `Discard` or `discard`, and are in every file's reach. `Vec`'s impl is
+in `wasm-vec.wy`. The policy fixture for a stand-in of a library's
+dependency (`law-stand-in-by-identity`) went with the dependency; the
+stand-in rule itself is still tested (`law-library-stand-in`).
+
+A value nobody names is disposed of where its statement ends, and an owner
+a match arm does not name as the arm begins. Reading a field of an unnamed
+owner is still refused: the checked tree has no form for "store, then
+project".
+
+## A Wasm function holds up to 1024 scalar locals (2026-12-08)
+
+The limit was 256. Disposing of owners where their scope ends gives a
+function hidden locals (a returned value held while what it read is disposed
+of, each field of a record taken apart), and the HTTP server's `serve` passed
+256 with the `users` example. The number was a bound, not a property of the
+target.

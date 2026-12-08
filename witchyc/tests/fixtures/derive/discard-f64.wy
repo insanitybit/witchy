@@ -1,7 +1,6 @@
 // `F64` has `Discard`, so a Vec of them is held by `using` and a record of them derives it.
 import console
 import vec
-import discard
 
 type Sample derive(Discard):
     value: F64

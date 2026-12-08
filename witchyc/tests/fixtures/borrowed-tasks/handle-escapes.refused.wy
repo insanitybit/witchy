@@ -1,7 +1,5 @@
 // Refused: a task's handle does not leave the opening of its scope.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

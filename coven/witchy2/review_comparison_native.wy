@@ -7,7 +7,6 @@ import "tuf/package_paths.wy"
 import "tuf/package_record.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import fs
 import json_strings
 import json_tree

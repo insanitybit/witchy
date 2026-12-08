@@ -3,7 +3,6 @@
 import console
 import tasks
 import vec
-import discard
 
 // Sums its numbers, pausing once per number, and reports the sum.
 fn add_up(numbers: Vec<U64>) suspends:

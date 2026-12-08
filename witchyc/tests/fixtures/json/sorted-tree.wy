@@ -1,5 +1,4 @@
 import console
-import discard
 import json_sorted
 import json_tree
 import string

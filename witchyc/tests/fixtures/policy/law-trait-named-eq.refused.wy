@@ -3,7 +3,6 @@ import console
 import hash
 import hashmap
 import keymap
-import discard
 
 trait Mine:
     fn eq(self: &Self, other: &Self) -> Bool

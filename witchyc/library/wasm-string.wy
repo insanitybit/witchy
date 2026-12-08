@@ -3,10 +3,8 @@
 import "wasm-vec.wy"
 import "wasm-vec-text.wy"
 import "wasm-hash.wy"
-import "wasm-discard.wy"
 // `is_ok` and `is_err`, for the appends here that answer `Result<(), U64>`.
 import "wasm-result.wy"
-import "wasm-discard-core.wy"
 
 pub sealed type String:
     bytes: Vec<U8>

@@ -4,7 +4,6 @@ import "@toml"
 import "@coordinate"
 import "@package-paths"
 import console
-import discard
 import hashmap
 import option
 import span

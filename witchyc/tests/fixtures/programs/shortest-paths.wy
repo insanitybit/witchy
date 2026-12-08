@@ -6,7 +6,6 @@ import span
 import vec
 import heap
 import sort
-import discard
 
 type Edge derive(Discard):
     to: U64

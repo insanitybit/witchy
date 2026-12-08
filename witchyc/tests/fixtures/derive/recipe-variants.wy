@@ -5,7 +5,6 @@ import "parts/variant_keys.wy"
 import console
 import hash
 import hashmap
-import discard
 
 type Edge derive(variant_keys.VariantKey, Discard):
     Line(U64, U64)

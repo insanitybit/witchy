@@ -3,7 +3,6 @@ import "review/cli_io.wy"
 import "tuf/release_trust.wy"
 import args
 import console
-import discard
 import fs
 import json_tree
 import span

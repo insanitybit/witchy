@@ -1,8 +1,6 @@
 // Refused: in a loop, the reference lent to a scope opened outside it is bound before the loop.
 // Otherwise the loop's second turn would change what the first turn's task still reads.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

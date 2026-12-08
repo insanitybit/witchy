@@ -1,7 +1,6 @@
 import "tuf/cache_cursor.wy"
 import "tuf/root_download.wy"
 import console
-import discard
 import fs
 import span
 import string

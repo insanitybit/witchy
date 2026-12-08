@@ -3,7 +3,6 @@
 import console
 import tasks
 import vec
-import discard
 
 fn total(numbers: Vec<U64>) suspends:
     var sum: U64 = 0

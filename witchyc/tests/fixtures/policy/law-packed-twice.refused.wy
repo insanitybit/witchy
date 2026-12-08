@@ -1,7 +1,6 @@
 // A field packed and fed again: each field once (refused).
 import console
 import hash
-import discard
 import keymap
 
 type Key derive(Discard):

@@ -2,7 +2,6 @@
 // count of cells: 300 fit in 401 cells with no growth; a count whose cells overflow is refused.
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.for_entries(&allocator, 300) else Err(c):

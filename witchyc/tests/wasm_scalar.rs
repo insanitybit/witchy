@@ -1232,8 +1232,8 @@ fn semantic_logical_unit_binders_and_wide_bindings_lower_to_separate_ranges() {
 #[test]
 fn physical_target_obligations_refuse_after_semantics_before_proof_or_emission() {
     linear_w0401_refuses("fn bad(a: [U8; 32], extra: U64):\n    return\nfn main():\n    return\n", "at most 32 scalar parameters");
-    let body=(0..257).map(|i|format!("    let local{i} = 1\n")).collect::<String>();
-    linear_w0401_refuses(&format!("fn bad():\n{body}fn main():\n    return\n"), "at most 256 scalar locals");
+    let body=(0..1025).map(|i|format!("    let local{i} = 1\n")).collect::<String>();
+    linear_w0401_refuses(&format!("fn bad():\n{body}fn main():\n    return\n"), "at most 1024 scalar locals");
     for n in [31, 32] {
         linear_w0401_refuses(&format!("fn bad(owner: Box<[U8; {n}]>):\n    let _ = memory.unbox(move owner)\nfn main():\n    return\n"), "at most 30 element carriers");
     }

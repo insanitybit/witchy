@@ -3,7 +3,6 @@ import console
 import string
 import span
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let word_count: U64 = 1200000

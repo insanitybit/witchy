@@ -3,7 +3,6 @@ import "tuf/fetch_checkpoint.wy"
 import "tuf/fetch_receipt.wy"
 import "tuf/signing_input.wy"
 import console_bytes
-import discard
 import fs
 import span
 import string

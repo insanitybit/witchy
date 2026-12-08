@@ -6,7 +6,6 @@ import "tuf/signing_input.wy"
 import args
 import console
 import crypto
-import discard
 import encoding
 import exec
 import fs

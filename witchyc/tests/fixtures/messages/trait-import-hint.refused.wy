@@ -3,7 +3,6 @@
 // with jumps; computes 10! and a countdown sum.
 import console
 import vec
-import discard
 
 type Op:
     Push(I64)

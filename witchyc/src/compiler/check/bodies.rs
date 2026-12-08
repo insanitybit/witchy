@@ -310,6 +310,7 @@ fn check_bodies(
                 scope_kept: Vec::new(),
                 kept_sink: false,
                 dropping: false,
+                temporaries: Vec::new(),
                 loop_starts: Vec::new(),
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),

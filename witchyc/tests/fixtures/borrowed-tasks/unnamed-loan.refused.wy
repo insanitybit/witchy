@@ -1,7 +1,5 @@
 // Refused: what a task is lent is a reference with a name, whose loan the compiler already follows.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

@@ -7,7 +7,6 @@ import vec
 import format
 import json_tree
 import float
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):

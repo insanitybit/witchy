@@ -1,7 +1,6 @@
 import "ci/challenge.wy"
 import args
 import console
-import discard
 import string
 import text
 import time

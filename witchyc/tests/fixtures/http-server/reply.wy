@@ -4,8 +4,6 @@
 import console
 import string
 import vec
-import discard_core
-import discard
 import json_typed
 import http_server
 

@@ -7,7 +7,6 @@ import "../sqlite_reply.wy"
 import "commit_request.wy"
 import "enrollment_policy.wy"
 import console
-import discard
 import json_tree
 import rand
 import span

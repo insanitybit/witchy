@@ -9,10 +9,8 @@
 // below the node count of the graph that opening lent. A `Distances<G>` has one value per row of
 // that opening. A helper says what it needs with `G: Brand`, and a row of another opening, even
 // of a graph of the same size, does not fit.
-import discard
 import option
 import vec
-import "wasm-discard-core.wy"
 
 // A directed graph: `count` nodes and the edges between them, by number. It is built with
 // numbers, then opened to work with its nodes.

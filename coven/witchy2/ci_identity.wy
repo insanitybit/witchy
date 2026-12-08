@@ -2,7 +2,6 @@ import "ci/challenge.wy"
 import "ci/configuration.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import json_tree
 import string
 import text

@@ -102,8 +102,6 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-certificates.wy", include_str!("../../library/wasm-certificates.wy")),
     ("wasm-crypto.wy", include_str!("../../library/wasm-crypto.wy")),
     ("wasm-deque.wy", include_str!("../../library/wasm-deque.wy")),
-    ("wasm-discard.wy", include_str!("../../library/wasm-discard.wy")),
-    ("wasm-discard-core.wy", include_str!("../../library/wasm-discard-core.wy")),
     ("wasm-cleanup.wy", include_str!("../../library/wasm-cleanup.wy")),
     ("wasm-scheduler.wy", include_str!("../../library/wasm-scheduler.wy")),
     ("wasm-task-group.wy", include_str!("../../library/wasm-task-group.wy")),
@@ -1121,8 +1119,7 @@ mod tests {
         assert_eq!(module_declaring_type("NoSuchType"), None);
         // A prefix of a declared name is not that name.
         assert_eq!(module_declaring_type("HashMa"), None);
-        // A trait is found too (2026-11-22: a reach refusal names `import discard_core`).
-        assert_eq!(module_declaring_type("Discard").as_deref(), Some("discard_core"));
+        // A trait is found too.
         assert_eq!(module_declaring_type("Hash").as_deref(), Some("hash"));
         assert_eq!(module_declaring_function("sort").as_deref(), Some("sort"));
         assert_eq!(module_declaring_function("push_base64").as_deref(), Some("encoding"));

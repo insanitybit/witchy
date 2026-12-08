@@ -1,7 +1,5 @@
 // Refused: a task started on one branch only still borrows after the branches meet.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

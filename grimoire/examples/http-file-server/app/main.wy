@@ -8,7 +8,6 @@ import fs
 import vec
 import string
 import tasks
-import discard
 import "@httpd"
 
 // Serves one accepted connection to its end: the status the package reported (1200, 1404,

@@ -7,7 +7,6 @@ import "tls13/http_client.wy"
 import tls
 import tls_trust_pem
 import console
-import discard
 import fs
 import json_tree
 import net

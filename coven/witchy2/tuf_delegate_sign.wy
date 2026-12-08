@@ -4,7 +4,6 @@ import "tuf/delegated_signing.wy"
 import "tuf/metadata.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import encoding
 import fs
 import json_tree

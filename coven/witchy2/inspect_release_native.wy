@@ -3,7 +3,6 @@ import "tuf/package.wy"
 import "tuf/package_record.wy"
 import console
 import crypto
-import discard
 import encoding
 import fs
 import span

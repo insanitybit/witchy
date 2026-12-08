@@ -1,6 +1,5 @@
 // The disposal that conditional cleanup inserts is an ordinary call: the trap check sees it.
 // `Gauge.discard` divides, so a `nopanic` function whose cleanup may run it is refused.
-import "../../../library/wasm-discard-core.wy"
 
 type Gauge:
     total: U64

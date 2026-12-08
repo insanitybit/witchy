@@ -2,7 +2,6 @@
 // the key's `(a, b)` feeds other bytes for an equivalent value (refused).
 import console
 import hash
-import discard
 import keymap
 
 type Key derive(Discard):

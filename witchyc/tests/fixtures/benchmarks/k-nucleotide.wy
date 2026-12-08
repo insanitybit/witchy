@@ -6,7 +6,6 @@ import float
 import vec
 import hashmap
 import sort
-import discard
 
 // 0..3 for A, C, G, T in either case; 4 for anything else.
 fn code(byte: U8) -> U64:

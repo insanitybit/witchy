@@ -1,7 +1,6 @@
 // Long probe chains work while many independent owning boxes stay live.
 import console
 import hashmap
-import discard
 
 fn check(allocator: &Allocator, remaining: U64) -> U64:
     if remaining > 0:

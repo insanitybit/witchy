@@ -4,7 +4,6 @@
 import console
 import fs
 import tasks
-import discard
 
 fn record(file: File<Write>) suspends:
     let wrote = file.write("ran")

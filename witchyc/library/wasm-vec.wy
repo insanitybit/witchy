@@ -999,3 +999,19 @@ impl Vec<U8>:
             Err(code):
                 vector.reserve_mut(allocator, vector.capacity() * 2 + source.len())?
                 return vector.append_spare_slice(source)
+
+// Each item is discarded, the last first, and the memory given back.
+impl<T: Any + Discard> Discard for Vec<T>:
+    fn discard(self: Vec<T>):
+        var rest = self
+        while rest.len() > 0:
+            match rest.take_last_mut():
+                Ok(item):
+                    item.discard()
+                Err(_):
+                    break
+        match rest.try_release():
+            Ok:
+                return
+            Err(stuck):
+                stuck.discard()

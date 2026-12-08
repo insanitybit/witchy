@@ -5,7 +5,6 @@ import sort
 import span
 import string
 import vec
-import discard
 
 type Line:
     count: U64

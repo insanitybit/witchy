@@ -3,7 +3,6 @@ import "fetch_receipt.wy"
 import "release_trust.wy"
 import "root_download.wy"
 import args
-import discard
 import exec
 import fs
 import json_strings

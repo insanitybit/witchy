@@ -5,7 +5,6 @@ import console
 import net
 import tasks
 import vec
-import discard
 
 fn listen(socket: Socket, made: Vec<U8>) suspends:
     var buffer = move made

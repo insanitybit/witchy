@@ -1,6 +1,5 @@
 // Verify a TLS chain in a process that holds the signer and has read-only inputs.
 import args
-import discard
 import fs
 import span
 import string

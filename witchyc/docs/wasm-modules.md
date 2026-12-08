@@ -82,8 +82,8 @@ nothing calls nothing of another package's, whatever the other marks `pub`, and 
 `requires` edges are the build's edges.
 
 Within one package and in the standard library, a file names what it uses: `String` needs
-`import string` (or the string file), though `console` imports it too; `Vec`'s `discard`
-(written in `discard`, not beside `Vec` or `Discard`) needs `import discard`. A refusal says
+`import string` (or the string file), though `console` imports it too. `Discard` is the language's and is in every
+file's reach. A refusal says
 which file declares the name: "`alpha_internal` is declared in a file this one does not import
 (inner.wy:1)". A cycle of imports is refused (its edge would point at a file not yet read).
 

@@ -3,7 +3,6 @@
 import console
 import hash
 import hashmap
-import discard
 
 type Key derive(Discard):
     id: U64

@@ -1,5 +1,4 @@
 // Refused, saying what to write: `Nothing.discard()` names a type's method, and `Nothing` is a variant.
-import discard
 
 type Slot derive(Discard):
     Nothing

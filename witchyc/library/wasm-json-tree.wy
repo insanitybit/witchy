@@ -4,12 +4,10 @@
 import "wasm-json.wy"
 import "wasm-json-strings.wy"
 import "wasm-format.wy"
-import "wasm-discard.wy"
 import "wasm-float.wy"
 import "wasm-string.wy"
 import "wasm-vec.wy"
 import "wasm-text.wy"
-import "wasm-discard-core.wy"
 
 pub type Json:
     Null

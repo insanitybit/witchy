@@ -1,6 +1,5 @@
 import "canonical.wy"
 import crypto
-import discard
 import encoding
 import json_tree
 import json_sorted

@@ -3,7 +3,6 @@ import "review/approval_bindings.wy"
 import "review/commit_request.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import json_tree
 import string
 import text

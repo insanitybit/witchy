@@ -16,8 +16,6 @@
 // block is the wire the parent's again: acknowledged, 6 written.
 // `late-reuse.refused.wy` is the same with the wire taken back inside the block.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

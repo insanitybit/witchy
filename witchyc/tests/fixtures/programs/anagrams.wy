@@ -5,7 +5,6 @@ import "../../../library/wasm-sort.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-vec.wy"
 import "../../../library/wasm-string.wy"
-import "../../../library/wasm-discard.wy"
 
 // The word's letters in order: the same for every anagram of it.
 fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:

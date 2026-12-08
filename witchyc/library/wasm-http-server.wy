@@ -46,7 +46,6 @@ import "wasm-http.wy"
 import "wasm-http-framing.wy"
 import "wasm-json-tree.wy"
 import "wasm-json-typed.wy"
-import "wasm-discard-core.wy"
 
 // The bounds a server keeps.
 pub type Limits:

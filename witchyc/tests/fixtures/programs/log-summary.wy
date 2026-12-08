@@ -7,7 +7,6 @@ import span
 import hashmap
 import sort
 import vec
-import discard
 import text
 
 type Hit derive(Discard):

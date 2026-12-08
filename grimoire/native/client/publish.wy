@@ -1,5 +1,4 @@
 import args
-import discard
 import fs
 import span
 import string

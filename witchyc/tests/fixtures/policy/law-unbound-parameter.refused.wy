@@ -3,7 +3,6 @@ import console
 import hash
 import hashmap
 import keymap
-import discard
 
 type Bad derive(Discard):
     x: U64

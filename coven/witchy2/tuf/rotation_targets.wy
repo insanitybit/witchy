@@ -2,7 +2,6 @@ import "attestations.wy"
 import "publication_files.wy"
 import "release_trust.wy"
 import "../review/policy_document.wy"
-import discard
 import fs
 import json_tree
 import string

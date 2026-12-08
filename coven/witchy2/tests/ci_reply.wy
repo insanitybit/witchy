@@ -1,5 +1,4 @@
 import "../ci/client_reply.wy"
-import discard
 import json_tree
 import string
 import text

@@ -6,7 +6,6 @@ import "wasm-sort.wy"
 import "wasm-hash.wy"
 import "wasm-console.wy"
 import "wasm-string.wy"
-import "wasm-discard-core.wy"
 
 pub type Duration:
     millis: U64

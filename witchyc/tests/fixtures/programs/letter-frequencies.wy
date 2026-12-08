@@ -5,7 +5,6 @@ import vec
 import hashmap
 import hash
 import sort
-import discard
 
 type Freq derive(Before, Discard):
     count: U64

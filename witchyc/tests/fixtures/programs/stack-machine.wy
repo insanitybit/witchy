@@ -2,7 +2,6 @@
 // with jumps; computes 10! and a countdown sum.
 import console
 import vec
-import discard
 import int
 
 type Op:

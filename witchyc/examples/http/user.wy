@@ -2,7 +2,6 @@
 // type, with its JSON and with how it reads on a console, each chosen on its own.
 import console
 import string
-import discard_core
 import json_tree
 import json_typed
 

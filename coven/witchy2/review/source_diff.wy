@@ -1,6 +1,5 @@
 // Unified diffs with three lines of context. Bound matching work by the number of source lines.
 import "diff_display.wy"
-import discard
 import span
 import string
 import text

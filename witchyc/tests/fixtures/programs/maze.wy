@@ -5,7 +5,6 @@ import deque
 import option
 import string
 import vec
-import discard
 
 type Maze:
     width: U64

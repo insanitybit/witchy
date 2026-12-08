@@ -1,7 +1,6 @@
 // A packed word shifted by 31, not 32: not the template (refused).
 import console
 import hash
-import discard
 import keymap
 
 type Key derive(Discard):

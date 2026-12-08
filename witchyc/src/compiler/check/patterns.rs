@@ -18,6 +18,19 @@ impl Checker<'_> {
     }
     pub(super) fn match_arm(&mut self, arm: &a::MatchArm, payload: Ty, lent: &[u32], rest: bool) -> Result<(Arm, bool)> {
         self.count()?;
+        // An owner the arm does not name (`Variant(_)`, or the `_` arm) is disposed of as the
+        // arm begins: it is held under a name nobody can write.
+        let held;
+        let arm = if (arm.binding.as_deref() == Some("_") || (rest && arm.binding.is_none())) && !self.modelled() && !self.unnamed(payload) && self.droppable(payload) {
+            let name = format!("_unnamed{}", self.locals.len());
+            let at = self.at.clone();
+            let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
+            let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
+            let mut body = vec![a::Statement::Dispose { name: name.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } }];
+            body.extend(arm.body.iter().cloned());
+            held = a::MatchArm { variant: arm.variant.clone(), binding: Some(name), body, nested: None, open: vec![] };
+            &held
+        } else { arm };
         let saved = self.scope.clone(); // PRE-binder scope; block restores only its own entry
         // `Variant(_)` leaves the value unnamed, which a value that must be consumed cannot be.
         let unnamed = arm.binding.as_deref() == Some("_");

@@ -4,7 +4,6 @@ import "tuf/package_record.wy"
 import "tuf/release_trust.wy"
 import "tuf/signing_input.wy"
 import console
-import discard
 import json_tree
 import mldsa_signer
 import span

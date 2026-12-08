@@ -1,5 +1,4 @@
 import big
-import discard_core
 
 fn check(allocator: &Allocator) -> Result<Bool, U64>:
     using var left = BigNat.with_capacity(allocator, 0)?:

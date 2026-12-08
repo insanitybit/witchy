@@ -1,0 +1,13 @@
+// A generator left unfinished is disposed of where its scope ends, and the Vec it holds
+// with it.
+import console
+import vec
+
+gen fn count(items: Vec<U64>) -> U64:
+    yield items.len()
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let items: Vec<U64> = Vec.filled(&allocator, 2, 1)?
+    let g = count(items)
+    console.print_int(1)
+    return Ok(())

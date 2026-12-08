@@ -3,7 +3,6 @@ import "tuf/metadata.wy"
 import "tuf/mirror_commit_paths.wy"
 import args
 import console
-import discard
 import fs
 import sort
 import span

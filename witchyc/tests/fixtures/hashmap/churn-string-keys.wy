@@ -3,7 +3,6 @@
 import console
 import string
 import hashmap
-import discard
 import vec
 
 fn name(allocator: &Allocator, n: U64) -> Result<String, U64>:

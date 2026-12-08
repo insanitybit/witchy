@@ -1,7 +1,6 @@
 import console
 import hash
 import hashmap
-import discard
 
 // Every fingerprint matches. This isolates the cost of confirming candidates.
 type Key derive(Discard):

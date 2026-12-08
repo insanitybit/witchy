@@ -3,7 +3,6 @@ import "ci/request_transcript.wy"
 import encoding
 import "tuf/release_trust.wy"
 import console
-import discard
 import json_tree
 import mldsa_signer
 import string

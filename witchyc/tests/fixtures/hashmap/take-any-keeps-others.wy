@@ -2,7 +2,6 @@
 // cells; after one is taken, the other is still found.
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.new(&allocator, 8) else Err(c):

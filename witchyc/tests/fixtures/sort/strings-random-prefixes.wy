@@ -5,7 +5,6 @@ import console
 import string
 import vec
 import sort
-import discard
 
 fn bytes_before(a: &String, b: &String) -> Bool:
     let x = a.as_bytes()

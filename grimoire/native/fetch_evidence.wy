@@ -1,4 +1,3 @@
-import discard
 import json
 import span
 import string

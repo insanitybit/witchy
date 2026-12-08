@@ -6,8 +6,6 @@ import span
 import vec
 import sort
 import hashmap
-import discard
-import discard_core
 
 type Count:
     times: U64

@@ -3,7 +3,6 @@ import "expiry.wy"
 import "metadata.wy"
 import "root.wy"
 import "signatures.wy"
-import discard
 import json_tree
 import sort
 import span

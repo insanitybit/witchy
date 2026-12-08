@@ -4,7 +4,6 @@ import console
 import vec
 import hashmap
 import deque
-import discard
 
 fn connect(graph: &mut HashMap<U64, Vec<U64>>, allocator: &Allocator, from: U64, to: U64) -> Bool:
     match graph.get_mut(&from):

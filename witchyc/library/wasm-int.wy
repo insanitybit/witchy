@@ -4,7 +4,6 @@
 import "wasm-console.wy"
 import "wasm-text.wy"
 import "wasm-hash.wy"
-import "wasm-discard-core.wy"
 import "wasm-string.wy"
 
 impl I64:

@@ -236,7 +236,7 @@ impl Lower<'_> {
         if frame.bytes as u64>stack && !f.suspends {return Err(Diagnostic::new("W0401",0..0,format!("a function's frame needs {} bytes, more than the {stack}-byte stack: build with a larger `--stack-bytes`",frame.bytes)));}
         // What lives in the frame is read and written there, not in its locals: only the others
         // count (an indexed [U8; 256] is one place in memory, not 256 locals).
-        if (0..locals.len() as u32).filter(|slot|!frame.slots.contains_key(slot)).count()>256 {return Err(Diagnostic::new("W0401",0..0,"at most 256 scalar locals outside the frame: index a large array in place, or keep it in a Vec"));}
+        if (0..locals.len() as u32).filter(|slot|!frame.slots.contains_key(slot)).count()>1024 {return Err(Diagnostic::new("W0401",0..0,"at most 1024 scalar locals outside the frame: index a large array in place, or keep it in a Vec"));}
         let steps=f.steps.iter().map(|id|ranges[*id as usize]).collect();
         // A marked local keeps its mark only where its first slot is its own: a local with no
         // slots would share its number with the next one, which a source local could be.
@@ -356,7 +356,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     let heap=allocator || holds(&|t| matches!(t,s::Ty::Allocation(_)) || plan.types.get(t).is_some_and(|a| a.fields.iter().any(|f| matches!(f.ty,s::Ty::Allocation(_)))));
     // A body nothing reaches is not emitted, but the limits its types decide hold for it as for
     // any other, so a function is not refused only once something calls it: 32 numbers of
-    // parameters and of result, and 256 locals outside the frame. Arrays are left out of that
+    // parameters and of result, and 1024 locals outside the frame. Arrays are left out of that
     // count here, since one indexed in place lives in the frame and only lowering says which:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
     // bodies reaches the module (an Allocation one names must not make it import the allocator).
@@ -375,7 +375,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
             if matches!(local.ty, s::Ty::Aggregate(_)) && plan.types.get(local.ty).is_some_and(|a| matches!(a.kind, crate::compiler::semantic_types::Kind::Array(..))) { continue; }
             let t=probe.ty(local.ty)?; locals+=probe.layouts.flat(t).len();
         }
-        if locals>256 { return Err(refuse("at most 256 scalar locals outside the frame: index a large array in place, or keep it in a Vec")); }
+        if locals>1024 { return Err(refuse("at most 1024 scalar locals outside the frame: index a large array in place, or keep it in a Vec")); }
     }
     // A refusal found while laying out one function's instance has no position of its own:
     // it names the function, at its first parameter (from adversarial review round 12).

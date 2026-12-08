@@ -9,7 +9,6 @@ import net
 import fs
 import vec
 import tasks
-import discard
 import string
 import "download/download.wy"
 

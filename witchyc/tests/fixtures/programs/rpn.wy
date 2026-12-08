@@ -5,7 +5,6 @@ import int
 import span
 import string
 import vec
-import discard
 
 type Problem:
     Underflow

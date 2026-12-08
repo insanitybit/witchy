@@ -11,8 +11,6 @@ import string
 import text
 import span
 import rand
-import discard
-import discard_core
 import tls_trust_pem
 import json_tree
 import json_typed

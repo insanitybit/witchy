@@ -4,7 +4,6 @@ import console
 import string
 import vec
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.for_entries(&allocator, 4) else Err(c):

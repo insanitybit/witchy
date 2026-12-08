@@ -3,7 +3,6 @@
 import console
 import string
 import vec
-import discard
 
 type Token derive(Discard):
     Word(String)

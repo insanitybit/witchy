@@ -5,7 +5,6 @@ import hash
 import hashmap
 import string
 import text
-import discard
 
 impl KeyFor<String> for Text:
     fn key_for(self: &Text, allocator: &Allocator) -> Result<String, U64>:

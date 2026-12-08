@@ -5,8 +5,6 @@ import console
 import string
 import text
 import option
-import discard
-import discard_core
 
 fn drop_it<R: Any + Discard>(value: R):
     value.discard()

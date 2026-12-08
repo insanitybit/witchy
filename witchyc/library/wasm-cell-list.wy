@@ -1,7 +1,5 @@
 import "wasm-cell.wy"
 import "wasm-option.wy"
-import "wasm-discard.wy"
-import "wasm-discard-core.wy"
 
 pub sealed type Node<T>:
     value: T

@@ -1,6 +1,5 @@
 // A value that may be absent (book: the `option` module). `Some` and `None` may also be
 // variants of other types: where an `Option` is expected, they build one.
-import "wasm-discard-core.wy"
 
 pub type Option<T>:
     Some(T)

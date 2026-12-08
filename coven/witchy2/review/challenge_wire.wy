@@ -1,7 +1,6 @@
 import encoding
 import "../tuf/release_trust.wy"
 import "../tuf/webauthn.wy"
-import discard
 import rand
 import string
 import text

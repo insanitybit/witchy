@@ -2,7 +2,6 @@
 // the element, and a body naming the Vec (walked through `at_mut` as before). Same output as before.
 import console
 import vec
-import discard
 
 type Point derive(Discard):
     x: U64

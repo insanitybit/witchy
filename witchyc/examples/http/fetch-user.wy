@@ -13,8 +13,6 @@ import fs
 import vec
 import string
 import rand
-import discard
-import discard_core
 import tls_trust_pem
 import json_tree
 import json_typed

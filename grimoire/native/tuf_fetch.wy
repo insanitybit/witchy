@@ -1,5 +1,4 @@
 import "@toml"
-import discard
 import exec
 import fs
 import span

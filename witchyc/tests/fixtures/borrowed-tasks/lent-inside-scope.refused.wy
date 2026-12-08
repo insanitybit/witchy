@@ -1,7 +1,5 @@
 // Refused: what a task is lent outlives the scope. A value of an inner block would end first.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

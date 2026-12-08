@@ -1,5 +1,4 @@
 import console
-import discard
 import fs
 import vec
 

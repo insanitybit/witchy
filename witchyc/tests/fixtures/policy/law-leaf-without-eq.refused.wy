@@ -5,7 +5,6 @@ import console
 import hash
 import hashmap
 import keymap
-import discard
 
 type X derive(Discard):
     v: U64

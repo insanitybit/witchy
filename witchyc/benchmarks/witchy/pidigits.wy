@@ -2,7 +2,6 @@
 // represented as a difference of two nonnegative arbitrary-precision values.
 import console
 import big
-import discard_core
 
 fn extract(scratch: &mut BigNat, allocator: &Allocator, pos: &BigNat, neg: &BigNat, numer: &BigNat, denom: &BigNat) -> Result<U64, U64>:
     scratch.copy_from(allocator, pos)?

@@ -1,7 +1,6 @@
 import "compact.wy"
 import "jwk_fields.wy"
 import "rs256_keys.wy"
-import discard
 import json_sorted
 import json_tree
 import string

@@ -2,7 +2,6 @@
 import console
 import hashmap
 import grouped_hashmap
-import discard
 
 fn check(allocator: &Allocator, remaining: U64) -> U64:
     if remaining > 0:

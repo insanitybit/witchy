@@ -2,7 +2,6 @@
 // what it should hold; every pop and a random `get` are compared.
 import console
 import deque
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Deque<U64> = Deque.new(&allocator, 2) else Err(c):

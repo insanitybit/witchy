@@ -1,6 +1,5 @@
 // Validate the suite and write its data to a private spool before any case runs.
 import args
-import discard
 import fs
 import hashmap
 import option

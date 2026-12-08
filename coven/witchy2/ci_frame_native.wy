@@ -3,7 +3,6 @@ import "tuf/coordinate.wy"
 import "tuf/release_trust.wy"
 import console
 import console_bytes
-import discard
 import fs
 import json_strings
 import json_tree

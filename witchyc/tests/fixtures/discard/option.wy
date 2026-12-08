@@ -4,7 +4,6 @@ import console
 import option
 import vec
 import string
-import discard
 
 fn word(allocator: &Allocator, text: Text) -> Result<String, U64>:
     var out = String.new(allocator)?

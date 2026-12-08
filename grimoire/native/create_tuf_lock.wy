@@ -1,7 +1,6 @@
 import "@toml"
 import args
 import console
-import discard
 import exec
 import fs
 import span

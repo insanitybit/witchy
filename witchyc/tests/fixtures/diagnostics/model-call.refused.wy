@@ -3,7 +3,6 @@ import console
 import option
 import string
 import text
-import discard
 
 type Job:
     id: U64

@@ -8,7 +8,6 @@ import text
 import vec
 import sort
 import hash
-import discard
 
 fn word(allocator: &Allocator, number: U64) -> Result<String, U64>:
     var made = String.new(allocator)?

@@ -3,7 +3,6 @@ import console
 import string
 import text
 import vec
-import discard
 
 fn show(console: &Console<Write>, allocator: &Allocator, items: &Vec<String>, separator: &str):
     match join_texts(items, allocator, separator):

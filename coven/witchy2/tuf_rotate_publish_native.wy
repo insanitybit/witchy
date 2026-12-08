@@ -1,7 +1,6 @@
 import "tuf/release_trust.wy"
 import "review/commit_request.wy"
 import console
-import discard
 import fs
 import json_tree
 import span

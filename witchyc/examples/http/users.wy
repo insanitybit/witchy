@@ -14,8 +14,6 @@ import console
 import net
 import vec
 import string
-import discard_core
-import discard
 import json_tree
 import json_typed
 import http_server

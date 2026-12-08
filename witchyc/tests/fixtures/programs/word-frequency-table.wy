@@ -9,7 +9,6 @@ import hashmap
 import vec
 import sort
 import int
-import discard
 
 type Row derive(Discard):
     count: U64

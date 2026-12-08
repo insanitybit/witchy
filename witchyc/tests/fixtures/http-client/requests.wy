@@ -6,8 +6,6 @@ import tasks
 import vec
 import string
 import rand
-import discard
-import discard_core
 import http_client
 
 fn kind(outcome: Result<String, ClientError>) -> U64:

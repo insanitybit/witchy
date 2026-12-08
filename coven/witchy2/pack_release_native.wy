@@ -3,7 +3,6 @@ import "tuf/pack_sources.wy"
 import "tuf/package_encode.wy"
 import args
 import console
-import discard
 import fs
 import span
 import string

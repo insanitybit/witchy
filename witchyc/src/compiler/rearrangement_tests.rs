@@ -90,9 +90,7 @@ fn a_variant_the_helper_built_is_known_and_one_it_did_not_build_is_not(){
 /// pointer-backed list's does, in one file with the library it uses.
 fn holder(rest:&str)->Result<(),Diagnostic>{
     let cell=include_str!("../../library/wasm-cell.wy");
-    // The option library alone, with the trait its file imports declared in place.
-    let option=include_str!("../../library/wasm-option.wy").replace("import \"wasm-discard-core.wy\"\n","pub trait Discard:\n    fn discard(self: Self)\n");
-    assert!(option.contains("pub trait Discard:"));
+    let option=include_str!("../../library/wasm-option.wy");
     let source=format!("{cell}{option}sealed type Holder<T>:\n    mark: *const T\n    held: Option<OccupiedCell<T>>\n    invariant when Some(cell) = held:\n        same_target(mark, cell.pointer())\n    invariant when None = held:\n        !has_address(mark)\n\n{rest}\nfn main():\n    return\n");
     let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::source_vc::prepare(&logical)?;super::instances::prepare(logical)?;Ok(())
 }

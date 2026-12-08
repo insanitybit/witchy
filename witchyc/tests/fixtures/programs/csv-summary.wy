@@ -7,7 +7,6 @@ import float
 import hashmap
 import sort
 import vec
-import discard
 
 type Stats derive(Discard):
     count: U64

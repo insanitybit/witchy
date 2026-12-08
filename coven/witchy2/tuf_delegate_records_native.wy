@@ -1,7 +1,6 @@
 import "tuf/coordinate.wy"
 import args
 import console
-import discard
 import fs
 import sort
 import span

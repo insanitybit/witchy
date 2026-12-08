@@ -20,7 +20,6 @@
 // nobody takes is disposed of when the group drains.
 import "wasm-vec.wy"
 import "wasm-option.wy"
-import "wasm-discard-core.wy"
 import "wasm-tasks.wy"
 import "wasm-scheduler.wy"
 

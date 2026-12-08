@@ -5,9 +5,7 @@ import "../../../library/wasm-hashmap.wy"
 import "../../../library/wasm-span.wy"
 import "../../../library/wasm-sort.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
 import "../../../library/wasm-string.wy"
-import "../../../library/wasm-discard-core.wy"
 
 type Stats:
     people: U64

@@ -12,7 +12,6 @@ from native_checkpoint_witness import pin
 
 SOURCE = """import console
 import console_bytes
-import discard
 import exec
 import fs
 import vec

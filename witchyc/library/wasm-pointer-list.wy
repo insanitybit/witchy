@@ -1,6 +1,4 @@
-import "wasm-discard.wy"
 import "wasm-option.wy"
-import "wasm-discard-core.wy"
 
 // A raw pointer may outlive its target. It can be compared and stored.
 sealed type Pointer<T>:

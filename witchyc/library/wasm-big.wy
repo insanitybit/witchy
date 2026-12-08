@@ -2,7 +2,6 @@
 // The active prefix has no leading zero limbs. Spare limbs are initialized
 // workspace, so operations can reuse storage across calls.
 import "wasm-vec.wy"
-import "wasm-discard-core.wy"
 
 import "wasm-word.wy"
 

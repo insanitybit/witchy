@@ -3,9 +3,7 @@
 // popping at either end take constant time and read or write one cell, unchecked;
 // each is proved against the invariant below.
 import "wasm-vec.wy"
-import "wasm-discard.wy"
 import "wasm-result.wy"
-import "wasm-discard-core.wy"
 
 pub sealed type Deque<T>:
     data: Allocation<T>

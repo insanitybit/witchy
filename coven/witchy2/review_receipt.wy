@@ -5,7 +5,6 @@ import "review/commit_request.wy"
 import "review/receipt_record.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import json_tree
 import "@sqlite"
 import string

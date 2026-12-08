@@ -5,7 +5,6 @@ import console
 import string
 import span
 import hashmap
-import discard
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(c):

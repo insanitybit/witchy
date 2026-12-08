@@ -1,6 +1,5 @@
 // HTTPS downloads into the coordinator's private stage.
 import args
-import discard
 import exec
 import fs
 import span

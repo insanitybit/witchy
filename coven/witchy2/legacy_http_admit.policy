@@ -1,22 +1,20 @@
 # Read one accepted connection and stage only a complete admitted publication.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:c67035411b761e00cfeb03dabac90cc4e076c82e4226cf72ab4e1e5d7662f1de29856e15b4693c876ebe31c0851ef895
+<standard>/wasm-vec.wy: Allocator ; digest sha384:4892100113a485cdd9a34ca9aecf21989148313bcf2619a8b705b98f908d866696cf9e1bc39a96ed1f16fc1fe51f3a42
 <standard>/wasm-vec-text.wy: nothing ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
-<standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb
-<standard>/wasm-discard.wy: nothing ; no unchecked ; digest sha384:6d061add8d8385896a93123e6729737ce5e91b563a9e58e28928f5e3ef419bc08fa1ba23b16c38e844f1bbd34319568d
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
-<standard>/wasm-string.wy: nothing ; no unchecked ; digest sha384:b16da1218ad867cf3bc6513fc8f82fee36f9d74a9025f8a2b17a90848e039b27cc0e65fdc7db38acb23ec70bfee0990d
+<standard>/wasm-string.wy: nothing ; no unchecked ; digest sha384:2351386412d7131478d99d7858b098bac60f464bf4c98550e9810a3745a848eea03cf8bc47c44dbfaa2ce2f2a724df75
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:d02c75c371dcf813db9e86464e301fd457743262349e4c24e83fd5c860c24686e9bc87eb149c7bbe43a85d23aa6f1416
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:42451ddbb30a0fbb24c3aa3d9561488e0ea429c23a7a6a8976120c162ea3aab55d4573f4e4eb898b7ba8297344d55956
 <standard>/wasm-fs.wy: File<Write> ; no unchecked ; digest sha384:0d4f1c7a5bc5c46c64730e121cc88c85d7d57ce8a13bbbb8a9cb2cac74a2592f758ba619ffc427146c7bcae34434ad9b
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:7fcec919dec7185bab9eb26ee2214af0f0509093c5b60d7bd3ffa9045b5d53c82e4b4df5c46ac8c711d7600579bccf5f
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
-<standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:d0626adff3485a27c1f6393dfae022195daa50a05beec28066d2ff83a56f30f67ec24e56cc2977d6abe3b3c1fcf928f6
+<standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:09b89be5aac36800f05b5c44d04027a4c9bd4367e3ce122d14185943d8a8d9c3d67ea8c1977fc4f365cc326ae137f7f4
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:64b458f4c10d1fdc557ca99fcb88d2e1db8eb881d0f76b781e47b010cc1eb56365c95afd8d2804072340dfe3e175dd81
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:d2b03f9e6c0475c5ee5d3d8a014d3a66916e857a2eb4a97341fb035aff82b82b6c6c226c123dda7381413cc67bb3d717
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:5bd2ed5353c442fee800314850cd2177b1578b549f77d9dd67628650de8c208db0b9a775c2953af62d01e33e084aa2f9
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:94b0337ff08ff6560876d4e278fa0800b3340d867eff5862afe69e377baa6fe2e4f80c9219597ff270f3659c680e5272
 <standard>/wasm-net.wy: nothing ; no unchecked ; digest sha384:413d1c0ce2a9dc48add5d33c89529607ae2006088a3f7fcd89256567ac25d1982ca9bb9ad10329c00721e9c4d5d02608
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:c6cabc640d32d9f0ea214a3e99fc6c369dcca8dfc4201b39da949fd8c28bc84b6ec89738e503adef556c5b7c5ba6d08f
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:83b9faf1e8fbf0c72c8b863374b2ba1e2f9adf2e36d7f9b6bb6f33bab66879aa7fbde094edb2763d2ad18e97becae1bd
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:2ec8e6250d54a0dda7289f497bc58719a7f915878f7e43358bb7c80d8682d4175f27f08ccdbdb7b7d57d7aa53b9146fb
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d37e65e755ae23eb18f50d5af1bf1e124b5b23c8f55f58960fcae1cc50be59a54aa713cabe1ca2188616b11fe5c1782e

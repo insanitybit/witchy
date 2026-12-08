@@ -3,7 +3,6 @@ import console
 import string
 import vec
 import deque
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): String = String.new(&allocator) else Err(c):

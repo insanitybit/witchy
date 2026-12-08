@@ -4,7 +4,6 @@ import console
 import string
 import vec
 import deque
-import discard
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(g): Vec<U8> = Vec.with_capacity(&allocator, 256) else Err(code):

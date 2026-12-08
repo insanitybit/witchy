@@ -9,7 +9,6 @@
 // directly or through what it calls. That is refused when it happens: the inner `update`
 // gives `Err(Busy)` and the outer one goes on. Nothing is lent after `update` returns.
 import "wasm-option.wy"
-import "wasm-discard-core.wy"
 
 // Why `update` did not run its function.
 pub type SharedError:

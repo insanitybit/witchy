@@ -2,7 +2,6 @@
 import console
 import hash
 import sort
-import discard
 import string
 
 type Edge derive(Eq, Hash, Before):

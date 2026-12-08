@@ -15,7 +15,6 @@ import net
 import vec
 import string
 import span
-import discard_core
 import json_typed
 import http_server
 

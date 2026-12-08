@@ -1,7 +1,5 @@
 // Refused: what a task was lent is not changed while its scope is open.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

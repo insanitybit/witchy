@@ -2,7 +2,6 @@
 // differing there would feed alike only by luck of the shift (refused).
 import console
 import hash
-import discard
 import keymap
 
 type Key derive(Discard):

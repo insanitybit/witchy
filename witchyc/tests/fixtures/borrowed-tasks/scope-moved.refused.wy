@@ -1,7 +1,5 @@
 // Refused: a scope whose tasks borrow is drained where it was opened, not moved.
 import console
-import discard
-import discard_core
 import tasks
 import scheduler
 import task_group

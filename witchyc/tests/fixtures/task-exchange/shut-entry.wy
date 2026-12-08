@@ -2,7 +2,6 @@
 // also for the exchange to shut. Shutting steps them, and each sees `is_shut` turn true
 // (1 each). A fourth starts after the shut and sees it before it waits (10). 13.
 import console
-import discard_core
 import tasks
 import scheduler
 import task_group

@@ -3,7 +3,6 @@ import "canonical.wy"
 import "coordinate.wy"
 import "origin.wy"
 import crypto
-import discard
 import encoding
 import json_tree
 import json_sorted

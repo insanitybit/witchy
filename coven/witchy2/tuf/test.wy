@@ -9,7 +9,6 @@ import "release_trust.wy"
 import vec
 import "expiry.wy"
 import "metadata.wy"
-import discard
 import json_tree
 import string
 import testing

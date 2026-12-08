@@ -3,8 +3,6 @@
 import "package.wy"
 import "package_paths.wy"
 import crypto
-import discard
-import discard_core
 import encoding
 import sort
 import span

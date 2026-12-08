@@ -33,7 +33,6 @@ import "wasm-tls.wy"
 import "wasm-https-client.wy"
 import "wasm-json-tree.wy"
 import "wasm-json-typed.wy"
-import "wasm-discard-core.wy"
 
 // The bounds a client keeps.
 pub type ClientConfig:

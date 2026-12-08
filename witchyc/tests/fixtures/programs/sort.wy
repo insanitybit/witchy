@@ -3,7 +3,6 @@
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 import "../../../library/wasm-string.wy"
-import "../../../library/wasm-discard.wy"
 
 // Insertion sort.
 fn sort(items: &mut Vec<U64>):

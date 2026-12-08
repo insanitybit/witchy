@@ -13,7 +13,6 @@ import fs
 import vec
 import string
 import tasks
-import discard
 import "@httpd"
 
 // Serves one accepted connection to its end: what it reported, summed.

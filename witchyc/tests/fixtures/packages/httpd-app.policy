@@ -3,4 +3,4 @@
 httpd-app.wy: *
 # The HTTP file server package is given connections, a read-only directory, a clock and memory:
 # it can dial nowhere, accept nothing itself, write no file, and holds nothing unchecked.
-@httpd/: Allocator, Clock, Dir<Read>, Socket ; no unchecked ; digest sha384:4db94085869a53b3760d3a03ff5e3914b135b9cbdedaf1a9093f78e3faf8bcb8dd7c4d1259a7ef8afd3e5eb2e8679f2f
+@httpd/: Allocator, Clock, Dir<Read>, Socket ; no unchecked ; digest sha384:8e293926f483100628b97b91b4286d9a7ace86fa48a61c9633f496bbe565395c5a7c6ae43ab0b03c24ec3fcfbbb54777

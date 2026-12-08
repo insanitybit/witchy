@@ -2,7 +2,6 @@
 import console
 import string
 import vec
-import discard
 
 fn show(s: &String) -> U64:
     return s.byte_len()

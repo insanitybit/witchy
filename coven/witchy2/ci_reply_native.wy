@@ -1,7 +1,6 @@
 import "tuf/canonical.wy"
 import "tuf/release_trust.wy"
 import console
-import discard
 import fs
 import json_tree
 import span

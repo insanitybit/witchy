@@ -7,7 +7,6 @@ import sort
 import span
 import string
 import vec
-import discard
 
 type Count derive(Discard):
     slot: U64

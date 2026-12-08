@@ -2,8 +2,6 @@
 import "package_encode.wy"
 import "package_imports.wy"
 import "package_paths.wy"
-import discard
-import discard_core
 import fs
 import span
 import string

@@ -1,6 +1,4 @@
 import "fetch_receipt.wy"
-import discard
-import discard_core
 import json_strings
 import sort
 import span

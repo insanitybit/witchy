@@ -6,7 +6,6 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
 
 // Reads lines until "---" or the end. Err: the input could not be read.
 fn read_part(input: &Console<Read>, allocator: &Allocator, lines: &mut Vec<String>) -> Result<(), U64>:

@@ -36,6 +36,8 @@ impl Checker<'_> {
     }
     /// Whether the end of `name`'s scope disposes of it here: an owner with a `Discard`,
     /// still held on every path to this point.
+    /// A scope's end can dispose of a value of this type.
+    pub(super) fn droppable(&mut self, ty: Ty) -> bool { matches!(self.drop_way(ty, 0), DropWay::Discard | DropWay::Fields | DropWay::Variants) }
     fn to_drop(&mut self, name: &str) -> bool {
         let Some(local) = self.scope.get(name).copied() else { return false };
         if self.flow.held(local.id) != Some(true) { return false; }
@@ -138,6 +140,7 @@ impl Checker<'_> {
         let mut skip = 0;
         for (index, stmt) in body.iter().enumerate() {
             if index < skip { continue; }
+            let temporaries = self.temporaries.len();
             // Disposals a scope's end asks for, then a `return` whose value reads one of the
             // owners: where one is to be made, the value is worked out first.
             if let Some(end) = self.late_disposals(body, index) {
@@ -531,6 +534,20 @@ impl Checker<'_> {
                     let [value] = args.as_slice() else { return Err(Diagnostic::new("W0401", span.clone(), "`memory.vacant` takes one value: the one that is proved to hold no owner")); };
                     out.extend(self.vacant_discard(&a::Expr { kind: a::Expression::Unit, span: span.clone() }, value)?);
                 }
+                // A value nobody binds that owns something is disposed of where its statement
+                // ends, as a temporary is.
+                a::Statement::Expr(expression) if self.hint(expression).is_some_and(|ty| self.layouts.result_sum(ty).is_none() && self.discardable(ty).is_err()
+                    && matches!(self.drop_way(ty, 0), DropWay::Discard | DropWay::Fields | DropWay::Variants)) => {
+                    let at = expression.span.clone();
+                    let name = format!("_unnamed{}_{}", at.start, at.end);
+                    let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
+                    let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
+                    let (made, _) = self.block(&[
+                        a::Statement::Bind { mutable: false, name: name.clone(), ty: None, value: expression.clone(), proof: None },
+                        a::Statement::Dispose { name, call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } },
+                    ])?;
+                    out.extend(made);
+                }
                 a::Statement::Expr(expression) => {
                     let value = self.expr(expression)?;
                     if self.assertion_result == Some(value.ty) {
@@ -786,6 +803,21 @@ impl Checker<'_> {
                         "proofs, assertions and guards require unsupported checking; refusing even unreachable code",
                     ));
                 }
+            }
+            // What the statement borrowed with no name is disposed of now that it has ended.
+            for name in self.temporaries.split_off(temporaries).into_iter().rev() {
+                if !self.to_drop(&name) { self.scope.remove(&name); continue; }
+                let ended = std::mem::take(&mut self.carried); self.release(&ended);
+                let at = self.at.clone();
+                let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
+                let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
+                let held = self.scope[&name].id;
+                let (made, _) = self.block(&[a::Statement::Dispose { name: name.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } }])?;
+                if self.flow.held(held) == Some(true) {
+                    return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let`, so that it lives as long as what borrows it"));
+                }
+                out.extend(made);
+                self.scope.remove(&name);
             }
         }
         if !body.is_empty() { self.settle(&mut watch, body.len() - 1, body); }

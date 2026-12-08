@@ -4,7 +4,6 @@ import console
 import string
 import hash
 import sort
-import discard
 
 type Pair<T> derive(Eq, Hash, Before, Discard):
     first: T

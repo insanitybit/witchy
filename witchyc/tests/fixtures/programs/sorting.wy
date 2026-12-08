@@ -3,7 +3,6 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-sort.wy"
 import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
 
 fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
     var made = String.new(allocator)?

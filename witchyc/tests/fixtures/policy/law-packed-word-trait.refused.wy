@@ -2,7 +2,6 @@
 // the library's HashState.word (refused).
 import console
 import hash
-import discard
 import keymap
 
 type Key derive(Discard):

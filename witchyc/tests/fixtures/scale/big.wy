@@ -3,7 +3,6 @@
 // slots and a 16 KiB stack; run with a larger instruction and memory grant (big.flags).
 import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
-import "../../../library/wasm-discard.wy"
 
 fn fill(allocator: &Allocator, input: Vec<U64>, count: U64) -> Vec<U64>:
     var items = move input

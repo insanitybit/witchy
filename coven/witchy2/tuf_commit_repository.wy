@@ -3,7 +3,6 @@ import "tuf/metadata.wy"
 import "tuf/release_trust.wy"
 import console
 import console_bytes
-import discard
 import fs
 import span
 import string

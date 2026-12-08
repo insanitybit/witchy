@@ -3,7 +3,6 @@
 // the caller that selected the release.
 import "package_imports.wy"
 import "package_record.wy"
-import discard
 import span
 import vec
 

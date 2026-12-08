@@ -5,7 +5,6 @@ import "policy_document.wy"
 import "../tuf/package.wy"
 import "../tuf/release_trust.wy"
 import console
-import discard
 import json_tree
 import span
 import string

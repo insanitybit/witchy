@@ -1,7 +1,6 @@
 // Each replacement traverses a 256-key cluster, repairs the hole, and inserts a new key.
 import console
 import hashmap
-import discard
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(table): HashMap<U64, U64> = HashMap.new(&allocator, 1021) else Err(code):

@@ -67,9 +67,14 @@ for owners, and it is refused where it is left: a `Task`, a file being
 written and a socket that reports on close are still ended by a call the
 program writes (`tasks/unclosed.refused.wy`, `fs/unfinished.refused.wy`).
 
-`Vec<T>`'s `Discard` is in `import discard`, since the `Vec` file imports
-nothing; a program that never imports it is told so where a `Vec` is left.
-Every other library type carries its own.
+`Discard` is the language's trait and needs no import; each library type
+carries its own way of it, `Vec` included.
+
+A value nobody names is disposed of where its statement ends: a call left
+as a statement, a temporary lent with `&`, a method's receiver, and what a
+match arm leaves unnamed (`Ok(_):`, or the `_:` arm)
+(`cleanup/temporaries.wy`). A field read from an unnamed owner
+(`make().field`) is not: bind the owner first.
 
 `using` is still the way to end an owner before its scope does.
 (`cleanup/scope-end.wy`, `cleanup/scope-end-moved.wy`.)

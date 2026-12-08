@@ -7,7 +7,6 @@ import console
 import string
 import text
 import vec
-import discard
 
 fn word(allocator: &Allocator, number: U64) -> Result<String, U64>:
     var made = String.new(allocator)?

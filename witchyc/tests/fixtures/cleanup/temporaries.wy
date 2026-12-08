@@ -1,0 +1,27 @@
+// A value nobody names is disposed of where its statement ends: a call left as a statement,
+// a borrowed temporary, a method called on one, and what a match arm leaves unnamed.
+import console
+import string
+import vec
+
+type Label:
+    text: String
+
+fn label(allocator: &Allocator) -> Result<Label, U64>:
+    return Ok(Label(String.from_str(allocator, "four")?))
+
+fn size(label: &Label) -> U64:
+    return label.text.byte_len()
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    label(&allocator)?
+    console.print_int(size(&label(&allocator)?))
+    console.print_int(String.from_str(&allocator, "seven!!")?.byte_len())
+    match label(&allocator):
+        Ok(_):
+            console.print_int(1)
+        _:
+            console.print_int(2)
+    let v: Vec<String> = Vec.new()
+    console.print_int(v.len())
+    return Ok(())

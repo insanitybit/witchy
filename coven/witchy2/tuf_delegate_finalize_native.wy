@@ -1,6 +1,5 @@
 import "tuf/delegated_finalize.wy"
 import console
-import discard
 import fs
 import string
 import text

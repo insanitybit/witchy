@@ -2,8 +2,6 @@
 // that a frozen build will fetch. The candidate still has to pass preflight.
 import "@toml"
 import "@coordinate"
-import discard
-import discard_core
 import exec
 import fs
 import hashmap
