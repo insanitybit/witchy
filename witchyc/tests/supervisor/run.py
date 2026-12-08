@@ -5,8 +5,8 @@
 The worker answers a byte with the next one; `t` traps and `s` waits for a byte that never
 comes. Checked: each connection is answered by an instance of its own; a worker that traps
 ends alone and the next connection is served; a worker past `connection-deadline-ms` ends
-alone and the next is served; the declaration is refused for a `Listener` program; an
-undeclared document still builds.
+alone and the next is served; the declaration is refused for a `Listener` program; a
+`Socket` program whose document does not declare the supervisor is refused.
 
 The Rust test `declared_supervisor_serves_on_after_a_worker_traps_and_one_times_out` is the
 same check on macOS ARM64; this form also runs on a Linux host.
@@ -86,7 +86,7 @@ def main():
                     '[launch]\nversion = 1\n[supervisor]\nworker = "connection"\n[listen]\nlistener = "127.0.0.1:0"\n')
         assert own.returncode != 0 and "main takes no Socket" in own.stderr, own.stderr
         old = build(work, "old", WORKER, '[launch]\nversion = 1\n[listen]\nsocket = "127.0.0.1:0"\n' + LIMITS)
-        assert old.returncode == 0, old.stderr
+        assert old.returncode != 0 and not (work / "old").exists() and 'worker = "connection"' in old.stderr, old.stderr
     print("supervisor checks passed")
 
 

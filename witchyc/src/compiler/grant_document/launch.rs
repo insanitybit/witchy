@@ -232,10 +232,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         if matches!(section.as_str(), "launch" | "flags" | "paths" | "limits" | "supervisor") { continue; }
         for key in entries.keys() { used.insert((section.as_str(), key.as_str()), false); }
     }
-    // An undeclared supervisor is noted in the review, which is what a native build shows.
-    let mut undeclared = Vec::new();
-    super::supervisor(document, parameters, super::REQUIRE_DECLARED_SUPERVISOR, &mut errors, &mut review, &mut undeclared);
-    review.extend(undeclared);
+    super::supervisor(document, parameters, &mut errors, &mut review);
     let mut kinds: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut env_names: Vec<String> = Vec::new();
     let mut secret_sources: Vec<(String, String, String)> = Vec::new();
@@ -1067,8 +1064,10 @@ mod tests {
     #[test]
     fn listener_arguments_emit_numeric_loopback_records() {
         let text = "[launch]\nversion = 1\n[flags]\nbinding = { type = \"endpoint\" }\n[listen]\nserver = { from = \"arg\", name = \"binding\" }\n";
+        let declared = "[supervisor]\nworker = \"connection\"\n";
         for (ty, tag) in [("Socket", "socket-loopback-arg"), ("Listener", "listen-loopback-arg")] {
             let entry = [parameter("server", ty)];
+            let text = &if ty == "Socket" { format!("{declared}{text}") } else { text.to_owned() };
             let wire = planned(text, &entry).unwrap();
             assert!(wire.contains(&format!("{tag}\tbinding\n")));
             let wrong_type = text.replace("type = \"endpoint\"", "type = \"path\"");
@@ -1076,9 +1075,10 @@ mod tests {
         }
         let ready = text.replace("name = \"binding\"", "name = \"binding\", ready-stdout = true");
         let socket = parameter("server", "Socket");
-        assert!(planned(&ready, &[socket]).unwrap().contains("socket-loopback-ready-arg\tbinding\n"));
+        let supervised = format!("{declared}{ready}");
+        assert!(planned(&supervised, &[socket]).unwrap().contains("socket-loopback-ready-arg\tbinding\n"));
         assert!(planned(&ready, &[parameter("server", "Listener")]).unwrap_err().contains("requires a Socket"));
-        assert!(planned(&ready, &[parameter("server", "Socket"), parameter("output", "Console<Write>")])
+        assert!(planned(&supervised, &[parameter("server", "Socket"), parameter("output", "Console<Write>")])
             .unwrap_err().contains("without Console<Write>"));
     }
 
@@ -1289,10 +1289,10 @@ deadline-ms = 5000
         // A socket-entry server: outbound Net, a read file, input and Exec beside its Socket,
         // per-connection file budgets; a written file and an unbounded input refused.
         let server = [parameter("connection", "Socket"), parameter("api", "Net"), parameter("data", "Dir<Write>")];
-        let served = planned(&format!("{head}[listen]\nconnection = \"127.0.0.1:1\"\n[net]\napi = [\"a.example:1\"]\n[dirs]\ndata = {{ root = \"/srv\" }}\n[limits]\nfs-bytes-per-connection = 64\nfs-entries-per-connection = 2\n"), &server).unwrap();
+        let served = planned(&format!("{head}[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:1\"\n[net]\napi = [\"a.example:1\"]\n[dirs]\ndata = {{ root = \"/srv\" }}\n[limits]\nfs-bytes-per-connection = 64\nfs-entries-per-connection = 2\n"), &server).unwrap();
         assert!(served.contains("limit\tfs-bytes-per-connection\t64\n") && served.contains("limit\tfs-entries-per-connection\t2\n"), "{served}");
-        assert!(refused("[listen]\nconnection = \"127.0.0.1:1\"\n[files]\nout = { path = \"/srv/o\" }\n", &[parameter("connection", "Socket"), parameter("out", "File<Write>")]).contains("socket-entry server"));
-        assert!(refused("[listen]\nconnection = \"127.0.0.1:1\"\n[input]\nin = { stdin = true }\n", &[parameter("connection", "Socket"), parameter("in", "Console<Read>")]).contains("input-bytes"));
+        assert!(refused("[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:1\"\n[files]\nout = { path = \"/srv/o\" }\n", &[parameter("connection", "Socket"), parameter("out", "File<Write>")]).contains("socket-entry server"));
+        assert!(refused("[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:1\"\n[input]\nin = { stdin = true }\n", &[parameter("connection", "Socket"), parameter("in", "Console<Read>")]).contains("input-bytes"));
         assert!(refused("[limits]\nfs-entries-per-connection = 2\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("limits a grant main does not take"));
         assert!(refused("[flags]\nx = { type = \"path\", secret = true }\n[dirs]\ndata = { root = { from = \"arg\", name = \"x\" } }\n", &dir).contains("a secret argument is a descriptor"));
         // Kinds the runtime cannot bind or keep apart.
@@ -1339,7 +1339,7 @@ deadline-ms = 5000
         assert!(refused("[secrets]\na = { use = \"seal\", from = \"fd:4\" }\nb = { use = \"reveal-bytes\", from = { from = \"fd\", number = 4 } }\n", &[parameter("a", "Secret<Seal>"), parameter("b", "Secret<Reveal>")]).contains("one source reaches one slot"));
         assert!(refused("[flags]\nk = { type = \"fd\", secret = true }\n[dirs]\nd = { root = { from = \"arg\", name = \"k\" } }\n", &[parameter("d", "Dir<Read>")]).contains("reaches only a secret"));
 
-        let tls = "[listen]\nsocket = \"127.0.0.1:0\"\n[secrets]\nissuer = { use = \"sign/tls13/server-p384\", from = \"fd:3\" }\n";
+        let tls = "[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n[secrets]\nissuer = { use = \"sign/tls13/server-p384\", from = \"fd:3\" }\n";
         let server = [parameter("socket", "Socket"), parameter("issuer", "TlsSigner")];
         let wire = planned(&format!("{head}{tls}"), &server).unwrap();
         assert!(wire.contains("secret\tissuer\tsign/tls13/server-p384\tfd\t3\n"), "{wire}");

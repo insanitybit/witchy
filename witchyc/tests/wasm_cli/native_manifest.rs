@@ -1009,7 +1009,7 @@ fn manifest_socket_entry_server() {
     for byte in b"a.txt" { source.push_str(&format!("    root.raw_path_byte(U8.truncate({byte}))\n")); }
     source.push_str("    let file = root.raw_open_file()\n    let byte = file.raw_read_byte()\n    let closed = file.raw_close()\n    let sent = socket.raw_send_byte(U8.truncate(byte))\n    let done = socket.raw_close()\n");
     // Let the manifest-bound server acquire and hold the port it announces.
-    let manifest = "[launch]\nversion = 1\n[listen]\nsocket = \"127.0.0.1:0\"\n[dirs]\nroot = { root = { from = \"cwd\", path = \"root\" }, rights = [\"Read\"] }\n[limits]\nconnections = 2\nconnection-deadline-ms = 2000\ndeadline-ms = 5000\n";
+    let manifest = "[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n[dirs]\nroot = { root = { from = \"cwd\", path = \"root\" }, rights = [\"Read\"] }\n[limits]\nconnections = 2\nconnection-deadline-ms = 2000\ndeadline-ms = 5000\n";
     let built = build(&fixture, "server", &source, manifest);
     assert!(built.status.success(), "{built:?}");
     let log = fixture.0.join("server.stderr");
@@ -1308,7 +1308,7 @@ fn manifest_socket_server_with_file_input_net_and_exec() {
     // The first connection reads a second byte of the file: past its one byte, its worker
     // stops (and what it queued is not sent); the second connection's budget is its own.
     source.push_str("    if c == 97:\n        let g = socket.raw_send_byte(U8.truncate(file.raw_read_byte()))\n    let done = socket.raw_close()\n");
-    let manifest = format!("[launch]\nversion = 1\n[listen]\nsocket = \"127.0.0.1:0\"\n[files]\nfile = {{ from = \"cwd\", path = \"f.txt\" }}\n[input]\ninput = {{ stdin = true }}\n[net]\napi = [\"{up}\"]\n[exec]\nexec = {{ dir = \"{}\", programs = [\"greet\"] }}\n[dirs]\ndata = {{ root = {{ from = \"cwd\", path = \"data\" }}, rights = [\"Write\"] }}\n[limits]\nconnections = 2\nconnection-deadline-ms = 3000\ndeadline-ms = 10000\ninput-bytes = 4\nfs-bytes-per-connection = 1\nfs-entries-per-connection = 1\n", root.join("bin").display());
+    let manifest = format!("[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n[files]\nfile = {{ from = \"cwd\", path = \"f.txt\" }}\n[input]\ninput = {{ stdin = true }}\n[net]\napi = [\"{up}\"]\n[exec]\nexec = {{ dir = \"{}\", programs = [\"greet\"] }}\n[dirs]\ndata = {{ root = {{ from = \"cwd\", path = \"data\" }}, rights = [\"Write\"] }}\n[limits]\nconnections = 2\nconnection-deadline-ms = 3000\ndeadline-ms = 10000\ninput-bytes = 4\nfs-bytes-per-connection = 1\nfs-entries-per-connection = 1\n", root.join("bin").display());
     let built = build(&fixture, "server", &source, &manifest);
     assert!(built.status.success(), "{built:?}");
     let plan = String::from_utf8(fixture.run(&["native-plan", "server.wy", "server.grants.toml"]).stdout).unwrap();
@@ -1354,7 +1354,7 @@ fn manifest_socket_server_stops_exec_at_connection_deadline() {
     let mut slow = String::from("fn main(socket: Socket, exec: Exec):\n    let c = socket.raw_recv_byte()\n");
     for byte in b"slow" { slow.push_str(&format!("    exec.raw_name_byte(U8.truncate({byte}))\n")); }
     slow.push_str("    let run = exec.raw_run()\n    let done = socket.raw_close()\n");
-    let slow_plan = format!("[launch]\nversion = 1\n[listen]\nsocket = \"127.0.0.1:0\"\n[exec]\nexec = {{ dir = \"{}\", programs = [\"slow\"] }}\n[limits]\nconnections = 1\nconnection-deadline-ms = 1000\ndeadline-ms = 8000\n", root.join("bin").display());
+    let slow_plan = format!("[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n[exec]\nexec = {{ dir = \"{}\", programs = [\"slow\"] }}\n[limits]\nconnections = 1\nconnection-deadline-ms = 1000\ndeadline-ms = 8000\n", root.join("bin").display());
     // The deadline gives the shell time to record its PIDs before it fires: at 200 ms a host at
     // load 100 stopped the worker before `/bin/sh` had started, and the probe never appeared. The
     // program sleeps 5 s, so only the deadline can stop it within the bound below.
@@ -1419,9 +1419,9 @@ fn declared_supervisor_serves_on_after_a_worker_traps_and_one_times_out() {
     // The declaration fits only a `main` that takes a `Socket`.
     let own = build(&fixture, "own", "fn main(listener: Listener):\n    return\n", "[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nlistener = \"127.0.0.1:0\"\n");
     assert!(!own.status.success() && String::from_utf8_lossy(&own.stderr).contains("main takes no Socket"), "{own:?}");
-    // Without it the build is still accepted, and says what to add.
+    // Without it the build is refused, and says what to add: no parameter type selects a supervisor.
     let undeclared = build(&fixture, "old", worker, &format!("[launch]\nversion = 1\n[listen]\nsocket = \"127.0.0.1:0\"\n{limits}"));
-    assert!(undeclared.status.success(), "{undeclared:?}");
+    assert!(!undeclared.status.success() && String::from_utf8_lossy(&undeclared.stderr).contains("worker = \"connection\""), "{undeclared:?}");
 }
 
 #[test]
@@ -1471,7 +1471,7 @@ fn manifest_server_stop_terminates_its_exec_program() {
     let mut slow = String::from("fn main(socket: Socket, exec: Exec):\n    let c = socket.raw_recv_byte()\n");
     for byte in b"slow" { slow.push_str(&format!("    exec.raw_name_byte(U8.truncate({byte}))\n")); }
     slow.push_str("    let run = exec.raw_run()\n    let done = socket.raw_close()\n");
-    let slow_plan = format!("[launch]\nversion = 1\n[listen]\nsocket = \"127.0.0.1:0\"\n[exec]\nexec = {{ dir = \"{}\", programs = [\"slow\"] }}\n[limits]\nconnections = 1\nconnection-deadline-ms = 30000\ndeadline-ms = 60000\n", root.join("bin").display());
+    let slow_plan = format!("[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n[exec]\nexec = {{ dir = \"{}\", programs = [\"slow\"] }}\n[limits]\nconnections = 1\nconnection-deadline-ms = 30000\ndeadline-ms = 60000\n", root.join("bin").display());
     assert!(build(&fixture, "slow", &slow, &slow_plan).status.success());
     // The server picks its own port and announces it: a port probed here and released could be
     // taken by another test's listener before the server binds it.

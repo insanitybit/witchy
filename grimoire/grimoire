@@ -5063,15 +5063,19 @@ def service_files(name):
                        '[grants]\ndocument = "main.grants.toml"\nallocator = true\n'
                        "# output = true   # with console: Console<Write> in main, for a log on standard output\n",
         "main.grants.toml": "# Everything a run may reach, bound to main's parameters by name.\n"
+                            "[supervisor]\n"
+                            "# Said here, never inferred: the host accepts connections and runs main once for each,\n"
+                            "# in a new instance. A program that accepts its own takes a Listener and omits this.\n"
+                            'worker = "connection"\n\n'
                             "[listen]\n"
-                            "# main(connection: Socket): the engine accepts on this address and runs main once for each connection.\n"
+                            "# The address the host accepts on for main(connection: Socket).\n"
                             'connection = "127.0.0.1:8080"\n'
                             "[dirs]\n"
                             "# main(data: Dir): what outlives a connection. Nothing is kept in memory between them.\n"
                             'data = { root = "data", rights = ["Read", "Write"] }\n',
         "main.policy": SERVICE_POLICY,
-        "main.wy": f"// {name}: a service. main takes a Socket, so the engine accepts each connection on the\n"
-                   "// granted address and runs main once for it, in a new instance: memory, heap and handles\n"
+        "main.wy": f"// {name}: a service. Its grant document declares a supervisor of connection workers, so the host\n"
+                   "// accepts each connection and runs main once for it, in a new instance: memory, heap and handles\n"
                    "// are new each time. A connection that traps, or runs out of its instructions or its time,\n"
                    "// ends alone, and the service goes on. State that outlives a connection is kept in `data`.\n"
                    "//\n"

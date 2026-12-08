@@ -295,10 +295,12 @@ engine's `--args=COUNT:BYTES`; the words are the launcher's `--arg=WORD`, one ea
 without the grant or over it (`host/args.wy`, `host/args-over.traps.wy`). A word is bytes:
 never a flag, never a path the engine opens.
 
-**A program for one connection: `main(connection: Socket)`.** A `main` that takes a `Socket`
-instead of a `Listener` is run once for each connection: the engine listens on the granted
-address (`[listen] connection = "127.0.0.1:8080"`, the same grant; `wasm-grants` adds
-`--instance-per-connection`), accepts, and starts a new instance of the module for each
+**A program for one connection: `main(connection: Socket)`.** No parameter type selects how
+a program is run. A `main` that takes a `Socket` is a connection worker, and its grant
+document says who runs it: `[supervisor]` with `worker = "connection"`
+([supervisor.md](supervisor.md)); a document without it is refused, and a run by hand says
+it with `--instance-per-connection`. The engine then listens on the granted
+address (`[listen] connection = "127.0.0.1:8080"`, the same grant as a listener's), accepts, and starts a new instance of the module for each
 connection, with that connection as the `Socket` and everything else `main` takes granted
 again. Memory, the heap and every handle are new each time: nothing is in memory between
 connections, and state that outlives one is kept where the host holds it, in a granted `Dir`.

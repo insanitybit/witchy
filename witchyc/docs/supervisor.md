@@ -43,12 +43,12 @@ The compiler holds the declaration to the program:
 | --- | --- | --- |
 | `[supervisor]` | takes a `Socket` | Accepted. |
 | `[supervisor]` | takes no `Socket` | Refused: a server that accepts its own connections takes a `Listener` and declares no supervisor. |
-| none | takes a `Socket` | Accepted for now, with `undeclared supervisor: ...` and what to add. See below. |
+| none | takes a `Socket` | Refused, with what to add. |
 | `[supervisor]` with another `worker`, or another entry | any | Refused. |
 
 ## What the supervisor keeps
 
-Declared or not, the host's contract is the one the socket entry has had. Each line
+The host's contract is the one the socket entry has had. Each line
 names where it is tested.
 
 | Contract | Test |
@@ -68,22 +68,20 @@ launch plan a native executable embeds are the same with and without them, so a
 document can be migrated before the host that runs it is replaced. Coven's six
 documents for its four workers and the two native Linux test documents are migrated.
 
-A document for a `Socket` program without `[supervisor]` is obsolete. It is still
-accepted, and the compiler says:
+A document for a `Socket` program without `[supervisor]` is refused:
 
 ```
-undeclared supervisor: main takes a Socket, so the host accepts connections and runs
-main once for each in a new instance, and the document does not say so: declare it,
-`[supervisor]` with `worker = "connection"`. ...
+[supervisor]: main takes a Socket, so the host accepts connections and runs main once
+for each in a new instance, and the document does not say so: declare it, `[supervisor]`
+with `worker = "connection"`. A program that accepts its own connections takes a
+`Listener` instead
 ```
 
-## What is not decided
+## Nothing is inferred
 
-Refusing an undeclared supervisor reverses part of the decision of 2026-11-22 ("the
-mode is the program's shape, and the shape is `main`'s parameters"): the shape would
-no longer be enough. `REQUIRE_DECLARED_SUPERVISOR` in
-`src/compiler/grant_document.rs` is that switch. It is off. With it on, the warning
-above becomes the refusal, with the same text; the unit test
-`a_supervisor_is_declared_exactly_when_main_takes_a_socket` runs both. A development
-build run with host flags and no document (`--listen=... --instance-per-connection`)
-has no document to declare in, and the same decision has to say what becomes of it.
+No parameter type selects how a program is run. `main` runs once in its process, with
+what its signature asks for handed to it; who starts that process, and how often, is
+written down. In a grant document that is `[supervisor]`. In a run by hand with host
+flags it is `--instance-per-connection`, without which both hosts refuse a `Socket`
+entry. This reverses part of the decision of 2026-11-22 and was signed off on
+2026-12-08 (docs/decisions.md, "No implicit supervisor").

@@ -897,6 +897,7 @@ class RunGrants(unittest.TestCase):
             self.assertTrue(Path("tide-desk/data").is_dir())
             entry, document, grants = cli.read_project(Path("tide-desk/witchy.toml").resolve())
             granted = cli.tomllib.loads(document.read_text())
+            self.assertEqual(granted["supervisor"], {"worker": "connection"})
             self.assertEqual(granted["listen"], {"connection": "127.0.0.1:8080"})
             self.assertEqual(cli.read_directory_grants(document, granted), {"data": ("data", "read,write")})
             self.assertIn("fn main(connection: Socket, data: Dir, allocator: Allocator):", entry.read_text())

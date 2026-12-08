@@ -4216,16 +4216,23 @@ Built: `[supervisor]` with `worker = "connection"` (docs/supervisor.md),
 checked against `main` in both grant compilers, shown in the review, with
 Coven's worker documents and the native test documents migrated. It emits
 no flag and no launch-plan record, so hosts and deployed plans are as they
-were. Not done: refusing a `Socket` program whose document does not
-declare it. That is one constant, `REQUIRE_DECLARED_SUPERVISOR`, with the
-diagnostic written and tested; until it is turned, the same text is a
-warning.
+were. At this point an undeclared document was still accepted, with a
+warning. The next entry ends that.
 
-Evidence for the decision. For: the declaration sits where an operator
-reviews grants, and the six migrated documents needed two lines each. The
-host contract is unchanged and tested either way. Against, or to settle
-first: a development build run with flags and no document has nowhere to
-declare; `witchyc grants` output is consumed by Grimoire, whose project
-files generate documents (it passes the new section through untouched, and
-its own templates are for `Listener` programs).
+## No implicit supervisor (2026-12-08)
+
+Signed off: a parameter type never selects how a program is run. A grant
+document for a `main` that takes a `Socket` is refused unless it declares
+`[supervisor]` with `worker = "connection"`; the diagnostic says what to
+add, and that a program accepting its own connections takes a `Listener`.
+This reverses the half of "An instance for each connection" (2026-11-22)
+that made the shape of `main` enough. The warning and its switch are gone.
+
+A run by hand with host flags was never implicit: both hosts refuse a
+`Socket` entry without `--instance-per-connection`, and that flag is the
+declaration there. Nothing changes for it.
+
+The rule a reader can hold: `main` runs once in its process, with what its
+signature asks for handed to it. Who starts that process, and how often, is
+written in the document or on the command line, never inferred.
 

@@ -31,7 +31,7 @@ fn with_service(command: &mut Command, fd: i32) {
 fn native_local_service_retires_a_malformed_reply() {
     let fixture = Fixture::new();
     let manifest = format!(
-        "[launch]\nversion = 1\n[listen]\nconnection = \"127.0.0.1:0\"\n[local_service]\nservice = \"fd:{SERVICE_FD}\"\n[limits]\nconnections = 3\ndeadline-ms = 5000\nconnection-deadline-ms = 2000\nlocal-service-reply-bytes = 2\nnet-bytes-per-connection = 11\n"
+        "[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:0\"\n[local_service]\nservice = \"fd:{SERVICE_FD}\"\n[limits]\nconnections = 3\ndeadline-ms = 5000\nconnection-deadline-ms = 2000\nlocal-service-reply-bytes = 2\nnet-bytes-per-connection = 11\n"
     );
     fs::write(fixture.0.join("service.toml"), manifest).unwrap();
     let source = r#"import local_service
