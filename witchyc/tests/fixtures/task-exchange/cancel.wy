@@ -1,0 +1,185 @@
+// What a task told to stop leaves behind, by how far its request got, in an exchange that
+// holds two requests.
+//
+// - `c` waits for room and gets its command back (`Cancelled`): 800 + its amount, 804.
+// - `b` has handed its command over and the server has not taken it (`Withdrawn`, 700): the
+//   server disposes of it when it reaches it, and the counter never sees its 2.
+// - `a`'s command is taken and applied, and `a` is told to stop before the answer
+//   (`Abandoned`, 600): the effect stands, and the reply is disposed of where it is given.
+//
+// Then a ticket kept from `a`'s request is answered again after its slot has gone to `d`:
+// the answer reaches no one, and `d` gets its own reply, the counter after its 8: 9.
+//
+// Last the exchange shuts with `e` and `f` waiting to be taken (`Dropped`, 500 each) and `g`
+// waiting for room (`Closed`, 400 + its amount): none is applied, and the counter stays 9.
+import console
+import discard_core
+import tasks
+import scheduler
+import task_group
+import task_exchange
+
+type Command:
+    Add(U64)
+    Read
+
+type Reply:
+    Total(U64)
+
+impl Discard for Command:
+    fn discard(self: Command):
+        match move self:
+            Add(amount):
+                return
+            Read:
+                return
+
+impl Discard for Reply:
+    fn discard(self: Reply):
+        match move self:
+            Total(now):
+                return
+
+fn client(port: Port<Command, Reply>, amount: U64) -> U64 suspends:
+    var mine = move port
+    var seen: U64 = 0
+    match mine.call(Add(amount)):
+        Ok(reply):
+            match move reply:
+                Total(now):
+                    seen = now
+        Err(why):
+            match move why:
+                Cancelled(command):
+                    command.discard()
+                    seen = 800 + amount
+                Closed(command):
+                    command.discard()
+                    seen = 400 + amount
+                Withdrawn:
+                    seen = 700
+                Abandoned:
+                    seen = 600
+                Dropped:
+                    seen = 500
+                NoScheduler(command):
+                    command.discard()
+                    seen = 990000
+    mine.close()
+    return seen
+
+fn collect(group: &mut TaskGroup<U64>) -> U64 suspends:
+    var sum: U64 = 0
+    while group.len() > 0:
+        match group.next():
+            Ok(pair):
+                let (handle, ended) = move pair
+                match move ended:
+                    Completed(value):
+                        sum += value
+                    Unstarted:
+                        sum += 50000
+            Err(why):
+                return 990000
+    return sum
+
+fn apply(world: &mut U64, command: Command) -> Reply:
+    match move command:
+        Add(amount):
+            *world = *world + amount
+        Read:
+            return Total(*world)
+    return Total(*world)
+
+fn serve(own: &Allocator) -> Result<U64, U64> suspends:
+    var world: U64 = 0
+    var out: U64 = 0
+    using var desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
+        using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
+            let Ok(pa): Port<Command, Reply> = desk.port(own) else Err(code):
+                return Err(2)
+            let Ok(a): Handle = group.spawn(fn() -> U64: client(move pa, 1)) else Err(refused):
+                return Err(3)
+            let Ok(pb): Port<Command, Reply> = desk.port(own) else Err(code):
+                return Err(2)
+            let Ok(b): Handle = group.spawn(fn() -> U64: client(move pb, 2)) else Err(refused):
+                return Err(3)
+            let Ok(pc): Port<Command, Reply> = desk.port(own) else Err(code):
+                return Err(2)
+            let Ok(c): Handle = group.spawn(fn() -> U64: client(move pc, 4)) else Err(refused):
+                return Err(3)
+            pass()
+            if desk.len() != 2 || desk.ports() != 3:
+                return Err(10)
+            group.cancel(b)
+            group.cancel(c)
+            pass()
+            let Ok(first): (Ticket, Command) = desk.next() else Err(why):
+                return Err(4)
+            let (kept, command) = move first
+            let reply = apply(&mut world, move command)
+            group.cancel(a)
+            pass()
+            desk.reply(kept, move reply)
+            // `b`'s command is reached here, and disposed of.
+            match desk.try_next():
+                Ok(found):
+                    match move found:
+                        Some(pair):
+                            let (ticket, unexpected) = move pair
+                            unexpected.discard()
+                            return Err(11)
+                        None:
+                            out = 0
+                Err(why):
+                    return Err(4)
+            if desk.len() != 0 || world != 1:
+                return Err(12)
+            out += collect(&mut group)
+            if desk.ports() != 0:
+                return Err(13)
+
+            // A ticket outlives its request: the slot is `d`'s now.
+            let Ok(pd): Port<Command, Reply> = desk.port(own) else Err(code):
+                return Err(2)
+            let Ok(d): Handle = group.spawn(fn() -> U64: client(move pd, 8)) else Err(refused):
+                return Err(3)
+            let Ok(second): (Ticket, Command) = desk.next() else Err(why):
+                return Err(4)
+            let (ticket, later) = move second
+            if ticket.slot != kept.slot || ticket.generation == kept.generation:
+                return Err(14)
+            desk.reply(kept, Total(999))
+            pass()
+            let answer = apply(&mut world, move later)
+            desk.reply(ticket, move answer)
+            out += collect(&mut group)
+
+            // Shutting with requests waiting.
+            for amount in [16, 32, 64]:
+                let Ok(port): Port<Command, Reply> = desk.port(own) else Err(code):
+                    return Err(2)
+                let size: U64 = *amount
+                let Ok(child): Handle = group.spawn(fn() -> U64: client(move port, size)) else Err(refused):
+                    return Err(3)
+            pass()
+            desk.shut()
+            out += collect(&mut group)
+            if desk.len() != 0 || desk.ports() != 0:
+                return Err(15)
+            return Ok(world * 100000 + out)
+
+fn all(own: Allocator) suspends:
+    match serve(&own):
+        Ok(value):
+            report(value)
+        Err(code):
+            report(90000000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

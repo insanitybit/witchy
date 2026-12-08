@@ -1,0 +1,1 @@
+a function with a contract cannot hold a scope: leaving its block drains it (`TaskGroup.drain`)

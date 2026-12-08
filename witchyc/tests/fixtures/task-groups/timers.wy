@@ -1,0 +1,104 @@
+// A child advances while its parent is paused on something of its own. The parent sleeps
+// once, for 120 ms, and never waits on its group meanwhile; the child sleeps three times,
+// 10 ms each, and finishes. When the parent wakes, the child has already finished: the
+// scheduler stepped it, since nothing else could have.
+//
+// Then a stale wakeup. A task pauses on a 30 ms timer and is told to stop; it finishes
+// without ending its timer. Its slot is taken by a task that pauses on a 90 ms timer of its
+// own and says which entry woke it. The first task's wait entries went with its
+// registration, so the second is woken by its own timer, not by the first one's.
+import console
+import net
+import tasks
+import scheduler
+import task_group
+
+fn naps(clock: Clock) -> U64 suspends:
+    var slept: U64 = 0
+    for turn in 0..3:
+        match clock.sleep(10):
+            Ok:
+                slept += 1
+            Err(error):
+                return 900
+    return slept
+
+fn stale(clock: Clock) -> U64 suspends:
+    let timer = clock.timer(clock.now_ms() + 30)
+    let woke = pause_for(timer)
+    return 0
+
+fn own_timer(clock: Clock) -> U64 suspends:
+    let timer = clock.timer(clock.now_ms() + 90)
+    let woke = pause_for(timer)
+    clock.end_timer(timer)
+    if entry_slot(woke) == entry_slot(timer):
+        return 1
+    return 0
+
+fn body(own: &Allocator, clock: &Clock) -> Result<(), U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 4096)?:
+        let theirs = clock.share()
+        let Ok(child): Handle = group.spawn(fn() -> U64: naps(move theirs)) else Err(refused):
+            return Err(1)
+        if let Err(_) = clock.sleep(120):
+            return Err(2)
+        match group.finished(child):
+            Ok(done):
+                if done:
+                    report(100)
+            Err(why):
+                return Err(3)
+        match group.join(child):
+            Ok(ended):
+                match move ended:
+                    Completed(slept):
+                        report(slept * 10)
+                    Unstarted:
+                        return Err(4)
+            Err(why):
+                return Err(5)
+        // The stale wakeup: the same slot, one task after another.
+        let first = clock.share()
+        let Ok(old): Handle = group.spawn(fn() -> U64: stale(move first)) else Err(refused):
+            return Err(6)
+        pass()
+        group.cancel(old)
+        match group.join(old):
+            Ok(ended):
+                match move ended:
+                    Completed(value):
+                        report(value)
+                    Unstarted:
+                        return Err(7)
+            Err(why):
+                return Err(8)
+        let second = clock.share()
+        let Ok(fresh): Handle = group.spawn(fn() -> U64: own_timer(move second)) else Err(refused):
+            return Err(9)
+        match group.join(fresh):
+            Ok(ended):
+                match move ended:
+                    Completed(mine):
+                        report(mine)
+                    Unstarted:
+                        return Err(10)
+            Err(why):
+                return Err(11)
+        return Ok(())
+
+fn all(own: Allocator, clock: Clock) suspends:
+    match body(&own, &clock):
+        Ok:
+            report(0)
+        Err(code):
+            report(9000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator, listener: Listener, clock: Clock):
+    let own = allocator.share()
+    let ticks = clock.share()
+    match run(&allocator, &listener, 8192, 16, fn() -> (): all(move own, move ticks)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

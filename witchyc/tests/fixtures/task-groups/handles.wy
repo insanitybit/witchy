@@ -1,0 +1,112 @@
+// Handles and generations. A result is taken once: joining the same handle again is refused
+// as stale, and so is a handle kept from a slot's earlier task once the slot holds another.
+// A task that finished before anything waited for it is still found finished (the state
+// decides, not a wakeup). A group that holds a task cannot be closed.
+import console
+import tasks
+import scheduler
+import task_group
+
+fn give(own: Allocator, value: U64) -> U64 suspends:
+    return value
+
+fn show(ended: Ended<U64>) -> U64:
+    match move ended:
+        Completed(value):
+            return value
+        Unstarted:
+            return 0
+
+fn body(own: &Allocator) -> Result<(), U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
+        // Nothing started: nothing to wait for.
+        match group.next():
+            Ok(pair):
+                report(900)
+            Err(why):
+                match why:
+                    Empty:
+                        report(1)
+                    _:
+                        report(901)
+        let a = own.share()
+        let Ok(first): Handle = group.spawn(fn() -> U64: give(move a, 20)) else Err(refused):
+            return Err(1)
+        // The one slot is taken: the work comes back.
+        let b = own.share()
+        match group.spawn(fn() -> U64: give(move b, 30)):
+            Ok(handle):
+                report(902)
+            Err(refused):
+                match move refused:
+                    Full(work):
+                        report(2)
+                    _:
+                        report(903)
+        // Let the first task finish before anything waits for it.
+        var spins: U64 = 0
+        while spins < 3:
+            match group.finished(first):
+                Ok(done):
+                    if done:
+                        spins = 3
+                Err(why):
+                    return Err(2)
+            pass()
+            spins += 1
+        match group.join(first):
+            Ok(ended):
+                report(show(move ended))
+            Err(why):
+                return Err(3)
+        match group.join(first):
+            Ok(ended):
+                report(904)
+            Err(why):
+                match why:
+                    Stale:
+                        report(4)
+                    _:
+                        report(905)
+        // The slot is used again; the old handle still names nothing.
+        let c = own.share()
+        let Ok(second): Handle = group.spawn(fn() -> U64: give(move c, 400)) else Err(refused):
+            return Err(4)
+        match group.join(first):
+            Ok(ended):
+                report(906)
+            Err(why):
+                report(8)
+        match group.join(second):
+            Ok(ended):
+                report(show(move ended))
+            Err(why):
+                return Err(5)
+        return Ok(())
+
+fn closing(own: Allocator) suspends:
+    let done = body(&own)
+    // A group that holds a task is not closed: it comes back, and is drained.
+    let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 1, 2048) else Err(code):
+        return
+    var group = move made
+    let d = own.share()
+    match group.spawn(fn() -> U64: give(move d, 5)):
+        Ok(handle):
+            report(0)
+        Err(refused):
+            report(907)
+    match group.close():
+        Ok:
+            report(908)
+        Err(back):
+            report(1000)
+            back.drain()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 8192, 8, fn() -> (): closing(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

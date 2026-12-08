@@ -1,0 +1,76 @@
+// Typed refusals, the work handed back each time.
+//
+// - Stepped by code that is no scheduler (`run_task`, a plain `step`), a group starts
+//   nothing: `NoScheduler`.
+// - A scheduler made for two tasks steps the program's first task and one more: a second
+//   task of a group is refused, `AtLimit`, and can be started once the first has finished.
+import console
+import net
+import tasks
+import scheduler
+import task_group
+
+fn give(own: Allocator, value: U64) -> U64 suspends:
+    return value
+
+fn show(refused: Refused<U64>) -> U64:
+    return 0
+
+fn try_group(own: Allocator) suspends:
+    let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 2, 2048) else Err(code):
+        return
+    using var group = move made:
+        let a = own.share()
+        match group.spawn(fn() -> U64: give(move a, 1)):
+            Ok(handle):
+                report(1)
+            Err(refused):
+                match move refused:
+                    NoScheduler(work):
+                        report(20)
+                    _:
+                        report(900)
+        let b = own.share()
+        match group.spawn(fn() -> U64: give(move b, 1)):
+            Ok(handle):
+                report(1)
+            Err(refused):
+                match move refused:
+                    NoScheduler(work):
+                        report(20)
+                    AtLimit(work):
+                        report(300)
+                        // The first finishes and frees its place with the scheduler.
+                        match group.next():
+                            Ok(pair):
+                                match group.spawn(move work):
+                                    Ok(handle):
+                                        report(1)
+                                    Err(again):
+                                        report(901)
+                            Err(why):
+                                report(902)
+                    _:
+                        report(903)
+        while group.len() > 0:
+            match group.next():
+                Ok(pair):
+                    report(0)
+                Err(why):
+                    return
+
+fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
+    // No scheduler: `run_task` steps its task with a `Waiting`.
+    let first = allocator.share()
+    match run_task(&allocator, &listener, 8192, fn() -> (): try_group(move first)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(code):
+            console.line("failed")
+    // A scheduler with room for two.
+    let second = allocator.share()
+    match run_local(&allocator, 8192, 2, fn() -> (): try_group(move second)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

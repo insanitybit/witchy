@@ -1,0 +1,19 @@
+// A task cannot name a request to the scheduler by a number of its own: only `memory.ask`
+// pauses with a token of that class, and any other pause given one loses bit 60. Here the
+// forged token (SCHEDULER + 4096) reaches the scheduler as "also wait" for an entry no host
+// has, which reads closed at once: the task goes on, and nothing at address 4096 is read.
+import console
+import tasks
+import scheduler
+
+fn forge(own: Allocator) suspends:
+    let woke = memory.pause(SCHEDULER + 4096)
+    report(7)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 4096, 4, fn() -> (): forge(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

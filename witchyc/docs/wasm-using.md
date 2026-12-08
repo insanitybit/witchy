@@ -109,3 +109,11 @@ Unit tests in `using.rs` fix where the discards go.
 ## Not yet
 
 - No `using` without a name, and no disposer other than `Discard`.
+
+## Scopes that drain
+
+A type that implements `Drain` (`import tasks`), `fn drain(self: Self) suspends`, is
+disposed of by `drain` in place of `discard`. Its `using` block may then pause at every
+exit, and is checked as a pause there: refused in `main`, inside `nosuspend:`, in a
+function with a contract, and in a `pub` function whose signature does not say `suspends`.
+[Task groups](wasm-task-groups.md) and [task exchanges](wasm-task-exchange.md) are such types.

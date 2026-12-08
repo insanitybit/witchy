@@ -149,6 +149,8 @@ impl Lower<'_> {
                 let element = if op == BoxOp::FreshPosition {
                     self.layouts.position_ids = true;
                     0
+                } else if op == BoxOp::PauseToken {
+                    0
                 } else { self.element_layout(id)? };
                 let args = vs.into_iter().map(|v| self.expr(v, locals)).collect::<Result<_>>()?;
                 c::Value::BoxOp(op, element, args)

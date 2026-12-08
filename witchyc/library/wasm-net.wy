@@ -673,12 +673,15 @@ impl Waiting:
                             outcome.parked = true
                             going = false
                     else:
-                        if token >= ALSO:
-                            outcome.extras += 1
-                            (*waiting).record(allocator, token - ALSO, index)
-                        else:
-                            outcome.entry = token
-                            going = false
+                        // A request to a scheduler (SCHEDULER and up), which this is not,
+                        // stays unanswered, and the task is stepped again.
+                        if token < SCHEDULER:
+                            if token >= ALSO:
+                                outcome.extras += 1
+                                (*waiting).record(allocator, token - ALSO, index)
+                            else:
+                                outcome.entry = token
+                                going = false
         return outcome
 
     // Keeps `entry` for task `owner`, as a request only: what a task pauses with is never

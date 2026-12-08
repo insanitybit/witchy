@@ -1,0 +1,67 @@
+// Typed results, each taken exactly once. A hundred tasks at a time (more than the 32 that
+// `join` and `first` step) each give back a String; `next` takes every one. With a small
+// heap, fifty rounds would run out of memory if a result or a task's block were kept, and
+// would fault if one were released twice.
+import console
+import tasks
+import string
+import text
+import scheduler
+import task_group
+
+fn write(own: Allocator, number: U64) -> Result<String, U64> suspends:
+    var text = String.with_capacity(&own, 64)?
+    if let Err(_) = text.push_u64(&own, number):
+        text.close()
+        return Err(1)
+    report(1)
+    return Ok(move text)
+
+fn round(own: &Allocator, base: U64) -> Result<U64, U64> suspends:
+    using var group: TaskGroup<Result<String, U64>> = TaskGroup.new(own, 100, 2048)?:
+        var started: U64 = 0
+        while started < 100:
+            let mine = own.share()
+            let number = base + started
+            match group.spawn(fn() -> Result<String, U64>: write(move mine, number)):
+                Ok(handle):
+                    started += 1
+                Err(refused):
+                    return Err(2)
+        var digits: U64 = 0
+        while group.len() > 0:
+            match group.next():
+                Ok(pair):
+                    let (handle, ended) = move pair
+                    match move ended:
+                        Completed(result):
+                            match move result:
+                                Ok(text):
+                                    digits += text.byte_len()
+                                    text.close()
+                                Err(code):
+                                    return Err(3)
+                        Unstarted:
+                            return Err(4)
+                Err(why):
+                    return Err(5)
+        return Ok(digits)
+
+fn all(own: Allocator) suspends:
+    var total: U64 = 0
+    for turn in 0..50:
+        match round(&own, turn * 1000):
+            Ok(digits):
+                total += digits
+            Err(code):
+                report(900000000 + code)
+                return
+    report(total * 1000000)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 8192, 128, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

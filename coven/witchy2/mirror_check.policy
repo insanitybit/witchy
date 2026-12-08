@@ -13,8 +13,8 @@
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:d0626adff3485a27c1f6393dfae022195daa50a05beec28066d2ff83a56f30f67ec24e56cc2977d6abe3b3c1fcf928f6
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:64b458f4c10d1fdc557ca99fcb88d2e1db8eb881d0f76b781e47b010cc1eb56365c95afd8d2804072340dfe3e175dd81
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:d2b03f9e6c0475c5ee5d3d8a014d3a66916e857a2eb4a97341fb035aff82b82b6c6c226c123dda7381413cc67bb3d717
-<standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:d6351600140dea913884ea296ad3bce22b3be343baf833e3f56bbed096f5ff4c2f536a645040406e0f5d5ad9e50a7aef
-<standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:2352c41f29466c753a9a1bbd5fbc3f7d192cb78dbe7930d808dd3d8b681d5a6e2fa7ec2be050324c039a65e26b504eac
+<standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:94b0337ff08ff6560876d4e278fa0800b3340d867eff5862afe69e377baa6fe2e4f80c9219597ff270f3659c680e5272
+<standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:413d1c0ce2a9dc48add5d33c89529607ae2006088a3f7fcd89256567ac25d1982ca9bb9ad10329c00721e9c4d5d02608
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:2ec8e6250d54a0dda7289f497bc58719a7f915878f7e43358bb7c80d8682d4175f27f08ccdbdb7b7d57d7aa53b9146fb
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:c6cabc640d32d9f0ea214a3e99fc6c369dcca8dfc4201b39da949fd8c28bc84b6ec89738e503adef556c5b7c5ba6d08f
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719

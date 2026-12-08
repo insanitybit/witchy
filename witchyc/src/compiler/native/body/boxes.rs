@@ -11,6 +11,15 @@ impl Body<'_, '_> {
             let grant = self.handle(&args[0])?;
             return Ok(vec![self.runtime_value(Runtime::FreshPosition, &[grant])?]);
         }
+        if op == PauseToken {
+            // A pause's token names no storage element.
+            let given = self.one(&args[0])?;
+            let class = self.fb.ins().ushr_imm_s(given, 60);
+            let forged = self.fb.ins().icmp_imm_s(super::IntCC::Equal, class, 3);
+            let bit = self.fb.ins().uextend(super::I64, forged);
+            let bit = self.fb.ins().ishl_imm_s(bit, 60);
+            return Ok(vec![self.fb.ins().isub(given, bit)]);
+        }
         let element = self.buffer_element(id)?;
         match op {
             FreshPosition => unreachable!("handled before reading the element layout"),
@@ -38,7 +47,12 @@ impl Body<'_, '_> {
                 let stride = self.layout.storage(element)?.size;
                 Ok(vec![self.offset(base, index, stride)])
             }
-            FromLoan | PointerAddress => Ok(vec![self.one(&args[0])?]),
+            FromLoan | PointerAddress | IntoWord | FromWord => Ok(vec![self.one(&args[0])?]),
+            AskToken => {
+                let given = self.one(&args[0])?;
+                Ok(vec![self.fb.ins().iadd_imm_s(given, crate::compiler::operations::SCHEDULER_TOKENS as i64)])
+            }
+            PauseToken => unreachable!("handled before reading the element layout"),
             FromAllocation => {
                 if !self.is_direct(id)? {
                     return Err(error(super::storage::ALLOCATION_REQUIRED));

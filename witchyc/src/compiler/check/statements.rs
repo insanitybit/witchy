@@ -347,7 +347,17 @@ impl Checker<'_> {
                     let held = if self.layouts.properties(local.ty).copy { Some(true) } else { self.flow.held(local.id) };
                     match held {
                         Some(true) => {
-                            let value = self.expr(call)?;
+                            // A scope is disposed of by `drain`, which may pause: the call is
+                            // checked like any other, so the effect pass sees each exit of
+                            // the block as a place the function may pause.
+                            let drained = match (&call.kind, self.satisfies(local.ty, "Drain", &[]).is_ok()) {
+                                (a::Expression::Call(callee, arguments), true) => match &callee.kind {
+                                    a::Expression::Field(receiver, _) => Some(a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(receiver.clone(), "drain".into()), span: callee.span.clone() }), arguments.clone()), span: call.span.clone() }),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            let value = self.expr(drained.as_ref().unwrap_or(call))?;
                             self.discardable(value.ty)?;
                             out.push(Stmt::Eval(value));
                         }

@@ -120,8 +120,8 @@ impl Builder {
             Value::Aggregate(v)=>Value::Aggregate(v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Float(op,v)=>Value::Float(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::BoxOp(op, id, operands) => {
-                // Minting a position does not name a storage element.
-                let id = if op == super::operations::BoxOp::FreshPosition { 0 } else { self.buffer(id, owner, args)? };
+                // Minting a position does not name a storage element, nor does a pause's token.
+                let id = if matches!(op, super::operations::BoxOp::FreshPosition | super::operations::BoxOp::PauseToken) { 0 } else { self.buffer(id, owner, args)? };
                 Value::BoxOp(op, id, operands.into_iter().map(|value| self.expr(value, owner, args)).collect::<Result<_>>()?)
             },
             Value::Bits(op,v)=>Value::Bits(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),

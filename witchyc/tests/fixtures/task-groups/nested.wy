@@ -1,0 +1,89 @@
+// A task of a group opens a group of its own. Told to stop, the inner task leaves its block,
+// which tells its own tasks to stop and waits for them, before it finishes itself: the
+// outer block is left only when every task below it has finished. Each of the three inner
+// tasks reports 1 when it is told to stop, and the middle one 10.
+//
+// Under `race` (library/wasm-tasks.wy), which steps its two tasks itself and is no
+// scheduler, a group starts nothing: the work comes back, `NoScheduler`.
+import console
+import tasks
+import scheduler
+import task_group
+
+fn wait_forever(own: Allocator) -> U64 suspends:
+    while pause_for(signal_entry(4242)) != CANCELLED:
+        report(0)
+    report(1)
+    return 1
+
+fn middle(own: Allocator) -> U64 suspends:
+    let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 3, 2048) else Err(code):
+        return 900
+    using var group = move made:
+        for turn in 0..3:
+            let mine = own.share()
+            match group.spawn(fn() -> U64: wait_forever(move mine)):
+                Ok(handle):
+                    report(0)
+                Err(refused):
+                    return 901
+        // Waits for its tasks until it is itself told to stop.
+        match group.next():
+            Ok(pair):
+                return 902
+            Err(why):
+                report(10)
+                return 2
+
+fn outer(own: &Allocator) -> Result<(), U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 8192)?:
+        let mine = own.share()
+        let Ok(handle): Handle = group.spawn(fn() -> U64: middle(move mine)) else Err(refused):
+            return Err(1)
+        // Let the middle task start its three and wait.
+        pass()
+        pass()
+        return Ok(())
+
+fn quick(own: Allocator) suspends:
+    let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 1, 2048) else Err(code):
+        return
+    using var group = move made:
+        let mine = own.share()
+        match group.spawn(fn() -> U64: wait_forever(move mine)):
+            Ok(handle):
+                report(900)
+            Err(refused):
+                match move refused:
+                    NoScheduler(work):
+                        report(100)
+                    _:
+                        report(901)
+        return
+
+fn idle(own: Allocator) suspends:
+    while pause_for(signal_entry(4243)) != CANCELLED:
+        report(0)
+    report(1000)
+
+fn all(own: Allocator) suspends:
+    match outer(&own):
+        Ok:
+            report(0)
+        Err(code):
+            report(90000 + code)
+    let a = own.share()
+    let b = own.share()
+    match race(&own, 8192, fn() -> (): quick(move a), fn() -> (): idle(move b)):
+        Ok(which):
+            report(10000 * (which + 1))
+        Err(code):
+            report(90000)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

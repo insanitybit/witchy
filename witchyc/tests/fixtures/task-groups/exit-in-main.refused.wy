@@ -1,0 +1,11 @@
+// Refused: a group's block in `main`. `main` never pauses, and leaving the block drains the
+// group, which may: a group is opened in a task, run with `scheduler.run`.
+import tasks
+import scheduler
+import task_group
+
+fn main(allocator: Allocator):
+    let Ok(made): TaskGroup<U64> = TaskGroup.new(&allocator, 1, 2048) else Err(code):
+        return
+    using var group = move made:
+        let count = group.len()

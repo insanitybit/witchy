@@ -1,0 +1,714 @@
+// A scheduler: the code at the root of a program's tasks that steps them as what they wait
+// for becomes ready (`import scheduler`). Unlike `Waiting` (library/wasm-net.wy), it also steps
+// tasks it does not own: a task group registers each child with it, so a child advances
+// while its parent is paused on I/O of its own (docs/wasm-task-groups.md).
+//
+// A task reaches the scheduler stepping it by pausing with a request (`ask`): the address of
+// a `Request` the asker owns, in a token of its own class. Every stepper between hands the
+// token up and steps the task again at once, as it does a report, and the reply is read from
+// the request. A stepper that is no scheduler leaves the request unanswered, and the asker
+// gets `NO_SCHEDULER`.
+//
+// Registration. A registered task is a `Core` its group owns; the scheduler holds its
+// address. Registration begins when the group asks, and ends in the step in which the task
+// finishes: the scheduler writes the terminal state into the core, removes the task's wait
+// entries, frees its slot under a new generation and raises the core's signal, all before
+// that step returns and before any other task runs. The scheduler never reads a result,
+// never releases a core it does not own, and never steps a task that is not registered.
+//
+// Signals. A task waits for something another task does by pausing on a signal entry
+// (`signal_entry(key)`) after reading the state it waits for; the other changes the state
+// and raises the key (`raise`). The state decides, never the wakeup: a waiter that arrives
+// after the raise reads the state and does not wait, and a waiter woken for nothing reads
+// the state and waits again.
+import "wasm-vec.wy"
+import "wasm-option.wy"
+import "wasm-tasks.wy"
+import "wasm-net.wy"
+
+// What `ask` gives when nothing stepping the task is a scheduler.
+pub let NO_SCHEDULER = 1
+// The scheduler steps as many tasks as it was made for.
+pub let AT_LIMIT = 2
+// The registration named is over, or was never made.
+pub let STALE = 3
+
+// What a task may ask (`ask`). REGISTER(a core's word): the scheduler will step the task the
+// core is given; Ok(the registration). START(registration): queue its first step.
+// UNREGISTER(registration): forget one that was never started. CANCEL(registration): hand the
+// task CANCELLED at its pauses from now on. RAISE(key): `raise`.
+pub let REGISTER = 1
+pub let START = 2
+pub let UNREGISTER = 3
+pub let CANCEL = 4
+pub let RAISE = 5
+
+// What a task asks its scheduler, and the answer.
+pub type Request:
+    op: U64
+    a: U64
+    b: U64
+    reply: U64
+    // 0 unanswered; 1 done; otherwise why not (AT_LIMIT, STALE).
+    status: U64
+
+// A request to keep and ask with, as a word (`ask`): Err when there is no memory.
+pub fn request(allocator: &Allocator) -> Result<U64, U64>:
+    let made: Result<Box<Request>, Request> = memory.try_box(allocator, Request(0, 0, 0, 0, 0))
+    match move made:
+        Ok(owner):
+            return Ok(memory.box_into_word(move owner))
+        Err(lost):
+            return Err(1)
+
+// Gives back a request made by `request`.
+pub fn end_request(word: U64):
+    let owner: Box<Request> = memory.box_from_word(word)
+    let Request(op, a, b, reply, status) = memory.unbox(move owner)
+
+fn fill(word: U64, op: U64, a: U64, b: U64):
+    var owner: Box<Request> = memory.box_from_word(word)
+    let request = memory.box_mut(&mut owner)
+    (*request).op = op
+    (*request).a = a
+    (*request).b = b
+    (*request).reply = 0
+    (*request).status = 0
+    let kept = memory.box_into_word(move owner)
+
+fn answer(word: U64) -> Result<U64, U64>:
+    let owner: Box<Request> = memory.box_from_word(word)
+    let request = memory.box_ref(&owner)
+    let status = (*request).status
+    let reply = (*request).reply
+    let kept = memory.box_into_word(move owner)
+    if status == 1:
+        return Ok(reply)
+    if status == 0:
+        return Err(NO_SCHEDULER)
+    return Err(status)
+
+// Asks the scheduler stepping this task, with the request at `word`: Ok(its reply), or
+// Err(why not). The task goes on at once; it does not wait.
+pub fn ask(word: U64, op: U64, a: U64, b: U64) -> Result<U64, U64> suspends:
+    fill(word, op, a, b)
+    let owner: Box<Request> = memory.box_from_word(word)
+    let woke = memory.ask(move owner)
+    return answer(word)
+
+// The entry a task pauses on to wait for `key` to be raised.
+pub fn signal_entry(key: U64) -> U64:
+    return (SIGNALS + key) * 256 + 1
+
+// Signals have slots from here up (2^51); no socket, listener or timer does. The native
+// hosts number timers from 2^48 to 2^49 and socket groups from 2^47. A key is an address or
+// a small number, below 2^48, so a signal's entry stays below 2^60: `ALSO + entry` is then
+// still an ALSO token, never one of the scheduler's.
+let SIGNALS = 2251799813685248
+
+// Lets every task already queued run before this one goes on.
+pub fn pass() suspends:
+    let woke = pause_for(signal_entry(0))
+
+// Raises `key`: every task waiting on its signal entry is stepped. Err(NO_SCHEDULER).
+pub fn raise(word: U64, key: U64) -> Result<(), U64> suspends:
+    match ask(word, RAISE, key, 0):
+        Ok(reply):
+            return Ok(())
+        Err(why):
+            return Err(why)
+
+// A task a group registers: the group owns the core and the scheduler steps the task in it.
+pub type Core:
+    task: Option<Task>
+    // 0 while registered or not yet; 2 once the task has finished.
+    state: U64
+    // The signal raised when it finishes.
+    signal: U64
+
+// A core holding no task yet, as a word. Err: no memory.
+pub fn core(allocator: &Allocator, signal: U64) -> Result<U64, U64>:
+    let none: Option<Task> = None
+    let made: Result<Box<Core>, Core> = memory.try_box(allocator, Core(move none, 0, signal))
+    match move made:
+        Ok(owner):
+            return Ok(memory.box_into_word(move owner))
+        Err(lost):
+            let Core(task, state, signal_lost) = move lost
+            match move task:
+                Some(live):
+                    unreachable
+                None:
+                    return Err(1)
+
+// Puts the task a core will run into it.
+pub fn core_fill(word: U64, task: Task):
+    var owner: Box<Core> = memory.box_from_word(word)
+    let inner = memory.box_mut(&mut owner)
+    let before = (*inner).task.replace(Some(move task))
+    let kept = memory.box_into_word(move owner)
+    match move before:
+        Some(old):
+            unreachable
+        None:
+            return
+
+// Whether the task in a core has finished.
+pub fn core_finished(word: U64) -> Bool:
+    let owner: Box<Core> = memory.box_from_word(word)
+    let inner = memory.box_ref(&owner)
+    let state = (*inner).state
+    let kept = memory.box_into_word(move owner)
+    return state == 2
+
+// Gives back a core: its task, if it holds one, must have finished (closing one that has
+// not traps).
+pub fn core_end(word: U64):
+    let owner: Box<Core> = memory.box_from_word(word)
+    let Core(task, state, signal) = memory.unbox(move owner)
+    match move task:
+        Some(done):
+            done.close()
+        None:
+            return
+
+fn core_mark_finished(word: U64) -> U64:
+    var owner: Box<Core> = memory.box_from_word(word)
+    let inner = memory.box_mut(&mut owner)
+    (*inner).state = 2
+    let signal = (*inner).signal
+    let kept = memory.box_into_word(move owner)
+    return signal
+
+// Steps the task in a core with `word`: Ok when it finished, Err(the token it paused with).
+fn core_step(cell: U64, word: U64) -> Result<(), U64>:
+    var owner: Box<Core> = memory.box_from_word(cell)
+    let inner = memory.box_mut(&mut owner)
+    var stepped: Result<(), U64> = Ok(())
+    match &mut (*inner).task:
+        Some(task):
+            stepped = task.resume(word)
+        None:
+            unreachable
+    let kept = memory.box_into_word(move owner)
+    return stepped
+
+let GONE = 18446744073709551615
+let OWNED = 1
+let CANCELLING = 2
+let STARTED = 4
+
+// What a round saw.
+pub type Round:
+    // The listener has a connection waiting.
+    connections: Bool
+    // Whether anything was stepped or ready.
+    ready: Bool
+
+pub type Scheduler:
+    // The tasks stepped, four numbers to a slot: the core's word (0 for a free slot), the
+    // slot's generation, flags, and how many wait entries it has recorded.
+    runners: Vec<U64>
+    free: Vec<U64>
+    // What the tasks wait for from the host, polled together, and the slot each is for.
+    // The first entry is the listener's or a hole; the second reads ready at once while
+    // tasks are queued.
+    entries: Vec<U64>
+    owners: Vec<U64>
+    // The signals tasks wait for, each followed by the slot waiting, and the signals raised
+    // since the last poll.
+    signals: Vec<U64>
+    raised: Vec<U64>
+    // Tasks to step: slot, generation and the word to step with, three to a task.
+    queue: Vec<U64>
+    next: U64
+    live: U64
+    // Tasks the scheduler owns that have finished, and what tasks reported.
+    finished: U64
+    reported: U64
+
+impl Scheduler:
+    // A scheduler for up to `limit` tasks at once, polling `first` (a listener's entry, or
+    // HOLE). Err: no memory.
+    pub fn new(allocator: &Allocator, first: U64, limit: U64) -> Result<Scheduler, U64>:
+        if limit == 0 || limit > 2000:
+            return Err(2)
+        let Ok(table): Vec<U64> = Vec.filled(allocator, limit * 4, 0) else Err(code):
+            return Err(1)
+        var runners = move table
+        var first_slot: U64 = 0
+        while first_slot < limit:
+            runners.index_set(first_slot * 4 + 1, 1)
+            first_slot += 1
+        let Ok(free_made): Vec<U64> = Vec.with_capacity(allocator, limit) else Err(code):
+            runners.close()
+            return Err(1)
+        var free = move free_made
+        var slot = limit
+        while slot > 0:
+            slot -= 1
+            match free.push_spare_mut(slot):
+                Ok:
+                    slot = slot
+                Err(lost):
+                    unreachable
+        let Ok(entries_made): Vec<U64> = Vec.with_capacity(allocator, 2 * limit + 2) else Err(code):
+            runners.close()
+            free.close()
+            return Err(1)
+        var entries = move entries_made
+        let Ok(owners_made): Vec<U64> = Vec.with_capacity(allocator, 2 * limit + 2) else Err(code):
+            runners.close()
+            free.close()
+            entries.close()
+            return Err(1)
+        var owners = move owners_made
+        let Ok(queue): Vec<U64> = Vec.with_capacity(allocator, 6 * limit) else Err(code):
+            runners.close()
+            free.close()
+            entries.close()
+            owners.close()
+            return Err(1)
+        if let Err(_) = entries.push_spare_mut(first):
+            unreachable
+        if let Err(_) = entries.push_spare_mut(HOLE):
+            unreachable
+        if let Err(_) = owners.push_spare_mut(GONE):
+            unreachable
+        if let Err(_) = owners.push_spare_mut(GONE):
+            unreachable
+        let signals: Vec<U64> = Vec.new()
+        let raised: Vec<U64> = Vec.new()
+        return Ok(Scheduler(move runners, move free, move entries, move owners, move signals, move raised, move queue, 0, 0, 0, 0))
+
+    // Tasks not yet finished, registered ones included.
+    pub fn len(scheduler: &Scheduler) -> U64:
+        return (*scheduler).live
+
+    // Tasks of its own that have finished.
+    pub fn finished(scheduler: &Scheduler) -> U64:
+        return (*scheduler).finished
+
+    // The sum of what tasks reported.
+    pub fn reported(scheduler: &Scheduler) -> U64:
+        return (*scheduler).reported
+
+    // Takes `task` over and queues its first step. Err(the task): no memory, or the
+    // scheduler is at its limit.
+    pub fn start(scheduler: &mut Scheduler, allocator: &Allocator, task: Task) -> Result<(), Task>:
+        if (*scheduler).free.len() == 0:
+            return Err(move task)
+        let Ok(cell): U64 = core(allocator, 0) else Err(code):
+            return Err(move task)
+        core_fill(cell, move task)
+        let slot = (*scheduler).take_slot(cell, OWNED + STARTED)
+        (*scheduler).enqueue(allocator, slot, 0)
+        return Ok(())
+
+    fn take_slot(scheduler: &mut Scheduler, cell: U64, flags: U64) -> U64:
+        match (*scheduler).free.take_last_mut():
+            Ok(slot):
+                (*scheduler).runners.index_set(slot * 4, cell)
+                (*scheduler).runners.index_set(slot * 4 + 2, flags)
+                (*scheduler).runners.index_set(slot * 4 + 3, 0)
+                (*scheduler).live += 1
+                return slot
+            Err(code):
+                unreachable
+
+    // Queues a step of the task in `slot` with `word`. Traps when there is no memory to
+    // queue it: nothing could step it again.
+    fn enqueue(scheduler: &mut Scheduler, allocator: &Allocator, slot: U64, word: U64):
+        let generation = (*scheduler).runners[slot * 4 + 1]
+        if let Err(_) = (*scheduler).queue.push_mut(allocator, slot):
+            unreachable
+        if let Err(_) = (*scheduler).queue.push_mut(allocator, generation):
+            unreachable
+        if let Err(_) = (*scheduler).queue.push_mut(allocator, word):
+            unreachable
+
+    // Polls once, waiting until the listener or something a task waits for is ready, or the
+    // run's deadline, and steps every task that is ready or queued.
+    pub fn step_ready(scheduler: &mut Scheduler, allocator: &Allocator, listener: &Listener) -> Round:
+        (*scheduler).before_poll()
+        let ready = listener.poll((*scheduler).entries.as_mut_slice())
+        return (*scheduler).round(allocator, ready)
+
+    // `step_ready` for a program with no listener.
+    pub fn step_ready_net(scheduler: &mut Scheduler, allocator: &Allocator, net: &Net) -> Round:
+        (*scheduler).before_poll()
+        let ready = net.poll((*scheduler).entries.as_mut_slice())
+        return (*scheduler).round(allocator, ready)
+
+    // Steps every queued task without polling: for tasks that wait only on each other.
+    // `ready` is false when nothing was queued, so nothing more can happen.
+    pub fn step_local(scheduler: &mut Scheduler, allocator: &Allocator) -> Round:
+        (*scheduler).raised.truncate_mut(0)
+        return (*scheduler).round(allocator, 0)
+
+    fn before_poll(scheduler: &mut Scheduler):
+        (*scheduler).raised.truncate_mut(0)
+        // While tasks are queued the poll must not wait: an entry that names no socket,
+        // listener or timer reads as closed at once on every host, and a signal's never does.
+        var kick = HOLE
+        if (*scheduler).next < (*scheduler).queue.len():
+            kick = signal_entry(0)
+        (*scheduler).entries.index_set(1, kick)
+
+    fn round(scheduler: &mut Scheduler, allocator: &Allocator, ready: U64) -> Round:
+        var seen = Round(false, false)
+        if ready > 0:
+            seen.connections = entry_readable((*scheduler).entries[0])
+            var k: U64 = 2
+            while k < (*scheduler).entries.len():
+                let entry = (*scheduler).entries[k]
+                let owner = (*scheduler).owners[k]
+                if owner != GONE && (entry_readable(entry) || entry_writable(entry) || entry_closed(entry)):
+                    (*scheduler).owners.index_set(k, GONE)
+                    (*scheduler).runners.index_set(owner * 4 + 3, (*scheduler).runners[owner * 4 + 3] - 1)
+                    (*scheduler).enqueue(allocator, owner, entry)
+                k += 1
+        // What is queued now is stepped in this round; what these steps queue waits for the
+        // next, so a task that keeps the queue full cannot keep the poll from happening.
+        let end = (*scheduler).queue.len()
+        while (*scheduler).next < end:
+            let at = (*scheduler).next
+            let slot = (*scheduler).queue[at]
+            let generation = (*scheduler).queue[at + 1]
+            let word = (*scheduler).queue[at + 2]
+            (*scheduler).next = at + 3
+            // A step queued for a registration that has ended since is dropped: the slot's
+            // generation has moved on, whoever holds the slot now.
+            if (*scheduler).runners[slot * 4] != 0 && (*scheduler).runners[slot * 4 + 1] == generation && (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1:
+                seen.ready = true
+                (*scheduler).forget(slot)
+                (*scheduler).advance(allocator, slot, word)
+        if (*scheduler).next == (*scheduler).queue.len():
+            (*scheduler).queue.truncate_mut(0)
+            (*scheduler).next = 0
+        (*scheduler).compact()
+        if seen.connections:
+            seen.ready = true
+        return seen
+
+    // Steps the task in `slot` until it waits or finishes, answering what it asks, recording
+    // what it waits for and adding up what it reports. A task being cancelled is handed
+    // CANCELLED at every pause. One that reports 1024 times is queued again, so the others
+    // are stepped before it goes on.
+    fn advance(scheduler: &mut Scheduler, allocator: &Allocator, slot: U64, woke: U64):
+        var word = woke
+        var reports: U64 = 0
+        var going = true
+        while going:
+            if (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 1:
+                word = CANCELLED
+            let stepped = core_step((*scheduler).runners[slot * 4], word)
+            word = 0
+            match stepped:
+                Ok:
+                    (*scheduler).finish(allocator, slot)
+                    going = false
+                Err(token):
+                    if token >= REPORTED:
+                        (*scheduler).reported += token - REPORTED
+                        reports += 1
+                        if reports == 1024:
+                            (*scheduler).enqueue(allocator, slot, 0)
+                            going = false
+                    else:
+                        if token >= SCHEDULER:
+                            (*scheduler).handle(allocator, token - SCHEDULER)
+                        else:
+                            if token >= ALSO:
+                                (*scheduler).record(allocator, token - ALSO, slot)
+                            else:
+                                (*scheduler).record(allocator, token, slot)
+                                going = false
+
+    // Ends the registration of the task in `slot`, which has finished.
+    fn finish(scheduler: &mut Scheduler, allocator: &Allocator, slot: U64):
+        let cell = (*scheduler).runners[slot * 4]
+        let owned = (*scheduler).runners[slot * 4 + 2] % 2 == 1
+        (*scheduler).forget(slot)
+        (*scheduler).runners.index_set(slot * 4, 0)
+        (*scheduler).runners.index_set(slot * 4 + 2, 0)
+        (*scheduler).runners.index_set(slot * 4 + 1, (*scheduler).runners[slot * 4 + 1] + 1)
+        (*scheduler).live -= 1
+        if let Err(_) = (*scheduler).free.push_spare_mut(slot):
+            unreachable
+        if owned:
+            core_end(cell)
+            (*scheduler).finished += 1
+        else:
+            let signal = core_mark_finished(cell)
+            (*scheduler).raise_key(allocator, signal)
+
+    // Answers the request at `word`.
+    fn handle(scheduler: &mut Scheduler, allocator: &Allocator, word: U64):
+        var owner: Box<Request> = memory.box_from_word(word)
+        let request = memory.box_mut(&mut owner)
+        let op = (*request).op
+        let a = (*request).a
+        let b = (*request).b
+        var reply: U64 = 0
+        var status: U64 = 1
+        if op == REGISTER:
+            if (*scheduler).free.len() == 0:
+                status = AT_LIMIT
+            else:
+                let slot = (*scheduler).take_slot(a, 0)
+                reply = slot * 4294967296 + (*scheduler).runners[slot * 4 + 1] % 4294967296
+        else:
+            if op == RAISE:
+                (*scheduler).raise_key(allocator, a)
+            else:
+                // The others name a registration: its slot and generation.
+                let slot = a / 4294967296
+                let generation = a % 4294967296
+                if slot >= (*scheduler).runners.len() / 4 || (*scheduler).runners[slot * 4] == 0 || (*scheduler).runners[slot * 4 + 1] % 4294967296 != generation:
+                    status = STALE
+                else:
+                    let started = (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1
+                    if op == START:
+                        if started:
+                            status = STALE
+                        else:
+                            (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + STARTED)
+                            (*scheduler).enqueue(allocator, slot, 0)
+                    if op == UNREGISTER:
+                        if started:
+                            status = STALE
+                        else:
+                            (*scheduler).runners.index_set(slot * 4, 0)
+                            (*scheduler).runners.index_set(slot * 4 + 2, 0)
+                            (*scheduler).runners.index_set(slot * 4 + 1, (*scheduler).runners[slot * 4 + 1] + 1)
+                            (*scheduler).live -= 1
+                            if let Err(_) = (*scheduler).free.push_spare_mut(slot):
+                                unreachable
+                    if op == CANCEL:
+                        if (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 0:
+                            (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + CANCELLING)
+                            if started:
+                                (*scheduler).enqueue(allocator, slot, CANCELLED)
+        (*request).reply = reply
+        (*request).status = status
+        let kept = memory.box_into_word(move owner)
+
+    // Queues every task waiting on `key`, and remembers the key until the next poll: a
+    // task whose wait arrives later in this round is queued as well.
+    fn raise_key(scheduler: &mut Scheduler, allocator: &Allocator, key: U64):
+        if key == 0:
+            return
+        let entry = signal_entry(key)
+        var j: U64 = 0
+        while j < (*scheduler).signals.len():
+            let owner = (*scheduler).signals[j + 1]
+            if owner != GONE && (*scheduler).signals[j] == key:
+                (*scheduler).signals.index_set(j + 1, GONE)
+                (*scheduler).runners.index_set(owner * 4 + 3, (*scheduler).runners[owner * 4 + 3] - 1)
+                (*scheduler).enqueue(allocator, owner, entry + 4)
+            j += 2
+        if let Err(_) = (*scheduler).raised.push_mut(allocator, key):
+            unreachable
+
+    // Keeps `entry` for the task in `slot`, as a request only: what a task pauses with is
+    // never taken as already ready.
+    fn record(scheduler: &mut Scheduler, allocator: &Allocator, entry: U64, slot: U64):
+        let request = entry - entry % 256 + entry % 4
+        if entry_slot(entry) >= SIGNALS:
+            let key = entry_slot(entry) - SIGNALS
+            // Key 0 is always raised: waiting on it is `pass`.
+            if key == 0:
+                (*scheduler).enqueue(allocator, slot, request + 4)
+                return
+            var j: U64 = 0
+            while j < (*scheduler).raised.len():
+                if (*scheduler).raised[j] == key:
+                    (*scheduler).enqueue(allocator, slot, request + 4)
+                    return
+                j += 1
+            if let Err(_) = (*scheduler).signals.push_mut(allocator, key):
+                unreachable
+            if let Err(_) = (*scheduler).signals.push_mut(allocator, slot):
+                unreachable
+            (*scheduler).runners.index_set(slot * 4 + 3, (*scheduler).runners[slot * 4 + 3] + 1)
+            return
+        // The host waits on no more than 4096 entries: a task whose wait would pass that is
+        // stepped again instead, as if its entry had closed.
+        if (*scheduler).entries.len() >= 4096:
+            (*scheduler).enqueue(allocator, slot, request + 16)
+            return
+        if let Err(_) = (*scheduler).entries.push_mut(allocator, request):
+            unreachable
+        if let Err(_) = (*scheduler).owners.push_mut(allocator, slot):
+            unreachable
+        (*scheduler).runners.index_set(slot * 4 + 3, (*scheduler).runners[slot * 4 + 3] + 1)
+
+    // Marks every entry of the task in `slot` as no longer waited for.
+    fn forget(scheduler: &mut Scheduler, slot: U64):
+        if (*scheduler).runners[slot * 4 + 3] == 0:
+            return
+        var j: U64 = 2
+        while j < (*scheduler).owners.len():
+            if (*scheduler).owners[j] == slot:
+                (*scheduler).owners.index_set(j, GONE)
+            j += 1
+        j = 0
+        while j < (*scheduler).signals.len():
+            if (*scheduler).signals[j + 1] == slot:
+                (*scheduler).signals.index_set(j + 1, GONE)
+            j += 2
+        (*scheduler).runners.index_set(slot * 4 + 3, 0)
+
+    // Removes the entries no task waits for, keeping the others in order.
+    fn compact(scheduler: &mut Scheduler):
+        var kept: U64 = 2
+        var j: U64 = 2
+        while j < (*scheduler).owners.len():
+            let owner = (*scheduler).owners[j]
+            if owner != GONE:
+                (*scheduler).entries.index_set(kept, (*scheduler).entries[j])
+                (*scheduler).owners.index_set(kept, owner)
+                kept += 1
+            j += 1
+        (*scheduler).entries.truncate_mut(kept)
+        (*scheduler).owners.truncate_mut(kept)
+        kept = 0
+        j = 0
+        while j < (*scheduler).signals.len():
+            let owner = (*scheduler).signals[j + 1]
+            if owner != GONE:
+                (*scheduler).signals.index_set(kept, (*scheduler).signals[j])
+                (*scheduler).signals.index_set(kept + 1, owner)
+                kept += 2
+            j += 2
+        (*scheduler).signals.truncate_mut(kept)
+
+    // Tells every task to stop, as a shutdown does: each is handed CANCELLED at its pauses
+    // from now on, and stepped.
+    pub fn cancel_all(scheduler: &mut Scheduler, allocator: &Allocator):
+        var slot: U64 = 0
+        while slot < (*scheduler).runners.len() / 4:
+            if (*scheduler).runners[slot * 4] != 0 && (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 0:
+                (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + CANCELLING)
+                if (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1:
+                    (*scheduler).enqueue(allocator, slot, CANCELLED)
+            slot += 1
+
+    // Gives back the scheduler's memory. Every task must have finished: Err(the scheduler)
+    // while one has not.
+    pub fn close(scheduler: Scheduler) -> Result<(), Scheduler>:
+        if scheduler.live > 0:
+            return Err(move scheduler)
+        let Scheduler(runners, free, entries, owners, signals, raised, queue, next, live, finished, reported) = move scheduler
+        runners.close()
+        free.close()
+        entries.close()
+        owners.close()
+        signals.close()
+        raised.close()
+        queue.close()
+        return Ok(())
+
+// Why `run` gave nothing.
+pub type RunError:
+    // No memory to start; the work was discarded unstarted.
+    NoMemory
+    // Called inside a task, where it would hold every other task up; the work was discarded.
+    InsideTask
+    // Every task waits on something no task or poll will ever make ready.
+    Stalled
+
+fn settle(scheduler: Scheduler) -> U64:
+    let reported = scheduler.reported
+    match scheduler.close():
+        Ok:
+            return reported
+        Err(left):
+            // A task that has not finished cannot be closed, and the scheduler cannot be
+            // given back while one is registered.
+            unreachable
+
+// Runs `work` (a closure that takes over what it needs) as a task with a stack of `bytes`
+// under a scheduler for up to `limit` tasks, from code that is not a task (`main`), until it
+// finishes: Ok(what it and its groups' tasks reported, summed). The listener's connections,
+// and every socket and timer the tasks wait on, are polled meanwhile.
+pub fn run<W: Any + WitchyOnce0<()>>(allocator: &Allocator, listener: &Listener, bytes: U64, limit: U64, work: W) -> Result<U64, RunError>:
+    if memory.in_task():
+        work.discard()
+        return Err(InsideTask)
+    let Ok(made): Scheduler = Scheduler.new(allocator, listener.wait_entry(), limit) else Err(code):
+        work.discard()
+        return Err(NoMemory)
+    var scheduler = move made
+    let Ok(task): Task = Task.spawn(allocator, bytes, move work) else Err(back):
+        back.discard()
+        let empty = settle(move scheduler)
+        return Err(NoMemory)
+    if let Err(back) = scheduler.start(allocator, move task):
+        var lost = move back
+        let told = lost.cancel()
+        lost.close()
+        let empty = settle(move scheduler)
+        return Err(NoMemory)
+    while scheduler.finished() == 0:
+        let seen = scheduler.step_ready(allocator, listener)
+    return Ok(settle(move scheduler))
+
+// `run` for a program with no listener: its sockets are dialled with `net`.
+pub fn run_net<W: Any + WitchyOnce0<()>>(allocator: &Allocator, net: &Net, bytes: U64, limit: U64, work: W) -> Result<U64, RunError>:
+    if memory.in_task():
+        work.discard()
+        return Err(InsideTask)
+    let Ok(made): Scheduler = Scheduler.new(allocator, HOLE, limit) else Err(code):
+        work.discard()
+        return Err(NoMemory)
+    var scheduler = move made
+    let Ok(task): Task = Task.spawn(allocator, bytes, move work) else Err(back):
+        back.discard()
+        let empty = settle(move scheduler)
+        return Err(NoMemory)
+    if let Err(back) = scheduler.start(allocator, move task):
+        var lost = move back
+        let told = lost.cancel()
+        lost.close()
+        let empty = settle(move scheduler)
+        return Err(NoMemory)
+    while scheduler.finished() == 0:
+        let seen = scheduler.step_ready_net(allocator, net)
+    return Ok(settle(move scheduler))
+
+// `run` for tasks that wait only on each other: nothing is polled. Err(Stalled) when no task
+// can be stepped and the work has not finished; every task is then told to stop and stepped
+// until it has.
+pub fn run_local<W: Any + WitchyOnce0<()>>(allocator: &Allocator, bytes: U64, limit: U64, work: W) -> Result<U64, RunError>:
+    if memory.in_task():
+        work.discard()
+        return Err(InsideTask)
+    let Ok(made): Scheduler = Scheduler.new(allocator, HOLE, limit) else Err(code):
+        work.discard()
+        return Err(NoMemory)
+    var scheduler = move made
+    let Ok(task): Task = Task.spawn(allocator, bytes, move work) else Err(back):
+        back.discard()
+        let empty = settle(move scheduler)
+        return Err(NoMemory)
+    if let Err(back) = scheduler.start(allocator, move task):
+        var lost = move back
+        let told = lost.cancel()
+        lost.close()
+        let empty = settle(move scheduler)
+        return Err(NoMemory)
+    var stalled = false
+    while scheduler.finished() == 0:
+        let seen = scheduler.step_local(allocator)
+        if !seen.ready:
+            if stalled:
+                // Told to stop and still waiting: nothing here can ever step it again.
+                unreachable
+            stalled = true
+            scheduler.cancel_all(allocator)
+    let reported = settle(move scheduler)
+    if stalled:
+        return Err(Stalled)
+    return Ok(reported)

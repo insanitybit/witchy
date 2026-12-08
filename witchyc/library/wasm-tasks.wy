@@ -52,6 +52,21 @@ pub fn report(value: U64) suspends:
 // waits on several things this way, and is stepped again when any of them is ready.
 pub let ALSO = 2305843009213693952
 
+// Tokens from here up to REPORTED are requests to the scheduler stepping the task
+// (library/wasm-scheduler.wy): `token - SCHEDULER` is the address of the request. Only
+// `memory.ask` pauses with one: any other pause given a token in this class loses bit 60, so
+// no code can name a request by a number of its own. A stepper that is no scheduler leaves
+// the request unanswered and steps the task again: `join`, `first`, `race`, `both`,
+// `TaskSet` and `Waiting` do not hand it up, so a task they step reaches no scheduler.
+pub let SCHEDULER = 3458764513820540928
+
+// A scope's disposer: like `Discard.discard`, but it may pause, because a scope waits for
+// its tasks to finish. `using` disposes of a value of a type that implements it by calling
+// `drain`, at every exit of the block, and each such exit is then a place the function may
+// pause (docs/wasm-using.md).
+pub trait Drain:
+    fn drain(self: Self) suspends
+
 // Whether `woke`, an entry found ready, is the one `wait` asked for: the same handle, wanting
 // the same.
 fn answers(woke: U64, wait: U64) -> Bool:
@@ -237,9 +252,13 @@ fn turn(task: &mut Task, woke: U64) -> Turn suspends:
                 stepping = false
             Err(token):
                 if token >= ALSO:
-                    if token < REPORTED:
+                    // A request to a scheduler stays unanswered: this is none, and it hands
+                    // none up. The task is stepped again at once.
+                    if token < SCHEDULER:
                         outcome.several = true
-                    pause(token)
+                        pause(token)
+                    if token >= REPORTED:
+                        pause(token)
                 else:
                     outcome.wait = token
                     stepping = false

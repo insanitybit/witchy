@@ -1,0 +1,118 @@
+# Task groups and the scheduler
+
+A task group is a scope that owns the tasks started in it. A scheduler steps every such
+task, so a task advances while the one that owns its group waits on something else.
+`import scheduler` and `import task_group`. Tasks themselves are in
+[Tasks](wasm-tasks.md); the typed exchange between a task and the code that owns state is
+in [Task exchange](wasm-task-exchange.md).
+
+```
+fn fetch_both(own: &Allocator, one: Source, two: Source) -> Result<U64, U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 2, 4096)?:
+        let Ok(first): Handle = group.spawn(fn() -> U64: fetch(move one)) else Err(refused):
+            return Err(1)
+        let Ok(second): Handle = group.spawn(fn() -> U64: fetch(move two)) else Err(refused):
+            return Err(1)
+        let Ok(a): Ended<U64> = group.join(first) else Err(why):
+            return Err(2)
+        ...
+
+fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
+    let own = allocator.share()
+    match run(&allocator, &listener, 16384, 64, fn() -> (): serve(move own)):
+        ...
+```
+
+## Running a program's tasks
+
+`main` never pauses. It hands its work to a scheduler, which runs it as the first task and
+steps every task registered since, until all have finished.
+
+| | |
+|---|---|
+| `run(&allocator, &listener, bytes, limit, work)` | Runs `work`, a closure `fn() -> ()`, with a stack of `bytes`, and at most `limit` tasks at once (up to 2000). Waits on the listener, sockets and timers the tasks pause on. `Ok(the sum of what was reported)`. |
+| `run_net(&allocator, &net, bytes, limit, work)` | The same for a program that holds `Net` and no listener. |
+| `run_local(&allocator, bytes, limit, work)` | The same with no host to wait on: `Err(Stalled)` when every task waits and nothing can wake one. |
+| `RunError` | `NoMemory`, `InsideTask` (a scheduler is not started from inside a task), `Stalled`. |
+| `pass()` | In a task: lets every task already queued run first. |
+| `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
+| `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered until the scheduler next waits on its host, so a wait that begins in the same round still sees it. |
+
+Rules the scheduler keeps:
+
+- A task is registered under a slot and the slot's generation. A step queued for a
+  registration that has ended is dropped, whoever holds the slot now.
+- A wakeup carries no meaning of its own. Every wait in these libraries reads the state it
+  waits for after waking and waits again if it has not changed.
+- A task being cancelled is handed `CANCELLED` at every pause until it finishes.
+- A task that reports 1024 times in one turn is queued behind the others.
+- The host waits on at most 4096 entries. A task whose wait would pass that is stepped
+  again as if its entry had closed.
+
+A task reaches the scheduler with `memory.ask`, a pause whose token names a request by the
+address of a box the task gives up for the call. No other pause can produce a token of that
+class: one that tries loses a bit and is read as a wait on an entry no host has
+(`task-groups/forged-token.wy`). `join`, `first`, `race`, `both`, `TaskSet` and `Waiting`
+step their tasks themselves and are not schedulers: a task they step that asks is left
+unanswered, and a group in it starts nothing (`NoScheduler`).
+
+## A group
+
+| | |
+|---|---|
+| `TaskGroup.new(&allocator, capacity, bytes)` | A group for up to `capacity` tasks at once, each with a stack of `bytes`. `Err`: no memory. |
+| `group.spawn(work)` | Starts `work`, a closure `fn() -> R` that takes over what it uses. `Ok(Handle)`, or `Err(Refused)` with the work, unstarted: `Full`, `NoMemory`, `NoScheduler`, `AtLimit`. |
+| `group.join(handle)` | Waits until that task has finished and takes its result: `Completed(R)`, or `Unstarted` when it was told to stop before it began. `Err(Stale)`: the result was already taken. `Err(Cancelled)`: the task waiting was told to stop. |
+| `group.next()` | Waits until some task has finished and takes its result, with its handle. `Err(Empty)`: the group holds none. |
+| `group.finished(handle)` | Whether `join` would not wait. |
+| `group.cancel(handle)`, `group.cancel_all()` | Tells a task to stop: its pauses return `CANCELLED` from then on. It stays in the group until it finishes, and its result is still taken. |
+| `group.len()`, `group.capacity()` | Tasks held (running, or finished with a result not yet taken), and the most it holds. |
+| `group.close()` | Gives back a group that holds no task; `Err(the group)` otherwise. |
+
+The result type is disposable (`R: Discard`). A result is taken once: by `join`, by
+`next`, or by the exit of the block, which disposes of it. A handle is a slot and the
+slot's generation. The slot is used again only after its result was taken, under a new
+generation, so a handle kept past that names nothing (`Stale`), and a task that finished
+before anyone waited is still found by a later `join`.
+
+## Leaving the block
+
+A group is opened with `using`, and cannot be dropped any other way: the block's exit
+drains it. Every task still running is told to stop, the exit waits until each has
+finished, and the results nobody took are disposed of. Nothing of the group is released
+while one of its tasks can still run. This holds for every exit: the end of the block,
+`return`, `?`, `break` and `continue`.
+
+The wait may pause, so each exit of the block is a place the function may pause, and the
+checks for a pause apply there:
+
+| Where the block is | Result |
+|---|---|
+| In a function that says `suspends` | Accepted. |
+| In a `pub` function that does not | Refused: its signature must say so (`task-groups/exit-unsaid.refused.wy`). |
+| Inside `nosuspend:` | Refused (`exit-in-nosuspend.refused.wy`). |
+| In a function with a contract | Refused: other tasks run during the wait, and a contract says nothing of them (`exit-in-contract.refused.wy`). |
+| In `main` | Refused: `main` never pauses (`exit-in-main.refused.wy`). |
+
+What is alive across the exit is checked as across any pause. A type is drained this way
+when it implements `Drain` (`import tasks`): `fn drain(self: Self) suspends`. `using`
+calls `drain` in place of `discard` for such a type.
+
+A task that never stops when told holds the exit up until the run's limits end it. A task
+that opens a group of its own drains it before it finishes, so an outer exit returns only
+when everything below it has (`task-groups/nested.wy`).
+
+## What is unchecked
+
+Two operations turn a box into the word of its address and back, `memory.box_into_word`
+and `memory.box_from_word`, and `memory.ask` gives one up as a pause token. The scheduler
+and the group use them to share a task's core, its result cell and a request between the
+task and the code stepping it. They are trusted as raw pointers are: nothing checks that a
+word names a live box of the type asked for. A program that uses them is reported as
+holding unchecked operations. Application code needs none of them.
+
+## Not yet
+
+Tasks that borrow from the frame that opened the group. Work is a closure that owns what
+it uses, and a handle is not tied to its group by a brand: a handle given to another group
+names whatever holds that slot and generation there.

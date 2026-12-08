@@ -329,12 +329,14 @@ pub(super) fn arithmetic_nodes(body: &[Stmt]) -> BTreeSet<usize> {
 }
 pub(super) fn has_unchecked_operations(body: &[Stmt]) -> bool {
     let nodes = proof_only_nodes(body);
-    nodes.utf8 || !nodes.storage.is_empty()
+    nodes.utf8 || nodes.words || !nodes.storage.is_empty()
 }
 #[derive(Default)]
 struct ProofOnlyNodes {
     storage: BTreeSet<usize>,
     utf8: bool,
+    /// A box turned into a word or taken back from one.
+    words: bool,
     /// Every unsigned `+ - *`, and every statement that does one as it stores (`x += n`).
     arithmetic: BTreeSet<usize>,
 }
@@ -343,6 +345,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
     fn value(e:&Expr,out:&mut ProofOnlyNodes){match &e.kind{
         Value::Storage{receiver,index,value:payload,..}=>{value(receiver,out);value(index,out);if let Some(v)=payload{value(v,out);}out.storage.insert(e as *const Expr as usize);},
         Value::ProofUtf8(source) => { out.utf8 = true; value(source, out); },
+        Value::BoxOp(crate::compiler::operations::BoxOp::IntoWord | crate::compiler::operations::BoxOp::FromWord | crate::compiler::operations::BoxOp::AskToken, _, fs) => { out.words = true; for v in fs { value(v, out); } },
         Value::Call(c)=>for a in &c.args{value(a,out);},
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}=>place(p,out),
         Value::Stored(p,v)=>{value(v,out);place(p,out)},

@@ -1,0 +1,19 @@
+// A trait method called through a bound reaches the impl written for every `Result<T, E>`:
+// the built-in Result gives its two arms as that impl's type arguments, directly and inside
+// an Option.
+import console
+import string
+import text
+import option
+import discard
+import discard_core
+
+fn drop_it<R: Any + Discard>(value: R):
+    value.discard()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<String, U64> = String.with_capacity(&allocator, 8)
+    drop_it(move made)
+    let other: Option<Result<String, U64>> = Some(String.with_capacity(&allocator, 8))
+    drop_it(move other)
+    console.print_int(1)

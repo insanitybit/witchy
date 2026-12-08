@@ -116,8 +116,23 @@ impl Emitter<'_> {
             get(out, word);
             return;
         }
-        if op == BoxOp::PointerAddress {
+        if matches!(op, BoxOp::PointerAddress | BoxOp::IntoWord | BoxOp::FromWord) {
+            // A box, its address and a word are one carrier.
             self.expr(out, &args[0]);
+            return;
+        }
+        if op == BoxOp::AskToken {
+            self.expr(out, &args[0]);
+            out.push(0x42); signed(out, crate::compiler::operations::SCHEDULER_TOKENS as i64); out.push(0x7c);
+            return;
+        }
+        if op == BoxOp::PauseToken {
+            self.expr(out, &args[0]);
+            let given = self.temporary(Ty::U64);
+            indexed(out, 0x21, given);
+            get(out, given);
+            get(out, given); out.extend([0x42, 60, 0x88, 0x42, 3, 0x51, 0xad, 0x42, 60, 0x86]);
+            out.push(0x7d);
             return;
         }
         if op == BoxOp::Enclosing {

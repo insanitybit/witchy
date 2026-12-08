@@ -94,6 +94,20 @@ impl Checker<'_> {
                 self.element_limits.push(element);
                 (element, Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, id, vec![owner]))
             }
+            // `memory.box_into_word(move owner)`: the box's address, its ownership given up to
+            // whoever holds the word. `memory.box_from_word(word)`: the box again. Unchecked.
+            "box_into_word" => {
+                let [arg] = args else { return Err(error("box_into_word takes one owner")); };
+                let owner = self.expr(arg)?;
+                let Ty::OwnedBox(id) = owner.ty else { return Err(error("box_into_word takes an owning Box<T>")); };
+                (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::IntoWord, id, vec![owner]))
+            }
+            "box_from_word" => {
+                let Some(ty @ Ty::OwnedBox(id)) = expected else { return Err(error("box_from_word requires a Box<T> context, as in `let owner: Box<T> = memory.box_from_word(word)`")); };
+                let [arg] = args else { return Err(error("box_from_word takes one word")); };
+                let word = self.expect(arg, Ty::U64)?;
+                (ty, Value::BoxOp(crate::compiler::operations::BoxOp::FromWord, id, vec![word]))
+            }
             "as_ptr" | "as_mut_ptr" | "raw_ref" | "raw_mut" | "box_ref" | "box_mut" => {
                 use crate::compiler::operations::BoxOp;
                 let follow = matches!(method, "raw_ref" | "raw_mut");
@@ -216,14 +230,26 @@ impl Checker<'_> {
             }
             // Tasks (library/wasm-tasks.wy). A function with a contract has no proof model
             // for a pause, so it neither pauses nor runs a task.
-            "pause" | "step" | "finish" | "status" | "first_word" if self.contracted => return Err(error("a function with a contract cannot run, make or pause a task")),
+            "pause" | "ask" | "step" | "finish" | "status" | "first_word" if self.contracted => return Err(error("a function with a contract cannot run, make or pause a task")),
             // `memory.pause(token)`: only where the signature says the function may pause,
             // so the effect check (effects.rs) sees every pause through signatures.
             "pause" => {
                 if !self.suspends { return Err(error("`memory.pause` is only in a function whose signature says it may pause: `-> T suspends`")); }
                 // It returns the word the step that resumes the task hands it.
                 let [token] = args else { return Err(error("memory.pause takes one U64, what the task waits for")); };
-                (Ty::U64, Value::Pause(Box::new(self.expect(token, Ty::U64)?)))
+                let token = Expr { ty: Ty::U64, kind: Value::BoxOp(crate::compiler::operations::BoxOp::PauseToken, 0, vec![self.expect(token, Ty::U64)?]) };
+                (Ty::U64, Value::Pause(Box::new(token)))
+            }
+            // `memory.ask(move request)`: a pause whose token names a request to the scheduler
+            // stepping the task, by the address of the box given up (the asker takes it back
+            // from the same word). Unchecked: the scheduler reads what the address holds.
+            "ask" => {
+                if !self.suspends { return Err(error("`memory.ask` is only in a function whose signature says it may pause: `-> T suspends`")); }
+                let [request] = args else { return Err(error("memory.ask takes one box, the request")); };
+                let owner = self.expr(request)?;
+                let Ty::OwnedBox(id) = owner.ty else { return Err(error("memory.ask takes an owning Box<T>, the request")); };
+                let word = Expr { ty: Ty::U64, kind: Value::BoxOp(crate::compiler::operations::BoxOp::AskToken, id, vec![owner]) };
+                (Ty::U64, Value::Pause(Box::new(word)))
             }
             // `memory.step(task, word)`: runs a `&mut Task` until it finishes, Ok(()), or
             // pauses, Err(token); a paused task's pause returns `word`.

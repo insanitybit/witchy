@@ -1,0 +1,94 @@
+// Four tasks hand commands to the code that owns a counter, through an exchange that holds
+// two requests: the other two wait for room, still owning their commands. Commands are
+// applied one at a time in the order they were handed over, so the replies are the running
+// totals 1, 3, 6 and 10: their sum, then the counter.
+import console
+import discard_core
+import tasks
+import scheduler
+import task_group
+import task_exchange
+
+type Command:
+    Add(U64)
+    Read
+
+type Reply:
+    Total(U64)
+
+impl Discard for Command:
+    fn discard(self: Command):
+        match move self:
+            Add(amount):
+                return
+            Read:
+                return
+
+impl Discard for Reply:
+    fn discard(self: Reply):
+        match move self:
+            Total(now):
+                return
+
+fn client(port: Port<Command, Reply>, amount: U64) -> U64 suspends:
+    var mine = move port
+    var seen: U64 = 0
+    match mine.call(Add(amount)):
+        Ok(reply):
+            match move reply:
+                Total(now):
+                    seen = now
+        Err(why):
+            seen = 900
+    mine.close()
+    return seen
+
+fn serve(own: &Allocator) -> Result<U64, U64> suspends:
+    var world: U64 = 0
+    using var desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
+        using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
+            for k in 1..5:
+                let Ok(port): Port<Command, Reply> = desk.port(own) else Err(code):
+                    return Err(2)
+                let Ok(child): Handle = group.spawn(fn() -> U64: client(move port, k)) else Err(refused):
+                    return Err(3)
+            var served: U64 = 0
+            while served < 4:
+                let Ok(pair): (Ticket, Command) = desk.next() else Err(why):
+                    return Err(4)
+                let (ticket, command) = move pair
+                match move command:
+                    Add(amount):
+                        world += amount
+                    Read:
+                        world = world
+                desk.reply(ticket, Total(world))
+                served += 1
+            var sum: U64 = 0
+            while group.len() > 0:
+                match group.next():
+                    Ok(pair):
+                        let (handle, ended) = move pair
+                        match move ended:
+                            Completed(value):
+                                sum += value
+                            Unstarted:
+                                sum += 5000
+                    Err(why):
+                        return Err(5)
+            return Ok(sum * 100 + world)
+
+fn all(own: Allocator) suspends:
+    match serve(&own):
+        Ok(value):
+            report(value)
+        Err(code):
+            report(900000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

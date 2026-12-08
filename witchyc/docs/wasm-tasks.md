@@ -9,7 +9,7 @@ and its reasons are in docs/design-async.md; this is the reference. `import task
 
 | | |
 |---|---|
-| `Task.spawn(&allocator, bytes, work, move input)` | A task that will run `work(input)` with a stack of `bytes` (512 to 1 MiB, a multiple of 16). `work` is a named, non-generic function of one owned input with no references, and no `requires`. `Err(input)` when there is no memory. |
+| `Task.spawn(&allocator, bytes, work, move input)` | A task that will run `work(input)` with a stack of `bytes` (512 to 1 MiB, a multiple of 16). `work` is a function named there (it may be generic) of one owned input with no references, and no `requires`. `Err(input)` when there is no memory. |
 | `task.step()` | Runs it until it finishes, `Ok(())`, or pauses, `Err(token)`. Stepping a finished task traps. |
 | `task.resume(word)` | `step`, and the pause it continues from returns `word`. |
 | `task.cancel()` | Steps it with `CANCELLED` until it finishes: `Ok(what it reported)`, or `Err(token)` if it still waits after being told twice. A task not yet started begins with `CANCELLED` as its first word (`first_word()`). |
@@ -33,6 +33,8 @@ capability, though it holds what its input held; generic code can move one but n
 A function that may pause says so if it is `pub`: `-> T suspends`. `main` never pauses.
 `nosuspend:` blocks and `R: Read nosuspend` bounds refuse a pause where one must not happen.
 A function with a contract cannot pause or run a task itself.
+`memory.pause` never produces a token in the scheduler's class (`SCHEDULER` up to `REPORTED`):
+only `memory.ask` does ([Task groups](wasm-task-groups.md)).
 `nosuspend` means only that: no pause. It does not mean no other code runs meanwhile; stepping
 a task (`task.step()`, `join`) runs that task's code there, without pausing the caller.
 
@@ -75,6 +77,14 @@ bad token cannot stop the others.
 - `tests/fixtures/tasks/`: stepping, `join`, `first`, cancellation, wake words.
 - `tests/fixtures/net/`: `join`, `cancel`, `cancel-all`, `sleep`, `timer`, `timeout` (a read with
   a time limit from `first`), `client-tasks`, `fair`.
+
+## Tasks a scope owns
+
+`join`, `race`, `both`, `TaskSet` and `Waiting` step tasks from the task that made them. A
+[task group](wasm-task-groups.md) instead registers its tasks with the scheduler running the
+program, holds their typed results, and drains on every exit of its block. A
+[task exchange](wasm-task-exchange.md) carries owned commands and replies between such
+tasks and the code that owns state.
 
 ## Not yet
 

@@ -1,0 +1,19 @@
+// Refused: a group's block in a function with a contract. Leaving the block drains the
+// group, which may pause, and a contract says nothing of what other tasks do meanwhile.
+import tasks
+import scheduler
+import task_group
+
+fn check(flag: Bool) -> Result<U64, U64>:
+    if flag:
+        return Err(1)
+    return Ok(1)
+
+fn body(own: &Allocator, flag: Bool, n: U64) -> Result<U64, U64> suspends:
+    requires n < 10
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
+        let value = check(flag)?
+        return Ok(value)
+
+fn main(allocator: Allocator):
+    let x = 1

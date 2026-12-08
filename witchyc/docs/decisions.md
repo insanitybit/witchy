@@ -4046,3 +4046,55 @@ operation returning `Result`, and `cleanup.settle(primary, cleanup)` returns
 design. Implicit disposal at scope end (decision 5) is not adopted: `using`
 remains the only place a disposal is inserted.
 
+## Scope-owned tasks are a library over two word primitives and one pause (2026-12-07)
+
+Stage 2 of the language and runtime design is built as libraries
+(`wasm-scheduler.wy`, `wasm-task-group.wy`, `wasm-task-exchange.wy`) over
+three additions below them: `memory.box_into_word` and
+`memory.box_from_word`, which turn a box into the word of its address and
+back, and `memory.ask`, a pause whose token names a request by such an
+address. They are unchecked and reported as such. The alternative, a
+scheduler in each host, would have been written three times (Wasmtime and
+two native runtimes) and proved in none of them; the host interface is
+unchanged, and the libraries run the same on every target.
+
+A task reaches the scheduler through the pause it already has. The token
+class `SCHEDULER` (2^61 + 2^60 up to 2^62) is reserved for it, and an
+ordinary `memory.pause` cannot produce one: the compiler clears bit 60 of
+any token in the class. A stepper that is not a scheduler (`join`, `race`,
+`TaskSet`, `Waiting`) leaves a request unanswered, which the asker reads as
+`NoScheduler`.
+
+Waiting between tasks is by signals: entries above every socket, listener
+and timer slot (2^51 up), keyed by an address the waiter owns. A wakeup
+carries no meaning; each wait rereads its state. A key raised while nobody
+waits is kept until the next host poll.
+
+## A scope drains through `Drain`, and its exits are pauses (2026-12-07)
+
+`using` disposes of a type that implements `Drain` by `drain(self) suspends`
+in place of `discard`. No new statement form was added: the group block of
+the design is `using var group: TaskGroup<R> = ...:`. The draining call sits
+at every exit the conditional-cleanup rule already finds (end of block,
+`return`, `?`, `break`, `continue`), so the existing effect check refuses it
+in `main`, in `nosuspend:` and in an unmarked `pub` function, and the
+existing liveness check covers what is alive across it. One rule is new: a
+function with a contract may not hold such a scope, since other tasks run
+while it drains.
+
+`Task.spawn` now takes a generic named function, and a once-closure with no
+parameters may return any owned type; the group's work is such a closure
+(`fn() -> R`). The group is named `TaskGroup` because `Group` is the socket
+group.
+
+## Commands withdrawn before they are applied are disposed of by the owner (2026-12-07)
+
+The task exchange follows the command and reply table of the design as
+written: a command handed over belongs to the owner, and when its task has
+gone the owner disposes of it on reaching it rather than the task taking it
+back. A request is a slot and a generation, so a late answer reaches no later
+request. The exchange preallocates its cells, so a handoff allocates nothing.
+A port is disposable without pausing, so work that holds one can be dropped
+unstarted; the exchange's drain therefore polls with `pass` in the one case
+where a port outlives the group's block, which correct nesting excludes.
+

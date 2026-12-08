@@ -119,7 +119,12 @@ impl Parser {
                 None => self.inferred(&body, &parameters).ok_or_else(|| refuse(&at, "this closure's result type is not evident from its body (a parameter, a captured variable, a comparison or a decimal number): state it, `fn(n: U64) -> U64: ...`".into()))?,
             },
         };
-        if !parameters.iter().all(|(_, t)| scalar(t) || matches!(t, Type::Borrow { mutable: false, .. })) || !(scalar(&result) || result == Type::Unit) {
+        // Work that takes over what it needs and is run once may give back any value that
+        // holds no reference (a task's typed result: library/wasm-task-group.wy); whether this
+        // closure is such work is known once its captures are (`wide`, below).
+        let wide = !(scalar(&result) || result == Type::Unit);
+        let lends = { let shown = format!("{result:?}"); shown.contains("Borrow") || shown.contains("Slice") };
+        if !parameters.iter().all(|(_, t)| scalar(t) || matches!(t, Type::Borrow { mutable: false, .. })) || (wide && (lends || !parameters.is_empty())) {
             return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version".into()));
         }
         // What the body names of the enclosing function's variables, latest binding first.
@@ -148,6 +153,9 @@ impl Parser {
             }
         }
         let record = format!("Closure#{}", at.start);
+        if wide && owned.is_empty() {
+            return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version; work run once, which takes over what it needs with `move`, may give back any value that holds no reference".into()));
+        }
         if !owned.is_empty() { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned); }
         self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.clone()).chain([result.clone()]).collect());
         let arity = parameters.len();

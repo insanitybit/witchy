@@ -425,8 +425,11 @@ impl Checker<'_> {
                 }
                 let [allocator, bytes, work, input] = args else { return Err(error("Task.spawn takes an allocator, a stack size in bytes, a function and its input")); };
                 // The name means what a call by it means here: this file's own function first.
-                if !matches!(&work.kind, a::Expression::Name(name) if !self.scope.contains_key(name) && self.signatures.get(&self.function_named(name)).is_some_and(|sig| sig.generics.is_empty())) {
-                    return Err(error("Task.spawn runs a function named here, one that is not generic: `Task.spawn(&allocator, 4096, serve, move socket)`"));
+                // A generic function is run as the instance its input's type selects, as any
+                // call by that name would be (the typed result of a group's child is written
+                // by one: library/wasm-group.wy).
+                if !matches!(&work.kind, a::Expression::Name(name) if !self.scope.contains_key(name) && self.signatures.contains_key(&self.function_named(name))) {
+                    return Err(error("Task.spawn runs a function named here: `Task.spawn(&allocator, 4096, serve, move socket)`"));
                 }
                 // Its input arrives at the task's first step, where no caller's facts can show
                 // a `requires`; a body proved assuming one would run unchecked (review round 30).

@@ -1,0 +1,500 @@
+// A bounded, typed exchange between tasks and the code that owns some state
+// (`import task_exchange`, docs/wasm-task-exchange.md).
+//
+//     // the server, which owns `world`
+//     using var desk: Exchange<Command, Reply> = Exchange.new(&allocator, 16)?:
+//         let port = desk.port(&allocator)?          // moved into a task
+//         ...
+//         let (ticket, command) = desk.next()?
+//         let reply = apply(&mut world, move command)
+//         desk.reply(ticket, move reply)
+//
+//     // a task
+//     let reply = port.call(Command.Move(step))?
+//
+// A task hands an owned command over and waits for an owned reply. The server takes
+// commands one at a time, in the order they were handed over, and answers each. Nothing is
+// shared: the command is the server's from the handoff on, and the reply is the task's once
+// `call` returns it.
+//
+// The exchange holds a fixed number of requests. A task that hands one over while it is full
+// waits, still owning its command: nothing is dropped. A request is named by its slot and
+// the slot's generation, so an answer for a request that has ended reaches no later one.
+//
+// What a task told to stop leaves behind depends on how far its request got:
+//
+// - Not yet handed over (waiting for room): `call` gives the command back, `Cancelled`.
+// - Handed over, not yet taken: the server owns the command and disposes of it when it
+//   reaches it, without applying it. `call` returns `Withdrawn`.
+// - Taken, not yet answered: whatever the server does with it stands. The reply is disposed
+//   of where it is given. `call` returns `Abandoned`.
+// - Answered: `call` returns the reply, which the task disposes of as it winds down.
+//
+// Each command and each reply is consumed or disposed of exactly once, so both types are
+// disposable (`Discard`).
+import "wasm-vec.wy"
+import "wasm-option.wy"
+import "wasm-discard-core.wy"
+import "wasm-tasks.wy"
+import "wasm-scheduler.wy"
+
+// A slot's states.
+let FREE = 0
+// Handed over, waiting to be taken.
+let QUEUED = 1
+// Taken by the server, not yet answered.
+let TAKEN = 2
+// Answered: the reply waits for the task.
+let REPLIED = 3
+// Handed over, and the task has gone: the command is disposed of when reached.
+let WITHDRAWN = 4
+// Taken, and the task has gone: the reply is disposed of when given.
+let ABANDONED = 5
+// The exchange shut while the request waited: the task frees the slot.
+let SHUT = 6
+
+// Columns of a slot in `slots`.
+let STATE = 0
+let GENERATION = 1
+let ORDER = 2
+let COMMAND = 3
+let REPLY = 4
+let WIDTH = 5
+
+// What ports and the exchange share, in a box named by its address.
+type Desk:
+    slots: Vec<U64>
+    // The order number the next handoff gets.
+    sequence: U64
+    ports: U64
+    open: Bool
+    // Requests in any state but FREE.
+    held: U64
+
+fn desk_get(word: U64, slot: U64, column: U64) -> U64:
+    let owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_ref(&owner)
+    let value = (*desk).slots[slot * WIDTH + column]
+    let kept = memory.box_into_word(move owner)
+    return value
+
+fn desk_set(word: U64, slot: U64, column: U64, value: U64):
+    var owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_mut(&mut owner)
+    (*desk).slots.index_set(slot * WIDTH + column, value)
+    let kept = memory.box_into_word(move owner)
+
+fn desk_capacity(word: U64) -> U64:
+    let owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_ref(&owner)
+    let count = (*desk).slots.len() / WIDTH
+    let kept = memory.box_into_word(move owner)
+    return count
+
+fn desk_open(word: U64) -> Bool:
+    let owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_ref(&owner)
+    let open = (*desk).open
+    let kept = memory.box_into_word(move owner)
+    return open
+
+fn desk_ports(word: U64) -> U64:
+    let owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_ref(&owner)
+    let ports = (*desk).ports
+    let kept = memory.box_into_word(move owner)
+    return ports
+
+fn desk_held(word: U64) -> U64:
+    let owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_ref(&owner)
+    let held = (*desk).held
+    let kept = memory.box_into_word(move owner)
+    return held
+
+fn desk_ports_add(word: U64, more: Bool):
+    var owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_mut(&mut owner)
+    if more:
+        (*desk).ports += 1
+    else:
+        (*desk).ports -= 1
+    let kept = memory.box_into_word(move owner)
+
+fn desk_shut(word: U64):
+    var owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_mut(&mut owner)
+    (*desk).open = false
+    let kept = memory.box_into_word(move owner)
+
+// Marks a free slot as handed over, and gives it its place in the order.
+fn desk_queue(word: U64, slot: U64):
+    var owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_mut(&mut owner)
+    let order = (*desk).sequence
+    (*desk).sequence = order + 1
+    (*desk).held += 1
+    (*desk).slots.index_set(slot * WIDTH + STATE, QUEUED)
+    (*desk).slots.index_set(slot * WIDTH + ORDER, order)
+    let kept = memory.box_into_word(move owner)
+
+// Frees a slot under a new generation: whatever named the request names nothing now.
+fn desk_free(word: U64, slot: U64):
+    var owner: Box<Desk> = memory.box_from_word(word)
+    let desk = memory.box_mut(&mut owner)
+    let generation = (*desk).slots[slot * WIDTH + GENERATION]
+    (*desk).slots.index_set(slot * WIDTH + STATE, FREE)
+    (*desk).slots.index_set(slot * WIDTH + GENERATION, generation + 1)
+    (*desk).held -= 1
+    let kept = memory.box_into_word(move owner)
+
+// The first free slot, or the capacity when there is none.
+fn desk_find_free(word: U64) -> U64:
+    let count = desk_capacity(word)
+    var slot: U64 = 0
+    while slot < count && desk_get(word, slot, STATE) != FREE:
+        slot += 1
+    return slot
+
+// The slot handed over first among those not yet taken, or the capacity when there is none.
+fn desk_first(word: U64) -> U64:
+    let count = desk_capacity(word)
+    var found = count
+    var least: U64 = 0
+    var slot: U64 = 0
+    while slot < count:
+        let state = desk_get(word, slot, STATE)
+        if state == QUEUED || state == WITHDRAWN:
+            let order = desk_get(word, slot, ORDER)
+            if found == count || order < least:
+                found = slot
+                least = order
+        slot += 1
+    return found
+
+// The signals of an exchange: a command was handed over; a slot came free or the exchange
+// shut. The reply to a request is signalled by its command cell's address.
+fn commands_key(word: U64) -> U64:
+    return word
+
+fn room_key(word: U64) -> U64:
+    return word + 1
+
+// A cell that holds one value or none, as a word.
+fn cell_new<T: Any + Discard>(allocator: &Allocator, like: *const Option<T>) -> Result<U64, U64>:
+    let none: Option<T> = None
+    let made: Result<Box<Option<T>>, Option<T>> = memory.try_box(allocator, move none)
+    match move made:
+        Ok(owner):
+            return Ok(memory.box_into_word(move owner))
+        Err(lost):
+            lost.discard()
+            return Err(1)
+
+fn cell_put<T: Any + Discard>(word: U64, value: T):
+    var owner: Box<Option<T>> = memory.box_from_word(word)
+    let place = memory.box_mut(&mut owner)
+    let before = place.replace(Some(move value))
+    let kept = memory.box_into_word(move owner)
+    before.discard()
+
+fn cell_take<T: Any + Discard>(word: U64, like: *const Option<T>) -> Option<T>:
+    var owner: Box<Option<T>> = memory.box_from_word(word)
+    let place = memory.box_mut(&mut owner)
+    let none: Option<T> = None
+    let before = place.replace(move none)
+    let kept = memory.box_into_word(move owner)
+    return move before
+
+fn cell_end<T: Any + Discard>(word: U64, like: *const Option<T>):
+    let owner: Box<Option<T>> = memory.box_from_word(word)
+    let last: Option<T> = memory.unbox(move owner)
+    last.discard()
+
+// A request the server took: its slot and the slot's generation.
+pub type Ticket:
+    slot: U64
+    generation: U64
+
+// Why a call gave no reply.
+pub type CallError<C>:
+    // The task was told to stop before it handed the command over. Here it is.
+    Cancelled(C)
+    // The exchange has shut. The command was not handed over.
+    Closed(C)
+    // The task was told to stop after the handoff and before the server took the command:
+    // the server disposes of it without applying it.
+    Withdrawn
+    // The task was told to stop while the server held the command: it may have been applied.
+    Abandoned
+    // The exchange shut while the command waited: it was disposed of, not applied.
+    Dropped
+    // Nothing stepping this task is a scheduler.
+    NoScheduler(C)
+
+// Why the server's wait gave nothing.
+pub type TakeError:
+    // The task waiting was told to stop.
+    Stopped
+    // Nothing stepping this task is a scheduler.
+    Unscheduled
+
+// The server's end.
+pub sealed type Exchange<C, R>:
+    desk: U64
+    request: U64
+    commands: *const Option<C>
+    replies: *const Option<R>
+
+// A task's end: one request at a time.
+pub sealed type Port<C, R>:
+    desk: U64
+    request: U64
+    commands: *const Option<C>
+    replies: *const Option<R>
+
+impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
+    // An exchange that holds up to `capacity` requests. Err: no memory.
+    pub fn new(allocator: &Allocator, capacity: U64) -> Result<Exchange<C, R>, U64>:
+        let commands: *const Option<C> = memory.null_ptr()
+        let replies: *const Option<R> = memory.null_ptr()
+        if capacity == 0 || capacity > 4096:
+            return Err(2)
+        let Ok(made): Vec<U64> = Vec.with_capacity(allocator, capacity * WIDTH) else Err(code):
+            return Err(1)
+        var slots = move made
+        var failed = false
+        var slot: U64 = 0
+        while slot < capacity && !failed:
+            var command: U64 = 0
+            var reply: U64 = 0
+            match cell_new(allocator, commands):
+                Ok(word):
+                    command = word
+                Err(code):
+                    failed = true
+            if !failed:
+                match cell_new(allocator, replies):
+                    Ok(word):
+                        reply = word
+                    Err(code):
+                        cell_end(command, commands)
+                        failed = true
+            if !failed:
+                for value in [FREE, 1, 0, command, reply]:
+                    if let Err(_) = slots.push_spare_mut(*value):
+                        unreachable
+                slot += 1
+        var asking: U64 = 0
+        if !failed:
+            match request(allocator):
+                Ok(word):
+                    asking = word
+                Err(code):
+                    failed = true
+        if !failed:
+            let boxed: Result<Box<Desk>, Desk> = memory.try_box(allocator, Desk(move slots, 0, 0, true, 0))
+            match move boxed:
+                Ok(owner):
+                    return Ok(Exchange(memory.box_into_word(move owner), asking, commands, replies))
+                Err(lost):
+                    let Desk(back, sequence, ports, open, held) = move lost
+                    slots = move back
+                    end_request(asking)
+        var made_slots: U64 = 0
+        while made_slots < slot:
+            cell_end(slots[made_slots * WIDTH + COMMAND], commands)
+            cell_end(slots[made_slots * WIDTH + REPLY], replies)
+            made_slots += 1
+        slots.close()
+        return Err(1)
+
+    // How many requests it holds: handed over, taken, or answered and not yet collected.
+    pub fn len(exchange: &Exchange<C, R>) -> U64:
+        return desk_held((*exchange).desk)
+
+    // How many it can hold.
+    pub fn capacity(exchange: &Exchange<C, R>) -> U64:
+        return desk_capacity((*exchange).desk)
+
+    // How many ports are open.
+    pub fn ports(exchange: &Exchange<C, R>) -> U64:
+        return desk_ports((*exchange).desk)
+
+    // A port for a task: move it into the task's work. Err: no memory.
+    pub fn port(exchange: &mut Exchange<C, R>, allocator: &Allocator) -> Result<Port<C, R>, U64>:
+        let Ok(asking): U64 = request(allocator) else Err(code):
+            return Err(1)
+        desk_ports_add((*exchange).desk, true)
+        return Ok(Port((*exchange).desk, asking, (*exchange).commands, (*exchange).replies))
+
+    // What the server waits on for a command, with whatever else it waits on:
+    // `pause(ALSO + listener_entry)` and then `pause_for(exchange.entry())`.
+    pub fn entry(exchange: &Exchange<C, R>) -> U64:
+        return signal_entry(commands_key((*exchange).desk))
+
+    // The next command, if one waits: the one handed over first. A command whose task has
+    // gone is disposed of here, unapplied, and the one after it is looked at.
+    pub fn try_next(exchange: &mut Exchange<C, R>) -> Result<Option<(Ticket, C)>, TakeError> suspends:
+        let desk = (*exchange).desk
+        let count = desk_capacity(desk)
+        while true:
+            let slot = desk_first(desk)
+            if slot == count:
+                return Ok(None)
+            let taken = cell_take(desk_get(desk, slot, COMMAND), (*exchange).commands)
+            if desk_get(desk, slot, STATE) == WITHDRAWN:
+                taken.discard()
+                desk_free(desk, slot)
+                if let Err(_) = raise((*exchange).request, room_key(desk)):
+                    return Err(Unscheduled)
+            else:
+                match move taken:
+                    Some(command):
+                        desk_set(desk, slot, STATE, TAKEN)
+                        return Ok(Some((Ticket(slot, desk_get(desk, slot, GENERATION)), move command)))
+                    None:
+                        unreachable
+        return Ok(None)
+
+    // Waits for the next command and takes it. Err(Stopped): the task waiting was told to stop.
+    pub fn next(exchange: &mut Exchange<C, R>) -> Result<(Ticket, C), TakeError> suspends:
+        while true:
+            match (*exchange).try_next()?:
+                Some(pair):
+                    return Ok(move pair)
+                None:
+                    if pause_for((*exchange).entry()) == CANCELLED:
+                        return Err(Stopped)
+        return Err(Stopped)
+
+    // Answers the request a ticket names. If its task has gone, or the ticket names a
+    // request that has ended, the reply is disposed of here.
+    pub fn reply(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) suspends:
+        let desk = (*exchange).desk
+        if ticket.slot >= desk_capacity(desk) || desk_get(desk, ticket.slot, GENERATION) != ticket.generation:
+            reply.discard()
+            return
+        let state = desk_get(desk, ticket.slot, STATE)
+        if state == TAKEN:
+            cell_put(desk_get(desk, ticket.slot, REPLY), move reply)
+            desk_set(desk, ticket.slot, STATE, REPLIED)
+            let raised = raise((*exchange).request, desk_get(desk, ticket.slot, COMMAND))
+            return
+        reply.discard()
+        if state == ABANDONED:
+            desk_free(desk, ticket.slot)
+            let raised = raise((*exchange).request, room_key(desk))
+
+    // Stops taking commands: every call from now on fails `Closed`, every command still
+    // waiting is disposed of unapplied (`Dropped`), and a request already taken is left
+    // unanswered (`Dropped`).
+    pub fn shut(exchange: &mut Exchange<C, R>) suspends:
+        let desk = (*exchange).desk
+        if !desk_open(desk):
+            return
+        desk_shut(desk)
+        let count = desk_capacity(desk)
+        var slot: U64 = 0
+        while slot < count:
+            let state = desk_get(desk, slot, STATE)
+            if state == QUEUED || state == WITHDRAWN:
+                let waiting = cell_take(desk_get(desk, slot, COMMAND), (*exchange).commands)
+                waiting.discard()
+            if state == QUEUED || state == TAKEN:
+                desk_set(desk, slot, STATE, SHUT)
+                let raised = raise((*exchange).request, desk_get(desk, slot, COMMAND))
+            if state == WITHDRAWN || state == ABANDONED:
+                desk_free(desk, slot)
+            slot += 1
+        let raised = raise((*exchange).request, room_key(desk))
+
+    // Gives back an exchange that has shut, with no port open and no request held.
+    // Err(the exchange) otherwise.
+    pub fn close(exchange: Exchange<C, R>) -> Result<(), Exchange<C, R>>:
+        let desk = exchange.desk
+        if desk_open(desk) || desk_ports(desk) > 0 || desk_held(desk) > 0:
+            return Err(move exchange)
+        let Exchange(word, asking, commands, replies) = move exchange
+        let owner: Box<Desk> = memory.box_from_word(word)
+        let Desk(slots, sequence, ports, open, held) = memory.unbox(move owner)
+        var slot: U64 = 0
+        while slot < slots.len() / WIDTH:
+            cell_end(slots[slot * WIDTH + COMMAND], commands)
+            cell_end(slots[slot * WIDTH + REPLY], replies)
+            slot += 1
+        slots.close()
+        end_request(asking)
+        return Ok(())
+
+// Leaving an exchange's `using` block: it shuts, and the exit waits until every port has
+// closed. Open the exchange before the group whose tasks hold its ports: the group's block
+// is then inside the exchange's and has drained first, so nothing is left to wait for. A
+// port held anywhere else keeps this exit running the other tasks until it closes.
+impl<C: Any + Discard, R: Any + Discard> Drain for Exchange<C, R>:
+    fn drain(self: Exchange<C, R>) suspends:
+        var exchange = move self
+        exchange.shut()
+        while desk_ports(exchange.desk) > 0 || desk_held(exchange.desk) > 0:
+            pass()
+        match exchange.close():
+            Ok:
+                return
+            Err(left):
+                unreachable
+
+impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
+    // Hands `command` over and waits for its reply. Err: why there is none.
+    pub fn call(port: &mut Port<C, R>, command: C) -> Result<R, CallError<C>> suspends:
+        let desk = (*port).desk
+        let count = desk_capacity(desk)
+        // Room first: while the exchange is full the task still owns its command.
+        var slot = count
+        while slot == count:
+            if !desk_open(desk):
+                return Err(Closed(move command))
+            slot = desk_find_free(desk)
+            if slot == count:
+                if pause_for(signal_entry(room_key(desk))) == CANCELLED:
+                    return Err(Cancelled(move command))
+        // The handoff: from here the command is the server's.
+        let cell = desk_get(desk, slot, COMMAND)
+        if let Err(_) = raise((*port).request, commands_key(desk)):
+            return Err(NoScheduler(move command))
+        cell_put(cell, move command)
+        desk_queue(desk, slot)
+        // The state decides, never the wakeup.
+        while true:
+            let state = desk_get(desk, slot, STATE)
+            if state == REPLIED:
+                let given = cell_take(desk_get(desk, slot, REPLY), (*port).replies)
+                desk_free(desk, slot)
+                let raised = raise((*port).request, room_key(desk))
+                match move given:
+                    Some(reply):
+                        return Ok(move reply)
+                    None:
+                        unreachable
+            if state == SHUT:
+                desk_free(desk, slot)
+                return Err(Dropped)
+            if pause_for(signal_entry(cell)) == CANCELLED:
+                let now = desk_get(desk, slot, STATE)
+                if now == QUEUED:
+                    desk_set(desk, slot, STATE, WITHDRAWN)
+                    return Err(Withdrawn)
+                if now == TAKEN:
+                    desk_set(desk, slot, STATE, ABANDONED)
+                    return Err(Abandoned)
+        return Err(Dropped)
+
+    // Closes the port.
+    pub fn close(port: Port<C, R>):
+        let Port(desk, asking, commands, replies) = move port
+        desk_ports_add(desk, false)
+        end_request(asking)
+
+// A port that is dropped closes: work holding one can be disposed of unstarted.
+impl<C: Any + Discard, R: Any + Discard> Discard for Port<C, R>:
+    fn discard(self: Port<C, R>):
+        self.close()

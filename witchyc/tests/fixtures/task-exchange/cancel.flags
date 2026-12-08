@@ -1,0 +1,1 @@
+run: --memory-pages=24 --module-bytes=262144

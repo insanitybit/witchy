@@ -193,8 +193,21 @@ pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
 
 
 /// Owning and raw pointer operations, and checked position identity.
+/// Where the tokens that name a request to the scheduler begin (library/wasm-tasks.wy,
+/// `SCHEDULER`): `memory.ask` adds it, and every other pause is kept out of the class.
+pub(super) const SCHEDULER_TOKENS: u64 = 3458764513820540928;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, FromBox, FromAllocation, FromLoan, WrappingAdd, PointerAddress, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing }
+pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, FromBox, FromAllocation, FromLoan, WrappingAdd, PointerAddress, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing,
+    /// A box given up as its address, and a box taken back from one: the trusted library's way
+    /// to hand an owner through a word (a task's pause token). Unchecked: nothing ties the word
+    /// to a live box but the code that passes it.
+    IntoWord, FromWord,
+    /// A box given up as a pause token naming a request to the scheduler (`memory.ask`):
+    /// its address plus `SCHEDULER_TOKENS`.
+    AskToken,
+    /// Any other pause's token (a U64, no box): kept out of the scheduler's class by
+    /// losing bit 60 when bits 60 and 61 are set and 62 and 63 clear.
+    PauseToken }
 impl BoxOp {
     pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) }
 }

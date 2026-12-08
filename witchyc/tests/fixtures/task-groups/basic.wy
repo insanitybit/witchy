@@ -1,0 +1,47 @@
+// A group starts two tasks, takes the result of the first to finish, and leaves its block:
+// the other is told to stop, waited for, and its result disposed of.
+import console
+import tasks
+import scheduler
+import task_group
+
+fn double(own: Allocator, n: U64) -> U64 suspends:
+    report(1)
+    return n * 2
+
+fn body(own: Allocator) -> Result<(), U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(&own, 4, 4096)?:
+        let a = own.share()
+        let b = own.share()
+        match group.spawn(fn() -> U64: double(move a, 10)):
+            Ok(handle):
+                report(100)
+            Err(refused):
+                report(901)
+        match group.spawn(fn() -> U64: double(move b, 20)):
+            Ok(handle):
+                report(100)
+            Err(refused):
+                report(902)
+        match group.next():
+            Ok(pair):
+                let (handle, ended) = move pair
+                match move ended:
+                    Completed(value):
+                        report(value * 1000)
+                    Unstarted:
+                        report(7)
+            Err(why):
+                report(903)
+        return Ok(())
+
+fn parent(own: Allocator) suspends:
+    let done = body(move own)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 8192, 8, fn() -> (): parent(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

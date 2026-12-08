@@ -53,3 +53,8 @@ Use `Allocation<T>` for a contiguous run of raw storage and track its initialize
 ## Task stacks
 
 Wasm tasks own direct allocations for their input, saved locals and stack. The task header records the stack end, so finishing the task releases the original byte extent. A task can only be stepped through its owner, and only a finished task can release its block. Task ownership uses the same pointer allocation as boxes and arrays.
+
+## A box as a word
+
+`memory.box_into_word(move owner)` gives up a `Box<T>` for the `U64` of its address, and `memory.box_from_word(word)` takes a `Box<T>` back from one. `memory.ask(move owner)` pauses the task with a token that names the box to the scheduler stepping it. Nothing checks that a word names a live box of the type asked for, or that it is taken back once: these are trusted as a raw pointer dereference is, and a program that uses them is reported as holding unchecked operations. They exist for the scheduler, task group and task exchange libraries ([Task groups](wasm-task-groups.md)), where a task and the code stepping it must name the same cell.
+

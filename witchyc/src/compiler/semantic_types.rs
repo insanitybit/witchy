@@ -1196,7 +1196,8 @@ impl Types {
     /// The type arguments of a declared generic type.
     pub fn arguments(&self,t:Ty)->Vec<Ty> { match t {
         Ty::Aggregate(_)=>self.get(t).and_then(|a|a.origin.as_ref()).map(|(_,args)|args.clone()).unwrap_or_default(),
-        Ty::Sum(_)=>self.sum(t).and_then(|s|s.origin.as_ref()).map(|(_,args)|args.clone()).unwrap_or_default(),_=>Vec::new() } }
+        // The built-in `Result<T, E>` has no declaration to name its arguments: they are its arms.
+        Ty::Sum(_)=>self.sum(t).and_then(|s|s.origin.as_ref()).map(|(_,args)|args.clone()).or_else(||self.result_sum(t).map(|r|r.arms.to_vec())).unwrap_or_default(),_=>Vec::new() } }
     /// Renames a record for a report: `wasm-caps` names a closure's record by where it is written,
     /// as it names the closure's methods, so a method reached through the record is found.
     pub fn rename_record(&mut self, old: &str, new: &str) {

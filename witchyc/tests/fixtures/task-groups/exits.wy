@@ -1,0 +1,56 @@
+// A group drains on every way out of its block: the end, `return`, `?`, `break` and
+// `continue`. Each exit leaves one task waiting; the drain tells it to stop and waits until
+// it has, so each waiting task reports once (1000) before the function goes on. A task left
+// running would be closed unfinished, which traps.
+import console
+import tasks
+import scheduler
+import task_group
+
+fn wait_forever(own: Allocator) -> U64 suspends:
+    while pause_for(signal_entry(777)) != CANCELLED:
+        report(0)
+    report(1000)
+    return 1
+
+fn fails(flag: Bool) -> Result<U64, U64>:
+    if flag:
+        return Err(9)
+    return Ok(1)
+
+fn leave(own: &Allocator, how: U64) -> Result<U64, U64> suspends:
+    var rounds: U64 = 0
+    while rounds < 2:
+        rounds += 1
+        using var group: TaskGroup<U64> = TaskGroup.new(own, 2, 2048)?:
+            let mine = own.share()
+            let Ok(handle): Handle = group.spawn(fn() -> U64: wait_forever(move mine)) else Err(refused):
+                return Err(1)
+            // Let the task start, so that it is waiting when the block is left.
+            pass()
+            if how == 1:
+                return Ok(10)
+            if how == 2:
+                let value = fails(true)?
+            if how == 3:
+                break
+            if how == 4:
+                continue
+            report(1)
+    return Ok(20)
+
+fn all(own: Allocator) suspends:
+    for how in 0..5:
+        match leave(&own, how):
+            Ok(value):
+                report(value * 1000000)
+            Err(code):
+                report(code * 100000000)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 8192, 16, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

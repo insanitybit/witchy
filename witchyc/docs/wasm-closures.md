@@ -101,6 +101,8 @@ a method of that name, as `Socket` has), so each owner it takes over must have o
 (`once-no-discard.refused.wy`). It holds no reference in this first version. It may take
 arguments: `fn(extra: U64) -> U64: total(move numbers, extra)` is `WitchyOnce1<U64, U64>`, called
 `work.call_once(100)` (`once-argument.wy`); only one with none can be a task's work.
+One with no arguments may give back any owned type, not only a number: a
+[task group](wasm-task-groups.md)'s work is `fn() -> R` for the group's result type.
 
 - Run as a task's work, such a closure first checks whether its task was told to stop before it
   began (`first_word()`); if so it discards what it took over and runs nothing, so a race given

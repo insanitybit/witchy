@@ -1,0 +1,108 @@
+// Cancellation and completion, in each order.
+//
+// 1. A task told to stop before it began runs nothing: `Unstarted`.
+// 2. A task told to stop while it waits finishes through its own code, and what it gives
+//    back then is its result: a result left by a task that finished during cancellation.
+// 3. A task that finished before the request is left as it is: its result stays.
+// 4. Leaving the block tells a waiting task to stop and waits for it: the exit does not
+//    return while the task can still run, and the task's result is disposed of.
+import console
+import tasks
+import scheduler
+import task_group
+
+// Waits on a signal nothing raises, until told to stop: then gives 70.
+fn wait_forever(own: Allocator) -> U64 suspends:
+    while pause_for(signal_entry(12345)) != CANCELLED:
+        report(0)
+    report(10000)
+    return 70
+
+fn quick(own: Allocator) -> U64 suspends:
+    return 5
+
+fn show(ended: Ended<U64>) -> U64:
+    match move ended:
+        Completed(value):
+            return value
+        Unstarted:
+            return 1
+
+fn body(own: &Allocator) -> Result<(), U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 2048)?:
+        // 1. Stopped before its first step.
+        let a = own.share()
+        let Ok(unstarted): Handle = group.spawn(fn() -> U64: wait_forever(move a)) else Err(refused):
+            return Err(1)
+        group.cancel(unstarted)
+        match group.join(unstarted):
+            Ok(ended):
+                report(show(move ended))
+            Err(why):
+                return Err(2)
+        // 2. Stopped while it waits: it is stepped first, so that it waits.
+        let b = own.share()
+        let Ok(waiting): Handle = group.spawn(fn() -> U64: wait_forever(move b)) else Err(refused):
+            return Err(3)
+        let c = own.share()
+        let Ok(done): Handle = group.spawn(fn() -> U64: quick(move c)) else Err(refused):
+            return Err(4)
+        match group.join(done):
+            Ok(ended):
+                report(show(move ended) * 100)
+            Err(why):
+                return Err(5)
+        group.cancel(waiting)
+        group.cancel(waiting)
+        match group.join(waiting):
+            Ok(ended):
+                report(show(move ended) * 100000)
+            Err(why):
+                return Err(6)
+        // 3. Finished before the request.
+        let d = own.share()
+        let Ok(early): Handle = group.spawn(fn() -> U64: quick(move d)) else Err(refused):
+            return Err(7)
+        var spins: U64 = 0
+        while spins < 4:
+            match group.finished(early):
+                Ok(finished):
+                    if finished:
+                        spins = 4
+                Err(why):
+                    return Err(8)
+            pass()
+            spins += 1
+        group.cancel(early)
+        match group.join(early):
+            Ok(ended):
+                report(show(move ended) * 100000000)
+            Err(why):
+                return Err(9)
+        // 4. Left waiting when the block ends.
+        let e = own.share()
+        let Ok(left): Handle = group.spawn(fn() -> U64: wait_forever(move e)) else Err(refused):
+            return Err(10)
+        let f = own.share()
+        let Ok(also): Handle = group.spawn(fn() -> U64: quick(move f)) else Err(refused):
+            return Err(11)
+        match group.join(also):
+            Ok(ended):
+                return Ok(())
+            Err(why):
+                return Err(12)
+
+fn all(own: Allocator) suspends:
+    match body(&own):
+        Ok:
+            report(0)
+        Err(code):
+            report(900000000000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 8192, 16, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

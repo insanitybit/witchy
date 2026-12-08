@@ -1,0 +1,12 @@
+// Refused: a public function with a group's block that does not say `suspends`. Every exit
+// of the block is a place it may pause.
+import tasks
+import scheduler
+import task_group
+
+pub fn body(own: &Allocator) -> Result<U64, U64>:
+    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
+        return Ok(group.len())
+
+fn main(allocator: Allocator):
+    let x = 1

@@ -31,6 +31,8 @@ pub(super) struct Facts {
     pub public: bool,
     pub nosuspend: Vec<bool>,
     pub quiet: Vec<(usize, usize)>,
+    /// The function states a contract (`requires`, `ensures`).
+    pub contracted: bool,
     pub sites: Vec<(CallEdge, (usize, usize))>,
 }
 
@@ -148,6 +150,11 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
             if let Some(&h) = analysis.by_name.get(&super::methods::name(&filed(&trait_name, &target), method)) { implementing.insert(h as usize); }
         }
     }
+    // The disposers of scopes: `Drain.drain` (library/wasm-tasks.wy) and each implementation.
+    let draining: BTreeSet<usize> = (0..n).filter(|&m| {
+        let name = &analysis.program.functions[m].name;
+        name.split('@').next().is_some_and(|bare| bare.ends_with(".drain")) && (name.starts_with("Drain.") || analysis.program.implements.iter().any(|(trait_name, target)| trait_name.split('@').next() == Some("Drain") && name.starts_with(&format!("{}.", target.split('<').next().unwrap_or(target)))))
+    }).collect();
     for f in 0..n {
         if analysis.program.functions[f].required { continue; }
         let facts = analysis.program.effects[f].clone();
@@ -159,6 +166,11 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
             if effect.pauses() && facts.quiet.iter().any(|(start, end)| *start <= at.0 && at.1 <= *end) {
                 let why = if effect.always { format!("`{}` may pause", callee(analysis.program)) } else { format!("`{}` may pause through a type parameter's method: bound it `nosuspend`", callee(analysis.program)) };
                 return Err(refuse(*at, format!("a call inside `nosuspend:` that may pause its task: {why}")));
+            }
+            // A scope's exit drains it: other tasks run meanwhile, and a contract says
+            // nothing of what they do, so a function with one holds no scope.
+            if facts.contracted && draining.contains(&(edge.definition.0 as usize)) {
+                return Err(refuse(*at, format!("a function with a contract cannot hold a scope: leaving its block drains it (`{}`), which may pause while other tasks run", callee(analysis.program))));
             }
             // A `pub` function says it may pause.
             if effect.always && facts.public && !facts.suspends && !implementing.contains(&f) {
