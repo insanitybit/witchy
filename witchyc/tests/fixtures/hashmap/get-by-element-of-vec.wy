@@ -10,7 +10,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.for_entries(&allocator, 4) else Err(c):
         return
     var map = move m
-    let Ok(k): Vec<String> = Vec.new(&allocator, 4) else Err(c):
+    let Ok(k): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(c):
         map.discard()
         return
     var keys = move k

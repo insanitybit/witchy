@@ -81,7 +81,7 @@ fn with_trust(source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust,
 fn update(source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, next: &Json, count: U64, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let active = trust.policy()?
     let revision = check_rotation(active, next, allocator)?
-    let empty: Vec<String> = Vec.new(allocator, 4)?
+    let empty: Vec<String> = Vec.with_capacity(allocator, 4)?
     var archived = move empty
     let collected = existing_archive(trust, &mut archived, allocator)
     let result = with_archive(collected, source, output, trust, next, &archived, count, revision, now, allocator)
@@ -90,7 +90,7 @@ fn update(source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, nex
 
 fn with_archive(collected: Result<(), U64>, source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, next: &Json, archived: &Vec<String>, count: U64, revision: U64, now: U64, allocator: &Allocator) -> Result<(), U64>:
     collected?
-    let empty: Vec<String> = Vec.new(allocator, 4)?
+    let empty: Vec<String> = Vec.with_capacity(allocator, 4)?
     var fresh = move empty
     let retained = retain_targets(source, trust, archived, &mut fresh, count, now, allocator)
     let result = emit_update(retained, output, trust, next, &mut fresh, archived.len(), revision, allocator)

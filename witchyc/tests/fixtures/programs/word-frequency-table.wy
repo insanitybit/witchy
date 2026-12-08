@@ -51,7 +51,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 break
             .NoRoom:
                 break
-    let Ok(r): Vec<Row> = Vec.new(&allocator, 16) else Err(e):
+    let Ok(r): Vec<Row> = Vec.with_capacity(&allocator, 16) else Err(e):
         counts.discard()
         line.close()
         return

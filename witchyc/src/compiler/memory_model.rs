@@ -37,7 +37,7 @@ impl Inventory{
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
         Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)=>self.value(v,program),
-        Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
+        Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn body(&mut self,body:&[Stmt],program:&Program){for s in body{match s{
         Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>self.value(v,program),Stmt::StorePlace(p,op,v)=>{self.stores_arithmetic|=op.is_some();self.place(p,program);self.value(v,program);},Stmt::Replace(_,p,v)=>{self.place(p,program);self.value(v,program);},

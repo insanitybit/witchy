@@ -116,8 +116,9 @@ pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,ty
         return types.result_sum(result).is_some_and(|sum|sum.arms==[Ty::Unit,Ty::U64]);
     }
     let owned=|ty:Ty,visits:&mut usize|matches!(ty,Ty::Aggregate(_)|Ty::Allocation(_))&&shape(ty,t,types,0,visits)==Some(1);
-    // A consuming operation that cannot fail returns the owner directly.
-    let Some(sum)=types.result_sum(result) else{return owners==1&&owned(result,&mut visits);};
+    // A consuming operation that cannot fail returns the owner directly. So does a
+    // constructor that cannot fail: it starts with no owner and makes one without allocating.
+    let Some(sum)=types.result_sum(result) else{return owners<=1&&owned(result,&mut visits);};
     // Constructors may start with no owner; their typed failure carries only a
     // code. Existing consuming operations retain their two-owned-arm domain.
     // A release that can fail gives nothing back on success and the owner back on failure.

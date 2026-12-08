@@ -7,12 +7,12 @@ fn show_empty(console: &Console<Write>, input: Vec<U8>):
     retained.release_empty()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let zero: Result<Vec<U8>, U64> = Vec.new(&allocator, 0)
+    let zero: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 0)
     let Ok(zero_capacity) = move zero else Err(_):
         unreachable
     show_empty(&console, move zero_capacity)
 
-    let made: Result<Vec<U8>, U64> = Vec.new(&allocator, 2)
+    let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
     let Ok(empty) = move made else Err(_):
         unreachable
     var vector = move empty
@@ -44,7 +44,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(U8.to_u64(value))
     reused.close()
 
-    let spare: Result<Vec<U8>, U64> = Vec.new(&allocator, 2)
+    let spare: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
     let Ok(with_capacity) = move spare else Err(_):
         unreachable
     show_empty(&console, move with_capacity)

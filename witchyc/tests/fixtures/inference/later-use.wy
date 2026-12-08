@@ -1,11 +1,11 @@
-// A generic value's type from its first later use: `Vec.new(...)?` names no element type,
+// A generic value's type from its first later use: `Vec.with_capacity(...)?` names no element type,
 // and the first `numbers.push_mut(allocator, 0)` says it is U64 (its arguments are typed
 // where the binding is made: a literal, or a variable already in scope).
 import console
 import vec
 
 fn build(allocator: &Allocator) -> Result<U64, U64>:
-    var numbers = Vec.new(allocator, 2)?
+    var numbers = Vec.with_capacity(allocator, 2)?
     match numbers.push_mut(allocator, 0):
         Ok:
             numbers.truncate_mut(0)

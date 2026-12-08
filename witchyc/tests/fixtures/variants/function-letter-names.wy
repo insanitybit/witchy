@@ -17,7 +17,7 @@ fn Q() -> U64:
     return 4
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<U64> = Vec.new(&allocator, 2) else Err(c):
+    let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 2) else Err(c):
         return
     var v = move made
     let pushed = v.push_mut(&allocator, T() + E() + K() + Q())

@@ -399,7 +399,7 @@ impl Socket:
 
     // Everything received until the other side finishes, as text. The socket is closed.
     pub fn read_text(socket: Socket, allocator: &Allocator) -> Result<String, NetError>:
-        let Ok(made): Vec<U8> = Vec.new(allocator, 64) else Err(code):
+        let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 64) else Err(code):
             let closed = socket.raw_close()
             return Err(OutOfMemory)
         var bytes = move made
@@ -479,9 +479,9 @@ impl Waiting:
         return Waiting.made(allocator, HOLE)
 
     fn made(allocator: &Allocator, first: U64) -> Result<Waiting, U64>:
-        let Ok(tasks): Vec<Task> = Vec.new(allocator, 8) else Err(code):
+        let Ok(tasks): Vec<Task> = Vec.with_capacity(allocator, 8) else Err(code):
             return Err(code)
-        let Ok(counts): Vec<U64> = Vec.new(allocator, 8) else Err(code):
+        let Ok(counts): Vec<U64> = Vec.with_capacity(allocator, 8) else Err(code):
             tasks.release_empty()
             return Err(code)
         let Ok(entries): Vec<U64> = Vec.filled(allocator, 1, first) else Err(code):

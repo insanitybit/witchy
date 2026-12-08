@@ -3,7 +3,7 @@ import console
 import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<U64> = Vec.new(&allocator, 4) else Err(c):
+    let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(c):
         return
     var v = move made
     let a = v.push_mut(&allocator, 3)

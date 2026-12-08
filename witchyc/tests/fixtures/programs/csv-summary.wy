@@ -61,7 +61,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             .NoRoom:
                 break
     line.close()
-    let Ok(k): Vec<String> = Vec.new(&allocator, 8) else Err(e):
+    let Ok(k): Vec<String> = Vec.with_capacity(&allocator, 8) else Err(e):
         stats.discard()
         return
     var keys = move k

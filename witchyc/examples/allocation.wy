@@ -1,7 +1,7 @@
 import vec
 
 fn allocation_code(allocator: &Allocator, count: U64) -> U64:
-    let result: Result<Vec<U64>, U64> = Vec.new(allocator, count)
+    let result: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, count)
     match move result:
         Ok(storage):
             storage.close()

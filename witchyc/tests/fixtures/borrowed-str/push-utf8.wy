@@ -22,7 +22,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.write_string(&text)
     console.print_byte(10)
     text.close()
-    let Ok(buffer): Vec<U8> = Vec.new(&allocator, 3) else Err(code):
+    let Ok(buffer): Vec<U8> = Vec.with_capacity(&allocator, 3) else Err(code):
         return
     var raw = move buffer
     let _ = raw.extend_from_slice_mut(&allocator, bad.slice())
@@ -33,7 +33,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(original):
             console.print_int(original.as_slice().len())
             original.close()
-    let Ok(valid_buffer): Vec<U8> = Vec.new(&allocator, 3) else Err(code):
+    let Ok(valid_buffer): Vec<U8> = Vec.with_capacity(&allocator, 3) else Err(code):
         return
     var valid = move valid_buffer
     let _ = valid.extend_from_slice_mut(&allocator, good.slice())

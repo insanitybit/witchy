@@ -23,6 +23,11 @@ impl Emitter<'_> {
                 out.push(0x42); signed(out, request as i64);
                 self.expr(out, capacity); call(out, self.indices.try_alloc);
             }
+            Value::EmptyAlloc { type_id } => {
+                // What `try_alloc` returns for zero bytes: the alignment, an aligned non-null sentinel.
+                let layout = &self.layouts.element_layouts()[(*type_id - 1) as usize];
+                out.push(0x42); signed(out, layout.alignment.max(1) as i64);
+            }
             Value::Storage { op, receiver, index, value, buffer } =>
                 self.storage(out, *op, receiver, index, value.as_deref(), *buffer),
             Value::EntryConsole => out.extend([0x41, 1]), // private main entry, never source construction

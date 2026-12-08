@@ -48,7 +48,7 @@ fn actual_reserve_proof_request_fits_bounded_checker(){
 #[test]
 fn constructors_have_demonic_allocation_and_no_legacy_owned_post() {
     let source=actual();let syntax=crate::compiler::parse(&source).unwrap();let logical=super::check::program(&syntax).unwrap();
-    let f=logical.functions.iter().find(|f|f.name=="Vec.new").unwrap();
+    let f=logical.functions.iter().find(|f|f.name=="Vec.with_capacity").unwrap();
     let c=f.contract.as_ref().unwrap().record.as_ref().unwrap();
     let(goal,sealed)=super::record_model::body(f,c,&logical.types).unwrap();
     assert!(sealed.arms.is_empty());
@@ -56,8 +56,14 @@ fn constructors_have_demonic_allocation_and_no_legacy_owned_post() {
     assert!(goal.statement.contains("¬ g"),"allocation failure is independently selected");
     let renamed=source.replace("Vec","Parcel").replace("vec_","parcel_");
     let goals=prepared(&renamed).unwrap();
-    let renamed=goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Parcel.new"&&s.kind=="function_body")).unwrap();
+    let renamed=goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Parcel.with_capacity"&&s.kind=="function_body")).unwrap();
     assert_eq!(goal.statement,renamed.statement);
+    // The allocator-free constructor makes a fresh empty allocation and has no failure arm.
+    let empty=logical.functions.iter().find(|f|f.name=="Vec.new").unwrap();
+    let contract=empty.contract.as_ref().unwrap().record.as_ref().unwrap();
+    let(goal,_)=super::record_model::body(empty,contract,&logical.types).unwrap();
+    assert!(goal.statement.contains("(none : Option α)"));
+    assert!(!goal.statement.contains("¬ g"),"an empty allocation cannot fail");
 }
 
 #[test]
@@ -83,7 +89,7 @@ fn consuming_mixed_result_remains_outside_constructor_eligibility() {
 #[test]
 fn constructor_resource_closure_rejects_a_live_focus_on_code_return() {
     let source=actual();let syntax=crate::compiler::parse(&source).unwrap();let logical=super::check::program(&syntax).unwrap();
-    let mut f=logical.functions.iter().find(|f|f.name=="Vec.new").unwrap().clone();
+    let mut f=logical.functions.iter().find(|f|f.name=="Vec.with_capacity").unwrap().clone();
     fn poison(body:&mut [super::logical_body::Stmt]) {
         use super::logical_body::*;
         for stmt in body {match stmt {
@@ -104,7 +110,7 @@ fn constructor_resource_closure_rejects_a_live_focus_on_code_return() {
 fn constructor_calls_never_invent_heap_history_for_nontrivial_later_calls() {
     let library=actual();let constructor=&library[..library.find("    pub fn len(").unwrap()];
     let helper="fn observe<T>(input: Vec<T>) -> Result<Vec<T>, Vec<T>>:\n    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures true\n    proof:\n        auto\n    return Ok(move input)\n";
-    let caller="fn later<T>(allocator: &Allocator) -> Result<Vec<T>, U64>:\n    let made: Result<Vec<T>, U64> = Vec.new(allocator, 1)\n    match move made:\n        Ok(empty):\n            match observe(move empty):\n                Ok(vector):\n                    return Ok(move vector)\n                Err(back):\n                    return Ok(move back)\n        Err(code):\n            return Err(code)\nfn main():\n    return\n";
+    let caller="fn later<T>(allocator: &Allocator) -> Result<Vec<T>, U64>:\n    let made: Result<Vec<T>, U64> = Vec.with_capacity(allocator, 1)\n    match move made:\n        Ok(empty):\n            match observe(move empty):\n                Ok(vector):\n                    return Ok(move vector)\n                Err(back):\n                    return Ok(move back)\n        Err(code):\n            return Err(code)\nfn main():\n    return\n";
     let failure=prepared(&format!("{constructor}{helper}{caller}")).err().unwrap();
     assert!(failure.message.contains("actual allocation element/substitution mismatch"),"{}",failure.message);
 }

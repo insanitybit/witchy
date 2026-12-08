@@ -61,7 +61,7 @@ pub fn render_catalog(receipt: &String, registry: &String, ca: &String, expected
         return Err(1)
     let version = receipt_number(receipt_line(wire, &mut at)?, 9007199254740991)?
     let snapshot = receipt_line(wire, &mut at)?
-    using var releases: Vec<CatalogEntry> = Vec.new(allocator, 32)?:
+    using var releases: Vec<CatalogEntry> = Vec.with_capacity(allocator, 32)?:
         while wire.len() - at > 208:
             let start = at
             let row = catalog_row(receipt_line(wire, &mut at)?)?

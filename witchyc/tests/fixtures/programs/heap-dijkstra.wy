@@ -12,7 +12,7 @@ type Heap<T>:
 
 impl<T: Any + Before + Discard> Heap<T>:
     pub fn new(allocator: &Allocator) -> Result<Heap<T>, U64>:
-        let items: Vec<T> = Vec.new(allocator, 8)?
+        let items: Vec<T> = Vec.with_capacity(allocator, 8)?
         return Ok(Heap(move items))
 
     pub fn len(heap: &Heap<T>) -> U64:

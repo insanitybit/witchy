@@ -119,7 +119,7 @@ impl Machine:
         return Ok(true)
 
 fn run(console: &Console<Write>, allocator: &Allocator, program: &Vec<Op>) -> Result<U64, Fault>:
-    let stack: Vec<I64> = match Vec.new(allocator, 8):
+    let stack: Vec<I64> = match Vec.with_capacity(allocator, 8):
         Ok(made):
             move made
         Err(code):
@@ -181,7 +181,7 @@ fn broken(program: &mut Vec<Op>, allocator: &Allocator, which: U64) -> Result<()
     return add(program, allocator, Jump(0))
 
 fn load(allocator: &Allocator, which: U64) -> Result<Vec<Op>, U64>:
-    var program: Vec<Op> = Vec.new(allocator, 16)?
+    var program: Vec<Op> = Vec.with_capacity(allocator, 16)?
     let made = if which == 4:
         factorial(&mut program, allocator)
     else:

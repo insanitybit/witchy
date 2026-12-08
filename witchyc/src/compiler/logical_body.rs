@@ -73,6 +73,9 @@ pub(super) enum Value {
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
     EntryHost(super::host::Host, EntryGrant),
     TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32 },
+    /// A zero-capacity `Allocation<T>`: an aligned sentinel with a fresh proof identity.
+    /// It takes no allocator, touches no heap and cannot fail.
+    EmptyAlloc { type_id: u32 },
     /// Read the incarnation-bearing token as inert data, under a shared loan.
     Storage { op: StorageOp, receiver: Box<Expr>, index: Box<Expr>, value: Option<Box<Expr>>, buffer: u32 },
     Move { slot: u32, place: Place },

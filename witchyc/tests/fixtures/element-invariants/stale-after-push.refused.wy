@@ -16,8 +16,8 @@ impl Index:
         ensures true
         proof:
             auto
-        let bytes: Vec<U8> = Vec.new(allocator, 0)?
-        let made: Result<Vec<Span>, U64> = Vec.new(allocator, 0)
+        let bytes: Vec<U8> = Vec.with_capacity(allocator, 0)?
+        let made: Result<Vec<Span>, U64> = Vec.with_capacity(allocator, 0)
         match move made:
             Ok(spans):
                 return Ok(Index(move bytes, move spans))

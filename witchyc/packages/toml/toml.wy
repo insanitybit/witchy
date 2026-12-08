@@ -1504,7 +1504,7 @@ impl Toml:
         ensures true
         proof:
             auto
-        let made_nodes: Result<Vec<Node>, U64> = Vec.new(allocator, room)
+        let made_nodes: Result<Vec<Node>, U64> = Vec.with_capacity(allocator, room)
         match move made_nodes:
             Ok(nodes):
                 return Ok(Toml(move text, move nodes, move index, move decoded))

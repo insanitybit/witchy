@@ -16,7 +16,7 @@ type Parser:
     at: U64
 
 fn tokenize(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
-    let Ok(made): Vec<Token> = Vec.new(allocator, 16) else Err(code):
+    let Ok(made): Vec<Token> = Vec.with_capacity(allocator, 16) else Err(code):
         return Err(code)
     var tokens = move made
     var number: U64 = 0

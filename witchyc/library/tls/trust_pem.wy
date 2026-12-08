@@ -27,7 +27,7 @@ pub fn read_trust_bundle(file: File<Read>, allocator: &Allocator) -> Result<Vec<
 pub fn trust_bundle(source: Span, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     if source.is_empty() || source.len() > PEM_BYTES:
         return Err(1)
-    let empty: Vec<U8> = Vec.new(allocator, source.len())?
+    let empty: Vec<U8> = Vec.with_capacity(allocator, source.len())?
     var bundle = move empty
     if let Err(code) = append_bundle(source, &mut bundle, allocator):
         bundle.close()

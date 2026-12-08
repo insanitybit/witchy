@@ -59,7 +59,7 @@ type Parent:
 fn parent(input: Parent) suspends:
     let Parent(allocator, clock) = move input
     let start = clock.now_ms()
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 3) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 3) else Err(code):
         return
     var tasks = move made
     keep(&mut tasks, Task.spawn(&allocator, 4096, sleeper, Nap(clock.share(), 100)))

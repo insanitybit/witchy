@@ -1,5 +1,7 @@
-// The owner is handed on when `flag` holds and kept otherwise: at the exit it
-// would be discarded on one path and not the other, so the program is refused.
+// The owner is handed on only when the right side of `&&` runs. No statement ends the path
+// that skipped it, so nothing can dispose of it there, and the program is refused. (An `if`
+// or `match` whose paths differ is given conditional cleanup instead: `conditional-if.wy`,
+// `conditional-match.wy`.)
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
 
@@ -10,8 +12,7 @@ fn keep(text: String) -> U64:
 
 fn work(allocator: &Allocator, flag: Bool) -> Result<U64, U64>:
     using text = String.new(allocator)?:
-        if flag:
-            let count = keep(move text)
+        let both = flag && keep(move text) == 0
         return Ok(0)
 
 fn main(allocator: Allocator):

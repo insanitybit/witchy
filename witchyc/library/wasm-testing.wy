@@ -45,7 +45,7 @@ pub fn eq_bytes(actual: &[U8], expected: &[U8], site: U64 = source_site()) -> Re
     return Ok(())
 
 // A step a case needs before it checks anything, as most of the library answers it:
-// `let items = testing.set_up(Vec.new(allocator, 4))?`. A failure holds the code in `actual`.
+// `let items = testing.set_up(Vec.with_capacity(allocator, 4))?`. A failure holds the code in `actual`.
 pub fn set_up<T: Any>(made: Result<T, U64>, site: U64 = source_site()) -> Result<T, Failure>:
     match move made:
         Ok(value):

@@ -103,7 +103,7 @@ type Node:           // 24 bytes, scalars only
 **Allocation.**
 
 - Before parsing, a SIMD pass counts `=`, `[` and `,` with `count_ones`. The parser then
-  sizes the node Vec once with `Vec.new(&allocator, n)`.
+  sizes the node Vec once with `Vec.with_capacity(&allocator, n)`.
 - Escaped strings decode into one side `String` owned by the document, flagged
   "in decoded buffer".
 - A parse makes about 3 allocations whatever the input size. toml-spanner's bump arena gets

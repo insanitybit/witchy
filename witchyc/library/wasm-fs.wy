@@ -221,7 +221,7 @@ fn read_text_with_chunk(file: File<Read>, allocator: &Allocator, limit: U64, chu
     var capacity: U64 = 64
     if limit < capacity:
         capacity = limit
-    let Ok(made): Vec<U8> = Vec.new(allocator, capacity) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, capacity) else Err(code):
         file.close()
         return Err(OutOfMemory)
     var bytes = move made

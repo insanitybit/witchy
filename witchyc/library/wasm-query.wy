@@ -65,7 +65,7 @@ impl<T: Any> Vec<T>:
 impl<T> Vec<T>:
     // A new Vec of `f` of each element, in order. Err(code) when memory runs out.
     pub fn map<U>(vector: &Vec<T>, allocator: &Allocator, f: fn(T) -> U) -> Result<Vec<U>, U64>:
-        let Ok(made): Vec<U> = Vec.new(allocator, vector.len() + 1) else Err(code):
+        let Ok(made): Vec<U> = Vec.with_capacity(allocator, vector.len() + 1) else Err(code):
             return Err(code)
         var out = move made
         for index in 0..vector.len():
@@ -84,7 +84,7 @@ impl<T> Vec<T>:
 
     // A new Vec of the elements `keep` holds for, in order.
     pub fn filter(vector: &Vec<T>, allocator: &Allocator, keep: fn(T) -> Bool) -> Result<Vec<T>, U64>:
-        let Ok(made): Vec<T> = Vec.new(allocator, vector.len() + 1) else Err(code):
+        let Ok(made): Vec<T> = Vec.with_capacity(allocator, vector.len() + 1) else Err(code):
             return Err(code)
         var out = move made
         for index in 0..vector.len():

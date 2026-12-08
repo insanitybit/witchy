@@ -134,7 +134,7 @@ pub sealed type TaskSet:
 impl TaskSet:
     // Room for `count` tasks with stacks of `bytes`. Err: no memory for the room.
     pub fn new(allocator: &Allocator, count: U64, bytes: U64) -> Result<TaskSet, U64>:
-        let Ok(made): Vec<Task> = Vec.new(allocator, count) else Err(code):
+        let Ok(made): Vec<Task> = Vec.with_capacity(allocator, count) else Err(code):
             return Err(code)
         return Ok(TaskSet(move made, allocator.share(), bytes, false))
 
@@ -181,7 +181,7 @@ impl TaskSet:
 //
 //     match race(&allocator, 2048, fn() -> (): listen(move reader), fn() -> (): nap(move clock)):
 pub fn race<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allocator, bytes: U64, a: A, b: B) -> Result<U64, U64> suspends:
-    let Ok(made): Vec<Task> = Vec.new(allocator, 2) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 2) else Err(code):
         a.discard()
         b.discard()
         return Err(1)
@@ -200,7 +200,7 @@ pub fn race<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allo
 // Runs `a` and `b` as tasks, each with a stack of `bytes`, until both finish (`join`). Err(1):
 // there was no memory, as for `race`; Err(CANCELLED): the task running them was cancelled.
 pub fn both<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allocator, bytes: U64, a: A, b: B) -> Result<(), U64> suspends:
-    let Ok(made): Vec<Task> = Vec.new(allocator, 2) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 2) else Err(code):
         a.discard()
         b.discard()
         return Err(1)

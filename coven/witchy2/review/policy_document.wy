@@ -43,7 +43,7 @@ fn validate_credential(entry: &Member, allocator: &Allocator) -> Result<(), U64>
         Array(items):
             if items.len() == 0:
                 return Err(1)
-            let Ok(empty): Vec<String> = Vec.new(allocator, items.len()) else Err(code):
+            let Ok(empty): Vec<String> = Vec.with_capacity(allocator, items.len()) else Err(code):
                 return Err(code)
             var names = move empty
             let checked = unique_packages(items, &mut names, allocator)

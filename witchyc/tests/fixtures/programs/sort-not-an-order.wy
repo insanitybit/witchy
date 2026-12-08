@@ -14,7 +14,7 @@ impl Before for W:
 fn main(console: Console<Write>, allocator: Allocator):
     var seed: U64 = 1
     for n in 0..200:
-        let Ok(made): Vec<W> = Vec.new(&allocator, n + 1) else Err(code):
+        let Ok(made): Vec<W> = Vec.with_capacity(&allocator, n + 1) else Err(code):
             return
         var v = move made
         var sum: U64 = 0

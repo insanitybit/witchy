@@ -132,8 +132,8 @@ try:
         obligations = receipt['obligations']
         assert all(g['outcome'] == 'fresh_kernel_checked' for g in obligations)
         names = (['Parcel.new', 'independent_storage', 'Parcel.take_last'] if a.case == 'renamed' else
-                 ['Vec.new', 'Vec.take_last'] if a.case == 'pop-outcomes' else
-                 ['Vec.new', 'independent_storage', 'Vec.take_last'])
+                 ['Vec.with_capacity', 'Vec.take_last'] if a.case == 'pop-outcomes' else
+                 ['Vec.with_capacity', 'independent_storage', 'Vec.take_last'])
         for name in names:
             assert any(g['function'] == name and g['goal_kind'] == 'function_body' and
                        g.get('source_model') == 'witchy.checked-storage-record.v5' for g in obligations)

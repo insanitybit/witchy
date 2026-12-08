@@ -90,7 +90,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 console.print("${code} ${*n}")
             Err(missing):
                 continue
-    let Ok(h): Vec<Hit> = Vec.new(&allocator, paths.len()) else Err(e):
+    let Ok(h): Vec<Hit> = Vec.with_capacity(&allocator, paths.len()) else Err(e):
         statuses.discard()
         paths.discard()
         return

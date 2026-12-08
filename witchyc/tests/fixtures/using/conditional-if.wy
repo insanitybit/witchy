@@ -1,0 +1,34 @@
+// Conditional cleanup: the owner is handed on when `keep_it` holds and kept otherwise.
+// It is disposed of on the path that still holds it, where that path ends, so every exit
+// after the `if` finds it gone. With a small heap, ten thousand rounds on each path would
+// run out of memory if either path left its String behind.
+import "../../../library/wasm-console.wy"
+import "../../../library/wasm-text.wy"
+import "../../../library/wasm-string.wy"
+
+fn keep(text: String) -> U64:
+    let count = text.byte_len()
+    text.close()
+    return count
+
+fn work(allocator: &Allocator, number: U64, keep_it: Bool) -> Result<U64, U64>:
+    using var text = String.with_capacity(allocator, 512)?:
+        if let Err(_) = text.push_u64(allocator, number):
+            return Err(1)
+        var count: U64 = 0
+        if keep_it:
+            count = keep(move text)
+        else:
+            count = 100
+        return Ok(count)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    var total: U64 = 0
+    for round in 0..10000:
+        match work(&allocator, 512, round % 2 == 0):
+            Ok(value):
+                total += value
+            Err(code):
+                console.line("no memory")
+                return
+    console.print_int(total)

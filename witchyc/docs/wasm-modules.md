@@ -124,7 +124,7 @@ silently wins (`modules/qualified.wy`, `modules/same-name.refused.wy`).
   `console` parameter is a method call on the capability, as before.
 
 Types and constructors may be named the same way: `area.Box(3, 4)`,
-`let s: shapes.Shape = ...`, `vec.Vec<U64>`, `vec.Vec.new(...)`, and a match
+`let s: shapes.Shape = ...`, `vec.Vec<U64>`, `vec.Vec.with_capacity(...)`, and a match
 arm `shapes.Strip(length):`. `from shapes import Shape, Square` checks, at its
 line, that the module offers each name (`modules/qualified-types.wy`,
 `standard-qualified.wy`, `qualified-type-private.refused.wy`,

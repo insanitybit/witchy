@@ -42,9 +42,9 @@ fn build(console: &Console<Write>, after: &Vec<Vec<U64>>, waiting: &mut Vec<U64>
     return built == TASKS
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var after: Vec<Vec<U64>> = Vec.new(allocator, TASKS)?
+    var after: Vec<Vec<U64>> = Vec.with_capacity(allocator, TASKS)?
     for task in 0..TASKS:
-        let list: Vec<U64> = match Vec.new(allocator, 0):
+        let list: Vec<U64> = match Vec.with_capacity(allocator, 0):
             Ok(empty):
                 move empty
             Err(code):

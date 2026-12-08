@@ -43,7 +43,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     deep = Ok(Ok(77))
     nested(&console, &deep)
     // In a Vec: each element holds the variant written into it.
-    let Ok(made): Vec<Three> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made): Vec<Three> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     var items = move made
     let pushed = items.push_mut(&allocator, B(11)).is_ok() && items.push_mut(&allocator, C(12)).is_ok() && items.push_mut(&allocator, A(13)).is_ok()

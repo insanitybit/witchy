@@ -17,7 +17,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     var wrong: U64 = 0
     var check: U64 = 0
     for count in 0..71:
-        let Ok(made): Vec<U8> = Vec.new(&allocator, 3) else Err(code):
+        let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 3) else Err(code):
             return
         var target = move made
         let _ = target.push_mut(&allocator, 250)
@@ -37,7 +37,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(wrong)
     console.print_int(check)
     // Twice into one vector, the second through reserved room.
-    let Ok(made): Vec<U8> = Vec.new(&allocator, 200) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 200) else Err(code):
         return
     var twice = move made
     let _ = twice.extend_from_slice_mut(&allocator, source.slice())

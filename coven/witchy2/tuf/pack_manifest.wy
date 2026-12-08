@@ -82,10 +82,10 @@ fn valid_name(name: Span) -> Bool:
 
 fn dependencies<G: Brand>(doc: &Doc<G>, owner: Span, allocator: &Allocator) -> Result<Vec<ReleaseRequirement>, U64>:
     let Some(item) = doc.get(doc.root(), "dependencies") else None:
-        return Vec.new(allocator, 0)
+        return Vec.with_capacity(allocator, 0)
     let Some(table) = doc.table(item) else None:
         return Err(1)
-    using var dependencies: Vec<ReleaseRequirement> = Vec.new(allocator, doc.table_len(table))?:
+    using var dependencies: Vec<ReleaseRequirement> = Vec.with_capacity(allocator, doc.table_len(table))?:
         var next = doc.first(table)
         while let Some(dependency) = next:
             let name = doc.key(dependency)

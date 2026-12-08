@@ -51,7 +51,7 @@ impl Account:
         return Ok(())
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Account> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made): Vec<Account> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
     var accounts = move made
     for limit in [100, 50]:

@@ -35,7 +35,7 @@ fn halves<T>(slice: Slice<T>) -> .{high: Slice<T>, low: Slice<T>}:
     return .{high: Slice(slice.items, middle, slice.to), low: Slice(slice.items, slice.from, middle)}
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var items: Vec<U64> = match Vec.new(&allocator, 0):
+    var items: Vec<U64> = match Vec.with_capacity(&allocator, 0):
         Ok(empty):
             move empty
         Err(code):

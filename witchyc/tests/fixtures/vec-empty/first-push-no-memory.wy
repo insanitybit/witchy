@@ -1,0 +1,38 @@
+// With the heap exhausted, the first push of an empty vector fails with a typed result: the
+// element comes back and the vector is still empty, with no room, and still releasable.
+import console
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    // Take the whole heap in halves until nothing is left.
+    var hoard: Vec<Vec<U8>> = Vec.new()
+    var size: U64 = 65536
+    while size > 0:
+        let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
+        match move made:
+            Ok(block):
+                match hoard.push_mut(&allocator, move block):
+                    Ok(done):
+                        ()
+                    Err(back):
+                        back.close()
+                        size = size / 2
+            Err(code):
+                size = size / 2
+    var numbers: Vec<U64> = Vec.new()
+    match numbers.push_mut(&allocator, 7):
+        Ok(done):
+            console.line("pushed")
+        Err(back):
+            console.print_int(back)
+    console.print_int(numbers.len())
+    console.print_int(numbers.capacity())
+    numbers.close()
+    while hoard.len() > 0:
+        match hoard.take_last_mut():
+            Ok(block):
+                block.close()
+            Err(code):
+                ()
+    hoard.release_empty()
+    console.line("done")

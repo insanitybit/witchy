@@ -329,6 +329,9 @@ struct Checker<'a> {
     memory_element: Option<Ty>,
     /// Number of parameters, when the function body is checked by the record model.
     record_proof: Option<(u32, Ty)>,
+    /// The disposal call of each `using` name seen so far in this function, for conditional
+    /// cleanup at a join where only some paths have handed the owner on.
+    disposers: BTreeMap<String, a::Expr>,
     layouts: &'a mut Types,
     scope: BTreeMap<String, Local>,
     /// The source name each named local was bound with (`Function::local_names`).

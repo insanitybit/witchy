@@ -41,7 +41,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         var groups: U64 = 0
         if indexed:
             groups = capacity / 16 + (capacity % 16 + 15) / 16
-        let allocation: Result<Vec<U8x16>, U64> = Vec.new(allocator, groups)
+        let allocation: Result<Vec<U8x16>, U64> = Vec.with_capacity(allocator, groups)
         match move allocation:
             Err(code):
                 return Err(move input)

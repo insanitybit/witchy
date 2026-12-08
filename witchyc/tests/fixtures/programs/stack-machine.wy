@@ -20,7 +20,7 @@ type Op:
     Halt
 
 fn run(console: &Console<Write>, allocator: &Allocator, code: &[Op]) -> Result<(), U64>:
-    using var stack: Vec<I64> = Vec.new(allocator, 16)?:
+    using var stack: Vec<I64> = Vec.with_capacity(allocator, 16)?:
         var pc: U64 = 0
         var steps: U64 = 0
         while pc < code.len() && steps < 10000:
@@ -77,7 +77,7 @@ fn push(code: &mut Vec<Op>, allocator: &Allocator, op: Op):
     let pushed = code.push_mut(allocator, op)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Op> = Vec.new(&allocator, 32) else Err(c):
+    let Ok(made): Vec<Op> = Vec.with_capacity(&allocator, 32) else Err(c):
         return
     var code = move made
     // [acc n]: while n != 0: acc = acc * n; n = n - 1; then print acc.

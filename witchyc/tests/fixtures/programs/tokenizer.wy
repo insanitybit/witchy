@@ -13,7 +13,7 @@ type Token:
     Close
 
 fn tokens(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
-    var out: Vec<Token> = Vec.new(allocator, 16)?
+    var out: Vec<Token> = Vec.with_capacity(allocator, 16)?
     var number: U64 = 0
     var reading = false
     for c in source.chars():

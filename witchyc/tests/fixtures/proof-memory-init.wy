@@ -7,7 +7,7 @@ type InitPair:
 
 // The vector owns a fully initialized sequence, with vacancy represented by each entry.
 fn seed<T>(allocator: &Allocator, item: T) -> Result<Vec<Option<T>>, U64>:
-    let made: Result<Vec<Option<T>>, U64> = Vec.new(allocator, 3)
+    let made: Result<Vec<Option<T>>, U64> = Vec.with_capacity(allocator, 3)
     let Ok(empty) = move made else Err(code):
         return Err(code)
     var entries = move empty
@@ -34,7 +34,7 @@ fn init_if_empty<T>(entries: &mut Vec<Option<T>>, index: U64, item: T) -> Result
             return Ok(item)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<U8>, U64> = Vec.new(&allocator, 10)
+    let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 10)
     let Ok(empty) = move made else Err(_):
         unreachable
     var bytes = move empty
@@ -83,7 +83,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(last.word)
     entries.close()
 
-    let impossible: Result<Vec<U8>, U64> = Vec.new(&allocator, 18446744073709551615)
+    let impossible: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 18446744073709551615)
     let Err(_) = move impossible else Ok(unexpected):
         unexpected.close()
         unreachable

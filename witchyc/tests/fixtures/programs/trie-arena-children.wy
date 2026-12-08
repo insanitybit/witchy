@@ -69,7 +69,7 @@ fn count(nodes: &Vec<Node>, at: U64) -> U64:
     return total
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Node> = Vec.new(&allocator, 0) else Err(c):
+    let Ok(made): Vec<Node> = Vec.with_capacity(&allocator, 0) else Err(c):
         return
     var nodes = move made
     let r = nodes.push_mut(&allocator, empty())

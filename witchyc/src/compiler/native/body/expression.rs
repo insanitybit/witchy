@@ -23,6 +23,16 @@ impl Body<'_, '_> {
             } => {
                 return self.allocation(expr.ty, allocator, capacity, *type_id);
             }
+            Logical::EmptyAlloc { type_id } => {
+                // What the runtime returns for zero bytes: the alignment, an aligned non-null
+                // sentinel that owns nothing. Releasing it with capacity zero frees nothing.
+                if !self.is_direct(*type_id - 1)? {
+                    return Err(error("an empty allocation is an Allocation<T>"));
+                }
+                let element = self.buffer_element(*type_id - 1)?;
+                let align = self.layout.storage(element)?.align;
+                self.constant(u64::from(align).max(1))
+            }
             Logical::Storage {
                 op,
                 receiver,

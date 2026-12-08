@@ -36,7 +36,7 @@ fn flush(console: &Console<Write>, sequence: &mut Vec<U8>):
         console.print_byte('\n')
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    let Ok(made): Vec<U8> = Vec.new(&allocator, 4096) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 4096) else Err(code):
         return
     var sequence = move made
     var in_header = false

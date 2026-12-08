@@ -27,7 +27,7 @@ fn side(shape: Shape) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(digit(55))
     console.print_int(side(Square(4)) + side(Line(9)))
-    var items: Vec<U64> = match Vec.new(&allocator, 2):
+    var items: Vec<U64> = match Vec.with_capacity(&allocator, 2):
         Ok(made):
             move made
         Err(code):

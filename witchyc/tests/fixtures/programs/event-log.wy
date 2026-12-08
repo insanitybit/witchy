@@ -24,7 +24,7 @@ fn level_name(level: &Level) -> U64:
             return 2
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Event> = Vec.new(&allocator, 8) else Err(code):
+    let Ok(made): Vec<Event> = Vec.with_capacity(&allocator, 8) else Err(code):
         return
     var log = move made
     var seed: U64 = 11

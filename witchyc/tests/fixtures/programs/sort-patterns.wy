@@ -25,7 +25,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     var all: U64 = 0
     for pattern in 0..6:
         for n in 0..301:
-            let Ok(made): Vec<U64> = Vec.new(&allocator, n + 1) else Err(code):
+            let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, n + 1) else Err(code):
                 return
             var v = move made
             for i in 0..n:

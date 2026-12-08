@@ -29,7 +29,7 @@ fn partners(allocator: &Allocator, code: &Vec<U8>) -> Result<Vec<U64>, Fault>:
             move made
         Err(reason):
             return Err(NoRoom)
-    var open: Vec<U64> = match Vec.new(allocator, 8):
+    var open: Vec<U64> = match Vec.with_capacity(allocator, 8):
         Ok(made):
             move made
         Err(reason):
@@ -99,7 +99,7 @@ fn run(console: &Console<Write>, code: &Vec<U8>, jumps: &Vec<U64>, cells: &mut V
     return Ok(steps)
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    var code: Vec<U8> = match Vec.new(&allocator, 64):
+    var code: Vec<U8> = match Vec.with_capacity(&allocator, 64):
         Ok(made):
             move made
         Err(reason):

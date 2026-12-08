@@ -23,7 +23,7 @@ fn run(a: &Allocator, out: &Console<Write>, original: String):
 fn fill(a: &Allocator, out: &Console<Write>, original: String, count: U64):
     if count == 0:
         return run(a, out, move original)
-    let reserve: Result<Vec<U8>, U64> = Vec.new(a, count)
+    let reserve: Result<Vec<U8>, U64> = Vec.with_capacity(a, count)
     match move reserve:
         Ok(held):
             fill(a, out, move original, count / 2)

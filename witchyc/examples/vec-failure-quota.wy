@@ -7,7 +7,7 @@ fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     return move owner
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<Box<U64>>, U64> = Vec.new(&allocator, 1)
+    let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 1)
     let Ok(created) = move made else Err(_):
         console.print_int(0)
         return

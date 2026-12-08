@@ -110,7 +110,7 @@ fn unsigned(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> R
 
 fn signatures(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using wire: String = read(stage, "signatures.raw", 2087680, allocator)?:
-        using var sorted: Vec<String> = Vec.new(allocator, 2)?:
+        using var sorted: Vec<String> = Vec.with_capacity(allocator, 2)?:
             collect_signatures(wire.span(), &mut sorted, allocator)?
             sort(&mut sorted)
             return write_signatures(&sorted, out)

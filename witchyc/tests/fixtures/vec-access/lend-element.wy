@@ -8,7 +8,7 @@ fn size(text: &String) -> U64:
     return text.byte_len()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<String> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
     var all = move made
     if let Ok(s) = String.new(&allocator):

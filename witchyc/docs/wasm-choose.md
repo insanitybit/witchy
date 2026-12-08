@@ -47,7 +47,7 @@ An owner is live only from its `Yield`; after the statement it is an ordinary
 local: it must be consumed once, and cannot be consumed twice.
 
 A written type also settles a generic call being matched: in
-`var out: Vec<Token> = match Vec.new(allocator, 0): Ok(empty): move empty ...`
+`var out: Vec<Token> = match Vec.with_capacity(allocator, 0): Ok(empty): move empty ...`
 the arm hands `Ok`'s value to `out`, so `Ok` holds a `Vec<Token>`. The hint is
 used only for type parameters the arguments leave open, so it cannot change a
 call that was already accepted.

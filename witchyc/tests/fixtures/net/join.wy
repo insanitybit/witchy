@@ -90,7 +90,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         one.close()
         two.close()
         return
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
         first.close()
         second.close()
         one.close()

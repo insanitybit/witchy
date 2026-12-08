@@ -86,7 +86,7 @@ fn raise_twice(pair: &mut Pair, by: U64) -> Result<(), U64>:
             return Err(code)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<U64>, U64> = Vec.new(&allocator, 0)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
     match move made:
         Ok(empty):
             var items = move empty

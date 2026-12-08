@@ -57,7 +57,7 @@ fn before(map: &HashMap<String, U64>, left: U64, right: U64) -> Bool:
             return false
 
 fn report(console: &Console<Write>, allocator: &Allocator, map: &HashMap<String, U64>) -> Result<(), U64>:
-    var cells: Vec<U64> = Vec.new(allocator, map.len())?
+    var cells: Vec<U64> = Vec.with_capacity(allocator, map.len())?
     for slot in 0..map.capacity():
         match map.entry(slot):
             Ok(entry):

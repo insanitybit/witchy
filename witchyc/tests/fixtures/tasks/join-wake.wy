@@ -36,7 +36,7 @@ fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
             return
 
 fn parent(allocator: Allocator) suspends:
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
     var tasks = move made
     keep(&mut tasks, Task.spawn(&allocator, 1024, counter, 1 * 256 + 1))

@@ -10,7 +10,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let proposed: Result<Box<U64>, U64> = memory.try_box(&allocator, 73)
     let Ok(offered) = move proposed else Err(_):
         unreachable
-    let created: Result<Vec<Box<U64>>, U64> = Vec.new(&allocator, 0)
+    let created: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
     let Ok(empty) = move created else Err(_):
         unreachable
     var vector = move empty

@@ -65,7 +65,7 @@ fn finish(console: &Console<Write>, names: Vec<String>):
             finish(console, move stuck)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<String>, U64> = Vec.new(&allocator, 0)
+    let made: Result<Vec<String>, U64> = Vec.with_capacity(&allocator, 0)
     match move made:
         Ok(empty):
             var names = add(&console, &allocator, move empty, 104, 105)

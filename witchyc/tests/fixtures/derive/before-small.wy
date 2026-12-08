@@ -10,7 +10,7 @@ type Row derive(Eq, Before):
     group: U32
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Row> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made): Vec<Row> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     var rows = move made
     let a = rows.push_mut(&allocator, Row(true, 1, 7))

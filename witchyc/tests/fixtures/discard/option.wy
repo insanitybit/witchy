@@ -16,7 +16,7 @@ fn word(allocator: &Allocator, text: Text) -> Result<String, U64>:
             return Err(code)
 
 fn fill(allocator: &Allocator) -> Result<Vec<Option<String>>, U64>:
-    var slots: Vec<Option<String>> = Vec.new(allocator, 3)?
+    var slots: Vec<Option<String>> = Vec.with_capacity(allocator, 3)?
     match word(allocator, "kept"):
         Ok(text):
             match slots.push_mut(allocator, Some(move text)):

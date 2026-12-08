@@ -69,7 +69,7 @@ fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result
                         let Entry(k, v) = move back
                         k.close()
         console.print("categories: ${totals.len()}")
-        using var order: Vec<Total> = Vec.new(allocator, 0)?:
+        using var order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
             var cursor: U64 = 0
             var going = true
             while going:

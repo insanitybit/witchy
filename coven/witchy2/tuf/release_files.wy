@@ -69,7 +69,7 @@ fn inspect(wire: Span, name: Span, version: Span, allocator: &Allocator) -> Resu
     let requires_end = wire.len() - header.after_requires.len()
     let requires_at = requires_end - header.requirements.len()
     let capacity: U64 = if header.multi: 4 else: 0
-    var files: Vec<PackageFile> = Vec.new(allocator, capacity)?
+    var files: Vec<PackageFile> = Vec.with_capacity(allocator, capacity)?
     if !header.multi:
         let body_at = wire.len() - header.after_requires.len() + 1
         return Ok(ReleaseLayout(move files, 0, body_at, false, requires_at, requires_end))

@@ -1,7 +1,7 @@
 import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<U64>, U64> = Vec.new(&allocator, 0)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
     let Ok(empty) = move made else Err(_):
         console.print_int(0)
         return

@@ -1,11 +1,11 @@
 # Reviewed capabilities for the local release and enrollment challenge issuer.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:46a23e399de634f680323d46c71608e9b18bd414630bb1b1c979e70a9c4b5ed8e852153f2b2167ca960547b32c3b9ef7
+<standard>/wasm-vec.wy: Allocator ; digest sha384:c67035411b761e00cfeb03dabac90cc4e076c82e4226cf72ab4e1e5d7662f1de29856e15b4693c876ebe31c0851ef895
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
 <standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb
 <standard>/wasm-discard.wy: nothing ; no unchecked ; digest sha384:6d061add8d8385896a93123e6729737ce5e91b563a9e58e28928f5e3ef419bc08fa1ba23b16c38e844f1bbd34319568d
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
-<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b9c142fd349aafb782ec9cd35216e3cae3471388131b82e748c8ad424262992654335d6ad1098026235c64942022f7b5
+<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b16da1218ad867cf3bc6513fc8f82fee36f9d74a9025f8a2b17a90848e039b27cc0e65fdc7db38acb23ec70bfee0990d
 <standard>/wasm-text.wy: Allocator ; no unchecked ; digest sha384:7fcec919dec7185bab9eb26ee2214af0f0509093c5b60d7bd3ffa9045b5d53c82e4b4df5c46ac8c711d7600579bccf5f
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:641cdc64eeb5883cb12d949a82f18216978832a8c606d13a7426dfee310ba6efa1934d07b7f90c9940e8650d52383302
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:89f2ed25d70165349c19f0630b2a99e2df6ddd95a13d7900bd589464a72e9aaf1b609a55af47c502bccebf0af1f7fd49
@@ -15,10 +15,10 @@ tuf/base64url.wy: nothing ; no unchecked ; digest sha384:641cdc64eeb5883cb12d949
 <standard>/wasm-float.wy: nothing ; no unchecked ; digest sha384:bc6d29aa76d3ce2ecebf79a653a59ccb17664b44f840a9d9564dee7b9d2466e343dbb220294848f404faa052181408a9
 <standard>/wasm-json-sorted.wy: Allocator ; no unchecked ; digest sha384:72c900552ab494d6290e81ad1647793f1f4c4050ec5ed93cc7110d530bc031bfcadf8137aee51640c342b5ea9aa1fae4
 <standard>/wasm-json-strings.wy: Allocator ; no unchecked ; digest sha384:926356af28b32eb1776666663a04059d28913ee2894b7b06c4d57063146d010333fe25467b7021fd389d4c41aa3f1603
-<standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:4adce81c67bf5b1aa991184bbd0380bc086e5ad4bf84161fd67d9f6d4098d11cb04b52b1a6248f8b5f98141246208894
+<standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:a5f267f0aa6c138265fd8b1982416f5861a15f7b25f3bffe221e18811149eca21b134a40fc36b0f09f930f184275c448
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:64b458f4c10d1fdc557ca99fcb88d2e1db8eb881d0f76b781e47b010cc1eb56365c95afd8d2804072340dfe3e175dd81
 tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:3be900df2b79d1ef1357f78271e7f2c29512fce8c779e98cf10ccd68715e10bd33cb5a433f02de8a0dc15579861783aa
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:b764d3de1ff662852625683042a60d03f0f259f4b8ddc464aa7f30276d36252af8319a7155c04a75c086ceb4b864d363
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:c6cabc640d32d9f0ea214a3e99fc6c369dcca8dfc4201b39da949fd8c28bc84b6ec89738e503adef556c5b7c5ba6d08f
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:2ec8e6250d54a0dda7289f497bc58719a7f915878f7e43358bb7c80d8682d4175f27f08ccdbdb7b7d57d7aa53b9146fb
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62

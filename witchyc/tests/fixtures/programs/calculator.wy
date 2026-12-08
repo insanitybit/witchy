@@ -34,7 +34,7 @@ fn peek(reader: &mut Reader) -> U64:
     return (*reader).text.byte_or_end((*reader).at)
 
 fn pair(allocator: &Allocator, left: Node, right: Node) -> Result<Vec<Node>, Problem>:
-    let Ok(made): Vec<Node> = Vec.new(allocator, 2) else Err(code):
+    let Ok(made): Vec<Node> = Vec.with_capacity(allocator, 2) else Err(code):
         release(move left)
         release(move right)
         return Err(NoRoom)

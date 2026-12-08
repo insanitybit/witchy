@@ -16,7 +16,7 @@ pub sealed type Buckets<T>:
 
 impl<T: Any> Buckets<T>:
     pub fn new(allocator: &Allocator, count: U64) -> Result<Buckets<T>, U64>:
-        let Ok(made): Vec<Bucket<T>> = Vec.new(allocator, count) else Err(code):
+        let Ok(made): Vec<Bucket<T>> = Vec.with_capacity(allocator, count) else Err(code):
             return Err(code)
         var slots = move made
         for i in 0..count:

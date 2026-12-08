@@ -4,12 +4,12 @@ import vec
 
 // Leave 8 KiB on either default target without constructing millions of nodes.
 fn reserve_most(a: &Allocator) -> Result<Vec<[U64; 16]>, U64>:
-    let reserve: Result<Vec<[U64; 16]>, U64> = Vec.new(a, (536870912 - 8192) / 128)
+    let reserve: Result<Vec<[U64; 16]>, U64> = Vec.with_capacity(a, (536870912 - 8192) / 128)
     match move reserve:
         Ok(native):
             return Ok(move native)
         Err(code):
-            return Vec.new(a, (98304 - 8192) / 128)
+            return Vec.with_capacity(a, (98304 - 8192) / 128)
 
 fn fill(list: &mut DoublyLinkedList<String>, a: &Allocator) -> U64:
     var count: U64 = 0

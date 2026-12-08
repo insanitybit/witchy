@@ -93,7 +93,7 @@ fn count(console: &Console<Write>, input: &[U8], pattern: &str):
     console.print_int(found)
 
 fn replace(allocator: &Allocator, input: &[U8], pattern: &str, replacement: &str) -> Result<Vec<U8>, U64>:
-    let Ok(made): Vec<U8> = Vec.new(allocator, input.len()) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, input.len()) else Err(code):
         return Err(code)
     var output = move made
     var at: U64 = 0
@@ -135,7 +135,7 @@ fn substitutions(allocator: &Allocator, input: &[U8]) -> Result<U64, U64>:
     return Ok(length)
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    let Ok(made): Vec<U8> = Vec.new(&allocator, 16384) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 16384) else Err(code):
         return
     var raw = move made
     var reading = true

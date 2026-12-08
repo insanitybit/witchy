@@ -10,7 +10,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let witness = boxed(&allocator, 37)
     let held = boxed(&allocator, 42)
     let third = boxed(&allocator, 73)
-    let made: Result<Vec<U8>, U64> = Vec.new(&allocator, 2)
+    let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
     let Ok(empty) = move made else Err(_):
         unreachable
     var vector = move empty

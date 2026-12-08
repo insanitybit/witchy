@@ -15,7 +15,7 @@ import argparse, os, re, subprocess, sys, tempfile
 CLIENT = '''import "wasm-vec.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<U64>, U64> = Vec.new(&allocator, 4)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 4)
     match move made:
         Ok(empty):
             empty.close()
@@ -42,7 +42,7 @@ cases=[
  ('Vec.take_last_mut', '        let item = memory.take_unchecked(&mut (*vector).data, index)', '        let item = memory.take_unchecked(&mut (*vector).data, length)'),
  ('Vec.take_last', '                out.vector.length + 1 == old(input.length)', '                out.vector.length + 2 == old(input.length)'),
  ('Vec.take_last', 'memory.cell(old(input.data), out.vector.length, out.item)', 'memory.cell(old(input.data), out.vector.length + 1, out.item)'),
- ('Vec.new', 'return Ok(Vec(move buffer, 0, Usize.checked(requested)))', 'return Ok(Vec(move buffer, 1, Usize.checked(requested)))'),
+ ('Vec.with_capacity', 'return Ok(Vec(move buffer, 0, Usize.checked(requested)))', 'return Ok(Vec(move buffer, 1, Usize.checked(requested)))'),
  ('Vec.reserve', 'return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested)))', 'return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested + 1)))'),
  ('Vec.get', '        if index < (*value).length:\n            return Ok(memory.get_unchecked', '        if index <= (*value).length:\n            return Ok(memory.get_unchecked'),
  ('Vec.take_last', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 0\n                back.length == old(input.length)', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 1'),

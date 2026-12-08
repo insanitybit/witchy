@@ -80,7 +80,7 @@ fn check_initialized(root: &TrustedRoot, assigned: &Vec<Json>, keys: &Json, refs
     let Ok(positions): Vec<U8> = Vec.filled(allocator, refs.len(), 0) else Err(code):
         return Err(InvalidDelegation)
     var positions_seen = move positions
-    let Ok(empty): Vec<String> = Vec.new(allocator, 0) else Err(code):
+    let Ok(empty): Vec<String> = Vec.with_capacity(allocator, 0) else Err(code):
         positions_seen.close()
         return Err(InvalidDelegation)
     var namespaces = move empty

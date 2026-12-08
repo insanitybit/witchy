@@ -220,7 +220,7 @@ def vecs_program(r):
              'fn main(console: Console<Write>, allocator: Allocator):']
     made = []
     for name in ('v', 's', 'o'):
-        lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.new(&allocator, {r.choice([0, 1, 2, 4, 9])}) else Err(e):']
+        lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.with_capacity(&allocator, {r.choice([0, 1, 2, 4, 9])}) else Err(e):']
         lines += [f'        {m}.close()' for m in made] + ['        return', f'    var {name} = move made_{name}']
         made.append(name)
     lines += ['    var bad: U64 = 0']
@@ -281,7 +281,7 @@ def strings_program(r):
              'fn main(console: Console<Write>, allocator: Allocator):',
              f'    let Ok(made_a): String = String.with_capacity(&allocator, {r.choice([0, 1, 3, 8, 40])}) else Err(e):', '        return', '    var a = move made_a',
              '    let Ok(made_b): String = String.new(&allocator) else Err(e):', '        a.close()', '        return', '    var b = move made_b',
-             '    let Ok(made_s): Vec<U64> = Vec.new(&allocator, 0) else Err(e):', '        a.close()', '        b.close()', '        return', '    var s = move made_s',
+             '    let Ok(made_s): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):', '        a.close()', '        b.close()', '        return', '    var s = move made_s',
              '    var bad: U64 = 0']
     pieces = ['', 'a', 'xyz', 'hello world', 'abcdefghijklmnopq', '0123456789abcdef!']
     for step in range(r.randint(5, 40)):
@@ -322,7 +322,7 @@ def containers_program(r):
              '    let Ok(made_h): Heap<U64> = Heap.new(&allocator) else Err(e):', '        d.close()', '        return', '    var h = move made_h']
     made = ['d']
     for name in ('ds', 'hs', 'v', 'vs'):
-        lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.new(&allocator, 0) else Err(e):'] + [f'        {m}.close()' for m in made] + ['        h.discard()', '        return', f'    var {name} = move made_{name}']
+        lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):'] + [f'        {m}.close()' for m in made] + ['        h.discard()', '        return', f'    var {name} = move made_{name}']
         made.append(name)
     lines += ['    var bad: U64 = 0']
     for step in range(r.randint(10, 45)):
@@ -496,7 +496,7 @@ def program(r, k):
         lines[0:0] = ['import vec']
         lines = [l.replace('fn main(console: Console<Write>):', 'fn main(console: Console<Write>, allocator: Allocator):') for l in lines]
         count = r.randint(0, 40)
-        lines += ['    let Ok(made): Vec<U64> = Vec.new(&allocator, %d) else Err(e):' % r.randint(0, 8),
+        lines += ['    let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, %d) else Err(e):' % r.randint(0, 8),
                   '        return',
                   '    var items = move made',
                   '    for k in 0..%d:' % count,

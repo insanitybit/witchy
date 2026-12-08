@@ -42,13 +42,8 @@ pub sealed type Distances<G>:
 impl Graph:
     // A graph of `count` nodes and no edges.
     pub fn new(allocator: &Allocator, count: U64) -> Result<Graph, U64>:
-        let Ok(made_sources): Vec<U64> = Vec.new(allocator, 0) else Err(code):
-            return Err(code)
-        var sources = move made_sources
-        let Ok(made_targets): Vec<U64> = Vec.new(allocator, 0) else Err(code):
-            sources.close()
-            return Err(code)
-        var targets = move made_targets
+        let sources: Vec<U64> = Vec.new()
+        let targets: Vec<U64> = Vec.new()
         return Ok(Graph(count, move sources, move targets))
 
     // An edge from node `from` to node `to`, by number. Err(1): no room. Err(2): one is not a

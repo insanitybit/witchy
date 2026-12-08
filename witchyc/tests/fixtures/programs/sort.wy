@@ -26,7 +26,7 @@ fn sort(items: &mut Vec<U64>):
             at -= 1
 
 fn numbers(console: &Console<Write>, allocator: &Allocator):
-    let made: Result<Vec<U64>, U64> = Vec.new(allocator, 0)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 0)
     var items = match move made:
         Ok(empty):
             move empty
@@ -61,7 +61,7 @@ fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
     return Ok(move made)
 
 fn names(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var items: Vec<String> = Vec.new(allocator, 0)?
+    var items: Vec<String> = Vec.with_capacity(allocator, 0)?
     let first = match text(allocator, "first"):
         Ok(made):
             move made

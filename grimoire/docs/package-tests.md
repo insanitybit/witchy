@@ -106,6 +106,6 @@ For local dependencies, a test entry can add package roots in `test.packages` un
 | `testing.ok(condition: Bool)` | true | 3 `condition` | `ok: the condition was false` |
 | `testing.eq_i64(actual: I64, expected: I64)` | equal | 4 `i64_mismatch` | `eq_i64: got -3, expected 5` |
 | `testing.eq_bytes(actual: &[U8], expected: &[U8])` | same bytes | 5 `byte_mismatch`, 6 `length_mismatch` | `eq_bytes: the byte at index 2 is not the expected 65 (0x41)`; `eq_bytes: got 3 bytes, expected 6; ...` |
-| `testing.set_up(made: Result<T, U64>) -> Result<T, Failure>` | `Ok` (and gives the value: `let items = testing.set_up(Vec.new(allocator, 4))?`) | 7 `set_up_failed` | `set_up: the step answered Err(1)` |
+| `testing.set_up(made: Result<T, U64>) -> Result<T, Failure>` | `Ok` (and gives the value: `let items = testing.set_up(Vec.with_capacity(allocator, 4))?`) | 7 `set_up_failed` | `set_up: the step answered Err(1)` |
 
 Each check returns `Result<(), Failure>` (but `set_up`). `Failure` has four `U64` fields: `reason` (which check, as above), `site` (where it was called), `actual` and `expected`. A failed case prints one line: `assertion test.wy::doubles u64_mismatch {... 'line': 5, 'column': 12 ...} eq_u64: got 42, expected 43`; with `--json` the same is `reason`, `site`, `actual`, `expected` and `detail`. Checks compose with `?` in a test that returns `Result<(), Failure>`.

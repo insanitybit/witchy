@@ -1,0 +1,44 @@
+// A fallible finalization keeps both failures: the work's and the cleanup's.
+import console
+import cleanup
+
+type Journal:
+    written: U64
+    limit: U64
+
+impl Journal:
+    // Finishes the journal. Err: more was written than it may hold.
+    fn commit(self: Journal) -> Result<(), U64>:
+        let Journal(written, limit) = move self
+        if written > limit:
+            return Err(written - limit)
+        return Ok(())
+
+fn record(journal: &mut Journal, count: U64) -> Result<U64, U64>:
+    if count == 0:
+        return Err(7)
+    journal.written += count
+    return Ok(journal.written)
+
+fn run(count: U64, limit: U64) -> Result<U64, Failed<U64, U64, U64>>:
+    var journal = Journal(0, limit)
+    let worked = record(&mut journal, count)
+    return settle(move worked, journal.commit())
+
+fn show(out: &Console<Write>, outcome: Result<U64, Failed<U64, U64, U64>>):
+    match move outcome:
+        Ok(value):
+            out.print_int(value)
+        Err(failed):
+            match move failed:
+                Primary(first):
+                    out.print_int(100 + first)
+                Cleanup(value, late):
+                    out.print_int(200 + value * 10 + late)
+                Both(first, late):
+                    out.print_int(300 + first * 10 + late)
+
+fn main(out: Console<Write>):
+    show(&out, run(3, 5))
+    show(&out, run(0, 5))
+    show(&out, run(8, 5))

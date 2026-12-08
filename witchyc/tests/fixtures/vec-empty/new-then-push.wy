@@ -1,0 +1,29 @@
+// `Vec.new()` takes no allocator and cannot fail. The first push that needs room takes one.
+import console
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    var numbers: Vec<U64> = Vec.new()
+    console.print_int(numbers.len())
+    console.print_int(numbers.capacity())
+    // No room yet: the element comes back and the vector is unchanged.
+    match numbers.push_spare_mut(7):
+        Ok(done):
+            console.line("pushed into no room")
+        Err(back):
+            console.print_int(back)
+    match numbers.push_mut(&allocator, 7):
+        Ok(done):
+            console.print_int(numbers.len())
+        Err(back):
+            console.line("no memory")
+    match numbers.push_mut(&allocator, 9):
+        Ok(done):
+            console.print_int(numbers.index(1))
+        Err(back):
+            console.line("no memory")
+    numbers.close()
+    // A vector that never grew is released without touching the heap.
+    let never: Vec<U64> = Vec.new()
+    never.close()
+    console.line("done")

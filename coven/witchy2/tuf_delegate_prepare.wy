@@ -62,7 +62,7 @@ fn with_trust(request: &Json, parent: &Metadata, trust: &ReleaseTrust, source: &
         return Err(3)
     let role = string_field(request, "role")?
     let count = declared_integer(request, "count")?
-    let empty: Vec<String> = Vec.new(allocator, 4)?
+    let empty: Vec<String> = Vec.with_capacity(allocator, 4)?
     var offers = move empty
     let collected = collect_offers(source, trust, &mut offers, count, now, allocator)
     let result = render(parent, role, &mut offers, collected, now, days, version, output, allocator)

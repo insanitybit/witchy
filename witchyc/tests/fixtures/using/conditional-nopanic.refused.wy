@@ -1,0 +1,29 @@
+// The disposal that conditional cleanup inserts is an ordinary call: the trap check sees it.
+// `Gauge.discard` divides, so a `nopanic` function whose cleanup may run it is refused.
+import "../../../library/wasm-discard-core.wy"
+
+type Gauge:
+    total: U64
+    parts: U64
+
+impl Discard for Gauge:
+    fn discard(self: Gauge):
+        let Gauge(total, parts) = move self
+        let each = total / parts
+        return
+
+fn spend(gauge: Gauge) -> U64:
+    let Gauge(total, parts) = move gauge
+    return total
+
+nopanic fn work(flag: Bool) -> U64:
+    using gauge = Gauge(10, 0):
+        var seen: U64 = 0
+        if flag:
+            seen = spend(move gauge)
+        else:
+            seen = 1
+        return seen
+
+fn main(out: Console<Write>):
+    out.print_int(work(true))

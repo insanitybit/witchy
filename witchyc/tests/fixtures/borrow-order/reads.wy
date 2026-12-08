@@ -13,7 +13,7 @@ fn read(counter: &Counter) -> U64:
     return (*counter).count
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Vec<U64>, U64> = Vec.new(&allocator, 0)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
     match move made:
         Ok(empty):
             var items = move empty

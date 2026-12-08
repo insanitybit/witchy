@@ -1,11 +1,11 @@
 import vec
 
 fn exercise(allocator: &Allocator) -> U64:
-    let excessive: Result<Vec<U64>, U64> = Vec.new(allocator, 18446744073709551615)
+    let excessive: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 18446744073709551615)
     let Err(_) = move excessive else Ok(unexpected):
         unexpected.close()
         return 112
-    let created: Result<Vec<U64>, U64> = Vec.new(allocator, 0)
+    let created: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 0)
     let Ok(initial) = move created else Err(_):
         return 101
     if array_total(initial.as_slice()) != 0:

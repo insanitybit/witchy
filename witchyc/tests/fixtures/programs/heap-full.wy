@@ -14,13 +14,13 @@ fn occupy_heap(allocator: &Allocator) -> Result<Vec<U8>, U64>:
     while step != 0:
         let requested = available + step
         step = step / 2
-        let Ok(probe): Vec<U8> = Vec.new(allocator, requested) else Err(code):
+        let Ok(probe): Vec<U8> = Vec.with_capacity(allocator, requested) else Err(code):
             continue
         probe.close()
         available = requested
     if available < 16384:
         return Err(1)
-    return Vec.new(allocator, available - 16384)
+    return Vec.with_capacity(allocator, available - 16384)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(reserved): Vec<U8> = occupy_heap(&allocator) else Err(code):

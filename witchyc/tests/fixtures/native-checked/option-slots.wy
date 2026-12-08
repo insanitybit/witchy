@@ -24,7 +24,7 @@ fn take<T: Any>(rows: &mut Vec<Option<T>>, index: U64) -> Option<T>:
             return None
 
 fn give(rows: &mut Vec<Option<Vec<U8>>>, allocator: &Allocator, out: &Console<Write>, index: U64, marker: U64):
-    let Ok(item): Vec<U8> = Vec.new(allocator, marker) else Err(code):
+    let Ok(item): Vec<U8> = Vec.with_capacity(allocator, marker) else Err(code):
         unreachable
     match insert(rows, index, move item):
         Ok:
@@ -42,7 +42,7 @@ fn show(rows: &mut Vec<Option<Vec<U8>>>, out: &Console<Write>, index: U64):
             out.print_int(0)
 
 fn main(out: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Option<Vec<U8>>> = Vec.new(&allocator, 3) else Err(code):
+    let Ok(made): Vec<Option<Vec<U8>>> = Vec.with_capacity(&allocator, 3) else Err(code):
         unreachable
     var rows = move made
     for i in 0..3:

@@ -59,7 +59,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(span(3, 9))
     let values: [U64; 4] = [3, 5, 7, 11]
     console.print_int(total(&values))
-    var items: Vec<U64> = match Vec.new(&allocator, 4):
+    var items: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
             move made
         Err(code):

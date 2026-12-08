@@ -44,7 +44,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                     ()
                 Err(entry):
                     discard(move entry)
-    let Ok(made_names): Vec<String> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made_names): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(code):
         balances.discard()
         return
     var names = move made_names

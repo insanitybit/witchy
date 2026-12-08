@@ -271,6 +271,7 @@ fn check_bodies(
                 brief_lend: false,
                 memory_element: None,
                 record_proof: None,
+                disposers: BTreeMap::new(),
                 layouts: &mut layouts,
                 scope: BTreeMap::new(),
                 bound_at: BTreeMap::new(),

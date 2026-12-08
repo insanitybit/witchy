@@ -8,7 +8,7 @@ fn inspect_get(console: &Console<Write>, vector: &Vec<U8>, index: U64):
     console.print_int(vector.capacity())
 
 fn get_cases(console: &Console<Write>, allocator: &Allocator):
-    let made: Result<Vec<U8>, U64> = Vec.new(allocator, 2)
+    let made: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, 2)
     let Ok(empty) = move made else Err(_):
         unreachable
     var vector = move empty

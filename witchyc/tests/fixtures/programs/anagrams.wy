@@ -9,7 +9,7 @@ import "../../../library/wasm-discard.wy"
 
 // The word's letters in order: the same for every anagram of it.
 fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:
-    using var letters: Vec<U64> = Vec.new(allocator, word.byte_len())?:
+    using var letters: Vec<U64> = Vec.with_capacity(allocator, word.byte_len())?:
         for index in 0..word.byte_len():
             match letters.push_mut(allocator, word.byte_or_end(index)):
                 Ok(done):
@@ -43,7 +43,7 @@ fn file(groups: &mut HashMap<String, Vec<String>>, allocator: &Allocator, word: 
                     return false
         Err(missing):
             ()
-    var group: Vec<String> = match Vec.new(allocator, 2):
+    var group: Vec<String> = match Vec.with_capacity(allocator, 2):
         Ok(empty):
             move empty
         Err(reason):

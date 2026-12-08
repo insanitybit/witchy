@@ -9,7 +9,7 @@ import vec
 import discard
 
 fn greetings(greet: &Exec, allocator: &Allocator, names: &[Text]) -> Result<Vec<String>, ExecError>:
-    using var kept: Vec<String> = Vec.new(allocator, 0)?:
+    using var kept: Vec<String> = Vec.with_capacity(allocator, 0)?:
         for name in names:
             greet.arg(*name)
             let run = greet.run("greet")?

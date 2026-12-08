@@ -1,0 +1,2 @@
+build: --heap-pages=3
+run: --fuel=400000000

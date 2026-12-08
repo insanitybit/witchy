@@ -42,9 +42,9 @@ fn link(graph: &mut Vec<Vec<Edge>>, allocator: &Allocator, from: U64, to: U64, c
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let nodes: U64 = 6
-    var graph: Vec<Vec<Edge>> = Vec.new(allocator, 0)?
+    var graph: Vec<Vec<Edge>> = Vec.with_capacity(allocator, 0)?
     for node in 0..nodes:
-        let edges: Vec<Edge> = match Vec.new(allocator, 0):
+        let edges: Vec<Edge> = match Vec.with_capacity(allocator, 0):
             Ok(empty):
                 move empty
             Err(code):
@@ -61,7 +61,7 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     if !linked:
         graph.discard()
         return Err(3)
-    var best: Vec<U64> = match Vec.new(allocator, nodes):
+    var best: Vec<U64> = match Vec.with_capacity(allocator, nodes):
         Ok(empty):
             move empty
         Err(code):

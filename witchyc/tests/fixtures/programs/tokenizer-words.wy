@@ -24,7 +24,7 @@ fn byte(source: Text, at: U64) -> U8:
             return 0
 
 fn tokens(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
-    var out: Vec<Token> = Vec.new(allocator, 8)?
+    var out: Vec<Token> = Vec.with_capacity(allocator, 8)?
     let n = source.byte_len()
     var at: U64 = 0
     while at < n:

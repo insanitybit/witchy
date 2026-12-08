@@ -31,7 +31,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         ()
                     Err(back):
                         back.discard()
-    let Ok(made): Vec<Freq> = Vec.new(&allocator, counts.len()) else Err(c):
+    let Ok(made): Vec<Freq> = Vec.with_capacity(&allocator, counts.len()) else Err(c):
         counts.discard()
         return
     var list = move made

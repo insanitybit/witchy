@@ -20,7 +20,7 @@ SWAPS = [('&mut ', '& '), ('& ', '&mut '), ('move ', ''), (' + ', ' - '), (' < '
          ('${', '${"x" + '),
          # Decimal literals, element types and references (the paths added 2026-11-19: exponent and
          # method-on-decimal hints, the owner-index message, the array-copy loop, generic ambiguity).
-         ('.0', '.0e'), ('.5', '.5.5'), ('.cell(', '['), ('[U64;', '[U8;'), ('Vec.new(&allocator, ', 'Vec.new(')]
+         ('.0', '.0e'), ('.5', '.5.5'), ('.cell(', '['), ('[U64;', '[U8;'), ('Vec.with_capacity(&allocator, ', 'Vec.with_capacity(')]
 
 def main():
     compiler, out, count = sys.argv[1], sys.argv[2], int(sys.argv[3])

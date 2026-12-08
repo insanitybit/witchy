@@ -16,7 +16,7 @@ fn fast(allocator: &Allocator, bytes: &[U8]) -> Bool:
             return false
 
 fn slow(allocator: &Allocator, bytes: &[U8]) -> Bool:
-    let Ok(made): Vec<U8> = Vec.new(allocator, bytes.len()) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, bytes.len()) else Err(code):
         return false
     var copy = move made
     for index in 0..bytes.len():

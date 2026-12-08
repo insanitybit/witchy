@@ -35,7 +35,7 @@ type Limited:
 // The reader or the time limit, whichever comes first.
 fn limited(job: Limited) suspends:
     let Limited(reader, clock, allocator) = move job
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
         let Reader(socket, buffer) = move reader
         socket.close()
         buffer.close()

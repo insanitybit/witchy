@@ -17,7 +17,8 @@ pub type Scalar:
     width: U64
 
 impl String:
-    // An empty String. Err: no room.
+    // An empty String with no room. It requests nothing from the allocator and always gives
+    // Ok: the parameter and the Result stay so that existing callers compile unchanged.
     pub fn new(allocator: &Allocator) -> Result<String, U64>:
         ensures match result:
             Ok(output):
@@ -27,12 +28,8 @@ impl String:
                 true
         proof:
             auto
-        let allocation: Result<Vec<U8>, U64> = Vec.new(allocator, 0)
-        match move allocation:
-            Ok(vector):
-                return Ok(String(move vector))
-            Err(allocation_error):
-                return Err(allocation_error)
+        let vector: Vec<U8> = Vec.new()
+        return Ok(String(move vector))
 
     // An empty String with room for `capacity` bytes, so text of a known length is one
     // allocation (`new` then appending reserved again on the first append). Err: no room.
@@ -45,7 +42,7 @@ impl String:
                 true
         proof:
             auto
-        let allocation: Result<Vec<U8>, U64> = Vec.new(allocator, capacity)
+        let allocation: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, capacity)
         match move allocation:
             Ok(vector):
                 return Ok(String(move vector))
@@ -74,7 +71,7 @@ impl String:
                 true
         proof:
             auto
-        let made: Result<Vec<U8>, U64> = Vec.new(allocator, source.len())
+        let made: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, source.len())
         match move made:
             Ok(empty):
                 var bytes = move empty

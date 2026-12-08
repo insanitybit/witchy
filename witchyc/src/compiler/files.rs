@@ -104,6 +104,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-deque.wy", include_str!("../../library/wasm-deque.wy")),
     ("wasm-discard.wy", include_str!("../../library/wasm-discard.wy")),
     ("wasm-discard-core.wy", include_str!("../../library/wasm-discard-core.wy")),
+    ("wasm-cleanup.wy", include_str!("../../library/wasm-cleanup.wy")),
     ("wasm-encoding.wy", include_str!("../../library/wasm-encoding.wy")),
     ("wasm-args.wy", include_str!("../../library/wasm-args.wy")),
     ("wasm-env.wy", include_str!("../../library/wasm-env.wy")),

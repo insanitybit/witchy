@@ -23,7 +23,7 @@ fn work(seed: U64) suspends:
     report(900000 + total)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(v): Vec<Task> = Vec.new(&allocator, 8) else Err(c):
+    let Ok(v): Vec<Task> = Vec.with_capacity(&allocator, 8) else Err(c):
         return
     var running = move v
     var lengths: [U64; 8] = [0; 8]

@@ -32,7 +32,7 @@ fn text(allocator: &Allocator, t: Text) -> String:
     return move s
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<String> = Vec.new(&allocator, 1) else Err(code):
+    let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
     var names = move made
     match names.push_mut(&allocator, text(&allocator, "victim")):

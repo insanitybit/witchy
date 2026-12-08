@@ -32,7 +32,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.print_int(0)
     counts.discard()
-    let Ok(made_points): Vec<Point> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made_points): Vec<Point> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     var points = move made_points
     add(&mut points, &allocator, Point(x: 2, y: 1))

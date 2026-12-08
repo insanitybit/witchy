@@ -12,10 +12,10 @@ impl Pair:
         ensures true
         proof:
             auto
-        let made_keys: Result<Vec<U64>, U64> = Vec.new(allocator, 2)
+        let made_keys: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 2)
         let Ok(keys): Vec<U64> = move made_keys else Err(code):
             return Err(code)
-        let made_values: Result<Vec<U64>, U64> = Vec.new(allocator, 2)
+        let made_values: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 2)
         let Ok(values): Vec<U64> = move made_values else Err(code):
             keys.close()
             return Err(code)

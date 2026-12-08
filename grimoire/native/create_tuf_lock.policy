@@ -7,6 +7,6 @@ fetch_evidence.wy: Allocator ; no unchecked
 project.wy: Allocator, Dir<Read> ; no unchecked
 diagnostics.wy: Stderr
 digest.wy: Allocator
-@toml: Allocator ; no unchecked ; digest sha384:42a52b15a2aab52745947f12993b6258763f86a8b6f711a69c2b1169f0ca50325e413ddff775d4794d575ed183030024
+@toml: Allocator ; no unchecked ; digest sha384:5b56472e289e0a074becd3d8fbaa83c6a619fd9b873341e451540e9ddd70fe8fbc7bbf5042a490a6554c96c79db769a0
 @coordinate: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 @package-paths: nothing ; no unchecked ; digest sha384:37adc8b5b9e240f75ef2f7045c4eae4147d179edf23f5b147bc14b90edf150c774c667e8724378bd59db14e91fef4ff9

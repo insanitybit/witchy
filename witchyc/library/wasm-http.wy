@@ -446,9 +446,7 @@ fn receive(socket: &Socket, allocator: &Allocator) -> Result<Response, HttpError
     return move result
 
 fn receive_body(socket: &Socket, allocator: &Allocator, head: &mut [U8]) -> Result<Response, HttpError>:
-    let Ok(empty): Vec<U8> = Vec.new(allocator, 0) else Err(code):
-        return Err(OutOfMemory)
-    var body = move empty
+    var body: Vec<U8> = Vec.new()
     let Ok(status): U64 = decode_body(socket, allocator, head, &mut body) else Err(reason):
         body.close()
         return Err(reason)

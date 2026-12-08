@@ -62,7 +62,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(number): Json = json_f64(&allocator, total) else Err(code):
         doc.discard()
         return
-    let Ok(items): Vec<Json> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(items): Vec<Json> = Vec.with_capacity(&allocator, 2) else Err(code):
         number.discard()
         doc.discard()
         return

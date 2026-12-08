@@ -18,7 +18,7 @@ impl Walk<'_>{
             Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator);self.value(bytes);self.value(entry);}
             Value::TaskStep(v,w)=>{self.value(v);self.value(w);}
             Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)=>self.value(v),
-            Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
+            Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
         }}
         fn body(&mut self,body:&[Stmt]){for s in body{match s{
             Stmt::Set(_,e)|Stmt::Eval(e)|Stmt::Return(e, _, _)=>self.value(e),

@@ -15,7 +15,7 @@ fn bump(v: &mut Vec<U64>, i: U64) -> Bool:
     return true
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<U64> = Vec.new(&allocator, 0) else Err(c):
+    let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(c):
         return
     var v = move made
     let r = v.push_mut(&allocator, 7)

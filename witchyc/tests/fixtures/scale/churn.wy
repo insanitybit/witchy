@@ -6,7 +6,7 @@ import "../../../library/wasm-string.wy"
 import "../../../library/wasm-discard.wy"
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var items: Vec<String> = Vec.new(allocator, 0)?
+    var items: Vec<String> = Vec.with_capacity(allocator, 0)?
     for number in 0..600:
         var made = match String.new(allocator):
             Ok(empty):

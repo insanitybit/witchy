@@ -22,7 +22,7 @@ fn pack(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Alloca
     using baseline: String = move pin:
         if !valid_baseline(baseline.span()):
             return Err(1)
-        using var paths: Vec<String> = Vec.new(allocator, 8)?:
+        using var paths: Vec<String> = Vec.with_capacity(allocator, 8)?:
             collect_spool(spool, &mut paths, allocator)?
             if paths.len() == 0 || paths.len() > 65535:
                 return Err(1)

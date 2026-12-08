@@ -46,7 +46,7 @@ fn prepare(config: &String, jwks: &Console<Read>, args: &Args, out: &Console<Wri
             return framed
 
 fn read_keys(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
-    var bytes: Vec<U8> = Vec.new(allocator, 262144)?
+    var bytes: Vec<U8> = Vec.with_capacity(allocator, 262144)?
     var next = input.next_byte()
     while next != 256:
         if bytes.len() == 262144:

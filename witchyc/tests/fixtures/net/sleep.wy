@@ -28,7 +28,7 @@ type Pair:
 // The shorter nap wins; the long one is cancelled (and reports 20).
 fn race(pair: Pair) suspends:
     let Pair(one, two, allocator) = move pair
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
     var tasks = move made
     match Task.spawn(&allocator, 1024, long, move one):

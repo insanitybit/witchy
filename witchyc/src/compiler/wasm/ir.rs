@@ -53,6 +53,8 @@ pub(super) enum Value {
     /// with the number its family's authorizer is given (`Host::code`, or `host::secret_slot`).
     EntryHost(crate::compiler::host::Host, u64),
     TryAlloc { allocator: Box<Expr>, capacity: Box<Expr>, type_id: u32 },
+    /// A zero-capacity allocation: the element's alignment as a sentinel address.
+    EmptyAlloc { type_id: u32 },
     Storage { op: StorageOp, receiver: Box<Expr>, index: Box<Expr>, value: Option<Box<Expr>>, buffer: u32 },
     Move { slot: u32, place: Place },
     /// Return sole owner field while consuming entire wrapper's logical availability.

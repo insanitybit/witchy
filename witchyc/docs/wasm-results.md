@@ -191,7 +191,7 @@ the body. Invariants stay on the loop; the `break` shows them like any other
 ## Refutable `let` with a written type
 
 ```
-let Ok(items): Vec<U64> = Vec.new(&allocator, 4) else Err(code):
+let Ok(items): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
     console.print_int(code)
     return
 ```

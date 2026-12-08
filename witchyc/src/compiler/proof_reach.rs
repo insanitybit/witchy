@@ -142,27 +142,27 @@ mod tests {
         (kept, left)
     }
 
-    const GROW: &str = "    let grow = fn(a: &Allocator) -> U64:\n        let Ok(made): Vec<U64> = Vec.new(a, 4) else Err(e):\n            return 0\n        made.close()\n        return 1\n";
+    const GROW: &str = "    let grow = fn(a: &Allocator) -> U64:\n        let Ok(made): Vec<U64> = Vec.with_capacity(a, 4) else Err(e):\n            return 0\n        made.close()\n        return 1\n";
     #[test]
     fn a_library_function_reached_only_through_a_closure_is_proved() {
         let program = |call: &str| format!("import vec\n\nfn apply(f: &fn(&Allocator) -> U64, allocator: &Allocator) -> U64:\n    return f(allocator)\n\nfn main(console: Console<Write>, allocator: Allocator):\n{GROW}{call}");
         let (kept, left) = selected("closure", &program("    console.print_int(apply(&grow, &allocator))\n"));
-        for function in ["Vec.new", "Vec.close"] { assert!(kept.contains(function) && !left.contains(function), "{function}"); }
+        for function in ["Vec.with_capacity", "Vec.close"] { assert!(kept.contains(function) && !left.contains(function), "{function}"); }
         // Made and never called: the closure is the program's, so it is proved, against its
         // callees' contracts, which are proved too.
         let (kept, left) = selected("closure-uncalled", &program("    console.print_int(0)\n"));
-        assert!(kept.contains("Vec.new") && !left.contains("Vec.new"));
+        assert!(kept.contains("Vec.with_capacity") && !left.contains("Vec.with_capacity"));
         assert!(left.contains("Vec.push_mut"));
-        // Neither, without it: what the library's Vec.new alone calls is the library's to leave.
+        // Neither, without it: what the library's Vec.with_capacity alone calls is the library's to leave.
         let (kept, left) = selected("closure-none", "import vec\n\nfn main(console: Console<Write>):\n    console.print_int(0)\n");
-        assert!(left.contains("Vec.new") && !kept.contains("Vec.new"));
+        assert!(left.contains("Vec.with_capacity") && !kept.contains("Vec.with_capacity"));
     }
     #[test]
     fn what_an_unreached_function_of_the_programs_calls_is_proved() {
-        // `unused` is proved though nothing calls it; its proof assumes `Vec.new`'s and
+        // `unused` is proved though nothing calls it; its proof assumes `Vec.with_capacity`'s and
         // `Vec.close`'s contracts, so theirs are proved as well.
-        let (kept, left) = selected("own-calls", "import vec\n\nfn unused(allocator: &Allocator):\n    let Ok(made): Vec<U64> = Vec.new(allocator, 4) else Err(e):\n        return\n    made.close()\n\nfn main(console: Console<Write>):\n    console.print_int(1)\n");
-        for function in ["Vec.new", "Vec.close", "prefix_release_empty"] { assert!(kept.contains(function) && !left.contains(function), "{function}"); }
+        let (kept, left) = selected("own-calls", "import vec\n\nfn unused(allocator: &Allocator):\n    let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 4) else Err(e):\n        return\n    made.close()\n\nfn main(console: Console<Write>):\n    console.print_int(1)\n");
+        for function in ["Vec.with_capacity", "Vec.close", "prefix_release_empty"] { assert!(kept.contains(function) && !left.contains(function), "{function}"); }
     }
     #[test]
     fn only_the_shipped_text_is_the_standard_librarys() {

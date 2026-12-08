@@ -25,7 +25,7 @@ about the library as it is; a later library change can move them.
   word at a time with one allocator call for the run: 4 to 9 instructions a byte for the copies and
   fills, about 20 with the UTF-8 test (2026-11-22). A loop of `push_mut` or `push` costs 210 to 290 a
   byte, and `for i in 0..n: a[i] = b[i]` through slices about 50.
-- **Size once.** `Vec.new(&allocator, n)` and `HashMap.for_entries(&allocator, n)` when the count
+- **Size once.** `Vec.with_capacity(&allocator, n)` and `HashMap.for_entries(&allocator, n)` when the count
   is known; a map grown from 16 cells spends about a fifth of a counting run moving entries.
 
 ## Reading text

@@ -95,7 +95,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             let _ = memory.unbox(move vector)
         Err(code):
             console.print_int(114)
-    let empty: Result<Vec<U8>, U64> = Vec.new(&allocator, 0)
+    let empty: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 0)
     match move empty:
         Ok(vector):
             match vector.get(0):
@@ -106,7 +106,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             vector.close()
         Err(code):
             console.print_int(116)
-    let failure: Result<Vec<U8>, U64> = Vec.new(&allocator, 18446744073709551615)
+    let failure: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 18446744073709551615)
     match move failure:
         Ok(vector):
             console.print_int(117)

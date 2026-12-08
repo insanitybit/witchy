@@ -9,7 +9,7 @@ fn worker(steps: U64) suspends:
         pause(steps * 10 + i)
 
 fn spawn_all(allocator: &Allocator, lengths: [U64; 3], stack: U64 = 1024) -> Result<Vec<Task>, U64>:
-    let Ok(made): Vec<Task> = Vec.new(allocator, 3) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 3) else Err(code):
         return Err(code)
     var tasks = move made
     for n in lengths:

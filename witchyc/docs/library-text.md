@@ -8,7 +8,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 
 | Function | Signature | What it does |
 | --- | --- | --- |
-| `String.new` | `(allocator: &Allocator) -> Result<String, U64>` | An empty String. |
+| `String.new` | `(allocator: &Allocator) -> Result<String, U64>` | An empty String with no room. |
 | `String.with_capacity` | `(allocator: &Allocator, capacity: U64) -> Result<String, U64>` | An empty String with room for `capacity` bytes, so text of a known length is one allocation (`new` then appending reserved again on the first append). |
 | `String.from_str` | `(allocator: &Allocator, source: &str) -> Result<String, U64>` | Own a copy of text whose source already guarantees valid UTF-8. |
 | `String.from_utf8_bytes` | `(allocator: &Allocator, bytes: &[U8]) -> Result<String, U64>` | Own a copy of validated UTF-8. |

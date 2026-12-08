@@ -60,7 +60,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(code):
                 console.print_int(code)
     text.close()
-    var items: Vec<I64> = match Vec.new(&allocator, 0):
+    var items: Vec<I64> = match Vec.with_capacity(&allocator, 0):
         Ok(empty):
             move empty
         Err(code):

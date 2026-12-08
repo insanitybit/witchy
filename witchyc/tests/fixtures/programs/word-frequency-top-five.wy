@@ -46,7 +46,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         ()
                     Err(back):
                         back.discard()
-    let Ok(v): Vec<Count> = Vec.new(&allocator, counts.len()) else Err(c):
+    let Ok(v): Vec<Count> = Vec.with_capacity(&allocator, counts.len()) else Err(c):
         counts.discard()
         text.close()
         return

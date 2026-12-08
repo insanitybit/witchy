@@ -4,7 +4,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
     let Ok(owner) = move witness else Err(_):
         unreachable
-    let allocated: Result<Vec<Bool>, U64> = Vec.new(&allocator, 3)
+    let allocated: Result<Vec<Bool>, U64> = Vec.with_capacity(&allocator, 3)
     let Ok(initial) = move allocated else Err(_):
         unreachable
     console.print_int(initial.len())

@@ -92,7 +92,7 @@ fn whole(out: &mut String, prefix: Text, raw: Span, allocator: &Allocator) -> Re
 
 fn render(raw: Span, allocator: &Allocator) -> Result<LineSet, U64>:
     using var wire: String = String.with_capacity(allocator, raw.len())?:
-        using var lines: Vec<Line> = Vec.new(allocator, line_count(raw))?:
+        using var lines: Vec<Line> = Vec.with_capacity(allocator, line_count(raw))?:
             var rest = raw
             while !rest.is_empty():
                 let start = wire.byte_len()
@@ -108,7 +108,7 @@ fn render(raw: Span, allocator: &Allocator) -> Result<LineSet, U64>:
             return Ok(LineSet(move wire, move lines))
 
 fn unified(out: &mut String, path: Span, old: &LineSet, new: &LineSet, allocator: &Allocator) -> Result<(), U64>:
-    using var edits: Vec<Range> = Vec.new(allocator, 8)?:
+    using var edits: Vec<Range> = Vec.with_capacity(allocator, 8)?:
         find_edits(old, new, &mut edits, allocator)?
         if edits.len() == 0:
             return Ok(())
@@ -118,7 +118,7 @@ fn unified(out: &mut String, path: Span, old: &LineSet, new: &LineSet, allocator
 fn find_edits(old: &LineSet, new: &LineSet, edits: &mut Vec<Range>, allocator: &Allocator) -> Result<(), U64>:
     using var popular: Vec<Bool> = Vec.filled(allocator, new.count(), false)?:
         mark_popular(new, &mut popular)?
-        using var queue: Vec<Search> = Vec.new(allocator, 16)?:
+        using var queue: Vec<Search> = Vec.with_capacity(allocator, 16)?:
             if let Err(item) = queue.push_mut(allocator, Pending(Range(0, old.count(), 0, new.count()))):
                 return Err(1)
             var old_at: U64 = 0

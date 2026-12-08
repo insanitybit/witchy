@@ -12,7 +12,7 @@ import discard
 // Breadth-first steps from the first node; unreached nodes stay at `far`.
 fn steps<G: Brand>(nodes: &Nodes<G>, allocator: &Allocator, far: U64) -> Result<Distances<G>, U64>:
     var distance = nodes.distances(allocator, far)?
-    let Ok(made): Vec<U64> = Vec.new(allocator, 0) else Err(code):
+    let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 0) else Err(code):
         distance.close()
         return Err(code)
     var queue = move made
@@ -95,8 +95,8 @@ fn report(roads: &Graph, allocator: &Allocator, names: &Vec<String>, counts: &Ve
 
 fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result<(), U64>:
     using var index: HashMap<String, U64> = HashMap.new(allocator, 16)?:
-        using var names: Vec<String> = Vec.new(allocator, 0)?:
-            using var counts: Vec<U64> = Vec.new(allocator, 0)?:
+        using var names: Vec<String> = Vec.with_capacity(allocator, 0)?:
+            using var counts: Vec<U64> = Vec.with_capacity(allocator, 0)?:
                 if !number_words(text.span(), allocator, &mut index, &mut names, &mut counts):
                     return Err(1)
                 using var roads: Graph = Graph.new(allocator, names.len())?:

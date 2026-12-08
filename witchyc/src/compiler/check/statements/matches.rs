@@ -27,10 +27,10 @@ impl Checker<'_> {
                 let own = match self.infer_hint(value, None, 0, &mut visits) { Ok(hint) => hint, Err(_) => None }
                     .and_then(|t| self.layouts.result_sum(t).map(|sum| sum.arms))
                     .filter(|arms| arms[0] == held && arms[1] != error).map(|arms| arms[1])
-                    // A generic constructor (`Vec.new(...)`) is typed only by what is
+                    // A generic constructor (`Vec.with_capacity(...)`) is typed only by what is
                     // expected of it; its error, when no type parameter is in it, is
                     // read from its signature (review: `using var v: Vec<U64> =
-                    // Vec.new(...)?:` did not convert).
+                    // Vec.with_capacity(...)?:` did not convert).
                     .or_else(|| {
                         let a::Expression::Call(callee, _) = &value.kind else { return None };
                         let a::Expression::Field(owner, method) = &callee.kind else { return None };
@@ -53,7 +53,7 @@ impl Checker<'_> {
                     Some((arm.variant.clone(), choice.3.map(|local| local.ty).or(choice.2)?))
                 }) } else { None };
                 // Or the first later method call on an arm's binder (`?` is such a
-                // match: `let v = Vec.new(...)?` then `v.push_mut(...)`).
+                // match: `let v = Vec.with_capacity(...)?` then `v.push_mut(...)`).
                 if self.held.is_none() && matches!(&value.kind, a::Expression::Call(..)) {
                     for arm in arms {
                         let (Some(binder), None) = (arm.binding.as_deref(), arm.nested.as_ref()) else { continue };
@@ -194,7 +194,9 @@ impl Checker<'_> {
             return Err(error(format!("match must have an arm for every variant; missing: {}; add {}", missing.join(", "), written.join(" and "))));
         }
         let starting = self.flow.clone();
-        let (mut lowered, mut flows, mut all_return) = (Vec::new(), Vec::new(), true);
+        let (mut lowered, mut flows, mut all_return) = (Vec::<Arm>::new(), Vec::<(Flow, bool)>::new(), true);
+        // Conditional cleanup: per arm, the checked disposal of each `using` owner it still holds.
+        let mut cleanups: Vec<Vec<(u32, Vec<Stmt>)>> = Vec::new();
         // Each arm starts from the loans in force before it; what each kept or released
         // is combined after all of them.
         let loans = self.loans.clone();
@@ -225,8 +227,9 @@ impl Checker<'_> {
             if arm.expect("checked above").binding.as_deref() == Some(crate::compiler::early_exit::ERROR) { self.try_exit = Some(try_site.clone()); }
             let checked = self.match_arm(arm.expect("checked above"), payloads[tag], own, covered[tag]);
             self.try_exit = outer_try;
-            let change = self.loan_change(&loans);
             let (arm, arm_returns) = checked?;
+            cleanups.push(if arm_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) });
+            let change = self.loan_change(&loans);
             // An arm that leaves the function shapes nothing after the match: its loans
             // and holders are not carried on (they may have been ended early, above).
             // (`leaves`, not `arm_returns`: a `break` or `continue` goes on after the loop.)
@@ -238,6 +241,18 @@ impl Checker<'_> {
         self.loans = loans;
         self.holds = falling.unwrap_or(holds);
         for change in &changes { self.apply_loan_change(change); }
+        // An owner some continuing arm handed on is disposed of at the end of each arm that
+        // still holds it, so every path reaches the join without it.
+        for index in 0..flows.len() {
+            if flows[index].1 { continue; }
+            for (slot, disposal) in std::mem::take(&mut cleanups[index]) {
+                let handed_on = flows.iter().any(|(flow, returned)| !*returned && flow.held(slot) == Some(false));
+                if handed_on && flows[index].0.held(slot) == Some(true) {
+                    lowered[index].body.extend(disposal);
+                    flows[index].0.consume(slot)?;
+                }
+            }
+        }
         let joined = flows.iter().map(|(flow, returned)| (flow, *returned)).collect::<Vec<_>>();
         self.flow = Flow::join(&starting, &joined);
         Ok((Stmt::Match { value, arms: lowered }, all_return))

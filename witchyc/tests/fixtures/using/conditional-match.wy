@@ -1,0 +1,47 @@
+// Conditional cleanup across the arms of a `match`: one arm hands the owner on, one falls
+// through holding it, and one leaves the function. The arm that falls through disposes of it.
+import "../../../library/wasm-console.wy"
+import "../../../library/wasm-text.wy"
+import "../../../library/wasm-string.wy"
+
+type Choice:
+    Keep
+    Leave
+    Stop
+
+fn keep(text: String) -> U64:
+    let count = text.byte_len()
+    text.close()
+    return count
+
+fn work(allocator: &Allocator, choice: Choice) -> Result<U64, U64>:
+    using var text = String.with_capacity(allocator, 512)?:
+        if let Err(_) = text.push_u64(allocator, 4096):
+            return Err(1)
+        var count: U64 = 0
+        match choice:
+            Keep:
+                count = keep(move text)
+            Leave:
+                count = 10
+            Stop:
+                return Ok(1)
+        return Ok(count)
+
+fn pick(round: U64) -> Choice:
+    if round % 3 == 0:
+        return Keep
+    if round % 3 == 1:
+        return Leave
+    return Stop
+
+fn main(console: Console<Write>, allocator: Allocator):
+    var total: U64 = 0
+    for round in 0..9000:
+        match work(&allocator, pick(round)):
+            Ok(value):
+                total += value
+            Err(code):
+                console.line("no memory")
+                return
+    console.print_int(total)

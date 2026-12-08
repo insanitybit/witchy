@@ -18,7 +18,7 @@ fn bytes_before(a: &String, b: &String) -> Bool:
     return x.len() < y.len()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<String> = Vec.new(&allocator, 3000) else Err(c):
+    let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 3000) else Err(c):
         return
     var words = move made
     var seed: U64 = 9

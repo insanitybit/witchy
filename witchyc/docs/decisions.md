@@ -3993,3 +3993,56 @@ the cause is unconfirmed. Independent review, three rounds: ship.
 Not measured: compile time and code size across all fixtures and their largest functions; the
 Vec fuzz with this policy; reserved numbers for programs other than the three above; the TOML
 pair benchmark; the full fixture run on the rebased tip.
+
+## An empty vector takes no allocator; the capacity constructor is named (2026-12-07)
+
+`Vec.new()` returns a zero-length, zero-capacity vector with no allocator, no
+heap traffic and no failure result. Today's `Vec.new(&allocator, n)` is
+`Vec.with_capacity(&allocator, n)`; every caller was renamed, and library code
+that asked for zero capacity now calls `Vec.new()`. The one new primitive is
+`memory.empty_allocation()`: an `Allocation<T>` whose address is the element's
+alignment, the sentinel a zero-byte request already returned on both backends.
+In proofs it is a fresh allocation identity of capacity zero, so two empty
+allocations that share an address stay distinct owners. Releasing with
+capacity zero frees nothing. A constructor with no owner parameter and no
+failure result is now eligible for a record proof (`Vec.new` proves its own
+invariant).
+
+- `String.new(&allocator)` keeps its signature and stops allocating: it builds
+  on `Vec.new()` and always returns `Ok`. Changing its arity touches 449 call
+  sites whose error arms would all be deleted; that migration is left to be
+  done on its own. `String.with_capacity` is the capacity constructor already.
+- `Deque.new`, `HashMap.new`, `KeyMap.new` and `Graph.new` take the capacity
+  as an argument: they are capacity constructors under another name, and their
+  allocation intent is on the page. They keep their names. `Heap.new` no longer
+  allocates.
+- An element type must have storage: `Vec<()>` is refused (W0403), so a
+  zero-sized element cannot be written and the empty representation is never
+  asked to hold one.
+- A Wasm program with any heap operation, including growing a vector that
+  began empty, still needs `main` to take an `Allocator`. A program that only
+  makes and releases empty vectors does not.
+
+## Conditional cleanup at the join, with no flag (2026-12-07)
+
+Where the paths of an `if` or `match` disagree about a `using` owner, the
+checker disposes of it at the end of each continuing path that still holds it.
+The disposal is the same `Dispose` statement an exit gets, checked as a move
+in that path's own ownership and loan state, so the argument that `using`
+never discards twice is unchanged. No runtime flag exists: a maybe-moved owner
+was already unusable after the join, so the join is the latest point any path
+could have wanted it. Loops and a move on one side of `&&`/`||` are still
+refused. Because the disposal is an ordinary call in the checked body, the
+trap report, suspension check and proofs see it
+(`using/conditional-nopanic.refused.wy`); authority needs no rule of its own,
+since a disposer can use only what its owner holds.
+
+## A result that keeps the primary failure and the cleanup failure (2026-12-07)
+
+`Discard.discard` stays infallible. Fallible finalization is a consuming
+operation returning `Result`, and `cleanup.settle(primary, cleanup)` returns
+`Result<T, Failed<T, E, C>>` with `Primary(E)`, `Cleanup(T, C)` and
+`Both(E, C)`. This answers open decision 6 of the language and runtime
+design. Implicit disposal at scope end (decision 5) is not adopted: `using`
+remains the only place a disposal is inserted.
+

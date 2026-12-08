@@ -8,7 +8,7 @@ type P:
 fn main(console: Console<Write>, allocator: Allocator):
     for p in [P(x: 2), P(x: 5)]:
         console.print_int(p.x)
-    let Ok(made): Vec<P> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made): Vec<P> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     var ps = move made
     for p in [P(x: 7), P(x: 8)]:

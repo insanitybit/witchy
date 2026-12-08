@@ -50,7 +50,7 @@ console.print_int(counter.finish())
 ## Not yet
 
 The Vec library is written as methods: `names.push(&allocator, move name)`, `names.len()`,
-`Vec.new(&allocator, 0)`. Its buffer helpers (`memory_*`) stay plain
+`Vec.with_capacity(&allocator, 0)`. Its buffer helpers (`memory_*`) stay plain
 functions because they are not operations on a declared type. The String library is the same:
 `text.push_scalar(&allocator, 233)`, `text.byte_len()`, with `utf8_valid` and `utf8_push`
 left as plain functions over `Vec<U8>`. Methods on anonymous records are not supported: they

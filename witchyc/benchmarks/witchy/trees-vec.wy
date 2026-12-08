@@ -10,7 +10,7 @@ type Tree:
 fn build(allocator: &Allocator, depth: U64) -> Tree:
     if depth == 0:
         return Leaf
-    let Ok(made): Vec<Tree> = Vec.new(allocator, 2) else Err(code):
+    let Ok(made): Vec<Tree> = Vec.with_capacity(allocator, 2) else Err(code):
         return Leaf
     var children = move made
     let left = build(allocator, depth - 1)

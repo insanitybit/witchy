@@ -12,7 +12,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         seed = seed * 48271 % 2147483647
         let n = seed % 301
         let range = if round % 3 == 0: 4 else: if round % 3 == 1: 64 else: 1000000
-        let Ok(made): Vec<U64> = Vec.new(&allocator, n + 1) else Err(c):
+        let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, n + 1) else Err(c):
             return
         var v = move made
         var counts: [U64; 64] = [0; 64]

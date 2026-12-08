@@ -3,7 +3,7 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var items: Vec<U64> = match Vec.new(&allocator, 1):
+    var items: Vec<U64> = match Vec.with_capacity(&allocator, 1):
         Ok(v):
             move v
         Err(c):

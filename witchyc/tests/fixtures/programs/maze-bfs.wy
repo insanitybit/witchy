@@ -7,7 +7,7 @@ import deque
 import discard
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    let Ok(g): Vec<U8> = Vec.new(&allocator, 256) else Err(code):
+    let Ok(g): Vec<U8> = Vec.with_capacity(&allocator, 256) else Err(code):
         return
     var grid = move g
     var width: U64 = 0
@@ -51,7 +51,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         grid.close()
         return
     let none: U64 = 18446744073709551615
-    let Ok(p): Vec<U64> = Vec.new(&allocator, cells) else Err(code):
+    let Ok(p): Vec<U64> = Vec.with_capacity(&allocator, cells) else Err(code):
         grid.close()
         return
     var previous = move p

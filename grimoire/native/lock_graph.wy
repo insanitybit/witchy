@@ -189,9 +189,9 @@ fn encode(graph: &mut Graph, active: &Snapshot, mirror: &Registry, allocator: &A
         return Ok(move lock)
 
 fn discover<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, prior: &FrozenLock<L>, mirror: &Registry, stage: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, limit: U64, allocator: &Allocator) -> Result<String, U64>:
-    using pending: Vec<Coordinate> = Vec.new(allocator, 16)?:
+    using pending: Vec<Coordinate> = Vec.with_capacity(allocator, 16)?:
         using index: HashMap<String, U64> = HashMap.for_entries(allocator, 16)?:
-            using rows: Vec<String> = Vec.new(allocator, 16)?:
+            using rows: Vec<String> = Vec.with_capacity(allocator, 16)?:
                 using var graph: Graph = Graph(move pending, move index, move rows):
                     declared(project, &mut graph, allocator)?
                     return discover_rows(&mut graph, lock, prior, mirror, stage, tools, state, clock, limit, allocator)

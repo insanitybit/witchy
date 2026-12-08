@@ -5,6 +5,48 @@ use super::diagnostics::shadowed;
 use super::*;
 
 impl Checker<'_> {
+    /// Records the disposal call of each `using` name in an expanded block.
+    fn note_disposers(&mut self, body: &[a::Statement]) {
+        for statement in body {
+            match statement {
+                a::Statement::Dispose { name, call } => { self.disposers.entry(name.clone()).or_insert_with(|| call.clone()); }
+                a::Statement::If { yes, no, .. } => { self.note_disposers(yes); self.note_disposers(no); }
+                a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => self.note_disposers(body),
+                a::Statement::Match { arms, .. } => for arm in arms { self.note_disposers(&arm.body); },
+                _ => {}
+            }
+        }
+    }
+    /// The `using` owners in scope that were held when a branching statement began.
+    fn cleanup_names(&self, starting: &Flow) -> Vec<(u32, String, a::Expr)> {
+        self.disposers.iter().filter_map(|(name, call)| {
+            let local = self.scope.get(name)?;
+            (starting.held(local.id) == Some(true)).then(|| (local.id, name.clone(), call.clone()))
+        }).collect()
+    }
+    /// Checks the disposal of a `using` owner at this point. With `keep`, the checked state
+    /// stays (the owner is consumed here); without, it is put back, and the statements are
+    /// only what would be emitted. `None`: it cannot be disposed of here (it is lent, say),
+    /// and the state is as it was.
+    fn checked_disposal(&mut self, name: &str, call: &a::Expr, keep: bool) -> Option<Vec<Stmt>> {
+        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
+        let checked = self.block(&[a::Statement::Dispose { name: name.to_owned(), call: call.clone() }]);
+        match checked {
+            Ok((statements, _)) if keep => Some(statements),
+            Ok((statements, _)) => { (self.flow, self.loans, self.holds, self.carried) = saved; Some(statements) }
+            Err(_) => { (self.flow, self.loans, self.holds, self.carried) = saved; None }
+        }
+    }
+    /// For each `using` owner still held at the end of a branch: its checked disposal, not
+    /// applied. `only`: restrict to these slots.
+    fn cleanup_candidates(&mut self, starting: &Flow, only: Option<&[u32]>) -> Vec<(u32, Vec<Stmt>)> {
+        let mut out = Vec::new();
+        for (slot, name, call) in self.cleanup_names(starting) {
+            if only.is_some_and(|slots| !slots.contains(&slot)) || self.flow.held(slot) != Some(true) { continue; }
+            if let Some(disposal) = self.checked_disposal(&name, &call, false) { out.push((slot, disposal)); }
+        }
+        out
+    }
     pub(super) fn block(&mut self, body: &[a::Statement]) -> Result<(Vec<Stmt>, bool)> {
         self.nested(|this| this.block_inner(body)).map_err(|mut e| {
             // Statement-level refusals name the nearest expression already visited.
@@ -14,6 +56,7 @@ impl Checker<'_> {
     }
     fn block_inner(&mut self, body: &[a::Statement]) -> Result<(Vec<Stmt>, bool)> {
         let expanded = crate::compiler::using::expand(body, &self.written_result)?;
+        if let Some(expanded) = &expanded { self.note_disposers(expanded); }
         let body = expanded.as_deref().unwrap_or(body);
         let counted = crate::compiler::iteration::rewrite(body);
         let body = counted.as_deref().unwrap_or(body);
@@ -157,7 +200,7 @@ impl Checker<'_> {
                     } else {
                         match self.expr(value) {
                             Ok(value) => value,
-                            // `var names = Vec.new(&allocator, 4)` with `names.push_mut(&allocator, 7)`
+                            // `var names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
                             // later: the first later method call says what the type arguments are.
                             Err(e) if e.message == "generic call has ambiguous type arguments" || e.message.contains("is already a reference: pass") => match self.later_use(name, value, &body[index + 1..])? {
                                 Some(expected) => self.expect(value, expected)?,
@@ -362,15 +405,34 @@ impl Checker<'_> {
                     let holds = self.holds.clone();
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } }
-                    let (yes, yes_returns) = self.block(yes)?;
+                    let (mut yes, yes_returns) = self.block(yes)?;
+                    // Conditional cleanup: a `using` owner this branch still holds is disposed of
+                    // here if the other branch turns out to have handed it on. The disposal is
+                    // checked now, where this branch ends, and kept only if it is needed.
+                    let yes_cleanup = if yes_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) };
                     let yes_loans = self.loan_change(&loans);
                     let yes_holds = self.holds.clone();
                     self.loans = loans.clone();
                     self.holds = holds.clone();
-                    let yes_flow = self.flow.clone();
+                    let mut yes_flow = self.flow.clone();
                     self.flow = starting.clone();
                     if no_leaves { for local in self.unread_holders(no) { self.drop_holder(local); } }
-                    let (no, no_returns) = self.block(no)?;
+                    let (mut no, no_returns) = self.block(no)?;
+                    if !yes_returns && !no_returns {
+                        // What the first branch handed on and this one holds is disposed of here.
+                        for (slot, name, call) in self.cleanup_names(&starting) {
+                            if yes_flow.held(slot) == Some(false) && self.flow.held(slot) == Some(true) {
+                                if let Some(disposal) = self.checked_disposal(&name, &call, true) { no.extend(disposal); }
+                            }
+                        }
+                        // What this branch handed on and the first one held is disposed of there.
+                        for (slot, disposal) in yes_cleanup {
+                            if self.flow.held(slot) == Some(false) && yes_flow.held(slot) == Some(true) {
+                                yes.extend(disposal);
+                                yes_flow.consume(slot)?;
+                            }
+                        }
+                    }
                     let no_loans = self.loan_change(&loans);
                     let no_holds = self.holds.clone();
                     self.loans = loans;

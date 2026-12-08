@@ -12,7 +12,7 @@ fn show(console: &Console<Write>, found: Bool):
         console.line("no")
 
 fn utf8(console: &Console<Write>, allocator: &Allocator, a: U8, b: U8, c: U8):
-    let Ok(made): Vec<U8> = Vec.new(allocator, 3) else Err(code):
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 3) else Err(code):
         return
     var bytes = move made
     let _ = bytes.push_mut(allocator, a)

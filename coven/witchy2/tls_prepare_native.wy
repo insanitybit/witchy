@@ -60,7 +60,7 @@ fn verify_chain(roots: File<Read>, chain: &Console<Read>, signer: &TlsSigner, ho
             return Ok(())
 
 fn read_chain(chain: &Console<Read>, allocator: &Allocator) -> Result<Vec<U8>, U64>:
-    var bytes: Vec<U8> = Vec.new(allocator, 524288)?
+    var bytes: Vec<U8> = Vec.with_capacity(allocator, 524288)?
     var next = chain.next_byte()
     while next <= 255:
         if bytes.len() == 524288:

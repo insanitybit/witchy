@@ -35,7 +35,7 @@ fn count(range: Range) suspends:
     report(found)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     var workers = move made
     for k in 0..4:

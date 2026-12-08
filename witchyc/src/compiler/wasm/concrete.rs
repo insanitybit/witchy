@@ -178,6 +178,7 @@ impl Lower<'_> {
                 c::Value::TaskFinish(Box::new(self.expr(*task, locals)?))
             },
             s::Value::Pause(token)=>c::Value::Pause(Box::new(self.expr(*token,locals)?)),
+            s::Value::EmptyAlloc{type_id}=>c::Value::EmptyAlloc{type_id:self.buffer(type_id-1)?+1},
             s::Value::TryAlloc{allocator,capacity,type_id}=>c::Value::TryAlloc{allocator:Box::new(self.expr(*allocator,locals)?),capacity:Box::new(self.expr(*capacity,locals)?),type_id:self.buffer(type_id-1)?+1},
             s::Value::Storage{op,receiver,index,value,buffer}=>c::Value::Storage{op,receiver:Box::new(self.expr(*receiver,locals)?),index:Box::new(self.expr(*index,locals)?),
                 value:value.map(|v|self.expr(*v,locals).map(Box::new)).transpose()?,buffer:self.buffer(buffer)?},

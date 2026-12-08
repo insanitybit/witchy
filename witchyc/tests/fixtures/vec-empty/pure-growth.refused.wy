@@ -1,0 +1,13 @@
+// Growing takes the allocator: a `pure fn` cannot be handed one, so it cannot push past the
+// room a vector has.
+import vec
+
+pure fn grown(allocator: &Allocator) -> U64:
+    var numbers: Vec<U64> = Vec.new()
+    let pushed = numbers.push_mut(allocator, 1)
+    let count = numbers.len()
+    numbers.close()
+    return count
+
+fn main(allocator: Allocator):
+    let count = grown(&allocator)

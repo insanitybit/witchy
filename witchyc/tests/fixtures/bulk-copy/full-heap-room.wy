@@ -42,7 +42,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         return
     var text = move made
     let _ = text.reserve(&allocator, 300)
-    let Ok(other): Vec<U8> = Vec.new(&allocator, 300) else Err(code):
+    let Ok(other): Vec<U8> = Vec.with_capacity(&allocator, 300) else Err(code):
         text.close()
         return
     var bytes = move other

@@ -10,7 +10,7 @@ sealed type Matrix:
 impl Matrix:
     // `height` rows of `width` zeros. Err(1): no room.
     fn zero(allocator: &Allocator, height: U64, width: U64) -> Result<Matrix, U64>:
-        var rows: Vec<Vec<U64>> = Vec.new(allocator, height)?
+        var rows: Vec<Vec<U64>> = Vec.with_capacity(allocator, height)?
         for step in 0..height:
             let made: Result<Vec<U64>, U64> = Vec.filled(allocator, width, 0)
             match move made:

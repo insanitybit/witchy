@@ -1,11 +1,11 @@
 # Reviewed capabilities for the private staging schema worker.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:46a23e399de634f680323d46c71608e9b18bd414630bb1b1c979e70a9c4b5ed8e852153f2b2167ca960547b32c3b9ef7
+<standard>/wasm-vec.wy: Allocator ; digest sha384:c67035411b761e00cfeb03dabac90cc4e076c82e4226cf72ab4e1e5d7662f1de29856e15b4693c876ebe31c0851ef895
 <standard>/wasm-vec-text.wy: Allocator ; no unchecked ; digest sha384:3219f0354c6d1ef66ca6520a62dabff7010ffaac84061e22180c295d112de96e19895d63260c86f96f7bb1e81e536ec3
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:9ce4fbf2e3ea39d0edaee7023188f190697f7d96d7b0aad022c4c16a0f70c8adf036dbbfcab5859346d392f6c960f6d0
 <standard>/wasm-discard-core.wy: nothing ; no unchecked ; digest sha384:22e2f3a4849f6b641017566c17a7dd1715953486462e270d1b7f0e0a697fd586e97a8e357580a44c59f6a57029e56ddb
 <standard>/wasm-discard.wy: nothing ; no unchecked ; digest sha384:6d061add8d8385896a93123e6729737ce5e91b563a9e58e28928f5e3ef419bc08fa1ba23b16c38e844f1bbd34319568d
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
-<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b9c142fd349aafb782ec9cd35216e3cae3471388131b82e748c8ad424262992654335d6ad1098026235c64942022f7b5
+<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b16da1218ad867cf3bc6513fc8f82fee36f9d74a9025f8a2b17a90848e039b27cc0e65fdc7db38acb23ec70bfee0990d
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:dc4bf38c27711c491145cdbba99b356d30239943c18cc1b4c958fc723ff5e7a60c072c206f451005b3adb4e08033edf3
 @sqlite: Sqlite ; no unchecked ; digest sha384:9163e5c382011b4807298892fb2569c55b14eb9e124b6ccae5a09b45f73ecca547f89a5eab9f42788465f6f8ed0ebc33
 staging_schema.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:db7e77a9b520ee7ee92737a09468fd45075fa2537cb35d357a9420b9940b90069109f33fd94c2ae1fc7e51b00f04f21f

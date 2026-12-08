@@ -1,7 +1,7 @@
 <standard>/: *
 grimoire_build.wy: Allocator, Args, Console<Write>, Dir, Env, Exec, Stderr
 diagnostics.wy: Stderr
-@toml: Allocator ; no unchecked ; digest sha384:42a52b15a2aab52745947f12993b6258763f86a8b6f711a69c2b1169f0ca50325e413ddff775d4794d575ed183030024
+@toml: Allocator ; no unchecked ; digest sha384:5b56472e289e0a074becd3d8fbaa83c6a619fd9b873341e451540e9ddd70fe8fbc7bbf5042a490a6554c96c79db769a0
 build.wy: Allocator, Console<Write>, Dir, Dir<Read>, Dir<Write>, Exec, Stderr
 compile.wy: Allocator, Dir<Write>, Exec, Run, Stderr
 project.wy: Allocator, Dir<Read>, File<Read>

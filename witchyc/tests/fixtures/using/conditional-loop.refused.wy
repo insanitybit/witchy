@@ -1,0 +1,22 @@
+// A loop that hands the owner on in some rounds cannot be given conditional cleanup: after
+// the first round the next one would find it sometimes gone.
+import "../../../library/wasm-text.wy"
+import "../../../library/wasm-string.wy"
+
+fn keep(text: String) -> U64:
+    let count = text.byte_len()
+    text.close()
+    return count
+
+fn work(allocator: &Allocator, rounds: U64) -> Result<U64, U64>:
+    using text = String.new(allocator)?:
+        var seen: U64 = 0
+        var round: U64 = 0
+        while round < rounds:
+            if round == 3:
+                seen = keep(move text)
+            round += 1
+        return Ok(seen)
+
+fn main(allocator: Allocator):
+    let x = work(&allocator, 5)

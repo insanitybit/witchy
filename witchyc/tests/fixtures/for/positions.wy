@@ -15,7 +15,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     for index, item in &triple:
         weighted += index * *item
     console.print_int(weighted)
-    var numbers: Vec<U64> = match Vec.new(&allocator, 4):
+    var numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
             move made
         Err(reason):

@@ -1,4 +1,4 @@
-// Generic constructors in a typed `let` convert too: `Vec.new` and `HashMap.new` fail with a
+// Generic constructors in a typed `let` convert too: `Vec.with_capacity` and `HashMap.new` fail with a
 // U64, read from their signatures, made an AppError by `AppError.from` (review).
 import console
 import vec
@@ -25,13 +25,13 @@ fn wide(value: U64) -> Result<U64, AnyError>:
     return Ok(x)
 
 fn same(allocator: &Allocator) -> Result<U64, U64>:
-    let v: Vec<U64> = Vec.new(allocator, 0)?
+    let v: Vec<U64> = Vec.with_capacity(allocator, 0)?
     let n = v.len()
     v.close()
     return Ok(n)
 
 fn conv(allocator: &Allocator) -> Result<U64, AppError>:
-    let v: Vec<U64> = Vec.new(allocator, 4)?
+    let v: Vec<U64> = Vec.with_capacity(allocator, 4)?
     let n = v.len()
     v.close()
     let m: HashMap<U64, U64> = HashMap.new(allocator, 4)?

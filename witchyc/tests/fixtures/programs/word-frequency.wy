@@ -38,7 +38,7 @@ impl Before for Count:
 fn report(console: &Console<Write>, allocator: &Allocator, text: Span) -> Result<(), U64>:
     using var map: HashMap<String, U64> = HashMap.new(allocator, 16)?:
         let total = count_words(allocator, text, &mut map)?
-        using var order: Vec<Count> = Vec.new(allocator, 0)?:
+        using var order: Vec<Count> = Vec.with_capacity(allocator, 0)?:
             for slot in 0..map.capacity():
                 if let Ok(entry) = map.entry(slot):
                     match order.push_mut(allocator, Count(slot, entry.value)):

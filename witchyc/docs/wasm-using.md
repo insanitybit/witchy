@@ -2,7 +2,7 @@
 
 ```
 fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:
-    using var letters: Vec<U64> = Vec.new(allocator, word.byte_len())?:
+    using var letters: Vec<U64> = Vec.with_capacity(allocator, word.byte_len())?:
         for index in 0..word.byte_len():
             match letters.push_mut(allocator, word.byte_or_end(index)):
                 Ok(done):
@@ -34,10 +34,49 @@ performs exactly one disposition. The disposer is `Discard.discard`, which
 Each exit disposes of the owner exactly once. Where every path to an exit has
 moved it away (into a container, to a function, or in the exit itself, as
 `return Ok(move made)`), that exit discards nothing
-(`tests/fixtures/using/handed-on.wy`). Where some paths have moved it and others
-have not, the program is refused: it would be discarded on some paths and not
-others (`some-paths.refused.wy`). `programs/diff.wy` reads lines into a
+(`tests/fixtures/using/handed-on.wy`). `programs/diff.wy` reads lines into a
 `using` String and moves each into a Vec before `continue`.
+
+## Conditional cleanup
+
+Where the branches of an `if` or the arms of a `match` differ, one handing the
+owner on and another still holding it, the owner is disposed of at the end of
+each path that still holds it. Every path then reaches the code after the
+`if` or `match` without it, and the exits that follow discard nothing
+(`conditional-if.wy`, `conditional-match.wy`). Nothing after the join could
+have used the owner: a value moved on some path is refused at any later use.
+A path that leaves the function is not given this; its own exit disposes of
+the owner.
+
+No runtime flag records which path ran. The disposal is an ordinary
+`name.discard()` call, checked as a move where the path ends, with the loans
+and ownership state of that path. It is therefore seen by the authority
+report, the trap report, the suspension check and the proofs like any other
+call, and a double discard is still refused as a second move.
+
+Two shapes are still refused. A loop that hands the owner on in some rounds
+changes what the next round would find (`conditional-loop.refused.wy`). A move
+on only one side of `&&` or `||` has no statement on the other side where a
+disposal could go (`some-paths.refused.wy`).
+
+## Which owners are disposed of which way
+
+| Class | Finished by | Examples |
+|---|---|---|
+| Synchronous disposal | `Discard.discard`, which `using` inserts. The release returns nothing, cannot pause (`discard` is not `suspends`), and uses no capability the owner does not hold. | `String`, a `Vec` of values that own nothing, `Box`, `Option` and `Result` of these, numbers and `Text`. |
+| Explicit consuming operation | A call the program writes. `using` refuses the type, since it has no `Discard`. | A `Task` (`close` once finished, `cancel` before), a `Waiting` set, a socket or file that reports on close, a `Vec` of owners (`close_all` or taking each out), anything committed or aborted. |
+| Draining scope | A disposer that may pause, resolved by `using` only for scope types and checked as a possible pause at every exit. | Task groups ([tasks](wasm-tasks.md)). |
+
+A record with several owners is opened whole, so there are no partial moves
+to clean up after: the pattern names every field, and each named owner is
+then moved or disposed of by the ordinary rules.
+
+Synchronous disposal cannot fail. Finalization that can fail is a consuming
+operation returning a `Result`, and `settle` in `import cleanup` joins it to
+the result of the work: `Failed.Primary(e)`, `Failed.Cleanup(value, c)` or
+`Failed.Both(e, c)`. The work's failure is never replaced by the cleanup's,
+and a value whose cleanup failed is handed back, not dropped
+(`tests/fixtures/cleanup/settle.wy`).
 
 ## How
 
@@ -45,7 +84,10 @@ others (`some-paths.refused.wy`). `programs/diff.wy` reads lines into a
 `let name = value`, the body with a `Dispose` before each exit, and one at the
 end. The checker resolves each `Dispose` from what it knows of the owner at that
 point: still held on every path, `name.discard()`; moved on every path,
-nothing; otherwise a refusal. `for` and `?` inside are written out first, so the early return a `?`
+nothing; otherwise a refusal. At the join of an `if` or `match` the checker
+first settles each `using` owner the paths disagree about ("Conditional
+cleanup" above), so an exit sees a disagreement only where no path end could
+take the disposal. `for` and `?` inside are written out first, so the early return a `?`
 makes is one of the exits. A `return` whose value reads the owner is worked out
 into a hidden name first, then the owner is discarded, then the name is
 returned. A value that leaves to a `let x = match` outside and reads the owner
@@ -60,8 +102,8 @@ leave an owner undiscarded (a leak, which the end-of-scope check also catches)
 or refuse a safe program; it cannot discard a value twice, since the discard
 is checked as an ordinary move.
 
-Fixtures: `tests/fixtures/using/` (`paths.wy`, `chosen.wy`, `handed-on.wy`
-run; four refusals), `programs/diff.wy`.
+Fixtures: `tests/fixtures/using/` (`paths.wy`, `chosen.wy`, `handed-on.wy`,
+`conditional-if.wy`, `conditional-match.wy` run; five refusals), `programs/diff.wy`.
 Unit tests in `using.rs` fix where the discards go.
 
 ## Not yet

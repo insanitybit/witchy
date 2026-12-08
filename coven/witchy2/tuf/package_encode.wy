@@ -51,7 +51,7 @@ pub fn encode_release(name: Span, version: Span, entry: Span, requirements: &mut
             if size > 1048576 || file.contents.len() > 1048576 - size:
                 return Err(1)
             size += file.contents.len()
-        using var payload: Vec<U8> = Vec.new(allocator, size)?:
+        using var payload: Vec<U8> = Vec.with_capacity(allocator, size)?:
             payload.extend_from_slice_mut(allocator, header.as_bytes())?
             for file in files.as_slice():
                 payload.extend_from_slice_mut(allocator, file.contents.as_slice())?

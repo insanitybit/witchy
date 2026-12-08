@@ -170,6 +170,7 @@ impl Scan<'_> {
             | Value::EntryConsole
             | Value::EntryInput
             | Value::EntryAllocator
+            | Value::EmptyAlloc { .. }
             | Value::TaskWord
             | Value::InTask
             | Value::EntryHost(..) | Value::HostArgument(_) => {}

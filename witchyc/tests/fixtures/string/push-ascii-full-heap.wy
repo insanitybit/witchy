@@ -8,13 +8,13 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.with_capacity(&allocator, 7) else Err(e):
         return
     var line = move made
-    let Ok(h): Vec<Vec<U8>> = Vec.new(&allocator, 48) else Err(e):
+    let Ok(h): Vec<Vec<U8>> = Vec.with_capacity(&allocator, 48) else Err(e):
         line.close()
         return
     var hogs = move h
     var size: U64 = 1 << 30
     while size > 0 && hogs.len() < hogs.capacity():
-        let asked: Result<Vec<U8>, U64> = Vec.new(&allocator, size)
+        let asked: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
         match move asked:
             Ok(hog):
                 match hogs.push_spare_mut(move hog):

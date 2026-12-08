@@ -167,7 +167,7 @@ impl Effects {
             | Value::Widen(value) | Value::ProofUtf8(value) | Value::Not(value)
             | Value::TaskStatus(value) | Value::Pause(value) => self.expr(value),
             Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole
-            | Value::EntryInput | Value::EntryAllocator | Value::EntryHost(..) | Value::HostArgument(_)
+            | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::EntryHost(..) | Value::HostArgument(_)
             | Value::TaskWord | Value::InTask => {}
         }
     }

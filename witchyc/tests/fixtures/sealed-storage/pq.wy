@@ -94,10 +94,10 @@ impl<T: Any + Discard> Queue<T>:
             auto
         if capacity == 0 || capacity > 65536:
             return Err(1)
-        let made_keys: Result<Vec<U64>, U64> = Vec.new(allocator, capacity)
+        let made_keys: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, capacity)
         let Ok(keys): Vec<U64> = move made_keys else Err(_):
             return Err(2)
-        let made_items: Result<Vec<T>, U64> = Vec.new(allocator, capacity)
+        let made_items: Result<Vec<T>, U64> = Vec.with_capacity(allocator, capacity)
         let Ok(items): Vec<T> = move made_items else Err(_):
             keys.close()
             return Err(2)

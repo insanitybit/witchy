@@ -33,7 +33,7 @@ impl Env:
         let length = env.raw_lookup()
         if length == 18446744073709551615:
             return Err(Missing)
-        let Ok(made): Vec<U8> = Vec.new(allocator, length + 1) else Err(code):
+        let Ok(made): Vec<U8> = Vec.with_capacity(allocator, length + 1) else Err(code):
             return Err(OutOfMemory)
         var bytes = move made
         for at in 0..length:

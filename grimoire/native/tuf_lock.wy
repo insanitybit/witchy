@@ -251,7 +251,7 @@ fn roots<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &Vec<Table<L
 // be reached and removed once, which excludes both cycles and unused rows.
 fn check_graph<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, rows: &Vec<Table<L>>, index: &HashMap<String, U64>, allocator: &Allocator) -> Result<(), U64>:
     using var incoming: Vec<U64> = Vec.filled(allocator, rows.len(), 0)?:
-        using var pending: Vec<U64> = Vec.new(allocator, rows.len())?:
+        using var pending: Vec<U64> = Vec.with_capacity(allocator, rows.len())?:
             degrees(lock, rows, index, &mut incoming)?
             roots(project, lock, rows, index, &incoming, &mut pending, allocator)?
             var cursor: U64 = 0
@@ -353,7 +353,7 @@ pub fn lock_pins<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, refresh: B
     let package = array_at(lock, lock.root(), "package")?
     using digest: String = snapshot.to_string(allocator)?:
         using var index: HashMap<String, U64> = HashMap.for_entries(allocator, lock.array_len(package))?:
-            let Ok(empty): Vec<Table<L>> = Vec.new(allocator, lock.array_len(package)) else Err(code):
+            let Ok(empty): Vec<Table<L>> = Vec.with_capacity(allocator, lock.array_len(package)) else Err(code):
                 return Err(code)
             var rows = move empty
             if let Err(code) = index_rows(lock, package, &mut index, &mut rows, allocator):
@@ -375,7 +375,7 @@ pub fn same_release<L: Brand>(lock: &Doc<L>, pins: &FrozenLock<L>, name: Span, v
 pub fn empty_pins<L: Brand>(lock: &Doc<L>, allocator: &Allocator) -> Result<FrozenLock<L>, U64>:
     using snapshot: String = String.new(allocator)?:
         using index: HashMap<String, U64> = HashMap.for_entries(allocator, 0)?:
-            let rows: Vec<Table<L>> = Vec.new(allocator, 0)?
+            let rows: Vec<Table<L>> = Vec.with_capacity(allocator, 0)?
             return Ok(FrozenLock(move rows, move index, move snapshot, 0))
 
 pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:

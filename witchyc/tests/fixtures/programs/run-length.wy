@@ -4,7 +4,7 @@ import console
 import vec
 
 fn encode(allocator: &Allocator, input: &[U8]) -> Result<Vec<U8>, U64>:
-    var out: Vec<U8> = Vec.new(allocator, 16)?
+    var out: Vec<U8> = Vec.with_capacity(allocator, 16)?
     var at: U64 = 0
     while at < input.len():
         let byte = input[at]
@@ -17,7 +17,7 @@ fn encode(allocator: &Allocator, input: &[U8]) -> Result<Vec<U8>, U64>:
     return Ok(move out)
 
 fn decode(allocator: &Allocator, packed: &[U8]) -> Result<Vec<U8>, U64>:
-    var out: Vec<U8> = Vec.new(allocator, 16)?
+    var out: Vec<U8> = Vec.with_capacity(allocator, 16)?
     var at: U64 = 0
     while at + 1 < packed.len():
         let count = U8.to_u64(packed[at])
@@ -50,7 +50,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     check(&console, &allocator, empty.slice().part(0, 0))
     let mixed: [U8; 10] = [1, 1, 1, 2, 3, 3, 9, 9, 9, 9]
     check(&console, &allocator, mixed.slice())
-    let Ok(made): Vec<U8> = Vec.new(&allocator, 600) else Err(c):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 600) else Err(c):
         return
     var long = move made
     for i in 0..600:

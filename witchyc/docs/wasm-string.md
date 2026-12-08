@@ -33,7 +33,7 @@ low eight bits and never traps.
 ## What is and is not established
 
 Proved, by fresh kernel checks on every build: the Vec operations String calls
-(`Vec.new`, `Vec.get`, `Vec.push`, `Vec.push_spare`, `Vec.take_last`, `Vec.truncate`, `Vec.reserve` and its
+(`Vec.with_capacity`, `Vec.get`, `Vec.push`, `Vec.push_spare`, `Vec.take_last`, `Vec.truncate`, `Vec.reserve` and its
 copy and cleanup helpers) meet their authored contracts, including the bounds
 and initialization conditions of each unchecked read and write.
 

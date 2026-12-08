@@ -25,7 +25,7 @@ fn add(items: &mut Vec<String>, allocator: &Allocator, text: &str):
             back.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<String> = Vec.new(&allocator, 4) else Err(e):
+    let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(e):
         return
     var items = move made
     show(&console, &allocator, &items, ", ")

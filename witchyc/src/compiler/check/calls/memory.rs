@@ -188,6 +188,17 @@ impl Checker<'_> {
                 }
                 (ty, Value::TryAlloc { allocator: Box::new(allocator), capacity: Box::new(capacity), type_id: buffer + 1 })
             }
+            // An `Allocation<T>` of capacity zero. It takes no allocator, so making one is not
+            // an allocation: no heap traffic, no budget, and no failure arm.
+            "empty_allocation" => {
+                let ty = expected.ok_or_else(|| error("memory.empty_allocation requires Allocation<T> context"))?;
+                let Ty::Allocation(buffer) = ty else { return Err(error("memory.empty_allocation requires Allocation<T> context")); };
+                if !args.is_empty() { return Err(error("memory.empty_allocation takes no arguments")); }
+                if !self.layouts.element_layouts()[buffer as usize].direct {
+                    return Err(error("memory.empty_allocation returns an Allocation<T>"));
+                }
+                (ty, Value::EmptyAlloc { type_id: buffer + 1 })
+            }
             "lend_enclosing" => {
                 let [walk, member, edge, focus] = args else { return Err(error("lend_enclosing takes a structural loan, a member, its link and a shared focus")); };
                 if !self.scalar_proof { return Err(self.proof_required("lending from a recursive footprint requires a scalar proof")); }

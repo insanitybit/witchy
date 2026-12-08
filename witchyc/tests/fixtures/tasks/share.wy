@@ -6,7 +6,7 @@ import tasks
 import vec
 
 fn grow(allocator: Allocator) suspends:
-    let Ok(made): Vec<U64> = Vec.new(&allocator, 1) else Err(code):
+    let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
     var numbers = move made
     var n: U64 = 0
@@ -27,7 +27,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Task = Task.spawn(&allocator, 2048, grow, allocator.share()) else Err(given):
         return
     var task = move made
-    let Ok(mine): Vec<U64> = Vec.new(&allocator, 1) else Err(code):
+    let Ok(mine): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
         task.close()
         return
     var seen = move mine

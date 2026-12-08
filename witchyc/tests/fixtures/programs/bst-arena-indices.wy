@@ -69,7 +69,7 @@ fn height(nodes: &Vec<Node>, at: U64) -> U64:
     return 1 + (if l > r: l else: r)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Node> = Vec.new(&allocator, 0) else Err(c):
+    let Ok(made): Vec<Node> = Vec.with_capacity(&allocator, 0) else Err(c):
         return
     var nodes = move made
     var seed: U64 = 7

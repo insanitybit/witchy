@@ -58,7 +58,7 @@ fn words(allocator: &Allocator, input: Vec<String>, count: U64) -> Vec<String>:
     return move names
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let numbers: Result<Vec<U64>, U64> = Vec.new(&allocator, 0)
+    let numbers: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
     match move numbers:
         Ok(empty):
             let items: Vec<U64> = fill(&allocator, move empty, 50000)
@@ -67,7 +67,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             items.close()
         Err(code):
             console.print_int(code)
-    let strings: Result<Vec<String>, U64> = Vec.new(&allocator, 0)
+    let strings: Result<Vec<String>, U64> = Vec.with_capacity(&allocator, 0)
     match move strings:
         Ok(empty):
             var names: Vec<String> = words(&allocator, move empty, 300)

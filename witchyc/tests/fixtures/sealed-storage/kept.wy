@@ -84,7 +84,7 @@ fn sibling(pair: &mut Pair) -> U64:
     return *a
 
 fn main(console: Console<Write>, allocator: Allocator):
-    match Vec.new(&allocator, 2):
+    match Vec.with_capacity(&allocator, 2):
         Ok(made):
             var items: Vec<U64> = move made
             let _ = items.push_mut(&allocator, 1)

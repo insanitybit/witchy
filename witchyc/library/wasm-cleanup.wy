@@ -1,0 +1,33 @@
+// Finalization that can fail (`import cleanup`).
+//
+// `Discard.discard` returns nothing: an owner that `using` disposes of has a release that
+// cannot fail, cannot pause, and needs no capability beyond what the owner holds. An owner
+// whose finalization can fail (a commit, a flush, a close that reports) is finished by a
+// consuming operation that returns a `Result`, written at the call site. `settle` joins the
+// result of the work with the result of that finalization so neither failure hides the other.
+
+// What went wrong when work was followed by a fallible finalization.
+pub type Failed<T, E, C>:
+    // The work failed and the finalization succeeded.
+    Primary(E)
+    // The work succeeded and the finalization failed. The work's value is handed back: it
+    // may be an owner, and the caller decides what a value means whose cleanup failed.
+    Cleanup(T, C)
+    // Both failed. The work's failure comes first; the finalization's is kept beside it.
+    Both(E, C)
+
+// The work's value when both succeeded; otherwise which failed, with every value kept.
+pub fn settle<T: Any, E: Any, C: Any>(primary: Result<T, E>, cleanup: Result<(), C>) -> Result<T, Failed<T, E, C>>:
+    match move primary:
+        Ok(value):
+            match move cleanup:
+                Ok:
+                    return Ok(move value)
+                Err(late):
+                    return Err(Cleanup(move value, move late))
+        Err(first):
+            match move cleanup:
+                Ok:
+                    return Err(Primary(move first))
+                Err(late):
+                    return Err(Both(move first, move late))

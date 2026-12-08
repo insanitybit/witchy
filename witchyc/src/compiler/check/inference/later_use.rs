@@ -5,7 +5,7 @@ impl Checker<'_> {
     /// call of one of `Type`'s methods on it (`names.push_mut(&allocator, 7)`): that method's
     /// type arguments, solved from the arguments it can type now, give its receiver's type.
     pub(in crate::compiler::check) fn later_use(&mut self, name: &str, value: &a::Expr, rest: &[a::Statement]) -> Result<Option<Ty>> {
-        // `Vec.new(...)?` is the value the later call is made on.
+        // `Vec.with_capacity(...)?` is the value the later call is made on.
         let call = match &value.kind { a::Expression::Try(inner) => inner.as_ref(), _ => value };
         let a::Expression::Call(callee, _) = &call.kind else { return Ok(None) };
         let a::Expression::Field(owner, _) = &callee.kind else { return Ok(None) };

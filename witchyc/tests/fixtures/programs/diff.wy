@@ -76,8 +76,8 @@ fn show(console: &Console<Write>, mark: Text, lines: &Vec<String>, at: U64):
             return
 
 fn run(console: &Console<Write>, input: &Console<Read>, allocator: &Allocator) -> Result<(), U64>:
-    using var old: Vec<String> = Vec.new(allocator, 8)?:
-        using var new: Vec<String> = Vec.new(allocator, 8)?:
+    using var old: Vec<String> = Vec.with_capacity(allocator, 8)?:
+        using var new: Vec<String> = Vec.with_capacity(allocator, 8)?:
             read_part(input, allocator, &mut old)?
             read_part(input, allocator, &mut new)?
             using table = lengths(allocator, &old, &new)?:

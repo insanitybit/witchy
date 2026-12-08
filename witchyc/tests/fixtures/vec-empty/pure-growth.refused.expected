@@ -1,0 +1,1 @@
+`grown` is a `pure fn`, but its parameter `allocator` holds Allocator: a pure function is given no capability

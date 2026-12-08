@@ -10,7 +10,7 @@ import string
 import vec
 
 pub fn pack_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, allocator: &Allocator) -> Result<Vec<ReleaseSource>, U64>:
-    using var files: Vec<ReleaseSource> = Vec.new(allocator, 4)?:
+    using var files: Vec<ReleaseSource> = Vec.with_capacity(allocator, 4)?:
         var remaining: U64 = 1048576
         let first = String.from_str(allocator, entry.as_str())?
         capture(source, move first, &mut files, exclude_tests, &mut remaining, allocator)?
@@ -59,7 +59,7 @@ fn local_imports(files: &Vec<ReleaseSource>, index: U64, allocator: &Allocator) 
         return Err(1)
     let source = Span.of(file.contents.as_slice())
     let importer = file.path.span()
-    using var imports: Vec<String> = Vec.new(allocator, 4)?:
+    using var imports: Vec<String> = Vec.with_capacity(allocator, 4)?:
         var cursor: U64 = 0
         while let Ok(written) = next_quoted_import(source, &mut cursor):
             if !written.starts_with_text("@"):

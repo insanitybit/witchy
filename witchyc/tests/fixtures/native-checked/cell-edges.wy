@@ -17,7 +17,7 @@ fn word(allocator: &Allocator, text: Text) -> String:
 
 fn numbers(console: &Console<Write>, allocator: &Allocator):
     // No room at all: no element, an empty slice, nothing to take.
-    let Ok(none): Vec<U64> = Vec.new(allocator, 0) else Err(code):
+    let Ok(none): Vec<U64> = Vec.with_capacity(allocator, 0) else Err(code):
         unreachable
     var empty = move none
     console.print_int(empty.as_slice().len())
@@ -38,7 +38,7 @@ fn numbers(console: &Console<Write>, allocator: &Allocator):
             console.print_int(back)
     empty.close()
     // Filled to the last cell: the first, the last, one past it, and back down to empty.
-    let Ok(three): Vec<U64> = Vec.new(allocator, 3) else Err(code):
+    let Ok(three): Vec<U64> = Vec.with_capacity(allocator, 3) else Err(code):
         unreachable
     var full = move three
     for value in 10..13:
@@ -71,7 +71,7 @@ fn numbers(console: &Console<Write>, allocator: &Allocator):
 
 fn owners(console: &Console<Write>, allocator: &Allocator):
     // Owners moved between cells: taken from the front, put in the middle, turned around.
-    let Ok(made): Vec<String> = Vec.new(allocator, 2) else Err(code):
+    let Ok(made): Vec<String> = Vec.with_capacity(allocator, 2) else Err(code):
         unreachable
     var words = move made
     for text in ["ash", "birch", "cedar"]:

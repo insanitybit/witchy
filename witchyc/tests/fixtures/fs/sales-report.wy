@@ -61,7 +61,7 @@ fn report(console: &Console<Write>, dir: &Dir, allocator: &Allocator) -> Result<
     write_input(dir, allocator)?
     using var map: HashMap<String, U64> = HashMap.new(allocator, 8)?:
         let rows = totals(dir, allocator, &mut map)?
-        using var order: Vec<Total> = Vec.new(allocator, 0)?:
+        using var order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
             var cursor: U64 = 0
             var walking = true
             while walking:

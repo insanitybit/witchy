@@ -21,12 +21,12 @@ fn main(console: Console<Write>, allocator: Allocator):
         let Ok(made): String = String.new(&allocator) else Err(c):
             return
         var s = move made
-        let Ok(w): Vec<U64> = Vec.new(&allocator, 16) else Err(c):
+        let Ok(w): Vec<U64> = Vec.with_capacity(&allocator, 16) else Err(c):
             s.close()
             return
         var want = move w
         // The byte offset where each scalar starts, and the total.
-        let Ok(o): Vec<U64> = Vec.new(&allocator, 16) else Err(c):
+        let Ok(o): Vec<U64> = Vec.with_capacity(&allocator, 16) else Err(c):
             s.close()
             want.close()
             return

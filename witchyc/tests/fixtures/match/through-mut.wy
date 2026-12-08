@@ -67,7 +67,7 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
         console.line("no room")
     show(console, &one)
     one.discard()
-    let items: Vec<String> = Vec.new(allocator, 0)?
+    let items: Vec<String> = Vec.with_capacity(allocator, 0)?
     var many = Many(move items)
     if !add(&mut many, allocator, "first") || !add(&mut many, allocator, "second"):
         console.line("no room")

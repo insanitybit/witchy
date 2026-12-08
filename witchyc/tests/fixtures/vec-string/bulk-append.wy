@@ -47,10 +47,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     append(&console, &allocator, &mut roomy, "x")
     append(&console, &allocator, &mut roomy, "€𝄞é")
     roomy.close()
-    let Ok(made_bytes): Vec<U8> = Vec.new(&allocator, 2) else Err(code):
+    let Ok(made_bytes): Vec<U8> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
     var bytes = move made_bytes
-    let Ok(made_source): Vec<U8> = Vec.new(&allocator, 9) else Err(code):
+    let Ok(made_source): Vec<U8> = Vec.with_capacity(&allocator, 9) else Err(code):
         bytes.close()
         return
     var source = move made_source
@@ -73,10 +73,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print("${bytes.len()} ${check % 1000000007} ${source.len()}")
     bytes.close()
     source.close()
-    let Ok(made_words): Vec<U64> = Vec.new(&allocator, 1) else Err(code):
+    let Ok(made_words): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
     var words = move made_words
-    let Ok(made_more): Vec<U64> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made_more): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
         words.close()
         return
     var more = move made_more
@@ -97,10 +97,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print("${words.len()} ${last}")
     words.close()
     more.close()
-    let Ok(made_pairs): Vec<Pair> = Vec.new(&allocator, 0) else Err(code):
+    let Ok(made_pairs): Vec<Pair> = Vec.with_capacity(&allocator, 0) else Err(code):
         return
     var pairs = move made_pairs
-    let Ok(made_from): Vec<Pair> = Vec.new(&allocator, 3) else Err(code):
+    let Ok(made_from): Vec<Pair> = Vec.with_capacity(&allocator, 3) else Err(code):
         pairs.close()
         return
     var from = move made_from

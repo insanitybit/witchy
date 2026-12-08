@@ -6,7 +6,7 @@ import "../../../library/wasm-vec.wy"
 // Sorts `count` numbers made from `seed`; answers 1 when the result is in order and
 // has the same sum and the same sum of squares modulo a prime.
 fn trial(allocator: &Allocator, count: U64, seed: U64, spread: U64) -> U64:
-    var numbers: Vec<U64> = match Vec.new(allocator, count):
+    var numbers: Vec<U64> = match Vec.with_capacity(allocator, count):
         Ok(made):
             move made
         Err(code):

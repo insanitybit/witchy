@@ -6,6 +6,6 @@ import discard
 type Edge = .{to: U64, weight: U64}
 
 fn main(allocator: Allocator):
-    let Ok(made): Vec<Edge> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made): Vec<Edge> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     made.discard()

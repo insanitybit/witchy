@@ -4,6 +4,6 @@ import exec
 import vec
 
 fn main(allocator: Allocator, exec: Exec):
-    let Ok(made): Vec<Command> = Vec.new(&allocator, 4) else Err(code):
+    let Ok(made): Vec<Command> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     var commands = move made

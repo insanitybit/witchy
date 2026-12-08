@@ -57,7 +57,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             show(&console, word(&allocator, move empty, 104, 233, 128512))
         Err(code):
             console.print_int(code)
-    let numbers: Result<Vec<U64>, U64> = Vec.new(&allocator, 0)
+    let numbers: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
     match move numbers:
         Ok(empty):
             match push_pair(&allocator, move empty, 11, 12):

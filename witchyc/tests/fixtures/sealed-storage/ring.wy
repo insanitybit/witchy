@@ -27,7 +27,7 @@ impl<T: Any + Discard> Ring<T>:
             auto
         if capacity == 0 || capacity > 65536:
             return Err(1)
-        var slots: Vec<Option<T>> = Vec.new(allocator, capacity)?
+        var slots: Vec<Option<T>> = Vec.with_capacity(allocator, capacity)?
         for index in 0..capacity:
             invariant index <= capacity
             invariant slots.len() == index

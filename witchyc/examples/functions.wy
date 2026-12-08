@@ -8,7 +8,7 @@ type Envelope:
     marker: U64
 
 fn filled(allocator: &Allocator, count: U64) -> Storage:
-    let made: Result<Vec<U64>, U64> = Vec.new(allocator, count)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, count)
     let Ok(data) = move made else Err(_):
         unreachable
     var values = move data
@@ -19,7 +19,7 @@ fn filled(allocator: &Allocator, count: U64) -> Storage:
 
 fn replaced(allocator: &Allocator, input: Storage) -> Storage:
     let previous = move input.data
-    let made: Result<Vec<U64>, U64> = Vec.new(allocator, previous.len())
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, previous.len())
     let Ok(empty) = move made else Err(_):
         unreachable
     var replacement = move empty

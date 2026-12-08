@@ -18,7 +18,7 @@ fn made(allocator: &Allocator, fail: Bool) -> Result<U64, Failure>:
         let items = testing.set_up(move refused)?
         items.close()
         return Ok(0)
-    var items: Vec<U64> = testing.set_up(Vec.new(allocator, 2))?
+    var items: Vec<U64> = testing.set_up(Vec.with_capacity(allocator, 2))?
     let _ = items.push_mut(allocator, 5)
     let length = items.len()
     items.close()

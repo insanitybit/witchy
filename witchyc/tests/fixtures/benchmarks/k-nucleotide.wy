@@ -74,7 +74,7 @@ fn write_key(console: &Console<Write>, key: U64, k: U64):
 fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U8>, k: U64):
     let Ok(map): HashMap<U64, U64> = count(allocator, sequence, k) else Err(code):
         return
-    let Ok(made): Vec<Count> = Vec.new(allocator, map.len()) else Err(code):
+    let Ok(made): Vec<Count> = Vec.with_capacity(allocator, map.len()) else Err(code):
         map.discard()
         return
     var counts = move made
@@ -116,7 +116,7 @@ fn occurrences(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U
     map.discard()
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    let Ok(made): Vec<U8> = Vec.new(&allocator, 4096) else Err(e):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 4096) else Err(e):
         return
     var sequence = move made
     var headers: U64 = 0

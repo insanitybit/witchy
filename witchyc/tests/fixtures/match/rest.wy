@@ -69,7 +69,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(7)
     if !is_number(&End):
         console.print_int(8)
-    let made: Result<Vec<U64>, U64> = Vec.new(&allocator, 2)
+    let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
     match move made:
         Ok(items):
             let slot = Full(move items)

@@ -8,7 +8,8 @@ function as declared, with the first sentence of its comment. `self: &String` is
 
 | Function | Signature | What it does |
 | --- | --- | --- |
-| `Vec<T>.new` | `(allocator: &Allocator, requested: U64) -> Result<Vec<T>, U64>` | An empty Vec with room for `requested` elements. |
+| `Vec<T>.with_capacity` | `(allocator: &Allocator, requested: U64) -> Result<Vec<T>, U64>` | An empty Vec with room for `requested` elements. |
+| `Vec<T>.new` | `() -> Vec<T>` | An empty Vec with no room. |
 | `Vec<T>.len` | `(value: &Vec<T>) -> U64` | How many elements it holds. |
 | `Vec<T>.capacity` | `(value: &Vec<T>) -> U64` | How many it has room for before it must grow. |
 | `Vec<T>.get` | `(value: &Vec<T>, index: U64) -> Result<T, U64>` | A copy of the element at `index`. |
@@ -63,6 +64,14 @@ function as declared, with the first sentence of its comment. `self: &String` is
 
 | Function | Signature | What it does |
 | --- | --- | --- |
+| `Buckets<T>.new` | `(allocator: &Allocator, count: U64) -> Result<Buckets<T>, U64>` |  |
+| `Buckets<T>.capacity` | `(buckets: &Buckets<T>) -> U64` |  |
+| `Buckets<T>.shared` | `(buckets: &Buckets<T>, index: U64) -> Result<&T, U64>` |  |
+| `Buckets<T>.unique` | `(buckets: &mut Buckets<T>, index: U64) -> Result<&mut T, U64>` |  |
+| `Buckets<T>.occupied` | `(buckets: &Buckets<T>, index: U64) -> Bool` |  |
+| `Buckets<T>.try_init` | `(buckets: &mut Buckets<T>, index: U64, item: T) -> Result<(), T>` |  |
+| `Buckets<T>.take` | `(buckets: &mut Buckets<T>, index: U64) -> Result<T, U64>` |  |
+| `Buckets<T>.try_release` | `(input: Buckets<T>) -> Result<(), Buckets<T>>` |  |
 | `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | An empty map of `capacity` cells. |
 | `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule asks for, `ceil(4 * entries / 3)`, rounded up to odd (`new` takes cells, not entries). |
 | `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | How many entries it holds. |

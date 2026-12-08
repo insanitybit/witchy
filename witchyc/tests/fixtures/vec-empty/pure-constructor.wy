@@ -1,0 +1,14 @@
+// `Vec.new()` is given no capability: a `pure fn` can make an empty vector, and release one
+// that never grew. Allocation authority appears only where an operation may allocate.
+import console
+import vec
+
+pure fn nothing() -> U64:
+    let empty: Vec<U64> = Vec.new()
+    let count = empty.len() + empty.capacity()
+    empty.close()
+    return count
+
+// `main` takes the allocator because the program releases storage; `nothing` is given none.
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(nothing())

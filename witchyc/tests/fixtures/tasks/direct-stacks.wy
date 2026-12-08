@@ -5,7 +5,7 @@ fn finish_immediately(input: U64) suspends:
     return
 
 fn fill(allocator: &Allocator) -> Vec<Task>:
-    let Ok(empty): Vec<Task> = Vec.new(allocator, 65) else Err(code):
+    let Ok(empty): Vec<Task> = Vec.with_capacity(allocator, 65) else Err(code):
         unreachable
     var workers = move empty
     for index in 0..65:

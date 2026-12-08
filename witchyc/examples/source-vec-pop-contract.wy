@@ -11,7 +11,7 @@ fn observed_pop(input: Vec<U64>) -> Result<VecTaken<U64>, Vec<U64>>:
     return input.take_last()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let created: Result<Vec<U64>, U64> = Vec.new(&allocator, 2)
+    let created: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
     let Ok(empty) = move created else Err(_):
         unreachable
     let Err(kept) = observed_pop(move empty) else Ok(unexpected):

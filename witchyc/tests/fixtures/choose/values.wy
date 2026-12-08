@@ -57,7 +57,7 @@ fn greeting(allocator: &Allocator, formal: Bool) -> Result<String, U64>:
 
 // The written type of the `let` says what `Ok` holds, which settles the call's type.
 fn count(allocator: &Allocator) -> U64:
-    var items: Vec<U64> = match Vec.new(allocator, 2):
+    var items: Vec<U64> = match Vec.with_capacity(allocator, 2):
         Ok(empty):
             move empty
         Err(code):

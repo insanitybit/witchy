@@ -47,7 +47,7 @@ fn push(stack: &mut Vec<I64>, allocator: &Allocator, value: I64) -> Result<(), P
             return Err(NoRoom)
 
 fn evaluate(allocator: &Allocator, line: Span) -> Result<I64, Problem>:
-    using var stack: Vec<I64> = Vec.new(allocator, 8)?:
+    using var stack: Vec<I64> = Vec.with_capacity(allocator, 8)?:
         for word in line.words():
             if word.equals_text("+") || word.equals_text("-") || word.equals_text("*") || word.equals_text("/"):
                 let right = pop(&mut stack)?

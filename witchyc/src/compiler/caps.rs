@@ -488,7 +488,7 @@ mod files_tests {
         let policy = root.join("main.policy");
         let caller = r#"
 fn main(allocator: Allocator):
-    let allocated: Result<Vec<U8>, U64> = Vec.new(&allocator, 0)
+    let allocated: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 0)
     match move allocated:
         Ok(vector):
             let text: &str = "hello"

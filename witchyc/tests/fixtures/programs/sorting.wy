@@ -31,7 +31,7 @@ fn fill(names: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     return add(names, allocator, "cherry")
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var numbers: Vec<U64> = match Vec.new(&allocator, 0):
+    var numbers: Vec<U64> = match Vec.with_capacity(&allocator, 0):
         Ok(made):
             move made
         Err(code):
@@ -59,7 +59,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.line("short")
     numbers.close()
-    var names: Vec<String> = match Vec.new(&allocator, 0):
+    var names: Vec<String> = match Vec.with_capacity(&allocator, 0):
         Ok(made):
             move made
         Err(code):

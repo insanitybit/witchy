@@ -135,7 +135,7 @@ impl Run:
 
     // Everything the program wrote to its standard error, as text.
     pub fn read_error_text(run: &Run, allocator: &Allocator) -> Result<String, ExecError>:
-        let Ok(made): Vec<U8> = Vec.new(allocator, 64) else Err(code):
+        let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 64) else Err(code):
             return Err(OutOfMemory)
         var bytes = move made
         var next = run.raw_err_byte()
@@ -155,7 +155,7 @@ impl Run:
 
     // Everything the program wrote, as text.
     pub fn read_text(run: &Run, allocator: &Allocator) -> Result<String, ExecError>:
-        let Ok(made): Vec<U8> = Vec.new(allocator, 64) else Err(code):
+        let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 64) else Err(code):
             return Err(OutOfMemory)
         var bytes = move made
         var next = run.raw_out_byte()

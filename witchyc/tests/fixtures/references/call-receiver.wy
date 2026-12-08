@@ -7,7 +7,7 @@ fn work(n: U64) suspends:
     pause(n)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<Task> = Vec.new(&allocator, 1) else Err(code):
+    let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
     var tasks = move made
     match Task.spawn(&allocator, 1024, work, 3):

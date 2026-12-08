@@ -14,7 +14,7 @@ pub type VecTaken<T>:
 
 impl<T: Any> Vec<T>:
     // An empty Vec with room for `requested` elements. Err: no room.
-    pub fn new(allocator: &Allocator, requested: U64) -> Result<Vec<T>, U64>:
+    pub fn with_capacity(allocator: &Allocator, requested: U64) -> Result<Vec<T>, U64>:
         ensures match result:
             Ok(output):
                 output.length == 0
@@ -29,6 +29,16 @@ impl<T: Any> Vec<T>:
                 return Ok(Vec(move buffer, 0, Usize.checked(requested)))
             Err(allocation_error):
                 return Err(allocation_error)
+
+    // An empty Vec with no room. It takes no allocator, touches no heap and cannot fail.
+    // The first push that needs room takes the allocator.
+    pub fn new() -> Vec<T>:
+        ensures result.length == 0
+        ensures result.capacity == 0
+        proof:
+            auto
+        let buffer: Allocation<T> = memory.empty_allocation()
+        return Vec(move buffer, 0, 0)
 
     // How many elements it holds.
     pub fn len(value: &Vec<T>) -> U64:
@@ -683,23 +693,19 @@ impl<T: Any> Vec<T>:
         if requested <= (*vector).capacity:
             return Ok(())
         // An empty Vec stands where the real one was while `reserve` holds it by value.
-        let made: Result<Vec<T>, U64> = Vec.new(allocator, 0)
-        match move made:
-            Ok(empty):
-                var held = move empty
-                memory.exchange(vector, &mut held)
-                match held.reserve(allocator, requested):
-                    Ok(grown):
-                        var back = move grown
-                        memory.exchange(vector, &mut back)
-                        prefix_release_empty(move back.data, 0)
-                        return Ok(())
-                    Err(original):
-                        var back = move original
-                        memory.exchange(vector, &mut back)
-                        prefix_release_empty(move back.data, 0)
-                        return Err(1)
-            Err(code):
+        // Making it takes no allocator and cannot fail.
+        var held: Vec<T> = Vec.new()
+        memory.exchange(vector, &mut held)
+        match held.reserve(allocator, requested):
+            Ok(grown):
+                var back = move grown
+                memory.exchange(vector, &mut back)
+                prefix_release_empty(move back.data, 0)
+                return Ok(())
+            Err(original):
+                var back = move original
+                memory.exchange(vector, &mut back)
+                prefix_release_empty(move back.data, 0)
                 return Err(1)
 
     // Append, doubling the capacity when the vector is full. Err: the allocator
@@ -901,7 +907,7 @@ impl Vec<U8>:
             auto
         if byte >= 128:
             return Err(2)
-        let made: Result<Vec<U8>, U64> = Vec.new(allocator, count)
+        let made: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, count)
         match move made:
             Ok(empty):
                 let Vec(data, length, capacity) = move empty

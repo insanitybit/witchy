@@ -250,6 +250,8 @@ only the listed fields.
 ## Typed storage and links
 
 `memory.try_allocate(&allocator, count)` returns a `Result<Allocation<T>, U64>`.
+`memory.empty_allocation()` returns an `Allocation<T>` of capacity zero. It takes
+no allocator and cannot fail.
 An allocation owns contiguous storage. Its capacity and the initialization of
 its elements are available in proofs. Initializing, taking and borrowing a cell
 require the corresponding bounds, initialization and loan facts. Releasing an

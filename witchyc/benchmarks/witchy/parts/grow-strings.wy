@@ -4,7 +4,7 @@ import vec
 
 // 200000 Strings pushed into a Vec<String> that starts empty: each doubling moves every owner.
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Vec<String> = Vec.new(&allocator, 0) else Err(code):
+    let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 0) else Err(code):
         return
     var names = move made
     for i in 0..200000:

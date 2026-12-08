@@ -24,11 +24,11 @@ impl Before for Visit:
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let nodes: U64 = 8
-    let Ok(e): Vec<Vec<Edge>> = Vec.new(&allocator, nodes) else Err(code):
+    let Ok(e): Vec<Vec<Edge>> = Vec.with_capacity(&allocator, nodes) else Err(code):
         return
     var edges = move e
     for n in 0..nodes:
-        let Ok(list): Vec<Edge> = Vec.new(&allocator, 4) else Err(code):
+        let Ok(list): Vec<Edge> = Vec.with_capacity(&allocator, 4) else Err(code):
             edges.discard()
             return
         match edges.push_mut(&allocator, move list):

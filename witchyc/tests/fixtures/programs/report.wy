@@ -63,7 +63,7 @@ fn count(totals: &mut HashMap<String, Stats>, allocator: &Allocator, row: Row) -
                     return Err(.NoRoom)
 
 fn names(totals: &HashMap<String, Stats>, allocator: &Allocator) -> Result<Vec<String>, Fault>:
-    var out: Vec<String> = match Vec.new(allocator, totals.len()):
+    var out: Vec<String> = match Vec.with_capacity(allocator, totals.len()):
         Ok(made):
             move made
         Err(code):
