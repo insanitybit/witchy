@@ -1,4 +1,4 @@
-// Copying an owner says to move or lend it.
+// The name that was moved from is spent, and a later use says where it went.
 import console
 import string
 
@@ -6,4 +6,5 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(s): String = String.new(&allocator) else Err(e):
         return
     let t = s
+    console.print_int(s.byte_len())
     t.close()

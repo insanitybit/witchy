@@ -142,17 +142,22 @@ impl Checker<'_> {
             _ if Self::place_syntax(expr) => {
                 // expr_inner already counted the outer node. Recursive place
                 // children retain the same visit accounting as value projections.
+                // An owner used by value is moved, as `move name` says in full: the name is spent
+                // and a later use is refused where it happens.
+                if let a::Expression::Name(name) = &expr.kind
+                    && let Some(local) = self.scope.get(name)
+                    && !matches!(local.ty, Ty::Borrow { .. })
+                    && !self.layouts.properties(local.ty).copy {
+                    let moved = a::Expr { kind: a::Expression::Unary("move", Box::new(expr.clone())), span: expr.span.clone() };
+                    return self.expr_inner(&moved, expected);
+                }
                 let place = self.nested(|this| this.place_inner(expr))?;
                 self.available(&place)?;
                 // A field is read beside loans of the value's other fields.
                 let id = self.loan_id(&place);
                 self.access(id, false)?;
                 if !self.layouts.properties(place.ty).copy {
-                    // Name the value in the advice when it is a variable (`match move length:`).
-                    if let a::Expression::Name(name) = &expr.kind {
-                        return Err(error(format!("affine values require explicit move: `{name}` holds an owner, which is not copied; hand it on with `move {name}`, or lend it with `&{name}`")));
-                    }
-                    return Err(error("affine values require explicit move; borrowed owners cannot be copied: hand the owner on with `move name`, or lend it with `&name`"));
+                    return Err(error("cannot move an owner out of a borrowed value or a field: it stays where it is. Lend it with `&`, or open the owned value that holds it"));
                 }
                 // Through a reference to a view, a reference read out depends on what the
                 // reference holds, which includes the view's own loans.

@@ -79,7 +79,7 @@ fn output_authority_cannot_be_forged_copied_shadowed_or_forwarded() {
         "fn main(console: U64):\n    console.print_int(1)\n",
         // `Console<Read>` is a capability of `main` since 2026-11-15; other rights are not.
         "fn main(console: Console<Exec>):\n    return\n",
-        "fn main(console: Console<Write>):\n    let x = console\n",
+        "fn main(console: Console<Write>):\n    let x = console\n    console.print_int(1)\n",
         "fn main(console: Console<Write>):\n    let console = 1\n",
         "fn main(console: Console<Write>):\n    console = 1\n",
         "fn main(console: Console<Write>):\n    console.print_int(console)\n",
@@ -770,8 +770,9 @@ fn affine_results_consume_only_the_active_capability_and_match_by_move() {
 fn affine_copy_double_move_scope_and_maybe_move_fail_closed() {
     let helpers = "fn relay(c: Console<Write>) -> Console<Write>:\n    return move c\nfn close(c: Console<Write>) -> U64:\n    return 1\nfn pair(p: &Console<Write>, n: U64):\n    return\nfn log(p: &Console<Write>):\n    p.print_int(1)\n";
     for body in [
-        "    let alias = c\n",
-        "    relay(c)\n",
+        // An owner used by value is moved, with or without the word.
+        "    let alias = c\n    c.print_int(1)\n",
+        "    let back = relay(c)\n    c.print_int(1)\n",
         "    let alias = move c\n    c.print_int(1)\n",
         "    discard(move c)\n    discard(move c)\n",
         "    if true:\n        let alias = move c\n    c.print_int(1)\n",
@@ -780,13 +781,13 @@ fn affine_copy_double_move_scope_and_maybe_move_fail_closed() {
         "    discard(move c)\n    log(&c)\n",
         "    pair(&c, close(move c))\n",
         "    c.print_int(close(move c))\n",
-        "    let r: Result<Console<Write>, U64> = Ok(c)\n",
-        "    let r: Result<Console<Write>, U64> = Ok(move c)\n    match r:\n        Ok(owner):\n            owner.print_int(1)\n        Err(n):\n            return\n",
+        "    let r: Result<Console<Write>, U64> = Ok(c)\n    c.print_int(1)\n",
+        "    let r: Result<Console<Write>, U64> = Ok(move c)\n    match r:\n        Ok(owner):\n            owner.print_int(1)\n        Err(n):\n            return\n    discard(r)\n",
         "    let r: Result<Console<Write>, U64> = Ok(move c)\n    if flag:\n        discard(move r)\n    match move r:\n        Ok(owner):\n            owner.print_int(1)\n        Err(n):\n            return\n",
     ] {
         rejects(&format!("{helpers}fn bad(c: Console<Write>, flag: Bool):\n{body}fn main():\n    return\n"));
     }
-    rejects("fn bad(c: Console<Write>) -> Console<Write>:\n    return c\nfn main():\n    return\n");
+    compile("fn good(c: Console<Write>) -> Console<Write>:\n    return c\nfn main():\n    return\n").unwrap();
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn main(c: Console<Write>):\n    let moved = move c\n    c.print_int(1)\n").unwrap_err();
     assert_eq!(error.code, "W0401");
     assert!(error.message.contains("use of a moved value"));
@@ -895,7 +896,7 @@ fn linear_allocation_ignored_rvalues_discard_and_live_replacement_are_ownership_
     linear_w0401_refuses(&format!("{helpers}fn leak(b: Allocation<U8>):\n    discard(move b)\nfn main():\n    return\n"), "`discard(value)` drops a value that holds no owner");
     linear_w0401_refuses(&format!("{helpers}fn leak(b: Allocation<U8>):\n    let r = wrap(move b)\nfn main():\n    return\n"), "still holds an owner when it goes out of scope");
     linear_w0401_refuses(&format!("{helpers}fn overwrite(a: Allocation<U8>, b: Allocation<U8>) -> Allocation<U8>:\n    var slot = move a\n    slot = relay(move b)\n    return move slot\nfn main():\n    return\n"), "linear replacement requires a definitely consumed old slot");
-    linear_w0401_refuses("fn copied(b: Allocation<U8>) -> Allocation<U8>:\n    let alias = b\n    return move b\nfn main():\n    return\n", "require explicit move");
+    linear_w0401_refuses("fn copied(b: Allocation<U8>) -> Allocation<U8>:\n    let alias = b\n    return b\nfn main():\n    return\n", "use of a moved value");
     linear_w0401_refuses(&format!("{helpers}fn twice(b: Allocation<U8>) -> Allocation<U8>:\n    let first = relay(move b)\n    return relay(move b)\nfn main():\n    return\n"), "use of a moved value");
 }
 
@@ -915,7 +916,6 @@ fn linear_allocation_identity_and_feature_exclusions_are_not_fake_ownership_evid
     for source in [
         "fn bad(b: Allocation<Console<Write>>) -> Allocation<Console<Write>>:\n    return move b\nfn main():\n    return\n",
         "fn bad(b: [Allocation<U8>; 1]) -> [Allocation<U8>; 1]:\n    return move b\nfn main():\n    return\n",
-        "fn bad<T>(b: Allocation<T>) -> Allocation<T>:\n    return b\nfn main():\n    return\n",
         "fn main(b: Allocation<U8>):\n    return\n",
         "fn main():\n    let b: Allocation<U8> = Allocation(1)\n",
         "fn Allocation(n: U64) -> Allocation<U8>:\n    return Allocation(n)\nfn main():\n    return\n",
@@ -967,7 +967,7 @@ fn allocator_and_allocation_loans_cover_nested_argument_evaluation() {
     linear_w0401_refuses("fn consume(arena: Allocator) -> U64:\n    return 1\nfn main(arena: Allocator):\n    let r: Result<Allocation<U8>, U64> = memory.try_allocate(&arena, consume(move arena))\n", "active call-argument loan");
     // Since 2026-11-15 `&b` is taken after `drain(move b)` runs, and finds `b` consumed.
     linear_w0401_refuses(&format!("{UNBOX_U8}fn hold(p: &Box<U8>, n: U8):\n    return\nfn bad(b: Box<U8>):\n    hold(&b, drain(move b))\nfn main():\n    return\n"), "use of a moved value");
-    linear_w0401_refuses("fn steal(p: &Allocation<U8>) -> Allocation<U8>:\n    return *p\nfn main():\n    return\n", "explicit move");
+    linear_w0401_refuses("fn steal(p: &Allocation<U8>) -> Allocation<U8>:\n    return *p\nfn main():\n    return\n", "cannot move an owner out of");
 }
 
 #[test]
@@ -1059,7 +1059,7 @@ fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() 
     linear_w0401_refuses(source, "a reference into it is still in use");
     linear_w0401_refuses("fn bad(p: &mut Allocation<U8>, b: Allocation<U8>):\n    *p = move b\nfn main():\n    return\n", "owned replacement requires a mutable local slot");
     linear_w0401_refuses("fn bad(b: Allocation<U8>) -> Allocation<U8>:\n    memory.init_unchecked(&mut b, 0, 1)\n    return move b\nfn main():\n    return\n", "insufficient root permission");
-    linear_w0401_refuses("fn bad(p: &mut Allocation<U8>) -> Allocation<U8>:\n    return *p\nfn main():\n    return\n", "explicit move");
+    linear_w0401_refuses("fn bad(p: &mut Allocation<U8>) -> Allocation<U8>:\n    return *p\nfn main():\n    return\n", "cannot move an owner out of");
     // Returning a `&mut` parameter is allowed since 2026-11-15 (`&mut` results).
 }
 
@@ -1144,7 +1144,7 @@ fn owner_record_normal_paths_and_extract_use_after_reach_real_flow_errors() {
         ("fn bad(v: Vec<U8>):\n    relay(move v)\n", "a value that holds an owner is dropped here: bind it and hand it on, or close or discard it"),
         ("fn bad(v: Vec<U8>) -> Allocation<U8>:\n    let data = move v.data\n    let length = v.length\n    return move data\n", "use of a moved value"),
         ("fn bad(v: Vec<U8>) -> Allocation<U8>:\n    let data = move v.data\n    return move v.data\n", "use of a moved value"),
-        ("fn bad(v: Vec<U8>) -> Vec<U8>:\n    let copied = v\n    return move v\n", "explicit move"),
+        ("fn bad(v: Vec<U8>) -> Vec<U8>:\n    let copied = v\n    return v\n", "use of a moved value"),
         ("fn bad(v: Vec<U8>, flag: Bool) -> Vec<U8>:\n    if flag:\n        let data = move v.data\n        let rebuilt: Vec<U8> = Vec(move data, 0, 1)\n        return move rebuilt\n    return move v\n", ""),
         ("fn bad(a: Vec<U8>, b: Vec<U8>) -> Vec<U8>:\n    var slot = move a\n    slot = move b\n    return move slot\n", "linear replacement requires a definitely consumed old slot"),
         ("fn bad(v: Vec<U8>) -> Vec<U8>:\n    var slot = move v\n    slot = Vec(move slot.data, slot.length, slot.capacity)\n    return move slot\n", "use of a moved value"),
@@ -1163,7 +1163,7 @@ fn owner_record_extraction_scope_and_rvalue_projection_are_closed() {
         ("fn bad(v: &mut Vec<U8>) -> Allocation<U8>:\n    return move (*v).data\n", "direct field of a bound owned record"),
         ("fn bad(v: Wrapped<U8>) -> Allocation<U8>:\n    return move v.vector.data\n", "direct field of a bound owned record"),
         ("fn bad(v: Vec<U8>) -> U64:\n    return relay(move v).length\n", "owned record projection requires an available bound place"),
-        ("fn bad(v: &Vec<U8>) -> Allocation<U8>:\n    return (*v).data\n", "explicit move"),
+        ("fn bad(v: &Vec<U8>) -> Allocation<U8>:\n    return (*v).data\n", "cannot move an owner out of"),
         ("fn bad(v: &mut Vec<U8>, b: Allocation<U8>):\n    (*v).data = move b\n", "owned replacement requires a mutable local slot"),
     ] {
         let source = format!("{OWNER_VEC}type Wrapped<T>:\n    vector: Vec<T>\nfn relay(v: Vec<U8>) -> Vec<U8>:\n    return move v\n{helper}fn main():\n    return\n");

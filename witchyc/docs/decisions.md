@@ -4236,3 +4236,13 @@ The rule a reader can hold: `main` runs once in its process, with what its
 signature asks for handed to it. Who starts that process, and how often, is
 written in the document or on the command line, never inferred.
 
+
+## An owner used by value is moved (2026-12-08)
+
+`let t = s`, `keep(s)` and `return s` move `s` when it holds an owner, as
+they do in Rust. The word `move` is no longer required; a later use of the
+spent name is refused where it happens ("use of a moved value", with where
+it went). The refusal "affine values require explicit move" is gone. What
+is still refused is taking an owner out of a borrowed value or a field.
+Reason: the word carried no information the checker did not already have,
+and it was most of the noise in ordinary code.

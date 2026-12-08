@@ -1,0 +1,14 @@
+// An owner used by value is moved: no word is needed, and the new name owns it.
+import console
+import string
+
+fn keep(text: String) -> String:
+    return text
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(s): String = String.new(&allocator) else Err(e):
+        return
+    let t = s
+    let u = keep(t)
+    console.print_int(u.byte_len())
+    u.close()
