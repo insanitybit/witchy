@@ -28,7 +28,7 @@ type NewUser:
 impl FromJson for NewUser:
     fn from_json(value: &Json, allocator: &Allocator) -> Result<NewUser, JsonError>:
         let name = field_string(value, "name", allocator)?
-        return Ok(NewUser(move name))
+        return Ok(NewUser(name))
 
 type Command:
     Show(U64)
@@ -38,10 +38,9 @@ type Command:
 
 impl Discard for Command:
     fn discard(self: Command):
-        match move self:
+        match self:
             Add(new):
-                let NewUser(name) = move new
-                name.close()
+                let NewUser(name) = new
             _:
                 return
 
@@ -57,15 +56,15 @@ impl Discard for Routes:
 
 impl Extract<Command> for Routes:
     fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Command, Direct>:
-        if (*self).show.matches(request):
-            let id: U64 = request.param(&(*self).show, "id", allocator)?
+        if self.show.matches(request):
+            let id: U64 = request.param(&self.show, "id", allocator)?
             return Ok(Show(id))
-        if (*self).add.matches(request):
+        if self.add.matches(request):
             let new: NewUser = request.json(allocator)?
-            return Ok(Add(move new))
-        if (*self).list.matches(request):
+            return Ok(Add(new))
+        if self.list.matches(request):
             return Ok(List)
-        if (*self).stop.matches(request):
+        if self.stop.matches(request):
             return Ok(Stop)
         return Err(not_found())
 
@@ -82,34 +81,33 @@ fn find(users: &Vec<User>, id: U64) -> Result<&User, NotFound>:
 impl ToJson for Store:
     fn to_json(self: &Store, out: &mut JsonWriter):
         out.begin_array()
-        for user in &(*self).users:
+        for user in &self.users:
             out.element()
             user.to_json(out)
         out.end_array()
 
 impl Apply<Command> for Store:
     fn apply(self: &mut Store, command: Command, reply: &mut Reply, allocator: &Allocator):
-        match move command:
+        match command:
             Show(id):
-                match find(&(*self).users, id):
+                match find(&self.users, id):
                     Ok(user):
                         reply.json(user)
                     Err(missing):
                         reply.send(missing)
             Add(new):
-                let NewUser(name) = move new
-                let id = (*self).next
-                match (*self).users.push_mut(allocator, User(id, move name)):
+                let NewUser(name) = new
+                let id = self.next
+                match self.users.push_mut(allocator, User(id, name)):
                     Ok(done):
-                        (*self).next = id + 1
-                        match find(&(*self).users, id):
+                        self.next = id + 1
+                        match find(&self.users, id):
                             Ok(user):
                                 reply.set_status(201)
                                 reply.json(user)
                             Err(missing):
                                 reply.send(missing)
                     Err(back):
-                        back.discard()
                         reply.send(Direct(503, "text/plain", "no memory for another user"))
             List:
                 reply.json(self)
@@ -125,23 +123,15 @@ fn routes() -> Result<Routes, RouteError>:
 
 fn store(allocator: &Allocator) -> Result<Store, U64>:
     var users: Vec<User> = Vec.with_capacity(allocator, 8)?
-    match String.from_str(allocator, "Ada"):
-        Ok(name):
-            if let Err(back) = users.push_spare_mut(User(1, move name)):
-                back.discard()
-        Err(code):
-            users.discard()
-            return Err(code)
-    return Ok(Store(move users, 2))
+    let name = String.from_str(allocator, "Ada")?
+    let _ = users.push_spare_mut(User(1, name))
+    return Ok(Store(users, 2))
 
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
     let Ok(table): Routes = routes() else Err(error):
         console.line("users: the routes overlap")
-        return
-    let Ok(made): Store = store(&allocator) else Err(code):
-        console.line("users: no memory")
-        return
-    var state = move made
+        return Err(1)
+    var state = store(&allocator)?
     var bounds = limits()
     bounds.reply_bytes = 4096
     bounds.exchange_ms = 2000
@@ -150,5 +140,5 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
             console.print("users: ${served.applied} commands, ${state.users.len()} users")
         Err(error):
             console.line("users: could not serve")
-    let Store(users, next) = move state
-    users.discard()
+            return Err(2)
+    return Ok(())

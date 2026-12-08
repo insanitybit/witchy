@@ -51,11 +51,21 @@ The rules are the ones below for `using`: an owner handed on is not disposed
 of, one handed on in only one branch is disposed of at the end of the other,
 and a value a `return` reads is worked out before the disposal. The disposal
 is `Discard.discard`, made by the language, so the file need not import where
-it is declared. What differs from `using` is what happens when it cannot be
-made. A `using` block refuses a type with no `Discard`. A scope's end leaves
-such a value to the rule for owners, and it is refused where it is left
-(`cleanup/no-discard.refused.wy`): a `Task`, a socket that reports on close
-and a `Vec` of owners are still ended by a call the program writes.
+it is declared.
+
+A type need not say how it is discarded. A record with no `Discard` is taken
+apart and each field disposed of in turn, the last first; a sum (`Result`,
+`Option`, a type of variants) is disposed of by the variant it holds. That
+is not done for a type another file seals or one with an invariant, which
+says how itself. `let _ = value` disposes of what the value owns, and so
+does each field a `let Record(a, b) = value` names
+(`cleanup/record-and-sum.wy`).
+
+What differs from `using` is what happens when a disposal cannot be made. A
+`using` block refuses the type. A scope's end leaves the value to the rule
+for owners, and it is refused where it is left: a `Task`, a file being
+written and a socket that reports on close are still ended by a call the
+program writes (`tasks/unclosed.refused.wy`, `fs/unfinished.refused.wy`).
 
 `Vec<T>`'s `Discard` is in `import discard`, since the `Vec` file imports
 nothing; a program that never imports it is told so where a `Vec` is left.

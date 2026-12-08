@@ -4278,3 +4278,12 @@ Measured on the whole Wasm corpus, warm, the pass on and off in one binary:
 
 Not yet: a `Vec` needs `import discard` in the program; a temporary that
 holds an owner and is not bound is still refused.
+
+## A scope's end takes a record apart, and a sum by its variant (2026-12-08)
+
+A type with no `Discard` is disposed of structurally where its scope ends:
+a record field by field, a sum by the variant it holds, to a depth of six.
+Not a type another file seals, nor one with an invariant. `let _ = value`
+and the fields of a destructuring `let` are disposed of as bindings are.
+`examples/http/users.wy` is rewritten with these rules, `main` returning a
+`Result`: no `move`, no hand-written close, no `(*self).field`.

@@ -109,9 +109,28 @@ impl Walk<'_> {
         self.owners.extend(first);
         let mut out = Vec::with_capacity(body.len() + 1);
         for (index, statement) in body.iter().enumerate() {
+            // `let _ = value` keeps nothing: what the value owns is disposed of where the
+            // block ends, as a binding nobody names.
+            let unnamed;
+            let statement = match statement {
+                a::Statement::Bind { mutable, name, ty, value, proof } if name == "_" => {
+                    unnamed = a::Statement::Bind { mutable: *mutable, name: format!("_unnamed{}_{}", value.span.start, value.span.end), ty: ty.clone(), value: value.clone(), proof: proof.clone() };
+                    &unnamed
+                }
+                other => other,
+            };
             self.one(statement, &mut out)?;
             if let Some((name, span)) = scoped(statement) && Self::eligible(name, &body[index + 1..]) {
                 self.owners.push(Owner { name: name.clone(), span, loops: self.loops, chosen: self.chosen.len() });
+            }
+            // `let Record(a, b) = value`: each field it names is bound for the rest of the block.
+            let opened: Vec<&String> = match statement {
+                a::Statement::Open { names, .. } => names.iter().collect(),
+                a::Statement::OpenFields { fields, .. } => fields.iter().map(|(_, name)| name).collect(),
+                _ => Vec::new(),
+            };
+            for name in opened {
+                if Self::eligible(name, &body[index + 1..]) { self.owners.push(Owner { name: name.clone(), span: 0..0, loops: self.loops, chosen: self.chosen.len() }); }
             }
         }
         if !leaves(&out) { for owner in self.owners[outer..].iter().rev() { out.push(dispose_at(&owner.name, &owner.span, DROP)); } }

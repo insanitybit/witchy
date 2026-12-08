@@ -1,0 +1,32 @@
+// A record that does not say how it is discarded is disposed of field by field, a sum by
+// the variant it holds, and `let _ = value` disposes of what the value owns. A type that
+// must be ended by a call (a task, a file being written) is still refused where it is left
+// (`tasks/unclosed.refused.wy`, `fs/unfinished.refused.wy`).
+import console
+import string
+
+type Holder:
+    label: String
+    count: U64
+
+type Kept:
+    One(Holder)
+    Words(String)
+    Empty
+
+fn keep(allocator: &Allocator, which: U64) -> Result<Kept, U64>:
+    if which == 0:
+        return Ok(Empty)
+    let label = String.from_str(allocator, "kept")?
+    if which == 1:
+        return Ok(Words(label))
+    return Ok(One(Holder(label, which)))
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let held = Holder(String.from_str(&allocator, "held")?, 2)
+    let first = keep(&allocator, 1)?
+    let second = keep(&allocator, 2)
+    let _ = String.from_str(&allocator, "unnamed")
+    let Holder(label, count) = held
+    console.print_int(count + label.byte_len())
+    return Ok(())

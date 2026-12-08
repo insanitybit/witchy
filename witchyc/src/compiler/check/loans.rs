@@ -34,6 +34,7 @@ impl Checker<'_> {
                 let span = local.span.map_or(self.at.clone(), |(start, end)| start..end);
                 // A name that has already left scope (a match arm's binding) is named by where it was bound.
                 let what = match self.scope.iter().find(|(_, l)| l.id == local.id).map(|(n, _)| n.clone()) {
+                    Some(name) if name.starts_with("_unnamed") => "the value `let _ =` was given".to_string(),
                     Some(name) if !name.contains('#') => format!("`{name}`"),
                     Some(_) => "a value with no name of its own".to_string(),
                     None if local.span.is_some() => "the value bound here".to_string(),

@@ -4,6 +4,11 @@ mod matches;
 use super::diagnostics::shadowed;
 use super::*;
 
+/// How a scope's end disposes of a value: nothing to do, its `Discard`, its fields in turn,
+/// or not at all (the rules for owners then say what the program owes).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropWay { Nothing, Discard, Fields, Variants, Cannot }
+
 impl Checker<'_> {
     /// Records the disposal call of each `using` name in an expanded block.
     pub(super) fn note_disposers(&mut self, body: &[a::Statement]) {
@@ -33,10 +38,29 @@ impl Checker<'_> {
     /// still held on every path to this point.
     fn to_drop(&mut self, name: &str) -> bool {
         let Some(local) = self.scope.get(name).copied() else { return false };
-        if matches!(local.ty, Ty::Borrow { .. }) { return false; }
-        let p = self.layouts.properties(local.ty);
-        if p.copy || p.implicit_discard || self.flow.held(local.id) != Some(true) { return false; }
-        self.satisfies(local.ty, "Discard", &[]).is_ok()
+        if self.flow.held(local.id) != Some(true) { return false; }
+        matches!(self.drop_way(local.ty, 0), DropWay::Discard | DropWay::Fields | DropWay::Variants)
+    }
+    /// How a scope's end disposes of a value of this type. A record that does not say how
+    /// it is discarded, and that this file may take apart, is disposed of field by field,
+    /// as a destructor is made for a struct.
+    fn drop_way(&mut self, ty: Ty, depth: u32) -> DropWay {
+        if matches!(ty, Ty::Borrow { .. }) { return DropWay::Cannot; }
+        let p = self.layouts.properties(ty);
+        if p.copy || p.implicit_discard { return DropWay::Nothing; }
+        if self.satisfies(ty, "Discard", &[]).is_ok() { return DropWay::Discard; }
+        if depth >= 6 { return DropWay::Cannot; }
+        // A sum is disposed of by the variant it holds.
+        if let Some(arms) = self.layouts.sum(ty).filter(|sum| !sum.anonymous).map(|sum| sum.arms.clone()) {
+            return if arms.into_iter().all(|arm| arm == Ty::Unit || self.drop_way(arm, depth + 1) != DropWay::Cannot) { DropWay::Variants } else { DropWay::Cannot };
+        }
+        if self.layouts.record_name(ty).is_none() || self.layouts.is_anonymous(ty) { return DropWay::Cannot; }
+        // A type another file seals, or one with an invariant, is taken apart only by its own
+        // file under a proof: it says how it is discarded itself. Asked without `unsealed`,
+        // which notes that the function owes a proof.
+        if !self.sealed_reach(ty) || self.layouts.invariants(ty).is_some() { return DropWay::Cannot; }
+        let fields: Vec<Ty> = self.layouts.get(ty).map(|record| record.fields.iter().map(|field| field.ty).collect()).unwrap_or_default();
+        if fields.into_iter().all(|field| self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
     }
     /// At `index`: scope-end disposals, one at least of them for a `return` that reads its
     /// owner and that would be made, then that `return`. Its place in `body`.
@@ -414,13 +438,51 @@ impl Checker<'_> {
                     // every path here. Anything else is left to the rules for owners.
                     if self.to_drop(name) {
                         let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
-                        let real = Self::discard_call(call);
-                        self.dropping = true;
-                        let checked = self.expr(&real);
-                        self.dropping = false;
-                        match checked {
-                            Ok(value) => out.push(Stmt::Eval(value)),
-                            Err(_) => (self.flow, self.loans, self.holds, self.carried) = saved,
+                        let local = self.scope[name];
+                        let way = self.drop_way(local.ty, 0);
+                        if way == DropWay::Variants {
+                            // Matched, and what the variant holds disposed of.
+                            let at = call.span.clone();
+                            let (variants, holds): (Vec<String>, Vec<Ty>) = self.layouts.sum(local.ty).map(|sum| (sum.names.clone(), sum.arms.clone())).unwrap_or_default();
+                            let whole = a::Expr { kind: a::Expression::Unary("move", Box::new(a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() })), span: at.clone() };
+                            let arms = variants.iter().zip(&holds).enumerate().map(|(index, (variant, held))| {
+                                let bound = format!("?variant{}.{index}", local.id);
+                                let receiver = a::Expr { kind: a::Expression::Name(bound.clone()), span: at.clone() };
+                                let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
+                                let disposal = a::Statement::Dispose { name: bound.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } };
+                                if *held == Ty::Unit { a::MatchArm { variant: variant.clone(), binding: None, body: vec![a::Statement::Block(Vec::new())], nested: None, open: vec![] } }
+                                else { a::MatchArm { variant: variant.clone(), binding: Some(bound), body: vec![disposal], nested: None, open: vec![] } }
+                            }).collect();
+                            match self.block(&[a::Statement::Match { value: whole, arms }]) {
+                                Ok((made, _)) => out.extend(made),
+                                Err(_) => (self.flow, self.loans, self.holds, self.carried) = saved,
+                            }
+                        } else if way == DropWay::Fields {
+                            // Taken apart, and each field disposed of in turn, the last first.
+                            let record = self.layouts.record_name(local.ty).unwrap_or_default().to_string();
+                            let count = self.layouts.get(local.ty).map_or(0, |record| record.fields.len());
+                            let names: Vec<String> = (0..count).map(|field| format!("?field{}.{field}", local.id)).collect();
+                            let at = call.span.clone();
+                            let whole = a::Expr { kind: a::Expression::Unary("move", Box::new(a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() })), span: at.clone() };
+                            let mut apart = vec![a::Statement::Open { record, names: names.clone(), value: whole }];
+                            for field in names.iter().rev() {
+                                let receiver = a::Expr { kind: a::Expression::Name(field.clone()), span: at.clone() };
+                                let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
+                                apart.push(a::Statement::Dispose { name: field.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
+                            }
+                            match self.block(&apart) {
+                                Ok((made, _)) => out.extend(made),
+                                Err(_) => (self.flow, self.loans, self.holds, self.carried) = saved,
+                            }
+                        } else {
+                            let real = Self::discard_call(call);
+                            self.dropping = true;
+                            let checked = self.expr(&real);
+                            self.dropping = false;
+                            match checked {
+                                Ok(value) => out.push(Stmt::Eval(value)),
+                                Err(_) => (self.flow, self.loans, self.holds, self.carried) = saved,
+                            }
                         }
                     }
                 }
