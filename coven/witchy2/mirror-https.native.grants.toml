@@ -6,6 +6,10 @@ binding = { type = "endpoint", required = true }
 published-id = { type = "object", required = true }
 key-fd = { type = "fd", secret = true, required = true }
 
+# The host accepts each connection and runs main for it in a new instance.
+[supervisor]
+worker = "connection"
+
 [listen]
 connection = { from = "arg", name = "binding", ready-stdout = true }
 

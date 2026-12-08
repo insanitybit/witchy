@@ -1379,6 +1379,51 @@ fn manifest_socket_server_stops_exec_at_connection_deadline() {
     assert!(!root.join("outlived").exists(), "a program outlived its stopped connection: {slow_ended:?}");
 }
 
+/// A declared supervisor (`[supervisor]` with `worker = "connection"`) keeps the contract of
+/// the socket entry: each connection has an instance of its own and its own accepted socket;
+/// a worker that traps or outlasts its deadline ends alone, and the next connection is served.
+#[test]
+fn declared_supervisor_serves_on_after_a_worker_traps_and_one_times_out() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+    let fixture = Fixture::new();
+    let root = fixture.0.canonicalize().unwrap();
+    // `t` traps, `s` waits for a byte that never comes, anything else is answered with the next byte.
+    let worker = "fn main(socket: Socket):\n    let byte = socket.raw_recv_byte()\n    if byte == 116:\n        unreachable\n    if byte == 115:\n        let more = socket.raw_recv_byte()\n    let sent = socket.raw_send_byte(U8.truncate(byte + 1))\n    let closed = socket.raw_close()\n";
+    let limits = "[limits]\nconnections = 4\nwaiting-connections = 4\nconnection-deadline-ms = 700\ndeadline-ms = 20000\n";
+    let declared = format!("[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n{limits}");
+    let built = build(&fixture, "worker", worker, &declared);
+    assert!(built.status.success(), "{built:?}");
+    let log = root.join("worker.stderr");
+    let mut server = Command::new(fixture.0.join("worker")).current_dir(&root)
+        .stderr(Stdio::from(fs::File::create(&log).unwrap())).spawn().unwrap();
+    let endpoint = await_loopback_listener(&mut server, &log, Duration::from_secs(3));
+    let ask = |byte: u8| {
+        let mut peer = TcpStream::connect_timeout(&endpoint, Duration::from_secs(3)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
+        peer.write_all(&[byte]).unwrap();
+        let mut reply = Vec::new();
+        let _ = peer.read_to_end(&mut reply);
+        reply
+    };
+    assert_eq!(ask(b'a'), b"b");
+    assert_eq!(ask(b't'), b"", "a worker that trapped answered");
+    assert_eq!(ask(b'c'), b"d", "the connection after a trap was not served");
+    let started = Instant::now();
+    assert_eq!(ask(b's'), b"", "a worker past its deadline answered");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    let ended = server.wait().unwrap();
+    let said = fs::read_to_string(&log).unwrap();
+    assert!(said.contains("--connection-deadline-ms"), "{ended:?}: {said}");
+    // The declaration fits only a `main` that takes a `Socket`.
+    let own = build(&fixture, "own", "fn main(listener: Listener):\n    return\n", "[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nlistener = \"127.0.0.1:0\"\n");
+    assert!(!own.status.success() && String::from_utf8_lossy(&own.stderr).contains("main takes no Socket"), "{own:?}");
+    // Without it the build is still accepted, and says what to add.
+    let undeclared = build(&fixture, "old", worker, &format!("[launch]\nversion = 1\n[listen]\nsocket = \"127.0.0.1:0\"\n{limits}"));
+    assert!(undeclared.status.success(), "{undeclared:?}");
+}
+
 #[test]
 fn development_socket_server_requires_bounded_console_input() {
     let fixture = Fixture::new();

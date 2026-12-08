@@ -470,7 +470,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
 | Function values, inferred closure types, captures, and closures used once | [Closures](wasm-closures.md) |
 | `gen fn`, `yield`, generator methods, and nested generators | [Generators](wasm-generators.md) |
-| Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
+| Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [connection workers](supervisor.md), [suspension rules](design-async.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
 | `pure fn`, `nopanic fn`, `unreachable`, and defined runtime traps | [Function guarantees](#contracts-and-proofs), [trap diagnostics](wasm-traps.md) |
 | Imports, privacy, package graph, and file policies | [Modules](wasm-modules.md), [packages](wasm-packages.md), [capability policy](wasm-capabilities.md) |

@@ -8,6 +8,10 @@ published-id = { type = "object", required = true }
 tls-key = { type = "path", required = true }
 tls-key-id = { type = "object", required = true }
 
+# The host accepts each connection and runs main for it in a new instance.
+[supervisor]
+worker = "connection"
+
 [listen]
 connection = { from = "arg", name = "binding", ready-stdout = true }
 

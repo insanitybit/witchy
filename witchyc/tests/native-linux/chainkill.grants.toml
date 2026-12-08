@@ -1,5 +1,9 @@
 [launch]
 version = 1
+# The host accepts each connection and runs main for it in a new instance.
+[supervisor]
+worker = "connection"
+
 [listen]
 socket = "127.0.0.1:47041"
 [exec]

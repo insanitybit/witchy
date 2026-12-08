@@ -172,13 +172,49 @@ pub(super) struct Parameter { pub name: String, pub ty: String, pub grantable: b
 #[derive(Debug)]
 pub(super) struct Granted { pub flags: Vec<String>, pub review: Vec<String>, pub warnings: Vec<String> }
 
+/// Whether a `main` that takes a `Socket` is refused unless its document declares the
+/// supervisor. `false` keeps the decision of 2026-11-22 ("the mode is the program's shape") in
+/// force beside the declaration: an undeclared supervisor is accepted with a warning. Turning
+/// this on is the reversal that DESIGN.md section 3 proposes, and it waits for sign-off
+/// (docs/decisions.md, "A declared supervisor").
+pub(super) const REQUIRE_DECLARED_SUPERVISOR: bool = false;
+
+/// What an undeclared supervisor is told, as a warning or as the refusal.
+pub(super) const UNDECLARED_SUPERVISOR: &str = "main takes a Socket, so the host accepts connections and runs main once for each in a new instance, and the document does not say so: declare it, `[supervisor]` with `worker = \"connection\"`. A document without the declaration is obsolete and will be refused";
+
+/// `[supervisor]`: who accepts connections and how `main` is run for them, stated where the
+/// grants are reviewed. `worker = "connection"`: the host listens, holds accepted connections
+/// in a bounded queue, and runs `main` once for each in a new instance, one at a time, with
+/// the grants and limits of this document. It is declared exactly when `main` takes a `Socket`.
+pub(super) fn supervisor(document: &Document, parameters: &[Parameter], require: bool, errors: &mut Vec<String>, review: &mut Vec<String>, warnings: &mut Vec<String>) {
+    let socket = parameters.iter().any(|parameter| parameter.ty == "Socket");
+    let Some(entries) = document.get("supervisor") else {
+        if socket && require { errors.push(format!("[supervisor]: {UNDECLARED_SUPERVISOR}")); }
+        else if socket { warnings.push(format!("undeclared supervisor: {UNDECLARED_SUPERVISOR}")); }
+        return;
+    };
+    for key in entries.keys().filter(|key| key.as_str() != "worker") {
+        errors.push(format!("[supervisor].{key}: the only entry is `worker = \"connection\"`; a queue bound and a deadline are [limits] (`waiting-connections`, `connection-deadline-ms`)"));
+    }
+    match entries.get("worker") {
+        Some(Value::Text(kind)) if kind == "connection" => {}
+        Some(_) => { errors.push("[supervisor].worker: the one kind of worker is `\"connection\"`: main is run once for each accepted connection, in a new instance".into()); return; }
+        None => { errors.push("[supervisor]: says which worker, `worker = \"connection\"`".into()); return; }
+    }
+    if !socket {
+        errors.push("[supervisor]: `worker = \"connection\"` hands each accepted connection to a new instance of main, and main takes no Socket. A server that accepts its own connections takes a Listener and declares no supervisor".into());
+        return;
+    }
+    review.push("supervisor: declared. The host accepts connections and holds them in a bounded queue; main is run once for each, in a new instance, one at a time, with this document's grants and limits. A worker that traps, runs out of fuel or outlasts its deadline ends alone".into());
+}
+
 pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::path::Path) -> Result<Granted, Vec<String>> {
     let mut errors = Vec::new();
     let mut flags = Vec::new();
     let mut review = Vec::new();
     let mut used: BTreeMap<(&str, &str), bool> = BTreeMap::new();
     for (section, entries) in document {
-        if !matches!(section.as_str(), "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "sqlite" | "local_service" | "launch" | "flags" | "limits") {
+        if !matches!(section.as_str(), "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "sqlite" | "local_service" | "launch" | "flags" | "limits" | "supervisor") {
             errors.push(format!("[{section}] is not a grant section"));
         }
         for key in entries.keys() { used.insert((section.as_str(), key.as_str()), false); }
@@ -199,6 +235,9 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
         for key in launch.keys() { used.insert(("launch", key.as_str()), true); }
         if let Err(why) = launch_version(launch) { errors.push(why); }
     }
+    for key in document.get("supervisor").into_iter().flatten().map(|(key, _)| key) { used.insert(("supervisor", key.as_str()), true); }
+    let mut undeclared = Vec::new();
+    supervisor(document, parameters, REQUIRE_DECLARED_SUPERVISOR, &mut errors, &mut review, &mut undeclared);
     // `[limits]` are the engine's limit flags of those names (a launch plan checks which apply).
     for (key, value) in document.get("limits").into_iter().flatten() {
         used.insert(("limits", key.as_str()), true);
@@ -430,7 +469,8 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
             }
         }
     }
-    let warnings = used.iter().filter(|(_, used)| !**used).map(|((section, key), _)| format!("over-grant: [{section}].{key} is granted, and main takes no parameter `{key}` of that kind")).collect();
+    let warnings: Vec<String> = used.iter().filter(|(_, used)| !**used).map(|((section, key), _)| format!("over-grant: [{section}].{key} is granted, and main takes no parameter `{key}` of that kind")).collect();
+    let warnings = undeclared.into_iter().chain(warnings).collect();
     if errors.is_empty() { Ok(Granted { flags, review, warnings }) } else { Err(errors) }
 }
 
@@ -863,4 +903,37 @@ mod tests {
         // Declared for no parameter: an error.
         assert!(refused("[secrets]\ntargets = { use = \"sign/witchy-2/targets\", from = \"fd:4\" }\n", &[]).contains("a fixed secret is declared"));
     }
+    #[test]
+    fn a_supervisor_is_declared_exactly_when_main_takes_a_socket() {
+        let socket = [parameter("connection", "Socket")];
+        let listener = [parameter("server", "Listener")];
+        let declared = "[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:8080\"\n";
+        // Declared: the same flags as before, said in the review, and no warning.
+        let granted = check(&parse(declared).unwrap(), &socket, std::path::Path::new("/")).unwrap();
+        assert_eq!(granted.flags, ["--allocator", "--listen=127.0.0.1:8080", "--instance-per-connection"]);
+        assert!(granted.review.iter().any(|line| line.starts_with("supervisor: declared")), "{:?}", granted.review);
+        assert!(granted.warnings.is_empty(), "{:?}", granted.warnings);
+        // Undeclared: still accepted while the 2026-11-22 decision stands, with the migration said.
+        let undeclared = "[listen]\nconnection = \"127.0.0.1:8080\"\n";
+        let granted = check(&parse(undeclared).unwrap(), &socket, std::path::Path::new("/")).unwrap();
+        assert_eq!(granted.flags, ["--allocator", "--listen=127.0.0.1:8080", "--instance-per-connection"]);
+        assert!(granted.warnings.iter().any(|w| w.starts_with("undeclared supervisor") && w.contains("worker = \"connection\"")), "{:?}", granted.warnings);
+        // What the switch does when it is turned: the same document is refused, with the same advice.
+        let (mut errors, mut review, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+        super::supervisor(&parse(undeclared).unwrap(), &socket, true, &mut errors, &mut review, &mut warnings);
+        assert!(errors.len() == 1 && errors[0].contains("obsolete") && errors[0].contains("[supervisor]") && warnings.is_empty(), "{errors:?}");
+        // A server that accepts its own connections declares none.
+        let own = "[supervisor]\nworker = \"connection\"\n[listen]\nserver = \"127.0.0.1:8080\"\n";
+        let refused = check(&parse(own).unwrap(), &listener, std::path::Path::new("/")).unwrap_err();
+        assert!(refused.iter().any(|e| e.contains("main takes no Socket")), "{refused:?}");
+        let plain = check(&parse("[listen]\nserver = \"127.0.0.1:8080\"\n").unwrap(), &listener, std::path::Path::new("/")).unwrap();
+        assert!(plain.warnings.is_empty() && !plain.flags.contains(&"--instance-per-connection".to_owned()));
+        // Nothing else is said there.
+        for (wrong, why) in [("worker = \"thread\"", "the one kind of worker"), ("worker = \"connection\"\nwaiting = 4", "[limits]"), ("queue = 4", "says which worker")] {
+            let text = format!("[supervisor]\n{wrong}\n[listen]\nconnection = \"127.0.0.1:8080\"\n");
+            let refused = check(&parse(&text).unwrap(), &socket, std::path::Path::new("/")).unwrap_err();
+            assert!(refused.iter().any(|e| e.contains(why)), "{wrong}: {refused:?}");
+        }
+    }
+
 }

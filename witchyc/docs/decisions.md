@@ -4205,3 +4205,27 @@ another task. The check is the choice: `nosuspend` already excludes every
 other task on one thread, and what is left, a nested `update` of the same
 cell, is `Err(Busy)`. Named `update` because `with` is reserved.
 
+## A declared supervisor, beside the shape of `main` (2026-12-08)
+
+DESIGN.md section 3 proposes that a grant document declare the supervisor
+of connection workers, and that `main`'s parameter type stop selecting it.
+The second half reverses "An instance for each connection" (2026-11-22)
+and is marked there as needing sign-off, which it does not have.
+
+Built: `[supervisor]` with `worker = "connection"` (docs/supervisor.md),
+checked against `main` in both grant compilers, shown in the review, with
+Coven's worker documents and the native test documents migrated. It emits
+no flag and no launch-plan record, so hosts and deployed plans are as they
+were. Not done: refusing a `Socket` program whose document does not
+declare it. That is one constant, `REQUIRE_DECLARED_SUPERVISOR`, with the
+diagnostic written and tested; until it is turned, the same text is a
+warning.
+
+Evidence for the decision. For: the declaration sits where an operator
+reviews grants, and the six migrated documents needed two lines each. The
+host contract is unchanged and tested either way. Against, or to settle
+first: a development build run with flags and no document has nowhere to
+declare; `witchyc grants` output is consumed by Grimoire, whose project
+files generate documents (it passes the new section through untouched, and
+its own templates are for `Listener` programs).
+

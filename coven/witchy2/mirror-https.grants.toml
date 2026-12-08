@@ -1,6 +1,10 @@
 [paths]
 links = false
 
+# The host accepts each connection and runs main for it in a new instance.
+[supervisor]
+worker = "connection"
+
 [listen]
 connection = "127.0.0.1:8419"
 

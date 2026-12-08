@@ -85,7 +85,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut review = vec![format!("manifest sha256 {digest}, launch plan version {PLAN_VERSION}")];
     for section in document.keys() {
-        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite" | "stderr") {
+        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite" | "stderr" | "supervisor") {
             errors.push(format!("[{section}] is not a grant section"));
         }
     }
@@ -229,9 +229,13 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
 
     let mut used: BTreeMap<(&str, &str), bool> = BTreeMap::new();
     for (section, entries) in document {
-        if matches!(section.as_str(), "launch" | "flags" | "paths" | "limits") { continue; }
+        if matches!(section.as_str(), "launch" | "flags" | "paths" | "limits" | "supervisor") { continue; }
         for key in entries.keys() { used.insert((section.as_str(), key.as_str()), false); }
     }
+    // An undeclared supervisor is noted in the review, which is what a native build shows.
+    let mut undeclared = Vec::new();
+    super::supervisor(document, parameters, super::REQUIRE_DECLARED_SUPERVISOR, &mut errors, &mut review, &mut undeclared);
+    review.extend(undeclared);
     let mut kinds: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut env_names: Vec<String> = Vec::new();
     let mut secret_sources: Vec<(String, String, String)> = Vec::new();
