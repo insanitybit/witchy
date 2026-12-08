@@ -1,0 +1,177 @@
+// Tasks that borrow from the function that opened their scope.
+//
+// 1. Three tasks are each lent the same cell. Each changes it, lets the others run, and
+//    changes it again: the loan is held across the pause, and the tasks advance while the
+//    parent waits in `next`.
+// 2. A handle whose result was taken names nothing: `Stale`.
+// 3. Leaving the block with a task still waiting tells it to stop and waits for it. What
+//    it was lent is the parent's again afterwards, and the parent changes it.
+// 4. A scope inside a scope: the inner tasks are lent what the outer block holds, and the
+//    inner scope drains first.
+// 5. One opening run three times lends a new value each time.
+// 6. A helper that says `keeps` starts a task for its caller's scope.
+import console
+import discard
+import discard_core
+import tasks
+import scheduler
+import task_group
+import shared
+
+fn add(n: &mut U64, by: U64) -> U64:
+    *n = *n + by
+    return *n
+
+fn twice(count: &Shared<U64>, by: U64) -> U64 suspends:
+    if let Err(_) = count.update(fn(n: &mut U64) -> U64: add(n, by)):
+        return 9000
+    pass()
+    match count.update(fn(n: &mut U64) -> U64: add(n, by)):
+        Ok(now):
+            return by
+        Err(why):
+            return 9000
+
+fn wait_forever(limit: &U64) -> U64 suspends:
+    while pause_for(signal_entry(4242)) != CANCELLED:
+        report(0)
+    return *limit
+
+fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
+    match move ended:
+        Ok(how):
+            match move how:
+                Completed(value):
+                    return value
+                Unstarted:
+                    return 7000
+        Err(why):
+            match why:
+                Stale:
+                    return 8001
+                Empty:
+                    return 8002
+                Cancelled:
+                    return 8003
+
+// 1 and 2.
+fn three(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?
+    var sum: U64 = 0
+    brand borrowing(move group) as opened:
+        using var scope = move opened:
+            for k in 1..4:
+                let Ok(child) = scope.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, k)) else Err(refused):
+                    refused.work.discard()
+                    return Err(2)
+            let Ok(last) = scope.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 10)) else Err(refused):
+                refused.work.discard()
+                return Err(2)
+            sum += value_of(scope.join(last))
+            sum += value_of(scope.join(last))
+            while scope.len() > 0:
+                sum += value_of(scope.next())
+    return Ok(sum)
+
+// 3.
+fn left_waiting(own: &Allocator) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
+    var limit: U64 = 40
+    let lent: &U64 = &limit
+    brand borrowing(move group) as opened:
+        using var scope = move opened:
+            let Ok(child) = scope.spawn(lent, once fn(limit: &U64) -> U64: wait_forever(limit)) else Err(refused):
+                refused.work.discard()
+                return Err(3)
+            pass()
+    limit += 2
+    return Ok(limit)
+
+// 4.
+fn nested(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
+    let outer_group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
+    var sum: U64 = 0
+    brand borrowing(move outer_group) as outer_opened:
+        using var outer = move outer_opened:
+            let Ok(first) = outer.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 100)) else Err(refused):
+                refused.work.discard()
+                return Err(4)
+            let Ok(inner_group): TaskGroup<U64> = TaskGroup.new(own, 2, 8192) else Err(code):
+                return Err(4)
+            brand borrowing(move inner_group) as inner_opened:
+                using var inner = move inner_opened:
+                    let Ok(second) = inner.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 200)) else Err(refused):
+                        refused.work.discard()
+                        return Err(4)
+                    sum += value_of(inner.join(second))
+            sum += value_of(outer.join(first))
+    return Ok(sum)
+
+// 5.
+fn rounds(own: &Allocator) -> Result<U64, U64> suspends:
+    var sum: U64 = 0
+    for round in 1..4:
+        let Ok(cell): Shared<U64> = Shared.new(own, round * 1000) else Err(back):
+            return Err(5)
+        let count: &Shared<U64> = &cell
+        let Ok(group): TaskGroup<U64> = TaskGroup.new(own, 1, 8192) else Err(code):
+            cell.discard()
+            return Err(5)
+        var failed = false
+        brand borrowing(move group) as opened:
+            using var scope = move opened:
+                match scope.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 1)):
+                    Ok(child):
+                        sum += value_of(scope.join(child))
+                    Err(refused):
+                        refused.work.discard()
+                        failed = true
+        sum += cell.into_inner()
+        if failed:
+            return Err(5)
+    return Ok(sum)
+
+// 6.
+fn start_for<G: Brand>(scope: &mut Scope<G, U64>, count: &Shared<U64>, by: U64) -> Bool suspends:
+    keeps count
+    match scope.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, by)):
+        Ok(child):
+            return true
+        Err(refused):
+            refused.work.discard()
+            return false
+
+fn helped(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
+    var sum: U64 = 0
+    brand borrowing(move group) as opened:
+        using var scope = move opened:
+            if !start_for(&mut scope, count, 3000):
+                return Err(6)
+            sum += value_of(scope.next())
+    return Ok(sum)
+
+fn show(what: Result<U64, U64>) -> U64:
+    match what:
+        Ok(value):
+            return value
+        Err(code):
+            return 900000 + code
+
+fn all(own: Allocator, console: Console<Write>) suspends:
+    let Ok(cell): Shared<U64> = Shared.new(&own, 100) else Err(back):
+        return
+    console.print_int(show(three(&own, &cell)))
+    console.print_int(show(left_waiting(&own)))
+    console.print_int(show(nested(&own, &cell)))
+    console.print_int(show(rounds(&own)))
+    console.print_int(show(helped(&own, &cell)))
+    console.print_int(cell.into_inner())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 65536, 16, fn() -> (): all(move own, move console)):
+        Ok(reported):
+            return
+        Err(why):
+            return

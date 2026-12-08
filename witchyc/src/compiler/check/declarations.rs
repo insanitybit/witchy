@@ -234,6 +234,7 @@ pub(super) fn declarations(
         // as a cursor, is free again when the call returns.
         let open = |t: Ty| open_parameter(t, definition, &f.generics, &f.bounds);
         let borrows = variant_sources(f, &params, result, &layouts)?;
+        let keeps = kept_parameters(f, &params)?;
         // A clause that names the `&mut` parameter says so outright: a caller keeps it lent, uniquely,
         // while the variant's `&` is in use.
         let named_outright = |index: usize| borrows.iter().any(|from| from.as_ref().is_some_and(|from| from.contains(&index)));
@@ -279,6 +280,7 @@ pub(super) fn declarations(
                     defaults: f.defaults.clone(),
                     view: f.parameters.iter().map_while(|(n, t)| n.strip_prefix("self#").map(|field| (field.to_string(), matches!(t, a::Type::Borrow { mutable: true, .. })))).collect(),
                     borrows,
+                    keeps,
                     pure: f.pure,
                     shape: super::Shape::of(f),
                 },

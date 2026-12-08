@@ -69,10 +69,25 @@ impl Checker<'_> {
         // Whether a `&mut` lent to this call ends with it, judged on the signature as
         // written and as given types here.
         let brief = self.ends_at_return(&sig.params, sig.result) && self.ends_at_return(&params, result);
+        // `keeps`: what each kept argument, a named reference, already borrows.
+        let mut kept_loans: Vec<(u32, Vec<u32>)> = Vec::new();
+        for index in &sig.keeps {
+            let named = match &args[*index].kind { a::Expression::Name(name) => self.scope.get(name).copied().filter(|local| matches!(local.ty, Ty::Borrow { mutable: false, .. })), _ => None };
+            let Some(local) = named else {
+                return Err(Diagnostic::new("W0401", args[*index].span.clone(), format!("what `{name}` keeps lent is a named reference: bind it first, `let shared: &T = &value`, and pass `shared`")));
+            };
+            let loans = if local.id < self.parameters { vec![local.id] } else { self.holds.get(&local.id).cloned().unwrap_or_default() };
+            kept_loans.push((local.id, loans));
+        }
+        // A function of a sealed type's own file that takes the value and gives nothing back
+        // may end a scope whose work borrows.
+        let sink = result == Ty::Unit && params.first().is_some_and(|t| self.layouts.sealed_in(*t) == Some(sig.module));
         let mut lent = |this: &mut Self, index: usize, arg: &a::Expr, t: Ty| {
             let before = this.loans.clone();
             this.brief_lend = brief;
+            let was = std::mem::replace(&mut this.kept_sink, index == 0 && sink);
             let value = this.argument(arg, t);
+            this.kept_sink = was;
             this.brief_lend = false;
             borrowed[index] = this.loans.iter().flat_map(|(root, (shared, unique))| {
                 let had = before.get(root).copied().unwrap_or_default();
@@ -99,6 +114,7 @@ impl Checker<'_> {
         if self.layouts.lends_unique(result) {
             for arg in &args { if let (Ty::Borrow { mutable: true, .. }, Value::Address(place)) = (arg.ty, &arg.kind) { self.lasting(place, true)?; } }
         }
+        if !sig.keeps.is_empty() { self.keep_for_work(&args[0], &kept_loans)?; }
         self.keep(saved, mark, result);
         // A result whose only references are `&mut` cannot come from anything the call
         // was lent shared: no `&mut` is made from a `&`, and a `&` points at no value

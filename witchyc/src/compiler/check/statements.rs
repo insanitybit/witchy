@@ -48,7 +48,10 @@ impl Checker<'_> {
         out
     }
     pub(super) fn block(&mut self, body: &[a::Statement]) -> Result<(Vec<Stmt>, bool)> {
-        self.nested(|this| this.block_inner(body)).map_err(|mut e| {
+        let looping = self.loop_starts.len();
+        let checked = self.nested(|this| this.block_inner(body));
+        self.loop_starts.truncate(looping);
+        checked.map_err(|mut e| {
             // Statement-level refusals name the nearest expression already visited.
             if e.span == (0..0) { e.span = self.at.clone(); }
             e
@@ -72,7 +75,11 @@ impl Checker<'_> {
                 None => self.drop_holder(local),
             }
         }
+        let looping = self.loop_starts.len();
         for (index, stmt) in body.iter().enumerate() {
+            // A loop's condition, header and body run again after what the body did.
+            self.loop_starts.truncate(looping);
+            if matches!(stmt, a::Statement::While { .. } | a::Statement::For { .. }) { self.loop_starts.push(self.locals.len() as u32); }
             if index > 0 { self.settle(&mut watch, index - 1, body); }
             self.count()?;
             // A refusal of the statement itself (a type, a name) is placed at its own first

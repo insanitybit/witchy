@@ -83,6 +83,31 @@ fn child<R: Any + Discard, W: Any + WitchyOnce0<R>>(input: Pending<R, W>) suspen
     let kept = memory.box_into_word(move cell)
     before.discard()
 
+// What a child that borrows is given: its work, where its result goes, and what it is lent.
+type PendingLent<R, T, W>:
+    work: W
+    slot: *const Option<R>
+    lent: *const T
+
+// Such a child's function. The reference it hands its work is made again from an address:
+// nothing here shows that the address is still good. What does is the rule checked at every
+// `Scope.spawn` (`keeps lent`): what was lent stays lent, unmoved and unchanged except
+// through itself, until the scope is drained, and the scope drains only when this task has
+// ended. The `Box` is a way to name the address; it owns nothing and is never released.
+fn child_lent<R: Any + Discard, T: Any, W: Any + WitchyOnce1<&T, R>>(input: PendingLent<R, T, W>) suspends:
+    let PendingLent(work, at, lent) = move input
+    if first_word() == CANCELLED:
+        work.discard()
+        return
+    let alias: Box<T> = memory.box_from_word(memory.ptr_address(lent))
+    let value: R = work.call_once(memory.box_ref(&alias))
+    let left = memory.box_into_word(move alias)
+    var cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
+    let place = memory.box_mut(&mut cell)
+    let before = place.replace(Some(move value))
+    let kept = memory.box_into_word(move cell)
+    before.discard()
+
 // Takes the result out of a slot and gives the slot back.
 fn take_result<R: Any + Discard>(at: *const Option<R>) -> Option<R>:
     let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
@@ -168,6 +193,49 @@ impl<R: Any + Discard> TaskGroup<R>:
             return Err(NotStarted(NoMemory, move unstarted))
         core_fill(core, move task)
         // The registration was made in this call and nothing has run since: it is there.
+        let started = ask((*group).request, START, registration, 0)
+        let generation = (*group).members[index].generation
+        (*group).members.index_set(index, Member(1, generation, core, registration, at))
+        (*group).live += 1
+        return Ok(Handle(index, generation))
+
+    // The same for work that is lent `lent` (a scope's `spawn`). The scope that calls this
+    // keeps what `lent` points at lent until every task of the group has ended.
+    fn spawn_lent<T: Any, W: Any + WitchyOnce1<&T, R>>(group: &mut TaskGroup<R>, lent: &T, work: W) -> Result<Handle, NotStarted<W>> suspends:
+        var index: U64 = 0
+        let count = (*group).members.len()
+        while index < count && (*group).members[index].state != 0:
+            index += 1
+        if index == count:
+            return Err(NotStarted(Full, move work))
+        let none: Option<R> = None
+        let boxed: Result<Box<Option<R>>, Option<R>> = memory.try_box(&(*group).allocator, move none)
+        let Ok(cell): Box<Option<R>> = move boxed else Err(lost):
+            lost.discard()
+            return Err(NotStarted(NoMemory, move work))
+        let at: *const Option<R> = memory.as_ptr(&cell)
+        let kept = memory.box_into_word(move cell)
+        let Ok(core): U64 = core(&(*group).allocator, (*group).request) else Err(code):
+            let unused = take_result(at)
+            unused.discard()
+            return Err(NotStarted(NoMemory, move work))
+        let Ok(registration): U64 = ask((*group).request, REGISTER, core, 0) else Err(why):
+            core_end(core)
+            let unused = take_result(at)
+            unused.discard()
+            if why == AT_LIMIT:
+                return Err(NotStarted(AtLimit, move work))
+            return Err(NotStarted(NoScheduler, move work))
+        let target: *const T = memory.as_ptr(lent)
+        let pending: PendingLent<R, T, W> = PendingLent(move work, at, target)
+        let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child_lent, move pending) else Err(back):
+            let PendingLent(unstarted, slot, unused_target) = move back
+            let undone = ask((*group).request, UNREGISTER, registration, 0)
+            core_end(core)
+            let unused = take_result(at)
+            unused.discard()
+            return Err(NotStarted(NoMemory, move unstarted))
+        core_fill(core, move task)
         let started = ask((*group).request, START, registration, 0)
         let generation = (*group).members[index].generation
         (*group).members.index_set(index, Member(1, generation, core, registration, at))
@@ -284,3 +352,82 @@ impl<R: Any + Discard> Drain for TaskGroup<R>:
                 return
             Err(left):
                 unreachable
+
+// Scopes whose tasks borrow (docs/wasm-borrowed-tasks.md).
+//
+//     let world: &Shared<World> = &shared
+//     brand borrowing(move group) as opened:
+//         using var scope = move opened:
+//             let child = scope.spawn(world, once fn(world: &Shared<World>) -> U64: play(world))
+//
+// A `Scope<G, R>` is a group whose tasks may each be lent one `&T` that the function which
+// opened the scope can see. It is made by an opening, `brand borrowing(group) as name:`, so
+// it and the handles of its tasks (`Child<G>`) cannot leave that block, and a handle of one
+// opening is not taken by another. What a task is lent stays lent, by a shared loan, until
+// the scope is drained: the compiler refuses to change, move or end it before that, and
+// refuses to move the scope anywhere but into the drain at the end of its `using` block.
+pub sealed type Scope<G, R>:
+    group: TaskGroup<R>
+
+// A task of the scope of the same opening.
+pub sealed type Child<G>:
+    handle: Handle
+
+// Makes a group the scope of this opening. `brand borrowing(move group) as scope:`.
+pub fn borrowing<G: Fresh, R: Any + Discard>(group: TaskGroup<R>) -> Scope<G, R>:
+    return Scope(move group)
+
+impl<G: Brand, R: Any + Discard> Scope<G, R>:
+    // Starts `work` as a task of the scope and lends it `lent`, which the scope keeps lent
+    // until it is drained. Err: why not, with the work, unstarted.
+    pub fn spawn<T: Any, W: Any + WitchyOnce1<&T, R>>(scope: &mut Scope<G, R>, lent: &T, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
+        keeps lent
+        match (*scope).group.spawn_lent(lent, move work):
+            Ok(handle):
+                return Ok(Child(handle))
+            Err(refused):
+                return Err(move refused)
+
+    // Starts work that borrows nothing, as `TaskGroup.spawn` does.
+    pub fn start<W: Any + WitchyOnce0<R>>(scope: &mut Scope<G, R>, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
+        match (*scope).group.spawn(move work):
+            Ok(handle):
+                return Ok(Child(handle))
+            Err(refused):
+                return Err(move refused)
+
+    // How many tasks it holds, and how many it can.
+    pub fn len(scope: &Scope<G, R>) -> U64:
+        return (*scope).group.len()
+
+    pub fn capacity(scope: &Scope<G, R>) -> U64:
+        return (*scope).group.capacity()
+
+    // As `TaskGroup.cancel`, `cancel_all`, `finished`, `join` and `next`.
+    pub fn cancel(scope: &mut Scope<G, R>, child: Child<G>) suspends:
+        (*scope).group.cancel(child.handle)
+
+    pub fn cancel_all(scope: &mut Scope<G, R>) suspends:
+        (*scope).group.cancel_all()
+
+    pub fn finished(scope: &Scope<G, R>, child: Child<G>) -> Result<Bool, WaitError>:
+        return (*scope).group.finished(child.handle)
+
+    pub fn join(scope: &mut Scope<G, R>, child: Child<G>) -> Result<Ended<R>, WaitError> suspends:
+        return (*scope).group.join(child.handle)
+
+    pub fn next(scope: &mut Scope<G, R>) -> Result<Ended<R>, WaitError> suspends:
+        match (*scope).group.next():
+            Ok(pair):
+                let (handle, ended) = move pair
+                return Ok(move ended)
+            Err(why):
+                return Err(why)
+
+// Leaving the scope's `using` block: as a group, every task is told to stop and waited for.
+// Only then does what the tasks were lent stop being lent.
+impl<G: Brand, R: Any + Discard> Drain for Scope<G, R>:
+    fn drain(self: Scope<G, R>) suspends:
+        let Scope(group) = move self
+        group.drain()
+

@@ -46,6 +46,8 @@ impl Flow {
         Ok(true)
     }
     pub fn remove(&mut self, slot: u32) { self.slots.remove(&slot); }
+    /// Whether the value is held on no path here: moved away on every one, or never an owner.
+    pub fn gone(&self, slot: u32) -> bool { matches!(self.slots.get(&slot), None | Some(Availability::Consumed)) }
     /// Whether the value is held here: `Some(true)` on every path, `Some(false)` on none, `None`
     /// when some paths have moved it and others not, or it is not an owner this tracks.
     pub fn held(&self, slot: u32) -> Option<bool> {

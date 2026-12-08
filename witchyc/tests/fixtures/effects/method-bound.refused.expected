@@ -1,0 +1,1 @@
+`Holder.apply_method` needs a type whose methods never pause (`nosuspend`)

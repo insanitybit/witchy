@@ -50,7 +50,7 @@ impl Parser {
         let in_scope: Vec<String> = self.generic_scope.iter().cloned().chain(generics.iter().cloned()).collect();
         let named = |t: &Type| scalar(t) || matches!(t, Type::Named(n, a) if a.is_empty() && in_scope.contains(n));
         // An argument may also be a shared reference to anything: `fn(&String) -> Bool`.
-        let allowed = |t: &Type| named(t) || matches!(t, Type::Borrow { mutable: false, .. });
+        let allowed = |t: &Type| named(t) || matches!(t, Type::Borrow { .. });
         // A result may also be nothing: `fn(U64) -> ()`, a callback run for what it does.
         let shape = |parts: &[Type]| parts.split_last().is_some_and(|(result, arguments)| (named(result) || *result == Type::Unit) && arguments.iter().all(allowed));
         for (index, (name, ty)) in parameters.iter_mut().enumerate() {
@@ -89,7 +89,7 @@ impl Parser {
     }
 
     /// A closure, after the `fn` that starts it.
-    pub(super) fn closure(&mut self, at: std::ops::Range<usize>) -> Result<Expression, Diagnostic> {
+    pub(super) fn closure(&mut self, at: std::ops::Range<usize>, once: bool) -> Result<Expression, Diagnostic> {
         self.expect(Kind::Symbol("("))?;
         let parameters = self.parameters(")", Self::typed_name)?;
         // `-> T`, or left out: then read from the body below (`inferred`).
@@ -124,7 +124,7 @@ impl Parser {
         // closure is such work is known once its captures are (`wide`, below).
         let wide = !(scalar(&result) || result == Type::Unit);
         let lends = { let shown = format!("{result:?}"); shown.contains("Borrow") || shown.contains("Slice") };
-        if !parameters.iter().all(|(_, t)| scalar(t) || matches!(t, Type::Borrow { mutable: false, .. })) || (wide && (lends || !parameters.is_empty())) {
+        if !parameters.iter().all(|(_, t)| scalar(t) || matches!(t, Type::Borrow { .. })) || (wide && lends) {
             return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version".into()));
         }
         // What the body names of the enclosing function's variables, latest binding first.
@@ -153,10 +153,10 @@ impl Parser {
             }
         }
         let record = format!("Closure#{}", at.start);
-        if wide && owned.is_empty() {
+        if wide && owned.is_empty() && !once {
             return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version; work run once, which takes over what it needs with `move`, may give back any value that holds no reference".into()));
         }
-        if !owned.is_empty() { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned); }
+        if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned); }
         self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.clone()).chain([result.clone()]).collect());
         let arity = parameters.len();
         self.call_arities.insert(arity);
@@ -222,6 +222,10 @@ impl Parser {
             return Err(refuse(&at, "a closure that takes over an owner holds no reference in this first version".into()));
         }
         self.call_arities.insert(ONCE - arity);
+        // `once fn` that captures nothing: a record has a field.
+        let nothing = ("witchy_nothing".to_string(), Type::Named("Bool".into(), Vec::new()));
+        let empty = captures.is_empty() && held.is_empty() && owned.is_empty();
+        let captures: Vec<(String, Type)> = if empty { vec![nothing] } else { captures };
         let fields: Vec<&(String, Type)> = captures.iter().chain(&held).chain(&owned).collect();
         let mut text = String::from("sealed type WitchyClosure:\n");
         for (name, ty) in &fields { text.push_str(&format!("    {name}: {}\n", ty.render())); }
@@ -272,8 +276,8 @@ impl Parser {
         self.extra.push(declaration);
         self.extra.push(implementation);
         let name = |n: &String| Expr { kind: Expression::Name(n.clone()), span: at.clone() };
-        let values = captures.iter().map(|(n, _)| name(n))
-            .chain(held.iter().chain(&owned).map(|(n, _)| Expr { kind: Expression::Unary("move", Box::new(name(n))), span: at.clone() })).collect();
+        let values = if empty { vec![Expr { kind: Expression::Bool(false), span: at.clone() }] } else { captures.iter().map(|(n, _)| name(n))
+            .chain(held.iter().chain(&owned).map(|(n, _)| Expr { kind: Expression::Unary("move", Box::new(name(n))), span: at.clone() })).collect() };
         Ok(Expression::Call(Box::new(Expr { kind: Expression::Name(record), span: at.clone() }), values))
     }
 }
@@ -502,4 +506,10 @@ fn returns_value(statements: &[Statement]) -> bool {
     // A block ending in a value other than a call's (`n + 1`) means to give it back.
     let ends_in_value = matches!(statements.last(), Some(Statement::Expr(e)) if !matches!(e.kind, Expression::Call(..) | Expression::Unit));
     ends_in_value || format!("{statements:?}").contains("Return(Some(")
+}
+/// The entry of `call_arities` a call trait's name stands for: `WitchyFn1` is 1, `WitchyOnce1`
+/// is `ONCE - 1`.
+pub(super) fn arity_named(name: &str) -> Option<usize> {
+    if let Some(n) = name.strip_prefix("WitchyOnce") { return n.parse::<usize>().ok().filter(|n| *n < 16).map(|n| ONCE - n); }
+    name.strip_prefix("WitchyFn").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < 16)
 }

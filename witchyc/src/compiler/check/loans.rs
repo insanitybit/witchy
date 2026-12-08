@@ -20,6 +20,13 @@ impl Checker<'_> {
     pub(super) fn expire_locals(&mut self, locals: &[Local]) -> Result<Vec<u32>> {
         let mut expired = Vec::new();
         for local in locals {
+            // What is lent to work outlives the scope that runs the work.
+            if let Some((holder, _)) = self.scope_kept.iter().find(|(holder, loan)| *holder != local.id && !self.flow.gone(*holder) && self.decode(*loan).0 == local.id) {
+                let scope = self.scope.iter().find(|(_, held)| held.id == *holder).map_or_else(|| "a scope".to_string(), |(name, _)| format!("`{name}`"));
+                let what = self.scope.iter().find(|(_, held)| held.id == local.id).map_or_else(|| "a value".to_string(), |(name, _)| format!("`{name}`"));
+                let span = local.span.map_or(self.at.clone(), |(start, end)| start..end);
+                return Err(Diagnostic::new("W0401", span, format!("{what} is lent to work of {scope}, which is still open when {what} goes out of scope: declare it before the scope is opened")));
+            }
             let p = self.layouts.properties(local.ty);
             if p.copy || matches!(local.ty, Ty::Borrow { .. }) { continue; }
             let expiring = self.flow.expire(local.id, p.implicit_discard).map_err(|e| {
@@ -88,11 +95,46 @@ impl Checker<'_> {
     }
     /// The loans now held that reach the same memory as `root`, as (shared, unique) totals.
     pub(super) fn related(&self, root: u32) -> (usize, usize) {
-        self.loans.iter().filter(|(id, _)| self.overlaps(**id, root)).fold((0, 0), |(s, u), (_, (a, b))| (s + a, u + b))
+        let (shared, unique) = self.loans.iter().filter(|(id, _)| self.overlaps(**id, root)).fold((0, 0), |(s, u), (_, (a, b))| (s + a, u + b));
+        (shared + self.scope_kept.iter().filter(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root)).count(), unique)
+    }
+    /// The owner whose work keeps `root` lent (`keeps`), while that owner is held: its name.
+    pub(super) fn lent_to_work(&self, root: u32) -> Option<String> {
+        let (holder, _) = self.scope_kept.iter().find(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root))?;
+        Some(self.scope.iter().find(|(_, local)| local.id == *holder).map_or_else(|| "a scope".to_string(), |(name, _)| format!("`{name}`")))
+    }
+    /// After a call to a function that `keeps`: the owner its first argument names takes on
+    /// the loans of what was lent, until it is consumed.
+    pub(super) fn keep_for_work(&mut self, receiver: &Expr, lent: &[(u32, Vec<u32>)]) -> Result<()> {
+        let Value::Address(place) = &receiver.kind else { return Err(error("work that borrows is given to a scope held in a variable of this function")); };
+        if place.pointer || !place.projections.is_empty() {
+            // Handing on: this function's own first parameter keeps what its own kept
+            // parameters lend, and its caller accounts for both.
+            let forwarded = place.pointer && place.projections.is_empty() && place.root == 0 && !self.own_keeps.is_empty()
+                && lent.iter().all(|(local, _)| self.own_keeps.contains(&(*local as usize)));
+            if forwarded { return Ok(()); }
+            return Err(error("work that borrows is given to a scope held in a variable of this function: a scope reached through a reference keeps nothing lent, unless this function says `keeps` of the same parameters"));
+        }
+        let holder = place.root;
+        // In a loop the scope was opened outside of, what came before this call in the loop
+        // runs again while the work started here still borrows. A reference bound before the
+        // loop was already lent then.
+        if let Some(start) = self.loop_starts.iter().copied().find(|start| *start > holder)
+            && lent.iter().any(|(local, _)| *local >= start) {
+            return Err(error("this loop starts work that borrows, for a scope opened outside the loop: bind the reference lent to it before the loop, so that what it borrows is lent for the whole loop"));
+        }
+        for (_, loans) in lent {
+            for loan in loans {
+                let loan = loan & !UNIQUE;
+                if !self.scope_kept.contains(&(holder, loan)) { self.scope_kept.push((holder, loan)); }
+            }
+        }
+        Ok(())
     }
     pub(super) fn loan(&mut self, root: u32, mutable: bool) -> Result<()> {
         let loan = self.related(root);
         if loan.1 != 0 || (mutable && loan.0 != 0) {
+            if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }
             return Err(error(if self.kept(root) { "this value is lent: a reference into it is still in use" } else { "overlapping unique call-argument loans" }));
         }
         let loan = self.loans.entry(root).or_default();

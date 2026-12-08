@@ -1,0 +1,77 @@
+// A shared cell: one value that several tasks of one thread reach through `&Shared<T>`
+// (`import shared`, docs/wasm-shared.md).
+//
+//     let moved = world.update(fn(w: &mut World) -> U64: w.step(by))
+//
+// `update` lends the value, `&mut`, to a function for the length of one call. The function
+// cannot pause: a closure's call never does. So no other task runs while the value is lent,
+// and the only way to reach the cell again meanwhile is from inside the function itself,
+// directly or through what it calls. That is refused when it happens: the inner `update`
+// gives `Err(Busy)` and the outer one goes on. Nothing is lent after `update` returns.
+import "wasm-option.wy"
+import "wasm-discard-core.wy"
+
+// Why `update` did not run its function.
+pub type SharedError:
+    // The cell's value is already lent: this call was made from inside a `update` of the
+    // same cell.
+    Busy
+
+type Slot<T>:
+    // 1 while the value is lent.
+    lent: U64
+    value: T
+
+pub sealed type Shared<T>:
+    slot: Box<Slot<T>>
+
+impl<T: Any> Shared<T>:
+    // A cell holding `value`. Err(the value): no memory.
+    pub fn new(allocator: &Allocator, value: T) -> Result<Shared<T>, T>:
+        let slot: Slot<T> = Slot(0, move value)
+        let boxed: Result<Box<Slot<T>>, Slot<T>> = memory.try_box(allocator, move slot)
+        match move boxed:
+            Ok(made):
+                return Ok(Shared(move made))
+            Err(back):
+                let Slot(lent, unstored) = move back
+                return Err(move unstored)
+
+    // Runs `f` with the value lent to it and gives what it gives. Err(Busy): the value is
+    // lent already, and `f` was not run.
+    //
+    // The second `Box` names the cell's address so that the value can be reached through a
+    // shared reference to the cell. It owns nothing and is never released. That only one
+    // `&mut` to the value exists at a time is the `lent` word's doing: it is set before `f`
+    // has the value and cleared after, and nothing else in this file reaches the value while
+    // it is set.
+    // `F` is a closure `fn(&mut T) -> R`, bounded `nosuspend`: one that may pause is refused
+    // where it is passed.
+    pub fn update<R, F: WitchyFn1<&mut T, R> nosuspend>(self: &Shared<T>, f: F) -> Result<R, SharedError>:
+        let at: *const Slot<T> = memory.as_ptr(&(*self).slot)
+        var alias: Box<Slot<T>> = memory.box_from_word(memory.ptr_address(at))
+        let slot = memory.box_mut(&mut alias)
+        if (*slot).lent != 0:
+            let left = memory.box_into_word(move alias)
+            return Err(Busy)
+        (*slot).lent = 1
+        let result: R = f.call(&mut (*slot).value)
+        (*slot).lent = 0
+        let left = memory.box_into_word(move alias)
+        return Ok(result)
+
+    // Whether the value is lent now.
+    pub fn busy(self: &Shared<T>) -> Bool:
+        let slot = memory.box_ref(&(*self).slot)
+        return (*slot).lent != 0
+
+    // Ends the cell and gives its value back.
+    pub fn into_inner(self: Shared<T>) -> T:
+        let Shared(boxed) = move self
+        let Slot(lent, held) = memory.unbox(move boxed)
+        return move held
+
+impl<T: Any + Discard> Discard for Shared<T>:
+    fn discard(self: Shared<T>):
+        let value = self.into_inner()
+        value.discard()

@@ -1,0 +1,42 @@
+// Refused: what a task was lent is not lent `&mut` while its scope is open.
+import console
+import discard
+import discard_core
+import tasks
+import scheduler
+import task_group
+import shared
+
+fn read(limit: &U64) -> U64 suspends:
+    pass()
+    return *limit
+
+fn bump(n: &mut U64):
+    *n += 1
+
+fn work(own: &Allocator) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
+    var limit: U64 = 40
+    let lent: &U64 = &limit
+    brand borrowing(move group) as opened:
+        using var scope = move opened:
+            let Ok(child) = scope.spawn(lent, once fn(limit: &U64) -> U64: read(limit)) else Err(refused):
+                refused.work.discard()
+                return Err(1)
+            bump(&mut limit)
+    return Ok(limit)
+
+fn all(own: Allocator, console: Console<Write>) suspends:
+    match work(&own):
+        Ok(value):
+            console.print_int(value)
+        Err(code):
+            console.print_int(900000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 65536, 16, fn() -> (): all(move own, move console)):
+        Ok(reported):
+            return
+        Err(why):
+            return

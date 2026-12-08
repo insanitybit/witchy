@@ -51,6 +51,7 @@ impl Checker<'_> {
         let (shared, unique) = self.related(root);
         {
             if unique != 0 || (write && shared != 0) {
+                if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }
                 let held = self.kept(root);
                 return Err(error(if held { "this value is lent: a reference into it is still in use" } else { "root access conflicts with an active call-argument loan" }));
             }

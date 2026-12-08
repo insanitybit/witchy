@@ -225,6 +225,11 @@ impl Checker<'_> {
                 if name.starts_with("?if") && matches!(local.ty, Ty::Borrow { mutable: false, .. }) { return self.expr(value); }
                 if matches!(local.ty, Ty::Borrow { .. }) { return Err(error("cannot move a borrowed reference or owner through it")); }
                 if self.layouts.properties(local.ty).copy { return self.expr(value); }
+                // A scope whose work borrows ends where it was opened: moved on, it could
+                // outlive what it was lent.
+                if !self.kept_sink && self.scope_kept.iter().any(|(holder, _)| *holder == local.id) {
+                    return Err(error(format!("`{name}` runs work that borrows: it is ended where it was opened (its `using` block drains it), not moved")));
+                }
                 let earlier = self.moved_at.get(&local.id).copied();
                 self.flow.require_owned(local.id).map_err(|d| moved_named(d, name, earlier))?;
                 self.access(local.id, true)?;

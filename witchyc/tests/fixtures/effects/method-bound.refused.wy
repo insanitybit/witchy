@@ -1,0 +1,32 @@
+// Refused: a `nosuspend` bound on a method of a generic impl is checked as one on a function is.
+import console
+import tasks
+import scheduler
+
+type Holder<T>:
+    value: T
+
+fn apply<T, R, F: WitchyFn1<&mut T, R> nosuspend>(holder: &mut Holder<T>, f: F) -> R:
+    return f.call(&mut (*holder).value)
+
+impl<T> Holder<T>:
+    fn apply_method<R, F: WitchyFn1<&mut T, R> nosuspend>(holder: &mut Holder<T>, f: F) -> R:
+        return f.call(&mut (*holder).value)
+
+fn slow(n: &mut U64) -> U64 suspends:
+    pass()
+    *n = *n + 1
+    return *n
+
+fn all(own: Allocator) suspends:
+    var holder: Holder<U64> = Holder(4)
+    let a: U64 = holder.apply_method(fn(n: &mut U64) -> U64: slow(n))
+    report(a)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 65536, 4, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            return

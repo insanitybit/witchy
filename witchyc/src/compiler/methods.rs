@@ -228,6 +228,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     if !lifted.insert(method.name.clone()) {
                         return Err(refuse(&at, "this type already has a method of this name: a type's own methods and those of the traits it implements share one namespace"));
                     }
+                    // An impl's own parameters come first and bound nothing `nosuspend`: the
+                    // method's flags stay beside its own parameters.
+                    method.nosuspend = generics.iter().map(|_| false).chain(method.nosuspend).collect();
                     method.generics = generics.iter().cloned().chain(method.generics).collect();
                     method.any = any.iter().copied().chain(method.any).collect();
                     method.bounds = bounds.iter().cloned().chain(method.bounds).collect();

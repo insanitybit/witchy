@@ -1,0 +1,10 @@
+// Refused: a cell is not ended while a reference to it is in use.
+import console
+import shared
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(cell): Shared<U64> = Shared.new(&allocator, 5) else Err(back):
+        return
+    let shared: &Shared<U64> = &cell
+    let value = cell.into_inner()
+    console.show(shared.busy())

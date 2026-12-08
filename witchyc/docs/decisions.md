@@ -4161,3 +4161,47 @@ reason `TaskGroup.spawn` hands refused work back in a record,
 `NotStarted{why, work}`, where the sum with the work in each of four arms
 allowed only seven numbers of work.
 
+## A scope keeps what its tasks borrow by a clause, a brand and a drain (2026-12-08)
+
+Tasks may be lent a reference (docs/wasm-borrowed-tasks.md). Three parts carry it.
+
+`keeps lent` on a function says its first parameter keeps the loans of the
+named `&` parameters. The checker records them against the variable the
+first argument names, counts them as shared loans while that variable is
+held on any path, refuses to move the variable except into a function of
+its own type's file that returns nothing, and refuses to let a lent value
+go out of scope first. The record only grows: the branch and loop merges
+of ordinary loans choose one side's holders, which is right for loans that
+can only end and wrong for one that begins inside a branch. In a loop the
+reference must be bound before the loop, so everything in the loop was
+already checked under the loan.
+
+The work is `once fn(x: &T) -> R`, lent its one reference as an argument.
+The alternative, closures that capture references and are moved into a
+task, needs values that hold both an owner and a reference. The type rules
+treat a value that holds a reference as a copyable view everywhere
+(records, generic arguments, `&` to it), so that was a change to most of
+semantic_types; an argument is none.
+
+`Scope<G, R>` is branded. Without the brand two scopes of one type could
+be exchanged through `&mut`, leaving tasks in a scope that outlives what
+they borrow.
+
+Trusted: `child_lent` rebuilds the `&T` from an address, and `Scope` has
+one consuming function. Both are in library/wasm-task-group.wy.
+
+Also here: a callable may take `&mut` (`Shared.update` needs it; the
+argument is lent for the call like any other, and a generic `A` still
+cannot be a reference). A `nosuspend` bound on a method of a generic impl
+was not checked, because the impl's parameters shifted the method's and
+the flags were not shifted with them; fixed, with
+effects/method-bound.refused.wy.
+
+## The shared cell refuses reentry when it happens (2026-12-08)
+
+`Shared<T>.update` lends `&mut T` to a `nosuspend` function. The design
+asked for a runtime reentry check or a new effect that forbids stepping
+another task. The check is the choice: `nosuspend` already excludes every
+other task on one thread, and what is left, a nested `update` of the same
+cell, is `Err(Busy)`. Named `update` because `with` is reserved.
+

@@ -1,0 +1,32 @@
+// Refused: the function `update` lends the value to cannot pause, so no other task runs
+// while the value is lent.
+import console
+import tasks
+import scheduler
+import shared
+
+fn slow(n: &mut U64) -> U64 suspends:
+    pass()
+    *n = *n + 1
+    return *n
+
+fn work(cell: &Shared<U64>) -> U64 suspends:
+    match cell.update(fn(n: &mut U64) -> U64: slow(n)):
+        Ok(now):
+            return now
+        Err(why):
+            return 0
+
+fn all(own: Allocator) suspends:
+    let Ok(cell): Shared<U64> = Shared.new(&own, 5) else Err(back):
+        return
+    report(work(&cell))
+    let left = cell.into_inner()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 65536, 4, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            return

@@ -1,0 +1,24 @@
+// A callable may take a `&mut`: it is lent for the call, as to any function, and the result
+// holds no reference. A closure and a hand-written callable both.
+import console
+
+fn apply(f: fn(&mut U64) -> U64, n: &mut U64) -> U64:
+    return f(n)
+
+type Bump:
+    by: U64
+
+impl WitchyFn1<&mut U64, U64> for Bump:
+    fn call(self: &Bump, n: &mut U64) -> U64:
+        *n += (*self).by
+        return *n
+
+fn double(n: &mut U64) -> U64:
+    *n = *n * 2
+    return *n
+
+fn main(console: Console<Write>):
+    var x: U64 = 1
+    console.print_int(apply(Bump(by: 4), &mut x))
+    console.print_int(apply(fn(n: &mut U64) -> U64: double(n), &mut x))
+    console.print_int(x)

@@ -117,3 +117,6 @@ holding unchecked operations. Application code needs none of them.
 Tasks that borrow from the frame that opened the group. Work is a closure that owns what
 it uses, and a handle is not tied to its group by a brand: a handle given to another group
 names whatever holds that slot and generation there.
+
+A group's work owns what it uses. A group whose tasks are lent a reference is a
+[scope](wasm-borrowed-tasks.md).

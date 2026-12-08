@@ -120,6 +120,12 @@ One with no arguments may give back any owned type, not only a number: a
   and handle a task that cannot be made: `net/timeout-race.wy` is `net/timeout.wy` with the
   31-line racing function down to 8.
 
+- `once fn(...)` is work run once although it takes nothing over: `once fn(world: &Shared<World>)
+  -> U64: play(world)`, the work of a [task that borrows](wasm-borrowed-tasks.md). Work may
+  take shared references as arguments and give back any owned value.
+- A closure's argument may be a `&mut`, lent for the call (`closures/callable-mut.wy`,
+  [`Shared.update`](wasm-shared.md)).
+
 ## Callbacks that hold authority
 
 ```

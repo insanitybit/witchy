@@ -1,0 +1,48 @@
+// A shared cell: one value reached through `&Shared<T>`.
+//
+// 1. `update` lends the value to a function and gives what it gives.
+// 2. Reaching the cell again from inside that function is refused when it happens: the
+//    inner `update` gives `Err(Busy)`, its function is not run, and the outer one goes on.
+// 3. Nothing is lent after `update` returns: the next one runs.
+// 4. `into_inner` ends the cell and gives the value back.
+import console
+import discard
+import shared
+
+fn add(n: &mut U64, by: U64) -> U64:
+    *n = *n + by
+    return *n
+
+// Tries the cell again while its value is lent to this function.
+fn again(n: &mut U64, cell: &Shared<U64>) -> U64:
+    *n = *n + 1
+    match cell.update(fn(inner: &mut U64) -> U64: add(inner, 1000)):
+        Ok(now):
+            return 1
+        Err(why):
+            if cell.busy():
+                return 2
+            return 3
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(cell): Shared<U64> = Shared.new(&allocator, 5) else Err(back):
+        return
+    let shared: &Shared<U64> = &cell
+    match shared.update(fn(n: &mut U64) -> U64: add(n, 10)):
+        Ok(now):
+            console.print_int(now)
+        Err(why):
+            console.line("busy")
+    match shared.update(fn(n: &mut U64) -> U64: again(n, shared)):
+        Ok(how):
+            console.print_int(how)
+        Err(why):
+            console.line("busy")
+    console.show(shared.busy())
+    console.line("")
+    match shared.update(fn(n: &mut U64) -> U64: add(n, 100)):
+        Ok(now):
+            console.print_int(now)
+        Err(why):
+            console.line("busy")
+    console.print_int(cell.into_inner())

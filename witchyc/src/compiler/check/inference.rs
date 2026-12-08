@@ -319,7 +319,7 @@ impl Checker<'_> {
         let solved=solved.into_iter().collect::<Option<Vec<_>>>().ok_or_else(||error("generic call has ambiguous type arguments"))?;
         // A call trait's own `call`: `Self` bounded by exactly `WitchyFn<n><A0, .., R>` over the
         // method's other type parameters (closure.rs writes these traits).
-        let call_trait=sig.generics.len()>=2&&sig.generics.first().is_some_and(|g|g=="Self")&&sig.bounds.first().is_some_and(|b|matches!(b.as_slice(),[only] if *only==format!("WitchyFn{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", "))));
+        let call_trait=sig.generics.len()>=2&&sig.generics.first().is_some_and(|g|g=="Self")&&sig.bounds.first().is_some_and(|b|matches!(b.as_slice(),[only] if *only==format!("WitchyFn{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", "))||(sig.generics.len()>2&&*only==format!("WitchyOnce{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", ")))));
         for (i,(t,any)) in solved.iter().zip(&sig.any).enumerate(){
             // A function type's parameter, or any type argument of a call trait's `call` (`Self`
             // may hold authority; an argument may be a reference), may be given authority.

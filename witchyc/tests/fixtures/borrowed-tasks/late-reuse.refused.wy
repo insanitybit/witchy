@@ -1,0 +1,140 @@
+// Refused: taking back what a cancelled operation was lent before it has acknowledged.
+// A request to cancel does not end the loan. The scope's drain does, and it waits for the
+// acknowledgement (late-acknowledge.wy).
+import console
+import discard
+import discard_core
+import tasks
+import scheduler
+import task_group
+import shared
+
+type Wire:
+    submitted: Bool
+    cancel_asked: Bool
+    acknowledged: Bool
+    written: U64
+
+fn submit(wire: &mut Wire) -> U64:
+    (*wire).submitted = true
+    return 0
+
+fn ask_cancel(wire: &mut Wire) -> U64:
+    (*wire).cancel_asked = true
+    return 0
+
+fn acknowledge(wire: &mut Wire) -> U64:
+    (*wire).acknowledged = true
+    return 0
+
+fn write_one(wire: &mut Wire) -> U64:
+    (*wire).written += 1
+    return (*wire).written
+
+// 0 not submitted, 1 running, 2 asked to cancel, 3 acknowledged.
+fn state(wire: &mut Wire) -> U64:
+    if (*wire).acknowledged:
+        return 3
+    if (*wire).cancel_asked:
+        return 2
+    if (*wire).submitted:
+        return 1
+    return 0
+
+fn written(wire: &mut Wire) -> U64:
+    return (*wire).written
+
+fn look(wire: &Shared<Wire>) -> U64:
+    match wire.update(fn(w: &mut Wire) -> U64: state(w)):
+        Ok(now):
+            return now
+        Err(why):
+            return 9
+
+fn settle(done: Result<U64, SharedError>) -> U64:
+    match done:
+        Ok(value):
+            return value
+        Err(why):
+            return 9000
+
+fn change(wire: &Shared<Wire>, how: U64) -> U64:
+    if how == 0:
+        return settle(wire.update(fn(w: &mut Wire) -> U64: submit(w)))
+    if how == 1:
+        return settle(wire.update(fn(w: &mut Wire) -> U64: ask_cancel(w)))
+    if how == 2:
+        return settle(wire.update(fn(w: &mut Wire) -> U64: acknowledge(w)))
+    if how == 3:
+        return settle(wire.update(fn(w: &mut Wire) -> U64: write_one(w)))
+    return settle(wire.update(fn(w: &mut Wire) -> U64: written(w)))
+
+// The device: a byte a turn while the read runs, two more after it is asked to cancel,
+// and only then the acknowledgement.
+fn device(wire: &Shared<Wire>) -> U64 suspends:
+    while look(wire) == 0:
+        pass()
+    while look(wire) == 1:
+        let wrote = change(wire, 3)
+        pass()
+    let late_one = change(wire, 3)
+    pass()
+    let late_two = change(wire, 3)
+    pass()
+    return change(wire, 2)
+
+// The read. It returns only when the device has acknowledged.
+fn read_late(wire: &Shared<Wire>) -> U64 suspends:
+    let sent = change(wire, 0)
+    while pause_for(signal_entry(777)) != CANCELLED:
+        report(0)
+    let asked = change(wire, 1)
+    while look(wire) != 3:
+        pass()
+    return 1000 + change(wire, 4)
+
+fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
+    match move ended:
+        Ok(how):
+            match move how:
+                Completed(value):
+                    return value
+                Unstarted:
+                    return 7000
+        Err(why):
+            return 8000
+
+fn work(own: &Allocator) -> Result<U64, U64> suspends:
+    let Ok(cell): Shared<Wire> = Shared.new(own, Wire(false, false, false, 0)) else Err(back):
+        return Err(2)
+    let Ok(group): TaskGroup<U64> = TaskGroup.new(own, 2, 8192) else Err(code):
+        let unused = cell.into_inner()
+        return Err(2)
+    let wire: &Shared<Wire> = &cell
+    var seen: U64 = 0
+    brand borrowing(move group) as opened:
+        using var scope = move opened:
+            let Ok(reader) = scope.spawn(wire, once fn(wire: &Shared<Wire>) -> U64: read_late(wire)) else Err(refused):
+                refused.work.discard()
+                return Err(1)
+            pass()
+            scope.cancel(reader)
+            // The read was asked to stop, and has not acknowledged: the wire is still its.
+            let early = cell.into_inner()
+            seen = early.written
+    return Ok(seen)
+
+fn all(own: Allocator, console: Console<Write>) suspends:
+    match work(&own):
+        Ok(value):
+            console.print_int(value)
+        Err(code):
+            console.print_int(900000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 65536, 16, fn() -> (): all(move own, move console)):
+        Ok(reported):
+            return
+        Err(why):
+            return

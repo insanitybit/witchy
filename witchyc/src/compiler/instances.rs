@@ -73,7 +73,9 @@ impl Builder {
         if self.pending.len()>=self.limit{return Err(Diagnostic::new("W0403",0..0,"the program needs more than 4096 reachable function instances"));}
         if arguments.len()!=self.functions[definition.0 as usize].type_parameters.len(){return Err(error("incomplete concrete type arguments"));}
         let name=&self.functions[definition.0 as usize].name;
-        let call_trait=name.strip_prefix("WitchyFn").and_then(|rest|rest.strip_suffix(".call")).is_some_and(|n|n.parse::<usize>().is_ok());
+        let call_trait=name.strip_prefix("WitchyFn").and_then(|rest|rest.strip_suffix(".call")).is_some_and(|n|n.parse::<usize>().is_ok())
+            // Work that is lent something: `WitchyOnce1<&T, R>`'s methods take the reference too.
+            ||name.strip_prefix("WitchyOnce").and_then(|rest|rest.split_once('.')).is_some_and(|(n,_)|n.parse::<usize>().is_ok_and(|n|n>0));
         let count=self.functions[definition.0 as usize].type_parameters.len();
         for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(&arguments).enumerate(){
             if !self.types.concrete(*t){return Err(error("unbound function type parameter has no concrete layout"));}

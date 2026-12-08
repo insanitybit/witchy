@@ -331,6 +331,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     // The call-once trait is always there: the tasks library takes work as `W: WitchyOnce0<()>`.
     let mut arities = parser.call_arities.clone();
     arities.insert(closure::ONCE);
+
     let call_traits = closure::call_traits(&arities, modules)?;
     for declaration in &call_traits {
         if let Declaration::Trait { name, methods, .. } = declaration {
@@ -649,6 +650,9 @@ impl Parser {
                     let bound = parser.name()?;
                     parser.type_use(&bound, at);
                     // `Equivalent<K>`: a trait with type arguments, kept as its text.
+                    // A call trait named in a bound is declared for the program: `W: WitchyOnce1<&T, R>`
+                    // (a scope's `spawn`), `F: WitchyFn1<&mut T, R> nosuspend` (`Shared.update`).
+                    if let Some(arity) = closure::arity_named(&bound) { parser.call_arities.insert(arity); }
                     let bound = if parser.symbol("<") { Type::Named(bound, parser.parameters(">", Self::ty)?).render() } else { bound };
                     if bound == "Any" { any = true; } else if !traits.contains(&bound) { traits.push(bound); }
                     if !parser.symbol("+") { break; }
@@ -1490,6 +1494,15 @@ impl Parser {
                     while parser.eat(&Kind::Symbol(",")) { from.push(parser.name()?); }
                     parser.expect(Kind::Newline)?;
                     borrows.push(a_borrows(variant, from, span));
+                } else if parser.at(&Kind::Name("keeps".into())) && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_)) {
+                    // `keeps lent`: the first parameter, a `&mut`, keeps what these lend until it
+                    // is consumed (docs/wasm-borrowed-tasks.md).
+                    parser.keyword("keeps");
+                    let span = parser.token().span.clone();
+                    let mut from = vec![parser.name()?];
+                    while parser.eat(&Kind::Symbol(",")) { from.push(parser.name()?); }
+                    parser.expect(Kind::Newline)?;
+                    borrows.push(a_borrows(KEEPS.into(), from, span));
                 } else if parser.keyword("requires") {
                     requires.push(parser.spec_clause()?);
                 } else if parser.keyword("ensures") {
@@ -2167,6 +2180,8 @@ impl Parser {
     }
 }
 
+/// The variant name under which a `keeps` clause is carried among a function's `borrows`.
+pub(crate) const KEEPS: &str = "#keeps";
 fn a_borrows(variant: String, from: Vec<String>, span: std::ops::Range<usize>) -> Borrows { Borrows { variant, from, span } }
 
 /// A match whose arms have guards, as matches without: a guarded arm runs its body when the guard

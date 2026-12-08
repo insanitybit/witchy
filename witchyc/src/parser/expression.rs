@@ -96,7 +96,9 @@ impl Parser {
                 Expression::Conditional(Box::new(condition), Box::new(yes), Box::new(no))
             }
             // `fn(n: U64) -> U64: n * n`: a closure (closure.rs).
-            Kind::Name(s) if s == "fn" && self.at(&Kind::Symbol("(")) => self.closure(token.span.clone())?,
+            Kind::Name(s) if s == "fn" && self.at(&Kind::Symbol("(")) => self.closure(token.span.clone(), false)?,
+            // `once fn(...)`: work run once, though it takes nothing over (closure.rs).
+            Kind::Name(s) if s == "once" && self.at(&Kind::Name("fn".into())) => { self.keyword("fn"); self.closure(token.span.clone(), true)? }
             Kind::Name(s) if s == "move" => {
                 Expression::Unary("move", Box::new(self.expression(17)?))
             }

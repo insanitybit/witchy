@@ -1,0 +1,2 @@
+build: --heap-pages=32
+run: --memory-pages=64

@@ -121,13 +121,14 @@ fn check_bodies(
             continue;
         }
         let arguments = i.arguments.iter().map(|t| layouts.ty(t)).collect::<Result<Vec<_>>>()?;
-        // A callable written by hand takes values or shared references and gives a result that
+        // A callable takes values or references (a `&mut` is lent for the call, as to any
+        // function: `Shared.update`) and gives a result that
         // holds no reference: any other is never usable (calls through the trait refuse it), so
         // it is refused where it is written.
         let call_trait = i.trait_name.strip_prefix("WitchyFn").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if call_trait && let Some((result, taken)) = arguments.split_last()
-            && (taken.iter().any(|t| matches!(t, Ty::Borrow { mutable: true, .. })) || layouts.lends(*result) || matches!(result, Ty::Borrow { .. })) {
-            return Err(error("a callable takes values or shared references, and its result holds no reference"));
+        if call_trait && let Some((result, _)) = arguments.split_last()
+            && (layouts.lends(*result) || matches!(result, Ty::Borrow { .. })) {
+            return Err(error("a callable takes values or references, and its result holds no reference"));
         }
         trait_arguments.insert((i.trait_name.clone(), i.target.clone()), arguments);
     }
@@ -305,6 +306,10 @@ fn check_bodies(
                 returned_payload_at: None,
                 local_parts: BTreeMap::new(),
                 own_borrows: sig.borrows.clone(),
+                own_keeps: sig.keeps.clone(),
+                scope_kept: Vec::new(),
+                kept_sink: false,
+                loop_starts: Vec::new(),
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),
                 try_exit: None,

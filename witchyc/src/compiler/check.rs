@@ -89,6 +89,9 @@ pub(super) struct Signature {
     /// Per variant of the result: the parameters what it holds may borrow from (`borrows Ok
     /// from left`), or None for any of them. Empty when the function says nothing.
     borrows: Vec<Option<Vec<usize>>>,
+    /// `keeps lent`: the parameters whose loans the first parameter, a `&mut`, keeps until
+    /// the value it points at is consumed (docs/wasm-borrowed-tasks.md).
+    keeps: Vec<usize>,
     /// `pure fn`: given no capability; a pure trait method is read by contracts as a value.
     pure: bool,
     /// What its source says, read structurally, for `for i in a..v.len(): ... v[i]`
@@ -391,6 +394,16 @@ struct Checker<'a> {
     local_parts: BTreeMap<u32, (Vec<u32>, Vec<Vec<u32>>)>,
     /// This function's own `borrows` clauses, per variant of its result.
     own_borrows: Vec<Option<Vec<usize>>>,
+    /// This function's own `keeps` clause.
+    own_keeps: Vec<usize>,
+    /// Loans a local owner keeps for work it was given (`keeps`): the owner's local and the
+    /// loan. Each holds, as a shared loan, while the owner is held on some path here. Only
+    /// ever added to: a branch or a loop never loses one.
+    scope_kept: Vec<(u32, u32)>,
+    /// Whether the value being checked is given to a function that may end such an owner.
+    kept_sink: bool,
+    /// For each loop being checked, how many locals there were when it began.
+    loop_starts: Vec<u32>,
     /// Its parameters' names, for refusals.
     parameter_names: Vec<String>,
     /// The loans each reference-holding local keeps until its last use.
@@ -420,21 +433,37 @@ struct Checker<'a> {
 /// `borrows Variant from a, b`: per variant of the result, the parameters the references it
 /// holds may borrow from. Each names a variant that holds a reference, at most once, and
 /// parameters that can lend (a reference, or a value that carries one).
+/// `keeps a, b`: the parameters whose loans the first parameter keeps. The first is a `&mut`,
+/// and each named one is a `&`.
+fn kept_parameters(f: &a::Function, params: &[Ty]) -> Result<Vec<usize>> {
+    let mut kept = Vec::new();
+    for clause in f.borrows.iter().filter(|clause| clause.variant == crate::parser::KEEPS) {
+        let refuse = |message: String| Diagnostic::new("W0401", clause.span.clone(), message);
+        if !matches!(params.first(), Some(Ty::Borrow { mutable: true, .. })) { return Err(refuse("`keeps` says what the first parameter keeps lent, and it is a `&mut`".into())); }
+        for name in &clause.from {
+            let Some(index) = f.parameters.iter().position(|(parameter, _)| parameter == name) else { return Err(refuse(format!("`{name}` is not a parameter"))); };
+            if index == 0 || !matches!(params[index], Ty::Borrow { mutable: false, .. }) { return Err(refuse(format!("`{name}` is kept lent: it is a `&` reference, and not the first parameter"))); }
+            if !kept.contains(&index) { kept.push(index); }
+        }
+    }
+    Ok(kept)
+}
 fn variant_sources(f: &a::Function, params: &[Ty], result: Ty, layouts: &Types) -> Result<Vec<Option<Vec<usize>>>> {
-    if f.borrows.is_empty() { return Ok(Vec::new()); }
+    let clauses = f.borrows.iter().filter(|clause| clause.variant != crate::parser::KEEPS).collect::<Vec<_>>();
+    if clauses.is_empty() { return Ok(Vec::new()); }
     let refuse = |span: &std::ops::Range<usize>, message: String| Diagnostic::new("W0401", span.clone(), message);
-    let Some(sum) = layouts.sum(result) else { return Err(refuse(&f.borrows[0].span, "`borrows` names a variant of the result, which is not a sum type".into())); };
+    let Some(sum) = layouts.sum(result) else { return Err(refuse(&clauses[0].span, "`borrows` names a variant of the result, which is not a sum type".into())); };
     // A variant that holds no reference borrows from nothing. One that may hold a type parameter
     // may hold a reference at a call, which nothing here can see into: it may borrow from any
     // parameter, and no clause can say otherwise (review of `borrows`: `Err(T)` counted as
     // borrowing nothing, and a caller closed what the `T` it passed pointed into).
     let generic = |arm: Ty| !layouts.parameters_of(arm).is_empty();
     let mut sources = sum.arms.iter().map(|arm| if layouts.lends(*arm) || generic(*arm) { None } else { Some(Vec::new()) }).collect::<Vec<_>>();
-    for clause in &f.borrows {
+    for clause in clauses.iter().copied() {
         let Some(tag) = sum.names.iter().position(|name| *name == clause.variant) else { return Err(refuse(&clause.span, format!("the result has no variant `{}`", clause.variant))); };
         if generic(sum.arms[tag]) { return Err(refuse(&clause.span, format!("`{}` holds a value of a type parameter, which may be a reference to anything it is given: a clause cannot narrow it", clause.variant))); }
         if !layouts.lends(sum.arms[tag]) { return Err(refuse(&clause.span, format!("`{}` holds no reference: it borrows from nothing", clause.variant))); }
-        if f.borrows.iter().filter(|other| other.variant == clause.variant).count() > 1 { return Err(refuse(&clause.span, format!("`borrows {}` is said twice", clause.variant))); }
+        if clauses.iter().filter(|other| other.variant == clause.variant).count() > 1 { return Err(refuse(&clause.span, format!("`borrows {}` is said twice", clause.variant))); }
         let mut from = Vec::new();
         for name in &clause.from {
             let Some(index) = f.parameters.iter().position(|(parameter, _)| parameter == name) else { return Err(refuse(&clause.span, format!("`{name}` is not a parameter"))); };

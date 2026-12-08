@@ -981,7 +981,7 @@ impl Types {
         if callable && !any && self.authority_in(ty,0) { return Err(error("a closure that holds a capability is lent, not handed over: take it as `&fn(...)` and pass `&closure`")); }
         // A closure's argument may be a shared reference (`fn(&String) -> Bool`): the call
         // gives a result that holds none (closure.rs), so nothing it points at escapes.
-        if callable && matches!(ty, Ty::Borrow { mutable: false, .. }) { return Ok(()); }
+        if callable && matches!(ty, Ty::Borrow { .. }) { return Ok(()); }
         if !callable && self.authority_in(ty,0) { return Err(error("a capability, or a value that holds one, is not a type argument: generic code would hold authority its signature does not show")); }
         if !any && self.shared_view(ty) { return Ok(()); }
         // Borrowed UTF-8 is a view as a record holding it is: `console.show(text)`, `"${text}"`.
