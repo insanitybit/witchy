@@ -1,0 +1,84 @@
+// Three tasks hold a port and ask nothing: each waits for a signal that never comes, and
+// also for the exchange to shut. Shutting steps them, and each sees `is_shut` turn true
+// (1 each). A fourth starts after the shut and sees it before it waits (10). 13.
+import console
+import discard_core
+import tasks
+import scheduler
+import task_group
+import task_exchange
+
+type Command:
+    Read
+
+type Reply:
+    Total(U64)
+
+impl Discard for Command:
+    fn discard(self: Command):
+        match move self:
+            Read:
+                return
+
+impl Discard for Reply:
+    fn discard(self: Reply):
+        match move self:
+            Total(now):
+                return
+
+fn idle(port: Port<Command, Reply>) -> U64 suspends:
+    let mine = move port
+    if mine.is_shut():
+        mine.close()
+        return 10
+    pause(ALSO + mine.shut_entry())
+    let woke = pause_for(signal_entry(77))
+    var seen: U64 = 500
+    if mine.is_shut():
+        seen = 1
+    mine.close()
+    return seen
+
+fn serve(own: &Allocator) -> Result<U64, U64> suspends:
+    using var desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
+        using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
+            for k in 0..3:
+                let Ok(port): Port<Command, Reply> = desk.port(own) else Err(code):
+                    return Err(2)
+                let Ok(child): Handle = group.spawn(fn() -> U64: idle(move port)) else Err(refused):
+                    return Err(3)
+            let Ok(late): Port<Command, Reply> = desk.port(own) else Err(code):
+                return Err(4)
+            for turn in 0..4:
+                pass()
+            desk.shut()
+            let Ok(last): Handle = group.spawn(fn() -> U64: idle(move late)) else Err(refused):
+                return Err(5)
+            var sum: U64 = 0
+            while group.len() > 0:
+                match group.next():
+                    Ok(pair):
+                        let (handle, ended) = move pair
+                        match move ended:
+                            Completed(value):
+                                sum += value
+                            Unstarted:
+                                sum += 5000
+                    Err(why):
+                        return Err(6)
+            return Ok(sum)
+
+fn all(own: Allocator) suspends:
+    match serve(&own):
+        Ok(value):
+            report(value)
+        Err(code):
+            report(900000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

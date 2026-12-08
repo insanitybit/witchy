@@ -779,10 +779,17 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
                     Err(error):
                         match error:
                             WouldBlock:
-                                if !ready(&clock, timer, due, wait_entry(socket.raw_handle(), true, false)):
-                                    if any && clock.now_ms() >= due:
-                                        status = 408
+                                // With no request begun, a server that stops ends the
+                                // connection at once; one being read has its time.
+                                if !any && port.is_shut():
                                     serving = false
+                                else:
+                                    if !any:
+                                        pause(ALSO + port.shut_entry())
+                                    if !ready(&clock, timer, due, wait_entry(socket.raw_handle(), true, false)):
+                                        if any && clock.now_ms() >= due:
+                                            status = 408
+                                        serving = false
                             _:
                                 serving = false
             else:
@@ -934,8 +941,9 @@ fn apply_waiting<C: Any + Discard, S: Any + Apply<C>>(allocator: &Allocator, sch
 // (`reply.stop_server()`), `limits.requests` commands were applied, or the run's deadline
 // ends the wait for a connection. The routes are lent to every connection's task, and
 // disposed of when the server has stopped; the
-// state is lent to `apply` alone, a command at a time. When it stops, connections in
-// flight get what is left of their time to finish, the rest are told to stop, and it
+// state is lent to `apply` alone, a command at a time. When it stops, a connection with no
+// request begun is closed at once, connections in flight get what is left of their time to
+// finish, the rest are told to stop, and it
 // returns once every task has finished: nothing of the state is in use after that.
 pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: X, state: &mut S, limits: Limits) -> Result<Served, ServeError>:
     if memory.in_task():

@@ -180,6 +180,10 @@ fn commands_key(word: U64) -> U64:
 fn room_key(word: U64) -> U64:
     return word + 1
 
+// Raised once, when the exchange shuts: what a task with nothing to ask waits on.
+fn shut_key(word: U64) -> U64:
+    return word + 2
+
 // A cell that holds one value or none, as a word.
 fn cell_new<T: Any + Discard>(allocator: &Allocator, like: *const Option<T>) -> Result<U64, U64>:
     let none: Option<T> = None
@@ -432,6 +436,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             let raised = raise((*exchange).request, desk_get(desk, slot, COMMAND))
             slot += 1
         let raised = raise((*exchange).request, room_key(desk))
+        let told = raise((*exchange).request, shut_key(desk))
 
     // `shut` for an owner that is the code stepping the tasks.
     pub fn shut_on(exchange: &mut Exchange<C, R>, scheduler: &mut Scheduler, allocator: &Allocator):
@@ -443,6 +448,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             scheduler.raise(allocator, desk_get(desk, slot, COMMAND))
             slot += 1
         scheduler.raise(allocator, room_key(desk))
+        scheduler.raise(allocator, shut_key(desk))
 
     // Marks the exchange shut and settles every slot: false when it had shut already.
     fn shut_slots(exchange: &mut Exchange<C, R>) -> Bool:
@@ -542,6 +548,16 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
                     desk_set(desk, slot, STATE, ABANDONED)
                     return Err(Abandoned)
         return Err(Dropped)
+
+    // true once the exchange has shut: a call would fail `Closed`.
+    pub fn is_shut(port: &Port<C, R>) -> Bool:
+        return !desk_open((*port).desk)
+
+    // What a task pauses on to be stepped when the exchange shuts. A task that waits for
+    // something else with no request of its own (an idle connection) adds this with
+    // `pause(ALSO + port.shut_entry())` and checks `is_shut` when it is stepped.
+    pub fn shut_entry(port: &Port<C, R>) -> U64:
+        return signal_entry(shut_key((*port).desk))
 
     // Closes the port.
     pub fn close(port: Port<C, R>):

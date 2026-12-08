@@ -20,7 +20,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
 def build(source, output, native, *flags):
-    target = ["--target=macos-arm64"] if native else list(flags)
+    target = ["--target=native"] if native else list(flags)
     subprocess.run([os.environ["WITCHYC"], "build", source, "-o", output, *target],
                    check=True, stdout=subprocess.DEVNULL, timeout=600)
 
@@ -148,15 +148,30 @@ def check_users(work, native):
         status, content = call(address, port, "GET", "/users")
         assert status == 500 and b"user-" not in content, (status, content)
         assert call(address, port, "GET", "/users/42")[0] == 200
+        # A connection idle between requests and one that never sent anything do not hold
+        # up a stop: the limit they would otherwise sit out is 2 seconds.
+        idle = socket.create_connection(("127.0.0.1", port), timeout=5)
+        idle.sendall(f"GET /users/1 HTTP/1.1\r\nHost: {address}\r\n\r\n".encode())
+        first = b""
+        while not first.endswith(b'"Ada"}'):
+            first += idle.recv(65536)
+        assert first.startswith(b"HTTP/1.1 200 "), first
+        silent = socket.create_connection(("127.0.0.1", port), timeout=5)
         assert call(address, port, "POST", "/stop") == (200, b"stopping")
-        finish(child, b"users: 50 commands, 42 users\n")
+        asked = time.monotonic()
+        finish(child, b"users: 51 commands, 42 users\n")
+        assert time.monotonic() - asked < 1.0, time.monotonic() - asked
+        ends = (idle.recv(65536), silent.recv(65536))
+        assert ends == (b"", b""), ends
+        idle.close()
+        silent.close()
     finally:
         child.kill()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", action="store_true", help="use the macOS ARM64 native target")
+    parser.add_argument("--native", action="store_true", help="use the native target of this machine")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
         check_users(Path(temporary), args.native)

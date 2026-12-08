@@ -158,12 +158,20 @@ connection has gone is discarded. A late reply never reaches a later request in 
 slot.
 
 `serve` returns when `apply` calls `reply.stop_server()` or `Limits.requests` is
-reached. No more commands are taken; requests in flight are answered 503; connections
-have the rest of `exchange_ms` to finish writing, and are then cancelled. Every task has
+reached. No more commands are taken; a connection with no request begun (idle between
+requests, or silent since it was accepted) is closed at once; requests in flight are
+answered 503; connections have the rest of `exchange_ms` to finish writing, and are then
+cancelled. Every task has
 ended and every buffer is returned before `serve` returns `Served`: commands applied,
 connections accepted and refused, and requests answered.
 
 `serve` must be called from code that is not a task (`ServeInsideTask`), such as `main`.
+
+A native process holds 16 streams ([native backend](native-backend.md)), so a native
+server serves at most 16 connections at once whatever `Limits.connections` says. One more
+waits in the listen backlog until a stream closes; it is not answered 503. The heap also
+bounds the count: a connection needs its stack and its head and body buffers, and one
+that cannot have them is answered 503.
 
 ## What is not here
 

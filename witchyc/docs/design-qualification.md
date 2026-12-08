@@ -43,3 +43,113 @@ session on the same host, or to the server's own configured bounds.
 Every acceptance fixture runs and every refusal fixture is refused with its message, on
 each backend that implements the feature. A backend that does not implement one says so
 at build time, and the line is recorded here as unsupported and not as a pass.
+
+## Results
+
+Measured on 2026-12-08 on one machine (Apple silicon, 15 cores, macOS 27.2), after the
+thresholds above were committed. Nothing else was building while a figure was taken.
+
+### Against the existing implementation
+
+| # | Result | Verdict |
+| --- | --- | --- |
+| T1 | Clean, new over existing: `echo/server.wy` 0.99 (Wasm) and 0.95 (native); `echo/tasks.wy` 0.90 and 0.99; `https-server.wy` 0.87 (Wasm). Absolute: 0.71 to 0.87 s. | met |
+| T2 | Warm: 1.06 and 0.96; 0.91 and 1.02; 1.01. Absolute: 0.03 to 0.10 s. | met |
+| T3 | 2,104 fixtures both trees hold, six jobs: 18.96 s against 21.46 s, 0.88. | met |
+| T4 | `t/test rust`: 23.91 s against 23.05 s, 1.04 (one run each; 636 tests against 634). `t/test python`: 4.49 s against 4.29 s, 1.05 (median of three). | met |
+| T5 | Task server, new over existing, two runs of five repetitions: 1.00, 0.99, 1.00, 0.97 and 0.98, 1.02, 1.01, 0.97. | met |
+| T6 | p99, the same runs: 1.06, 0.98, **1.19**, 1.05 and 1.03, 1.05, 1.09, 1.05. | missed once: see below |
+| T7 | Task server against the event loop: +1.4%, -2.5%, +0.3%, -1.3%; second run -0.2%, -3.2%, -3.1%, -4.0%. | met |
+
+`https-server.wy` has no native figure: both compilers refuse it without a launch plan
+(`TlsSigner has no native launch grant`).
+
+T6, 128 connections x 250 x 64 bytes: 1,948 us against 1,641 us in the first run, 2,126 us
+against 1,943 us in the second. The existing implementation alone moved from 1,641 to
+1,943 us between the runs (1.18), and the Go server's p99 moved from 1,472 to 1,714 us in
+the first run's pair. This case takes 250 round trips on each connection and its p99 is not
+stable to 15% on this machine; the threshold as set was missed in one run of two. The
+round trips per second of the same case were 1.00 and 1.01.
+
+Echo, round trips per second and p99 in us, first run (existing, then new):
+
+| Case | Event loop | Tasks | Event loop | Tasks |
+| --- | --- | --- | --- | --- |
+| 1 x 4000 x 64 B | 24,866 / 107 | 24,979 / 102 | 24,685 / 107 | 25,027 / 108 |
+| 32 x 1000 x 64 B | 102,794 / 696 | 101,798 / 756 | 103,776 / 745 | 101,130 / 740 |
+| 128 x 250 x 64 B | 109,194 / 1,507 | 105,903 / 1,641 | 105,775 / 2,025 | 106,109 / 1,948 |
+| 32 x 250 x 4096 B | 88,804 / 851 | 84,159 / 901 | 82,601 / 929 | 81,493 / 942 |
+
+### New workloads
+
+`scripts/bench-http.py`, five repetitions.
+
+| # | Wasmtime (32 connections) | Native macOS ARM64 (15 connections) | Verdict |
+| --- | --- | --- | --- |
+| T8 | 51,035 requests/s; echo 108,786; 0.47 | 15,764; echo 23,355; 0.67 | met on Wasmtime; native not as specified |
+| T9 | p99 952 us; echo 558; 1.71 | 1,222 us; echo 1,212; 1.01 | the same |
+| T10 | not measured (the host's memory, not the program's) | 42.7 KiB for each idle connection, 15 of them | met at 15, not at 48 |
+| T11 | | 5.1 MiB | met |
+| T12 | 9 ms, 32 idle connections | 4 ms, 15 idle connections | met |
+| T13 | closed at 2,001 ms | closed at 2,002 ms | met |
+| T14 | all complete; p99 918 us, 1.65 times echo | all complete; 1,181 us, 0.97 | met |
+
+The native figures are at 15 connections and not the 32 and 48 the thresholds name: a
+native process holds 16 streams (docs/native-backend.md), a limit this work found in the
+way and did not change. A connection past it waits in the listen backlog until a stream
+closes. The native echo task server stops answering at the seventeenth connection for the
+same reason, with the existing compiler too.
+
+T12 was 2,043 ms when first measured: a stopping server waited out the time limit of
+every idle connection. `serve` now closes a connection with no request begun as soon as it
+stops (`Port.is_shut`, `Port.shut_entry`), and the end-to-end test holds an idle and a
+silent connection across a stop.
+
+The server's heap bounds how many connections it holds: built with `--heap-pages=64`
+(4 MiB), the example answered 503 from the thirtieth connection. The benchmark builds
+it with 256 pages.
+
+## Platforms
+
+| Backend | Fixtures | End to end | |
+| --- | --- | --- | --- |
+| Wasmtime, macOS ARM64 host | whole corpus, 2,156 | HTTP server (`tests/http_server/run.py`), HTTPS client, `t/test rust`, `t/test python` | qualified |
+| Native, macOS ARM64 | borrowed tasks, shared cell, task groups, closures, effects, exchanges, HTTP server: 108, each built three ways by `scripts/native-checked.py` | HTTP server `--native`, HTTPS client, `tests/supervisor/run.py`, the native Rust tests | qualified |
+| Native, Linux ARM64 | 19 directories this work touches, 310 fixtures: 292 pass, 3 unsupported, 13 trap fixtures not run, 2 fail (below); the changed directories again after the last library change, 90 pass | HTTP server `--native`; `tests/supervisor/run.py` | qualified, with the two exceptions |
+| Native, Linux x86-64 | 25 refusal fixtures pass; no fixture that runs could be built | none | not qualified: blocker below |
+
+Linux ARM64 ran in a container on the same machine (Debian 12, glibc, kernel with
+Landlock and seccomp, `--security-opt seccomp=unconfined` so the program can install its
+own filter), with the compiler built there and fresh Lean 4.36.0 checks
+(`scripts/native-qualify.py`).
+
+- Unsupported there: `http-client/requests.wy`, `net/https-origin-refusals.wy` and
+  `tls/record.wy` need a compiler built with `WITCHY_NATIVE_AWS_LC_ROOT`. The typed HTTPS
+  client is therefore not qualified on Linux.
+- `net/greet-server.wy` ended at the launcher's deadline. The macOS list skips it for the
+  same reason: whether `accept` gives up first varies from run to run.
+- `tls/key-schedule.wy` exits 0 and prints nothing. The existing compiler built in the same
+  container does the same, so this is not from this work; it is not explained here.
+- The whole corpus was not run on Linux: with fresh checks and no proof cache it is about
+  five hours. Of the first 48 fixtures, in `arithmetic`, two failed
+  (`array-index-order.wy`, `array-large-frame.refused.wy`), which docs/native-backend.md
+  covers: "Native Linux currently implements a smaller subset."
+
+### Linux x86-64: the blocker
+
+The compiler builds a native program only for its own host (`W0401: linux-x86-64 requires
+witchyc built for that host`), so an x86-64 build needs x86-64 execution. The only kind on
+this machine is user-mode emulation in a container, and two things stop there:
+
+1. The Lean checker has a fixed 10-second deadline, and under emulation it does not meet
+   it: every fixture with obligations was refused with `standalone Lean proof checker
+   exceeded its 10-second deadline` (`borrowed-tasks/scope.wy` after 56 s). The 23 running
+   fixtures of the seven directories tried were all refused this way.
+2. A program without obligations builds (`examples/native-scalar.wy`, 0.4 s) and then
+   refuses to start: `native sandbox Landlock ABI query: Function not implemented`. The
+   emulator does not implement Landlock, and the launcher fails closed.
+
+What was done: the compiler cross-builds for `x86_64-unknown-linux-gnu`; that compiler,
+emulated, refuses all 25 refusal fixtures of those directories with the expected messages.
+Qualifying the target needs an x86-64 Linux machine with Landlock and seccomp; the commands
+are those used for ARM64.

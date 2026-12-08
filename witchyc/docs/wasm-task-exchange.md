@@ -54,6 +54,7 @@ An owner that steps the scheduler from outside, as `main` or the
 | `desk.try_next_on(&mut scheduler, &allocator)` | The next command, or `None`. Wakes a task that waited for room. |
 | `desk.reply_on(&mut scheduler, &allocator, ticket, reply)` | Answers, and wakes the task that asked. |
 | `desk.shut_on(&mut scheduler, &allocator)` | Stops taking commands, and wakes every task that waits. |
+| `port.is_shut()`, `port.shut_entry()` | Whether the exchange has shut, and the entry a task with no request of its own adds to its wait (`pause(ALSO + port.shut_entry())`) to be stepped when it does. |
 
 Between two of these calls no task runs: the owner decides when tasks step
 (`scheduler.step_ready`), so applying a command to its state is synchronous by

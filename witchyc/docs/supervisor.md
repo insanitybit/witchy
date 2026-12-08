@@ -54,7 +54,7 @@ names where it is tested.
 | Contract | Test |
 | --- | --- |
 | No Witchy code runs in the supervisor; each connection has a new instance and its own accepted socket. | `macos_native_socket_entry_runs_once_per_connection`, `linux_native_serves_a_sandboxed_connection` |
-| A worker that traps ends alone, and the next connection is served. | `declared_supervisor_serves_on_after_a_worker_traps_and_one_times_out`, `a_trap_in_a_connection_says_where_it_stopped` (Wasmtime) |
+| A worker that traps ends alone, and the next connection is served. | `declared_supervisor_serves_on_after_a_worker_traps_and_one_times_out`, `tests/supervisor/run.py` (macOS and Linux ARM64), `a_trap_in_a_connection_says_where_it_stopped` (Wasmtime) |
 | A worker past its deadline ends alone. | the same, `manifest_socket_server_stops_exec_at_connection_deadline`, `macos_worker_setup_bound_and_connection_deadline_rearm_under_seatbelt` |
 | Workers run one at a time; accepted connections wait in a bounded queue. | `two_hundred_clients_at_once_are_all_answered` (Wasmtime), `runtime/native/connection_queue.rs` |
 | Budgets belong to the run and are shared; per-connection caps sit inside them. | `socket_entry_servers_share_directories_and_budgets_across_connections` |
