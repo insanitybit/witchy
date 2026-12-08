@@ -173,6 +173,10 @@ waits in the listen backlog until a stream closes; it is not answered 503. The h
 bounds the count: a connection needs its stack and its head and body buffers, and one
 that cannot have them is answered 503.
 
+A refusal is written and the connection closed without reading what the client has still
+to send. A client that sends on can have the connection reset and lose the answer: a body
+past `body_bytes` is refused from its `Content-Length`, before the body is read.
+
 ## What is not here
 
 - **A route table of handlers.** The design sketches `.get(path, handler)`. A list of

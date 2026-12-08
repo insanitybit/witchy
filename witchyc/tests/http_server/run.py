@@ -10,6 +10,7 @@ answer, and the reply byte limit.
 import argparse
 import json
 import os
+import select
 from pathlib import Path
 import socket
 import subprocess
@@ -148,6 +149,45 @@ def check_users(work, native):
         status, content = call(address, port, "GET", "/users")
         assert status == 500 and b"user-" not in content, (status, content)
         assert call(address, port, "GET", "/users/42")[0] == 200
+        # Refused by the framing, before any route is tried: another host, a body and a head
+        # past their limits, a request line that is not one, and two lengths.
+        def status(wire):
+            return int(ask(port, wire).split(b" ", 2)[1])
+        assert status(b"GET /users/1 HTTP/1.1\r\nHost: elsewhere.example\r\nConnection: close\r\n\r\n") == 421
+        assert status(f"POST /users HTTP/1.1\r\nHost: {address}\r\nContent-Length: 70000\r\n\r\n".encode()) == 413
+        # One byte more than the head limit and no more: a server that closes with bytes
+        # unread resets the connection, and the answer can be lost with it.
+        long_head = f"GET /users/1 HTTP/1.1\r\nHost: {address}\r\nX-Fill: ".encode()
+        assert status(long_head + b"y" * (8193 - len(long_head))) == 431
+        assert status(b"NOT A REQUEST\r\n\r\n") == 400
+        assert status(f"POST /users HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{{}}".encode()) == 400
+        # A client that leaves in the middle of a request takes nothing with it.
+        gone = socket.create_connection(("127.0.0.1", port), timeout=5)
+        gone.sendall(f"POST /users HTTP/1.1\r\nHost: {address}\r\nContent-Length: 40\r\n\r\n{{\"name\":".encode())
+        gone.close()
+        assert call(address, port, "GET", "/users/42")[0] == 200
+        crowded = 0
+        if not native:
+            # More connections than the server's heap holds: the rest are answered 503, and
+            # it serves again once they have gone. (A native process holds 16 streams, and
+            # one more waits to be accepted instead.)
+            crowd = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(48)]
+            answers = []
+            # A refused connection is answered without being asked anything.
+            time.sleep(0.3)
+            refused, _, _ = select.select(crowd, [], [], 0)
+            for conn in crowd:
+                if conn not in refused:
+                    conn.sendall(f"GET /users/1 HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n".encode())
+            for conn in crowd:
+                data = b""
+                while chunk := conn.recv(65536):
+                    data += chunk
+                answers.append(int(data.split(b" ", 2)[1]))
+                conn.close()
+            assert set(answers) == {200, 503} and answers[0] == 200, answers
+            assert call(address, port, "GET", "/users/42")[0] == 200
+            crowded = answers.count(200) + 1
         # A connection idle between requests and one that never sent anything do not hold
         # up a stop: the limit they would otherwise sit out is 2 seconds.
         idle = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -159,7 +199,7 @@ def check_users(work, native):
         silent = socket.create_connection(("127.0.0.1", port), timeout=5)
         assert call(address, port, "POST", "/stop") == (200, b"stopping")
         asked = time.monotonic()
-        finish(child, b"users: 51 commands, 42 users\n")
+        finish(child, f"users: {52 + crowded} commands, 42 users\n".encode())
         assert time.monotonic() - asked < 1.0, time.monotonic() - asked
         ends = (idle.recv(65536), silent.recv(65536))
         assert ends == (b"", b""), ends
