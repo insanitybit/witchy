@@ -117,7 +117,7 @@ fn compare_baseline(bytes: Span, status: Span, length: U64, candidate: &ReviewPa
 
 fn first_release(candidate: &ReviewPackage, current: Span, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = Span.of("".as_str().as_bytes())
-    let files: Vec<PackageFile> = Vec.with_capacity(allocator, 0)?
+    let files: Vec<PackageFile> = Vec.new()
     using absent: ReviewPackage = ReviewPackage(false, 0, 0, 0, 0, move files):
         return response(&absent, empty, candidate, current, details, empty, empty, out, allocator)
 
@@ -134,7 +134,7 @@ fn package(raw: Span, name: &String, version: Span, digest: Span, allocator: &Al
     if !header.multi:
         if !header.after_requires.starts_with_text("\n"):
             return Err(1)
-        let files: Vec<PackageFile> = Vec.with_capacity(allocator, 0)?
+        let files: Vec<PackageFile> = Vec.new()
         return Ok(ReviewPackage(true, 0, requires_start, requires_end, requires_end + 1, move files))
     let allocated: Vec<PackageFile> = Vec.with_capacity(allocator, 4)?
     var files = move allocated

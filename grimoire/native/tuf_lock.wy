@@ -375,7 +375,7 @@ pub fn same_release<L: Brand>(lock: &Doc<L>, pins: &FrozenLock<L>, name: Span, v
 pub fn empty_pins<L: Brand>(lock: &Doc<L>, allocator: &Allocator) -> Result<FrozenLock<L>, U64>:
     using snapshot: String = String.new(allocator)?:
         using index: HashMap<String, U64> = HashMap.for_entries(allocator, 0)?:
-            let rows: Vec<Table<L>> = Vec.with_capacity(allocator, 0)?
+            let rows: Vec<Table<L>> = Vec.new()
             return Ok(FrozenLock(move rows, move index, move snapshot, 0))
 
 pub fn frozen_plan<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, lock_pin: &String, project_pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
