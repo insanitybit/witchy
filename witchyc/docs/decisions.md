@@ -4246,3 +4246,16 @@ it went). The refusal "affine values require explicit move" is gone. What
 is still refused is taking an owner out of a borrowed value or a field.
 Reason: the word carried no information the checker did not already have,
 and it was most of the noise in ordinary code.
+
+## `main` returns a `Result` on every target (2026-12-08)
+
+`fn main(...) -> Result<(), U64>` builds for Wasm as it did for native, so
+`?` works in `main` as in any function. `Ok(())` is status 0. `Err(code)`
+is a failed run with status `code` when it is 1 to 99, and 1 otherwise.
+The run finished in order, so what it wrote is still its output, and the
+host says `main returned Err(code)`. The module's `run` export is then
+`() -> (i32, i64)`, the result's tag and code, and the host's profile
+admits exactly that type beside `() -> ()`. With a declared supervisor, a
+worker that returns `Err` ends its connection as a failed one. This is the
+shape "An exit status: design only" set out; "main must return unit" is
+gone.

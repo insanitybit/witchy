@@ -1,0 +1,15 @@
+// `Err(code)` from `main` ends the run as a failure with that status. The run finished in
+// order, so what it wrote before is still its output.
+import console
+
+fn step(n: U64) -> Result<U64, U64>:
+    if n > 2:
+        return Err(7)
+    return Ok(n + 1)
+
+fn main(console: Console<Write>) -> Result<(), U64>:
+    var at: U64 = 0
+    while true:
+        console.print_int(at)
+        at = step(at)?
+    return Ok(())

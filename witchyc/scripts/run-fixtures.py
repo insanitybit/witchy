@@ -15,7 +15,8 @@ then an obligation may also be a cache hit, and the line says how many were.
 An optional FIXTURE.policy is checked with `wasm-caps --policy` from the repository root.
 An optional FIXTURE.flags can set `compile-timeout:` in seconds for long fresh
 proof runs (the default is 120). It holds `build:` and `run:` lines with extra arguments for
-the compiler (memory sizes) and the host (fuel and memory grants). For fixed secrets it may
+the compiler (memory sizes) and the host (fuel and memory grants), and a `status:` line with
+the exit status the run must end with (0 without it). For fixed secrets it may
 also hold `env:` lines (`NAME=VALUE ...`, variables set for the host only), one `fd:` line
 (hex bytes the host can read from a pipe whose number replaces `{fd}` in the run flags), an
 `fd-held: yes` line (that pipe's writer stays open for the whole run: it never ends), a `leak:`
@@ -61,7 +62,7 @@ if a.proof_cache:
 def check(index, fixture, scratch):
     expected = fixture.with_suffix('.expected').read_text()
     module = Path(scratch) / f'{index}.wasm'
-    flags = {'build': [], 'run': [], 'compile-timeout': [], 'env': [], 'fd': [], 'fd-held': [], 'leak': [], 'absent': [],
+    flags = {'build': [], 'run': [], 'status': [], 'compile-timeout': [], 'env': [], 'fd': [], 'fd-held': [], 'leak': [], 'absent': [],
              'scratch-file': [], 'scratch-link': [], 'scratch-symlink': [], 'fd-file': []}
     if fixture.with_suffix('.flags').exists():
         for line in fixture.with_suffix('.flags').read_text().splitlines():
@@ -139,7 +140,9 @@ def check(index, fixture, scratch):
                 if fd is not None: os.close(fd)
         # The run's wall time: a run near the host's default one-second deadline fails under load.
         running = time.time() - started
-        ok = ran.returncode == 0 and ran.stdout == expected and not stale
+        # `status: N`: `main` returns `Err(N)`, and what it wrote before is still its output.
+        status = int(flags['status'][0]) if flags['status'] else 0
+        ok = ran.returncode == status and ran.stdout == expected and not stale
         # FIXTURE.policy, when there is one, holds each file to what it may use (paths as from the
         # repository root, where the check runs): a package reaching further fails the fixture.
         policy = fixture.with_suffix('.policy')

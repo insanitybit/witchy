@@ -4170,10 +4170,12 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     if let Some(test) = &test { store.set_epoch_deadline(test.ticks); }
     if !unmetered { store.set_fuel(budget)?; }
     let instance = linker.instantiate(&mut store, &module)?;
-    let run = instance.get_typed_func::<(), ()>(&mut store, "run")?;
     store.data_mut().active = true;
     let running = std::time::Instant::now();
-    let result = run.call(&mut store, ());
+    let result = call_run(&mut store, &instance);
+    // A `main` that returned `Err` finished: it did not trap, and its output is its own.
+    let returned = result.as_ref().err().and_then(|error| error.downcast_ref::<MainFailed>()).map(|failed| failed.code);
+    let trapped = result.is_err() && returned.is_none();
     let ran = running.elapsed();
     store.data_mut().active = false;
     if !unmetered {
@@ -4193,17 +4195,33 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // Streamed output: the last line goes out however the run ended.
     if stream { stream::finish(true); }
     // Output is committed only after a successful invocation, never on a trap.
-    if result.is_err() && stream {}
-    else if result.is_err() && partial { 
+    if trapped && stream {}
+    else if trapped && partial { 
         // The program's lines, each marked as its: none reads as a line of the engine's.
         let shown = String::from_utf8_lossy(&stream::plain(&store.data().output, &mut false)).into_owned();
         say!("output before the trap:{}", shown.strip_suffix('\n').unwrap_or(&shown).split('\n').map(|line| format!("\n| {line}")).collect::<String>()); }
-    else if result.is_err() && !store.data().output.is_empty() {
+    else if trapped && !store.data().output.is_empty() {
         say!("the program wrote {} bytes before it stopped; output is kept only for a run that finishes (`--partial-output` shows it on stderr)", store.data().output.len());
     }
     if let Some(test) = test { *test.feedback = std::mem::take(&mut store.data_mut().hits); }
+    if let Some(code) = returned { return Err(MainFailed { code, output: std::mem::take(&mut store.data_mut().output) }.into()); }
     result?;
     Ok(std::mem::take(&mut store.data_mut().output))
+}
+/// `main` returned `Err(code)`: the run ended in order and failed. What it wrote is kept,
+/// and `code` is the exit status when it is 1 to 99, and 1 otherwise (the native rule).
+#[derive(Debug)]
+struct MainFailed { code: u64, output: Vec<u8> }
+impl std::fmt::Display for MainFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "main returned Err({})", self.code) }
+}
+impl std::error::Error for MainFailed {}
+/// Calls `run`: `main`, which returns nothing or a `Result<(), U64>` (its tag, then its code).
+fn call_run(store: &mut Store<State>, instance: &wasmtime::Instance) -> wasmtime::Result<()> {
+    let run = instance.get_func(&mut *store, "run").ok_or_else(|| wasmtime::Error::msg("the module exports no run"))?;
+    if run.ty(&*store).results().len() == 0 { return run.typed::<(), ()>(&*store)?.call(&mut *store, ()); }
+    let (tag, code) = run.typed::<(), (i32, i64)>(&*store)?.call(&mut *store, ())?;
+    if tag == 0 { Ok(()) } else { Err(MainFailed { code: code as u64, output: Vec::new() }.into()) }
 }
 /// `--instance-per-connection`: what each connection's instance is given. `waiting`: how
 /// many accepted connections the engine holds while the instance is busy. `ledger`: the whole run's budgets, and each connection's own.
@@ -4506,12 +4524,12 @@ fn serve_one(engine: &Engine, module: &Module, linker: &Linker<State>, state: St
         // The epoch is raised when any instance's time is up: this one stops only at its own.
         store.epoch_deadline_callback(move |_| if std::time::Instant::now() >= until { Err(wasmtime::Trap::Interrupt.into()) } else { Ok(wasmtime::UpdateDeadline::Continue(1)) });
         let instance = linker.instantiate(&mut store, module)?;
-        Ok(instance.get_typed_func::<(), ()>(&mut store, "run")?)
+        Ok(instance)
     })();
-    let ran = made.map(|run| {
+    let ran = made.map(|instance| {
         clock.begin(until, watched);
         store.data_mut().active = true;
-        let ended = run.call(&mut store, ());
+        let ended = call_run(&mut store, &instance);
         (ended, clock.end())
     });
     let instructions = plan.fuel.saturating_sub(store.get_fuel().unwrap_or(0));
@@ -4736,6 +4754,13 @@ fn host_main(args: &[String], own: &[u32], compile: Compile<'_>) -> i32 {
     let ended = execute(args, variables, compile, None).and_then(|out| Ok(std::io::stdout().write_all(&out)?));
     if ended.is_ok() { usage::say(); }
     if let Err(error) = ended {
+        if let Some(failed) = error.downcast_ref::<MainFailed>() {
+            let _ = std::io::stdout().write_all(&failed.output);
+            say!("{failed}");
+            usage::say();
+            if ENDING.load(Ordering::SeqCst) { loop { std::thread::park() } }
+            return if (1..=99).contains(&failed.code) { failed.code as i32 } else { 1 };
+        }
         // The whole chain: a host function's refusal is the cause under the trap.
         say!("{error:#}");
         // A backtrace alone does not say why the run stopped: name the trap.

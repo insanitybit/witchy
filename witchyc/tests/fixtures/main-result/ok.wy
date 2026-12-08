@@ -1,0 +1,15 @@
+// `main` returns a `Result`, so `?` hands a failure out of it as it does out of any function.
+import console
+import vec
+import discard
+
+fn numbers(allocator: &Allocator, count: U64) -> Result<Vec<U64>, U64>:
+    let zero: U64 = 0
+    let made: Vec<U64> = Vec.filled(allocator, count, zero)?
+    return Ok(made)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let squares = numbers(&allocator, 5)?
+    console.print_int(squares.len())
+    squares.discard()
+    return Ok(())

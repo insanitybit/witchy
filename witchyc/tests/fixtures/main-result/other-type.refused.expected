@@ -1,0 +1,1 @@
+main returns nothing or `Result<(), U64>`

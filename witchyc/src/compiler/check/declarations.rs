@@ -133,11 +133,8 @@ pub(super) fn declarations(
         let result = layouts.ty_in(&f.result,definition,&f.generics)?;
         let params = if f.name == "main" {
             if result != Ty::Unit {
-                if target == crate::parser::Target::Wasm {
-                    return Err(error("main must return unit"));
-                }
                 if !layouts.result_sum(result).is_some_and(|sum| sum.arms == [Ty::Unit, Ty::U64]) {
-                    return Err(error("native main must return unit or Result<(), U64>"));
+                    return Err(error("main returns nothing or `Result<(), U64>`: `Err(code)` ends the run as a failure, with `code` as the exit status when it is 1 to 99 and 1 otherwise"));
                 }
             }
             if f.parameters.len() > 12 { return Err(error("main accepts at most twelve distinct capabilities")); }

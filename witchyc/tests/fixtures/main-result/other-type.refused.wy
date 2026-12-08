@@ -1,0 +1,2 @@
+fn main(console: Console<Write>) -> U64:
+    return 1

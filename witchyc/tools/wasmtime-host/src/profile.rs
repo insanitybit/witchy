@@ -325,7 +325,8 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
                 let Some(run) = run else { return Err("only run function may be exported".into()) };
                 export_count = 1;
                 let ty = functions.get(run as usize).copied();
-                if run < imported || !ty.is_some_and(|ty| same(&types, ty, &[], &[])) { return Err("run must be a defined () -> () function".into()); }
+                // `main` returns nothing, or `Result<(), U64>` as its tag and its code.
+                if run < imported || !ty.is_some_and(|ty| same(&types, ty, &[], &[]) || same(&types, ty, &[], &[0x7f, 0x7e])) { return Err("run must be a defined () -> () or () -> (i32, i64) function".into()); }
             }
             _ => {
                 let count = s.count(FUNCTIONS)?;
@@ -866,7 +867,7 @@ mod tests {
         out.extend(section(10, &[1, 2, 0, 0x0b]));
         refused(&out, &granted(), "only run function may be exported");
         let typed = module(&[(&[I64], &[])], &[], &[0], &[EMPTY], &[]);
-        refused(&typed, &granted(), "run must be a defined () -> () function");
+        refused(&typed, &granted(), "run must be a defined () -> () or () -> (i32, i64) function");
     }
 
     #[test]

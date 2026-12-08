@@ -40,9 +40,14 @@ fn main(args: Args, out: Console<Write>) -> Result<(), U64>:
         assert_eq!(result.status.code(), Some(expected), "{result:?}");
         assert_eq!(result.stdout, b"7\n", "{result:?}");
     }
-    let refused = fixture.run(&["wasm", "tool.wy", "-o", "tool.wasm"]);
+    // The same entry builds for Wasm: the host gives the status (fixtures in tests/fixtures/main-result).
+    let wasm = fixture.run(&["wasm", "tool.wy", "-o", "tool.wasm"]);
+    assert!(wasm.status.success(), "{wasm:?}");
+    let other = "fn main(out: Console<Write>) -> U64:\n    return 1\n";
+    fs::write(fixture.0.join("other.wy"), other).unwrap();
+    let refused = fixture.run(&["wasm", "other.wy", "-o", "other.wasm"]);
     assert!(!refused.status.success(), "{refused:?}");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("main must return unit"), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("main returns nothing or `Result<(), U64>`"), "{refused:?}");
 }
 
 #[test]
