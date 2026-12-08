@@ -18,7 +18,7 @@
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:2ec8e6250d54a0dda7289f497bc58719a7f915878f7e43358bb7c80d8682d4175f27f08ccdbdb7b7d57d7aa53b9146fb
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:46058ec29282f7abac48e299c196edf786e5d75e341a37be3dfdeae9ba3aee6e7c816678b7d4d77234650d9ed1cb2365
-<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:d63b1a5bd69329c063501765d7ca9a1df89bdae5906514f86a84d5b8ee7e0f7502f8426dfe17b2ad52999252ec0cad92
+<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:cd9119dfb6576475c5cc8ef1623db1596ca3a100285fa1e8a1d05231ec4882d1db2cf34a6410a8324b195667a95ee0cf
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d37e65e755ae23eb18f50d5af1bf1e124b5b23c8f55f58960fcae1cc50be59a54aa713cabe1ca2188616b11fe5c1782e
 <standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:25dae6741a8fc5890851d6f120a5ebf1f3e2d5e67647bbad126577187003a179bcc2c952652256d73c1207de50098401
 <standard>/wasm-https-fs.wy: File<Write>, Socket ; no unchecked ; digest sha384:86c1d1953efe8e8af6ce1398ba8abffc2baae35ba8c341f7a0ee343ebd36112fd7230401ad210681d86bfc6b38868fef

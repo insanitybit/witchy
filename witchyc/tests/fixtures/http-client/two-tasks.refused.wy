@@ -1,0 +1,29 @@
+// Refused: one client in two tasks. A task takes over what it uses, so the second task has
+// no client to take: each task that makes exchanges owns its own.
+import console
+import net
+import tasks
+import vec
+import string
+import rand
+import discard
+import http_client
+
+fn fetch(api: HttpClient) suspends:
+    var mine = move api
+    match mine.text(mine.get("/")):
+        Ok(text):
+            text.close()
+        Err(error):
+            report(1)
+    mine.close()
+
+fn both_fetch(api: HttpClient, allocator: Allocator) suspends:
+    match both(&allocator, 65536, fn() -> (): fetch(move api), fn() -> (): fetch(move api)):
+        Ok(done):
+            report(0)
+        Err(code):
+            report(2)
+
+fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator: Allocator):
+    let x = 1

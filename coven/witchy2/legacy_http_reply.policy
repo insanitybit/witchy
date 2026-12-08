@@ -19,7 +19,7 @@
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d37e65e755ae23eb18f50d5af1bf1e124b5b23c8f55f58960fcae1cc50be59a54aa713cabe1ca2188616b11fe5c1782e
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:46058ec29282f7abac48e299c196edf786e5d75e341a37be3dfdeae9ba3aee6e7c816678b7d4d77234650d9ed1cb2365
-<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:d63b1a5bd69329c063501765d7ca9a1df89bdae5906514f86a84d5b8ee7e0f7502f8426dfe17b2ad52999252ec0cad92
+<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:cd9119dfb6576475c5cc8ef1623db1596ca3a100285fa1e8a1d05231ec4882d1db2cf34a6410a8324b195667a95ee0cf
 response_fields.wy: Allocator ; no unchecked ; digest sha384:82f8165c6d6802a41cf9882292912200aabdf63c73038f152b8320ac25a4e627d937d27b58a4327f3aecce93067ca14c
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:d02c75c371dcf813db9e86464e301fd457743262349e4c24e83fd5c860c24686e9bc87eb149c7bbe43a85d23aa6f1416
 <standard>/wasm-fs.wy: File<Read> ; no unchecked ; digest sha384:0d4f1c7a5bc5c46c64730e121cc88c85d7d57ce8a13bbbb8a9cb2cac74a2592f758ba619ffc427146c7bcae34434ad9b

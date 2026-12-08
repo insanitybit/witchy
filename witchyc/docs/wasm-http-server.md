@@ -5,7 +5,9 @@ owned by the code that calls `serve`. Each connection is a task that reads a req
 makes an owned command from it, hands the command over, and writes the owned reply it
 gets back. The state is never lent to a task, and nothing runs while a command is applied
 to it. Working programs: [`examples/pengi/pengi.wy`](../examples/pengi/pengi.wy) and
-[`examples/http/users.wy`](../examples/http/users.wy).
+[`examples/http/users.wy`](../examples/http/users.wy). The `User` type of the second is in
+[`examples/http/user.wy`](../examples/http/user.wy), shared with the
+[client example](wasm-http-client.md).
 
 ```
 type Command:

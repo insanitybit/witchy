@@ -54,8 +54,8 @@ fn quick(own: Allocator) suspends:
             Ok(handle):
                 report(900)
             Err(refused):
-                match move refused:
-                    NoScheduler(work):
+                match refused.why:
+                    NoScheduler:
                         report(100)
                     _:
                         report(901)

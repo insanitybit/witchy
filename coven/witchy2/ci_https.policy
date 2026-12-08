@@ -19,7 +19,7 @@
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:94b0337ff08ff6560876d4e278fa0800b3340d867eff5862afe69e377baa6fe2e4f80c9219597ff270f3659c680e5272
 <standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:413d1c0ce2a9dc48add5d33c89529607ae2006088a3f7fcd89256567ac25d1982ca9bb9ad10329c00721e9c4d5d02608
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:46058ec29282f7abac48e299c196edf786e5d75e341a37be3dfdeae9ba3aee6e7c816678b7d4d77234650d9ed1cb2365
-<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:d63b1a5bd69329c063501765d7ca9a1df89bdae5906514f86a84d5b8ee7e0f7502f8426dfe17b2ad52999252ec0cad92
+<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:cd9119dfb6576475c5cc8ef1623db1596ca3a100285fa1e8a1d05231ec4882d1db2cf34a6410a8324b195667a95ee0cf
 ci/http_request.wy: nothing ; no unchecked ; digest sha384:aa9a4155f79a02d7cd28f5bbcc02a148a2a859fb7397ff8c514350412500369b28b35b255ce432b78f3e1c968153fdf7
 <standard>/wasm-fs.wy: Dir<Read>, File<Read> ; no unchecked ; digest sha384:0d4f1c7a5bc5c46c64730e121cc88c85d7d57ce8a13bbbb8a9cb2cac74a2592f758ba619ffc427146c7bcae34434ad9b
 mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c8715ad25712a72ba9045124237ff0ca6de87f13366287dab1d199d112f18dde071abf0a654a4a1a7

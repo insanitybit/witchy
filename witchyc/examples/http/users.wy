@@ -19,24 +19,7 @@ import discard
 import json_tree
 import json_typed
 import http_server
-
-type User:
-    id: U64
-    name: String
-
-impl Discard for User:
-    fn discard(self: User):
-        let User(id, name) = move self
-        name.close()
-
-impl ToJson for User:
-    fn to_json(self: &User, out: &mut JsonWriter):
-        out.begin_object()
-        out.field("id")
-        out.u64((*self).id)
-        out.field("name")
-        out.string(&(*self).name)
-        out.end_object()
+import "user.wy"
 
 // What `POST /users` takes.
 type NewUser:

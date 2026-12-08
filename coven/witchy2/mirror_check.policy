@@ -55,6 +55,6 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:9b9bea9e73a873084
 tuf/download_request.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:155c31c495d732919480e3fc9ce5ddda4e98e3c6709b096cb89053a826dd300caa21c94e9a0397a1499967a5daee91f1
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:46058ec29282f7abac48e299c196edf786e5d75e341a37be3dfdeae9ba3aee6e7c816678b7d4d77234650d9ed1cb2365
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d37e65e755ae23eb18f50d5af1bf1e124b5b23c8f55f58960fcae1cc50be59a54aa713cabe1ca2188616b11fe5c1782e
-<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:d63b1a5bd69329c063501765d7ca9a1df89bdae5906514f86a84d5b8ee7e0f7502f8426dfe17b2ad52999252ec0cad92
+<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:cd9119dfb6576475c5cc8ef1623db1596ca3a100285fa1e8a1d05231ec4882d1db2cf34a6410a8324b195667a95ee0cf
 <standard>/wasm-https.wy: Allocator, Socket ; no unchecked ; digest sha384:25dae6741a8fc5890851d6f120a5ebf1f3e2d5e67647bbad126577187003a179bcc2c952652256d73c1207de50098401
 mirror_check.wy: Allocator, Clock, Console<Read>, Console<Write>, File<Read>, Net, Rand, Socket ; no unchecked ; digest sha384:9467e31dedd0d91e95ece1490e054030ca12e5ef319e54146171babc3a250ef17cbeebd572bf78ccdf6f87e052812d8c

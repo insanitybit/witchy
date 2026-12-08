@@ -62,7 +62,7 @@ unanswered, and a group in it starts nothing (`NoScheduler`).
 | | |
 |---|---|
 | `TaskGroup.new(&allocator, capacity, bytes)` | A group for up to `capacity` tasks at once, each with a stack of `bytes`. `Err`: no memory. |
-| `group.spawn(work)` | Starts `work`, a closure `fn() -> R` that takes over what it uses. `Ok(Handle)`, or `Err(Refused)` with the work, unstarted: `Full`, `NoMemory`, `NoScheduler`, `AtLimit`. |
+| `group.spawn(work)` | Starts `work`, a closure `fn() -> R` that takes over what it uses. `Ok(Handle)`, or `Err(NotStarted)`: a record of `why` (`Full`, `NoMemory`, `NoScheduler`, `AtLimit`) and `work`, the closure unstarted. |
 | `group.join(handle)` | Waits until that task has finished and takes its result: `Completed(R)`, or `Unstarted` when it was told to stop before it began. `Err(Stale)`: the result was already taken. `Err(Cancelled)`: the task waiting was told to stop. |
 | `group.next()` | Waits until some task has finished and takes its result, with its handle. `Err(Empty)`: the group holds none. |
 | `group.finished(handle)` | Whether `join` would not wait. |

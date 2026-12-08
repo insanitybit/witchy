@@ -1,0 +1,20 @@
+// Refused: a terminal operation pauses while it waits for the response, and `main` never
+// pauses. An exchange runs in a task (`run_task_net`, or a scheduler's).
+import console
+import net
+import vec
+import string
+import rand
+import http_client
+
+fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator: Allocator):
+    let roots: Vec<U8> = Vec.new()
+    let Ok(made): HttpClient = HttpClient.new(&net, "https://localhost:47999", move roots, &random, &clock, &allocator, client_config()) else Err(error):
+        return
+    var api = move made
+    match api.text(api.get("/")):
+        Ok(text):
+            text.close()
+        Err(error):
+            console.line("failed")
+    api.close()

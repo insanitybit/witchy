@@ -4132,3 +4132,32 @@ for the length of a `try` transfer and restores it. Linux is unchanged:
 `MSG_DONTWAIT` there does not wait. Found by the native run of the Pengi
 server test.
 
+## The HTTPS client lends itself to the terminal operation, not to the request (2026-12-07)
+
+`http_client` gives an owned `Call` from `get` and takes it in `json`, `text`
+or `send`, which hold `&mut HttpClient` for the exchange. The design has
+`get` begin the unique borrow; a record cannot hold `&mut`, so a builder
+cannot carry one. The contract is the same: one user of the connection and
+the scratch space from the first byte sent to the last received, and no
+second exchange on the same client meanwhile. The types are `HttpClient`,
+`ClientError` and `ClientResponse` because `Client`, `HttpError` and
+`Response` are taken by the TLS and `http` libraries.
+
+The client waits for response records in its task and hears a cancel and its
+deadline there. The handshake and request writes stay on the TLS library's
+blocking calls: making them pause means a second copy of the handshake
+transport, or `suspends` on functions that Coven's workers call outside
+tasks. Recorded as a limit in docs/wasm-http-client.md.
+
+A kept connection is probed before use (`SecureSession.idle`). A stale one is
+replaced before any byte of the request is given to TLS, which is the only
+case the client can prove that nothing was accepted for transmission. A
+request whose write failed is never resent.
+
+`SecureSession` now boxes its traffic secrets. A session was 25 of the 32
+numbers a record may hold, so a client could not be an `Ok` of a `Result`, a
+closure capture beside anything else, or an argument to `race`. For the same
+reason `TaskGroup.spawn` hands refused work back in a record,
+`NotStarted{why, work}`, where the sum with the work in each of four arms
+allowed only seven numbers of work.
+

@@ -38,8 +38,8 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
             Ok(handle):
                 report(902)
             Err(refused):
-                match move refused:
-                    Full(work):
+                match refused.why:
+                    Full:
                         report(2)
                     _:
                         report(903)

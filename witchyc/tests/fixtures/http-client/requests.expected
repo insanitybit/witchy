@@ -1,0 +1,13 @@
+https://localhost:47999: made
+http://localhost:47999: not HTTPS
+https://localhost:47999/api: not an origin
+https://elsewhere.test: not granted
+https://localhost:47999: bad limits
+not relative 1 1
+unbound 2 2
+unknown 3 3
+path value 4 4 4
+header 5 5 5 5
+first reason kept 1
+opened 0 connected false
+connect 20 connected false

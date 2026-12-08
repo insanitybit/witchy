@@ -1,0 +1,1 @@
+`main` may pause here (`HttpClient.text` may), but nothing would resume it

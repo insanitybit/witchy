@@ -79,6 +79,7 @@ host/secret-store-fd.wy build-refused macos-arm64 native target: SecretStore has
 host/secret-store-inline-at.wy build-refused macos-arm64 native target: SecretStore has no native launch grant
 host/secret.wy build-refused macos-arm64 native target: SecretStore has no native launch grant
 host/ungranted-clock.traps.wy launch-refused Clock requires --clock
+http-client/requests.wy build-refused macos-arm64 native target: native P-384 agreement requires
 net/greet-server.wy skipped no client connects: whether `accept` gives up before the native launcher's deadline ends the run varies from run to run
 net/https-origin-refusals.wy build-refused macos-arm64 native target: native P-384 agreement requires
 packages/config-app.wy launch-refused usage: executable

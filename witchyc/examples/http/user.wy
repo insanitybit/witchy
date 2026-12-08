@@ -1,0 +1,38 @@
+// The user both the service (`users.wy`) and its client (`fetch-user.wy`) speak of: one
+// type, with its JSON and with how it reads on a console, each chosen on its own.
+import console
+import string
+import discard_core
+import json_tree
+import json_typed
+
+pub type User:
+    id: U64
+    name: String
+
+impl Discard for User:
+    fn discard(self: User):
+        let User(id, name) = move self
+        name.close()
+
+impl ToJson for User:
+    fn to_json(self: &User, out: &mut JsonWriter):
+        out.begin_object()
+        out.field("id")
+        out.u64((*self).id)
+        out.field("name")
+        out.string(&(*self).name)
+        out.end_object()
+
+impl FromJson for User:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
+        let id = field_u64(value, "id")?
+        let name = field_string(value, "name", allocator)?
+        return Ok(User(id, move name))
+
+impl Display for User:
+    fn display(self: &User, console: &Console<Write>):
+        console.write("user #")
+        console.write_u64((*self).id)
+        console.write(" ")
+        console.write_string(&(*self).name)

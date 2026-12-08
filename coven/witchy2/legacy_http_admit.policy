@@ -21,6 +21,6 @@
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:2bb1fcd987e33922b5c9bae74cbd955d84b4f20164cfc3462758dc0e1a09cd16cab6801c5659da1c097744d0b87a9719
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d37e65e755ae23eb18f50d5af1bf1e124b5b23c8f55f58960fcae1cc50be59a54aa713cabe1ca2188616b11fe5c1782e
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:46058ec29282f7abac48e299c196edf786e5d75e341a37be3dfdeae9ba3aee6e7c816678b7d4d77234650d9ed1cb2365
-<standard>/wasm-http.wy: nothing ; no unchecked ; digest sha384:d63b1a5bd69329c063501765d7ca9a1df89bdae5906514f86a84d5b8ee7e0f7502f8426dfe17b2ad52999252ec0cad92
+<standard>/wasm-http.wy: nothing ; no unchecked ; digest sha384:cd9119dfb6576475c5cc8ef1623db1596ca3a100285fa1e8a1d05231ec4882d1db2cf34a6410a8324b195667a95ee0cf
 <standard>/wasm-console-bytes.wy: Console<Read> ; no unchecked ; digest sha384:58b006da06f44e8b6430163b5d51450b6705d4e7b29b3ef690f52896177cb7dfcf529d1694fc94125c9ff57fd346da62
 legacy_http_admit.wy: Allocator, Args, Console<Read>, Console<Write>, File<Write> ; no unchecked ; digest sha384:dd32ccd4c7bdc05688e11f4dbd2c1d43248cec8006899333bb6a5a3649a7001eb0fe9546f52c90c1e32797c4db4cfe06

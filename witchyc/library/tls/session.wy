@@ -22,11 +22,22 @@ pub type SessionError:
     SessionClosed
     KeyUpdateOutstanding
 
+// One step of reading for a caller that waits between records (`read_available`).
+pub type SessionRead:
+    // This many bytes of application data are in the plaintext buffer.
+    ReadBytes(U64)
+    // The peer sent a protected close_notify.
+    ReadClosed
+    // A record was consumed and carried no application data.
+    ReadNothing
+
 pub sealed type SecureSession:
     socket: Socket
     read_epoch: ReadEpoch
     write_epoch: WriteEpoch
-    traffic: Application
+    // Boxed: the two traffic secrets are most of a session's size, and a session is held
+    // in records and task inputs that are bounded.
+    traffic: Box<Application>
     sending: Peer
     write_generation: U64
     update_pending: Bool
@@ -73,7 +84,13 @@ fn open_application(socket: Socket, allocator: &Allocator, traffic: Application,
         read_epoch.close()
         socket.close()
         return Err(SessionNoRoom)
-    return Ok(SecureSession(move socket, move read_epoch, move write_epoch, move traffic, sending, 0, false, false, false, false, false))
+    let boxed: Result<Box<Application>, Application> = memory.try_box(allocator, move traffic)
+    let Ok(secrets): Box<Application> = move boxed else Err(back):
+        read_epoch.close()
+        write_epoch.close()
+        socket.close()
+        return Err(SessionNoRoom)
+    return Ok(SecureSession(move socket, move read_epoch, move write_epoch, move secrets, sending, 0, false, false, false, false, false))
 
 fn authenticate(socket: &Socket, allocator: &Allocator, pending: PendingFlight, hello: &[U8], flight: &[U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<AuthenticatedKeys, SessionError>:
     if flight.len() != pending.len():
@@ -118,10 +135,50 @@ impl SecureSession:
     // Read one record of application data. Zero signifies a protected
     // close_notify. A bare transport EOF is an error.
     pub fn read(self: &mut SecureSession, plaintext: &mut [U8], frame: &mut [U8]) -> Result<U64, SessionError>:
+        match (*self).read_records(plaintext, frame, false)?:
+            ReadBytes(count):
+                return Ok(count)
+            ReadClosed:
+                return Ok(0)
+            ReadNothing:
+                (*self).failed = true
+                return Err(SessionClosed)
+
+    // As `read`, for a caller that waits on `read_entry` between calls: a record that
+    // carried no application data (a session ticket, a key update) gives `ReadNothing`
+    // in place of a wait for the next record. A control message split across records is
+    // still read to its end.
+    pub fn read_available(self: &mut SecureSession, plaintext: &mut [U8], frame: &mut [U8]) -> Result<SessionRead, SessionError>:
+        return (*self).read_records(plaintext, frame, true)
+
+    // What a task pauses on until this session's socket has bytes to read.
+    pub fn read_entry(self: &SecureSession) -> U64:
+        return wait_entry((*self).socket.raw_handle(), true, false)
+
+    // Whether a session with no exchange in progress can carry another: nothing has
+    // arrived on it and its transport has not ended. Anything else fails the session,
+    // which has then sent nothing of a next request.
+    pub fn idle(self: &mut SecureSession) -> Bool:
+        if (*self).failed || (*self).read_closed || (*self).write_closed:
+            return false
+        var probe: [U8; 1] = [0]
+        match (*self).socket.try_read(probe.slice_mut()):
+            Ok(count):
+                (*self).failed = true
+                return false
+            Err(error):
+                match error:
+                    WouldBlock:
+                        return true
+                    _:
+                        (*self).failed = true
+                        return false
+
+    fn read_records(self: &mut SecureSession, plaintext: &mut [U8], frame: &mut [U8], yield: Bool) -> Result<SessionRead, SessionError>:
         if (*self).failed:
             return Err(SessionClosed)
         if (*self).read_closed:
-            return Ok(0)
+            return Ok(ReadClosed)
         var control = PostHandshake([0; 4], 0, 0, false)
         let allow_tickets = client_role((*self).sending)
         while true:
@@ -132,25 +189,27 @@ impl SecureSession:
             match info.kind:
                 ApplicationData:
                     if control_pending(&control):
-                        return reject_update(self, 10, plaintext, frame)
+                        return Err(reject_update(self, 10, plaintext, frame))
                     if info.length != 0:
-                        return Ok(info.length)
+                        return Ok(ReadBytes(info.length))
                 Alert:
                     if control_pending(&control):
-                        return reject_update(self, 10, plaintext, frame)
+                        return Err(reject_update(self, 10, plaintext, frame))
                     if info.length == 2 && plaintext[1] == 0:
                         (*self).read_closed = true
-                        return Ok(0)
+                        return Ok(ReadClosed)
                     (*self).failed = true
                     return Err(SessionUnexpectedRecord)
                 HandshakeMessage:
                     let Ok(update): ControlAction = parse_control(&mut control, allow_tickets, plaintext, info.length) else Err(description):
-                        return reject_update(self, description, plaintext, frame)
+                        return Err(reject_update(self, description, plaintext, frame))
                     match update:
                         KeyUpdate(requested):
                             receive_update(self, requested)?
                         NoKeyUpdate:
                             ()
+            if yield && !control_pending(&control):
+                return Ok(ReadNothing)
         return Err(SessionClosed)
 
     pub fn write(self: &mut SecureSession, content: &[U8], scratch: &mut [U8], frame: &mut [U8]) -> Result<(), SessionError>:
@@ -204,6 +263,7 @@ impl SecureSession:
         let SecureSession(socket, reader, writer, traffic, sending, write_generation, update_pending, awaiting_update, read_closed, write_closed, failed) = move self
         reader.close()
         writer.close()
+        let secrets: Application = memory.unbox(move traffic)
         socket.close()
 
 // The caller routes the initial ClientHello to this server identity. The
@@ -271,11 +331,11 @@ fn retry_request(socket: &Socket, first: ClientHello, prefix: &mut [U8]) -> Resu
         return Err(HandshakeFailed)
     return Ok(52 + written)
 
-fn reject_update(session: &mut SecureSession, description: U8, scratch: &mut [U8], frame: &mut [U8]) -> Result<U64, SessionError>:
+fn reject_update(session: &mut SecureSession, description: U8, scratch: &mut [U8], frame: &mut [U8]) -> SessionError:
     (*session).failed = true
     if !(*session).write_closed:
         fatal(&(*session).socket, &mut (*session).write_epoch, description, scratch, frame)
-    return Err(SessionUnexpectedRecord)
+    return SessionUnexpectedRecord
 
 type ControlAction:
     NoKeyUpdate
@@ -343,7 +403,8 @@ fn client_role(peer: Peer) -> Bool:
 
 fn receive_update(session: &mut SecureSession, requested: Bool) -> Result<(), SessionError>:
     let receiving = other((*session).sending)
-    let Ok(keys): RecordKeys = (*session).traffic.advance(receiving) else Err(reason):
+    let secrets: &mut Application = memory.box_mut(&mut (*session).traffic)
+    let Ok(keys): RecordKeys = secrets.advance(receiving) else Err(reason):
         (*session).failed = true
         return Err(SessionReadFailed)
     if let Err(reason) = (*session).read_epoch.install(keys):
@@ -370,7 +431,8 @@ fn send_update(session: &mut SecureSession, request_peer: Bool, frame: &mut [U8]
         (*session).failed = true
         return Err(SessionWriteFailed)
     let sending = (*session).sending
-    let Ok(keys): RecordKeys = (*session).traffic.advance(sending) else Err(reason):
+    let secrets: &mut Application = memory.box_mut(&mut (*session).traffic)
+    let Ok(keys): RecordKeys = secrets.advance(sending) else Err(reason):
         (*session).failed = true
         return Err(SessionWriteFailed)
     if let Err(reason) = (*session).write_epoch.install(keys):

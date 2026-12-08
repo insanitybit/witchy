@@ -38,16 +38,22 @@ pub type Ended<R>:
     // It was told to stop before it began, and ran nothing.
     Unstarted
 
-// Why a task was not started. The work comes back unstarted.
-pub type Refused<W>:
+// Why a task was not started.
+pub type RefusedWhy:
     // The group holds as many tasks as it was made for.
-    Full(W)
+    Full
     // No memory for the task.
-    NoMemory(W)
+    NoMemory
     // Nothing stepping this task is a scheduler: run the program's tasks with `scheduler.run`.
-    NoScheduler(W)
+    NoScheduler
     // The scheduler steps as many tasks as it was made for.
-    AtLimit(W)
+    AtLimit
+
+// A task that was not started: why, and the work, unstarted. A record and not a sum with
+// the work in each arm, so work as large as a record may be can be handed back.
+pub type NotStarted<W>:
+    why: RefusedWhy
+    work: W
 
 // Why a wait gave nothing.
 pub type WaitError:
@@ -125,33 +131,33 @@ impl<R: Any + Discard> TaskGroup<R>:
         return (*group).members.len()
 
     // Starts `work` as a task of the group. Err: why not, with the work, unstarted.
-    pub fn spawn<W: Any + WitchyOnce0<R>>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, Refused<W>> suspends:
+    pub fn spawn<W: Any + WitchyOnce0<R>>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
         var index: U64 = 0
         let count = (*group).members.len()
         while index < count && (*group).members[index].state != 0:
             index += 1
         if index == count:
-            return Err(Full(move work))
+            return Err(NotStarted(Full, move work))
         // The result slot and the core are made first, and the task registered before it
         // exists: every step that can fail does so while the work can still be handed back.
         let none: Option<R> = None
         let boxed: Result<Box<Option<R>>, Option<R>> = memory.try_box(&(*group).allocator, move none)
         let Ok(cell): Box<Option<R>> = move boxed else Err(lost):
             lost.discard()
-            return Err(NoMemory(move work))
+            return Err(NotStarted(NoMemory, move work))
         let at: *const Option<R> = memory.as_ptr(&cell)
         let kept = memory.box_into_word(move cell)
         let Ok(core): U64 = core(&(*group).allocator, (*group).request) else Err(code):
             let unused = take_result(at)
             unused.discard()
-            return Err(NoMemory(move work))
+            return Err(NotStarted(NoMemory, move work))
         let Ok(registration): U64 = ask((*group).request, REGISTER, core, 0) else Err(why):
             core_end(core)
             let unused = take_result(at)
             unused.discard()
             if why == AT_LIMIT:
-                return Err(AtLimit(move work))
-            return Err(NoScheduler(move work))
+                return Err(NotStarted(AtLimit, move work))
+            return Err(NotStarted(NoScheduler, move work))
         let pending: Pending<R, W> = Pending(move work, at)
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child, move pending) else Err(back):
             let Pending(unstarted, slot) = move back
@@ -159,7 +165,7 @@ impl<R: Any + Discard> TaskGroup<R>:
             core_end(core)
             let unused = take_result(at)
             unused.discard()
-            return Err(NoMemory(move unstarted))
+            return Err(NotStarted(NoMemory, move unstarted))
         core_fill(core, move task)
         // The registration was made in this call and nothing has run since: it is there.
         let started = ask((*group).request, START, registration, 0)

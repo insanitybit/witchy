@@ -1,0 +1,419 @@
+// The typed HTTPS client against the scripted peer of `run.py`. Each check that holds
+// counts one; the first that does not reports 1000 plus its number and ends the run.
+import console
+import net
+import tasks
+import scheduler
+import task_group
+import fs
+import vec
+import string
+import text
+import span
+import rand
+import discard
+import discard_core
+import tls_trust_pem
+import json_tree
+import json_typed
+import http_client
+
+type User:
+    id: U64
+    name: String
+
+impl FromJson for User:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
+        let id = field_u64(value, "id")?
+        let name = field_string(value, "name", allocator)?
+        return Ok(User(id, move name))
+
+type NewUser:
+    name: Text
+
+impl ToJson for NewUser:
+    fn to_json(self: &NewUser, out: &mut JsonWriter):
+        out.begin_object()
+        out.field("name")
+        out.text((*self).name.as_str())
+        out.end_object()
+
+// The example of the design: from a relative URL to a typed value in one expression.
+fn load_user(api: &mut HttpClient, id: U64) -> Result<User, ClientError> suspends:
+    return api.json(api.get("/users/{id}").path("id", &id))
+
+// 0 when `loaded` is the user `id` named `name`; otherwise what it was instead.
+fn is_user(loaded: Result<User, ClientError>, id: U64, name: &str) -> U64:
+    match move loaded:
+        Ok(user):
+            let User(got, text) = move user
+            let same = got == id && text.equals_text(name)
+            text.close()
+            if same:
+                return 0
+            return 1
+        Err(error):
+            return kind(error)
+
+// A number for each way a terminal operation fails.
+fn kind(error: ClientError) -> U64:
+    match error:
+        RequestInvalid(why):
+            match why:
+                TargetNotRelative:
+                    return 11
+                PlaceholderUnbound:
+                    return 12
+                PlaceholderUnknown:
+                    return 13
+                PathValueInvalid:
+                    return 14
+                HeaderInvalid:
+                    return 15
+                RequestTooLong:
+                    return 16
+                RequestNoMemory:
+                    return 17
+        ExchangeFailed(why):
+            match why:
+                ConnectFailed(code):
+                    return 21
+                HandshakeRefused:
+                    return 22
+                WriteFailed:
+                    return 23
+                ReadFailed:
+                    return 24
+                ResponseInvalid:
+                    return 25
+                ExchangeTimedOut:
+                    return 26
+                ExchangeCancelled:
+                    return 27
+                RedirectRefused:
+                    return 28
+                RedirectLimit:
+                    return 29
+                ExchangeNoMemory:
+                    return 30
+        LimitExceeded(which):
+            match which:
+                HeadOverLimit:
+                    return 41
+                BodyOverLimit:
+                    return 42
+        StatusUnsuccessful(status):
+            return status
+        DecodeFailed(why):
+            match why:
+                Malformed(code):
+                    return 51
+                Missing(name):
+                    return 52
+                WrongKind(name):
+                    return 53
+                ReadNoMemory:
+                    return 54
+
+fn text_is(got: Result<String, ClientError>, wanted: &str) -> U64:
+    match move got:
+        Ok(text):
+            let same = text.equals_text(wanted)
+            text.close()
+            if same:
+                return 0
+            return 1
+        Err(error):
+            return kind(error)
+
+fn text_kind(got: Result<String, ClientError>) -> U64:
+    match move got:
+        Ok(text):
+            text.close()
+            return 0
+        Err(error):
+            return kind(error)
+
+// Checks in order; Err(n): check n did not hold.
+fn checks(api: &mut HttpClient, clock: &Clock) -> Result<U64, U64> suspends:
+    // 1: an existing user round-trips through the shared JSON type.
+    if is_user(load_user(api, 1), 1, "Ada") != 0 || api.opened() != 1:
+        return Err(1)
+    // 2: the connection is kept and reused.
+    if is_user(load_user(api, 1), 1, "Ada") != 0 || api.opened() != 1 || !api.connected():
+        return Err(2)
+    // 3: a missing user is a status, not a decoding failure, and the connection stays.
+    if is_user(load_user(api, 99), 99, "") != 404 || api.opened() != 1:
+        return Err(3)
+    // 4, 5: a body that is not JSON, and JSON of another shape, are decoding failures.
+    let broken: Result<User, ClientError> = api.json(api.get("/bad-json"))
+    if is_user(move broken, 0, "") != 51:
+        return Err(4)
+    let shaped: Result<User, ClientError> = api.json(api.get("/wrong-shape"))
+    if is_user(move shaped, 0, "") != 53:
+        return Err(5)
+    // 6, 7, 8: requests that cannot be made are refused before anything is sent.
+    if text_kind(api.text(api.get("/never/{id}"))) != 12:
+        return Err(6)
+    let seven: U64 = 7
+    if text_kind(api.text(api.get("/never/x").path("id", &seven))) != 13:
+        return Err(7)
+    let dots: Text = ".."
+    let empty: Text = ""
+    if text_kind(api.text(api.get("/never/{id}").path("id", &dots))) != 14 || text_kind(api.text(api.get("/never/{id}").path("id", &empty))) != 14 || text_kind(api.text(api.get("never"))) != 11:
+        return Err(8)
+    // 9: a value is one segment whatever it holds.
+    let odd: Text = "a/b?c#d e%../"
+    if text_is(api.text(api.get("/echo/{v}").path("v", &odd).query("q", &odd)), "/echo/a%2Fb%3Fc%23d%20e%25..%2F?q=a%2Fb%3Fc%23d%20e%25..%2F") != 0:
+        return Err(9)
+    if api.opened() != 1:
+        return Err(10)
+    // 11: a response past the body limit fails with the limit, and the connection closes.
+    if text_kind(api.text(api.get("/big"))) != 42 || api.connected():
+        return Err(11)
+    // 12: the next exchange opens a new connection.
+    if is_user(load_user(api, 1), 1, "Ada") != 0 || api.opened() != 2:
+        return Err(12)
+    // 13: a response framed by the end of the connection is whole, and is not reused.
+    if text_is(api.text(api.get("/until-close")), "all of it") != 0 || api.connected():
+        return Err(13)
+    // 14: the peer closes a kept connection; the next request goes on a new one, once.
+    if text_is(api.text(api.get("/then-close")), "bye") != 0 || !api.connected():
+        return Err(14)
+    let waited = clock.sleep(300)
+    let before = api.opened()
+    if text_is(api.text(api.get("/count/stale")), "1") != 0 || api.opened() != before + 1:
+        return Err(15)
+    // 16, 17: redirects within the origin are followed.
+    if is_user(api.json(api.get("/redirect/path")), 1, "Ada") != 0:
+        return Err(16)
+    if is_user(api.json(api.get("/redirect/same-origin")), 1, "Ada") != 0:
+        return Err(17)
+    // 18, 19, 20: another origin, plain HTTP, and a loop are refused.
+    if text_kind(api.text(api.get("/redirect/elsewhere"))) != 28:
+        return Err(18)
+    if text_kind(api.text(api.get("/redirect/plain"))) != 28 || text_kind(api.text(api.get("/redirect/slashes"))) != 28:
+        return Err(19)
+    if text_kind(api.text(api.get("/redirect/loop"))) != 29:
+        return Err(20)
+    // 21: a body sent as JSON, and a 201 decoded.
+    let grace = NewUser("Grace")
+    if is_user(api.json(api.post("/users").json_body(&grace)), 2, "Grace") != 0:
+        return Err(21)
+    // 22: the response itself, for a caller that wants status and headers.
+    match api.send(api.get("/users/1").header("X-Trace", "abc")):
+        Ok(response):
+            var good = response.status() == 200 && response.success() && response.body().len() == 21
+            match response.header("content-type"):
+                Ok(value):
+                    good = good && value.equals_text("application/json")
+                Err(code):
+                    good = false
+            match response.header("x-saw-trace"):
+                Ok(value):
+                    good = good && value.equals_text("abc")
+                Err(code):
+                    good = false
+            response.close()
+            if !good:
+                return Err(22)
+        Err(error):
+            return Err(22)
+    // 23: headers the client writes itself cannot be given.
+    if text_kind(api.text(api.get("/users/1").header("Host", "elsewhere.test"))) != 15 || text_kind(api.text(api.get("/users/1").header("X-A", "b\r\nX-C: d"))) != 15:
+        return Err(23)
+    // 24: an exchange that outlives its deadline fails, and its connection closes.
+    let started = clock.now_ms()
+    if text_kind(api.text(api.get("/slow"))) != 26 || api.connected():
+        return Err(24)
+    let took = clock.now_ms() - started
+    if took < 1000 || took > 2600:
+        return Err(25)
+    if is_user(load_user(api, 1), 1, "Ada") != 0:
+        return Err(26)
+    return Ok(26)
+
+fn unfollowed(api: &mut HttpClient) -> Bool suspends:
+    match api.send(api.get("/redirect/path")):
+        Ok(response):
+            var good = response.status() == 302
+            match response.header("location"):
+                Ok(value):
+                    good = good && value.equals_text("/users/1")
+                Err(code):
+                    good = false
+            response.close()
+            return good
+        Err(error):
+            return false
+
+// Cancelled in the middle of an exchange: the operation returns through its own code with
+// the connection closed, and the client is whole.
+fn cancelled(api: HttpClient) -> U64 suspends:
+    var mine = move api
+    let outcome = text_kind(mine.text(mine.get("/slow")))
+    let closed = !mine.connected()
+    mine.close()
+    if outcome == 27 && closed:
+        return 1
+    return 0
+
+// Starts an exchange in a task of its own, cancels it while it waits for the response, and
+// gives what the task returned.
+fn cancel_one(net: &Net, roots: &Vec<U8>, rand: &Rand, clock: &Clock, allocator: &Allocator) -> Result<U64, U64> suspends:
+    using var group: TaskGroup<U64> = TaskGroup.new(allocator, 1, 262144)?:
+        let racing: HttpClient = client(net, "https://localhost:MAIN_PORT", roots, rand, clock, allocator, 0)?
+        let Ok(handle): Handle = group.spawn(fn() -> U64: cancelled(move racing)) else Err(refused):
+            let NotStarted(why, work) = move refused
+            work.discard()
+            return Err(3)
+        let slept = clock.sleep(300)
+        group.cancel(handle)
+        match group.join(handle):
+            Ok(ended):
+                match move ended:
+                    Completed(value):
+                        return Ok(value)
+                    Unstarted:
+                        return Ok(0)
+            Err(why):
+                return Err(5)
+
+fn refused(api: HttpClient) -> Bool suspends:
+    var mine = move api
+    let outcome = text_kind(mine.text(mine.get("/users/1")))
+    mine.close()
+    return outcome == 22
+
+// 0, or the number of the first check that did not hold.
+fn others(first: &Net, second: &Net, third: &Net, roots: &Vec<U8>, rand: &Rand, clock: &Clock, allocator: &Allocator) -> U64 suspends:
+    // 27: a 3xx is the response for a client that did not ask for redirects.
+    let Ok(plain): HttpClient = client(first, "https://localhost:MAIN_PORT", roots, rand, clock, allocator, 0) else Err(code):
+        return 27
+    var second_api = move plain
+    let unfollowed_ok = unfollowed(&mut second_api)
+    second_api.close()
+    if !unfollowed_ok:
+        return 27
+    // 28: a certificate that does not chain to the trust anchors.
+    let Ok(untrusted): HttpClient = client(second, "https://localhost:UNTRUSTED_PORT", roots, rand, clock, allocator, 0) else Err(code):
+        return 28
+    if !refused(move untrusted):
+        return 28
+    // 29: a certificate for another name.
+    let Ok(misnamed): HttpClient = client(third, "https://localhost:MISNAMED_PORT", roots, rand, clock, allocator, 0) else Err(code):
+        return 29
+    if !refused(move misnamed):
+        return 29
+    // 30: cancellation. The exchange returned through its own code, with its connection
+    // closed and its client whole, before its task ended.
+    let began = clock.now_ms()
+    match cancel_one(first, roots, rand, clock, allocator):
+        Ok(seen):
+            if seen == 1 && clock.now_ms() - began < 1200:
+                return 0
+            return 30
+        Err(code):
+            return 30
+
+fn scenario(first: Net, second: Net, third: Net, rand: Rand, clock: Clock, allocator: Allocator, roots: Vec<U8>) suspends:
+    var failed: U64 = 0
+    var passed: U64 = 0
+    match client(&first, "https://localhost:MAIN_PORT", &roots, &rand, &clock, &allocator, 2):
+        Ok(made):
+            var api = move made
+            match checks(&mut api, &clock):
+                Ok(count):
+                    passed = count
+                Err(number):
+                    failed = number
+            api.close()
+        Err(code):
+            failed = 900
+    if failed == 0:
+        failed = others(&first, &second, &third, &roots, &rand, &clock, &allocator)
+        passed += 4
+    roots.close()
+    let a = first.raw_close()
+    let b = second.raw_close()
+    let c = third.raw_close()
+    if failed != 0:
+        report(1000 + failed)
+    else:
+        report(passed)
+
+fn client(net: &Net, origin: Text, roots: &Vec<U8>, rand: &Rand, clock: &Clock, allocator: &Allocator, redirects: U64) -> Result<HttpClient, U64>:
+    var anchors: Vec<U8> = Vec.new()
+    if let Err(code) = anchors.extend_copy_mut(allocator, roots):
+        anchors.close()
+        return Err(1)
+    var config = client_config()
+    config.body_bytes = 4096
+    config.exchange_ms = 1500
+    config.redirects = redirects
+    match HttpClient.new(net, origin, move anchors, rand, clock, allocator, config):
+        Ok(made):
+            return Ok(move made)
+        Err(error):
+            return Err(2)
+
+fn setup_refusals(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, allocator: &Allocator):
+    // Not HTTPS, and an origin the grant does not reach.
+    var spare: Vec<U8> = Vec.new()
+    match HttpClient.new(net, "http://localhost:MAIN_PORT", move spare, rand, clock, allocator, client_config()):
+        Ok(made):
+            made.close()
+            console.line("plain HTTP was accepted")
+        Err(error):
+            match error:
+                OriginNotHttps:
+                    console.line("plain HTTP origin refused")
+                _:
+                    console.line("plain HTTP: another error")
+    var other: Vec<U8> = Vec.new()
+    match HttpClient.new(net, "https://elsewhere.test", move other, rand, clock, allocator, client_config()):
+        Ok(made):
+            made.close()
+            console.line("an origin outside the grant was accepted")
+        Err(error):
+            match error:
+                OriginNotGranted:
+                    console.line("ungranted origin refused")
+                _:
+                    console.line("ungranted origin: another error")
+
+fn run(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, roots: Vec<U8>, allocator: &Allocator) -> Result<U64, U64>:
+    setup_refusals(console, net, rand, clock, allocator)
+    let Ok(first): Net = net.only("localhost:MAIN_PORT") else Err(error):
+        roots.close()
+        return Err(3)
+    let Ok(second): Net = net.only("localhost:UNTRUSTED_PORT") else Err(error):
+        roots.close()
+        let a = first.raw_close()
+        return Err(3)
+    let Ok(third): Net = net.only("localhost:MISNAMED_PORT") else Err(error):
+        roots.close()
+        let a = first.raw_close()
+        let b = second.raw_close()
+        return Err(3)
+    let dice: Rand = rand.share()
+    let timer: Clock = clock.share()
+    let own: Allocator = allocator.share()
+    match run_net(allocator, net, 524288, 8, fn() -> (): scenario(move first, move second, move third, move dice, move timer, move own, move roots)):
+        Ok(reported):
+            return Ok(reported)
+        Err(why):
+            return Err(4)
+
+fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, roots_dir: Dir<Read>, allocator: Allocator):
+    let Ok(file): File<Read> = roots_dir.open("root.pem") else Err(reason):
+        console.line("no trust anchors")
+        return
+    let Ok(roots): Vec<U8> = tls_trust_pem.read_trust_bundle(move file, &allocator) else Err(code):
+        console.line("trust anchors unreadable")
+        return
+    match run(&console, &net, &random, &clock, move roots, &allocator):
+        Ok(reported):
+            console.print("checks ${reported}")
+        Err(code):
+            console.print("setup failed ${code}")

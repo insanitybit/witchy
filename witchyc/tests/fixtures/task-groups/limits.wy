@@ -13,7 +13,7 @@ import task_group
 fn give(own: Allocator, value: U64) -> U64 suspends:
     return value
 
-fn show(refused: Refused<U64>) -> U64:
+fn show(refused: NotStarted<U64>) -> U64:
     return 0
 
 fn try_group(own: Allocator) suspends:
@@ -25,8 +25,8 @@ fn try_group(own: Allocator) suspends:
             Ok(handle):
                 report(1)
             Err(refused):
-                match move refused:
-                    NoScheduler(work):
+                match refused.why:
+                    NoScheduler:
                         report(20)
                     _:
                         report(900)
@@ -35,10 +35,11 @@ fn try_group(own: Allocator) suspends:
             Ok(handle):
                 report(1)
             Err(refused):
-                match move refused:
-                    NoScheduler(work):
+                let NotStarted(reason, work) = move refused
+                match reason:
+                    NoScheduler:
                         report(20)
-                    AtLimit(work):
+                    AtLimit:
                         report(300)
                         // The first finishes and frees its place with the scheduler.
                         match group.next():

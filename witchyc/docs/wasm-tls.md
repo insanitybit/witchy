@@ -25,6 +25,16 @@ The example opens a PEM root through a read-only directory grant
 and uses a `Clock` grant for certificate dates. Network grants apply
 to the dialed endpoint.
 
+A task that waits between records uses three more calls. `session.read_entry()` is
+what to pause on until the socket has bytes. `session.read_available(plaintext, frame)`
+reads one record and gives `ReadBytes(count)`, `ReadClosed` (a protected close_notify) or
+`ReadNothing` for a record that carried no application data, such as a session ticket,
+in place of waiting for the next one. `session.idle()` says whether a session with no
+exchange in progress can carry another: nothing has arrived and the transport has not
+ended; otherwise the session is failed. The [HTTPS client](wasm-http-client.md) is built
+on these. A session's two traffic secrets are boxed, so a session is small enough to be
+held in a record beside other things and moved into a task.
+
 Use `https_client.connect` when starting from an HTTP origin parsed by
 `url.parse_origin`. It requires HTTPS, uses the origin's endpoint for the
 scoped `Net` connection, and verifies TLS against that same origin's host

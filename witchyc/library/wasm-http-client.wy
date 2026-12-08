@@ -1,0 +1,841 @@
+// A typed HTTPS client for one origin (`import http_client`, docs/wasm-http-client.md).
+//
+//     fn load_user(api: &mut HttpClient, id: U64) -> Result<User, ClientError> suspends:
+//         return api.json(api.get("/users/{id}").path("id", &id))
+//
+// A client is made once, for one HTTPS origin, with the network authority, the trust
+// anchors, the randomness and the clock it needs, and the allocator its buffers come from.
+// A request is an owned `Call`: a method, a path template with its placeholders bound, and
+// perhaps headers and a body. A terminal operation (`json`, `text`, `send`) borrows the
+// client uniquely until it returns, so the connection and the scratch space have one user
+// for the whole exchange, pauses included; a second exchange through the same client while
+// one is in flight is refused when compiled.
+//
+// The connection is kept for the next exchange only when the whole response was read and
+// its framing leaves the connection in a known state. A cancelled exchange, one that ran
+// out of time, and one whose response passed a limit close the connection. Before a kept
+// connection carries a request it is checked: one that has ended or has unexpected bytes
+// on it is replaced, and since nothing of the request was given to TLS the request goes on
+// the new connection. A request whose write failed is never sent again.
+import "wasm-vec.wy"
+import "wasm-string.wy"
+import "wasm-text.wy"
+import "wasm-span.wy"
+import "wasm-option.wy"
+import "wasm-net.wy"
+import "wasm-rand.wy"
+import "wasm-tasks.wy"
+import "wasm-url.wy"
+import "wasm-http-head.wy"
+import "wasm-http.wy"
+import "wasm-http-framing.wy"
+import "wasm-tls.wy"
+import "wasm-https-client.wy"
+import "wasm-json-tree.wy"
+import "wasm-json-typed.wy"
+import "wasm-discard-core.wy"
+
+// The bounds a client keeps.
+pub type ClientConfig:
+    // The longest response head, and the longest response body.
+    head_bytes: U64
+    body_bytes: U64
+    // How long one exchange may take, from its terminal operation's call to its return:
+    // connecting, redirects and all.
+    exchange_ms: U64
+    // How many redirects one exchange follows. 0: none, and a 3xx is the response.
+    redirects: U64
+
+// 8 KiB heads, 64 KiB bodies, 10 seconds, no redirects.
+pub fn client_config() -> ClientConfig:
+    return ClientConfig(8192, 65536, 10000, 0)
+
+// Why a client was not made.
+pub type SetupError:
+    // The origin is not `https://host` or `https://host:port`.
+    OriginNotHttps
+    OriginInvalid
+    // The `Net` given does not reach the origin.
+    OriginNotGranted
+    SetupNoMemory
+    // A limit is zero, or a head limit is under 64 bytes.
+    SetupBadConfig
+
+// Why a request could not be made. Nothing was sent.
+pub type RequestError:
+    // The template does not begin with `/`.
+    TargetNotRelative
+    // A `{name}` of the template was given no value.
+    PlaceholderUnbound
+    // `path` named a placeholder the template does not have.
+    PlaceholderUnknown
+    // A path value is empty, `.` or `..`.
+    PathValueInvalid
+    // A header's name or value is not allowed, or is one the client sets.
+    HeaderInvalid
+    // The target or the head is longer than a request may be.
+    RequestTooLong
+    RequestNoMemory
+
+// Why an exchange failed.
+pub type ExchangeError:
+    // The connection was not made: the code of `NetError`.
+    ConnectFailed(U64)
+    // TLS was not established. A certificate that does not verify for the origin's name
+    // against the trust anchors is one cause.
+    HandshakeRefused
+    WriteFailed
+    ReadFailed
+    // The response is not HTTP/1.1 the client can frame, or ended early.
+    ResponseInvalid
+    ExchangeTimedOut
+    ExchangeCancelled
+    // A redirect to another origin, to plain HTTP, or with no usable `Location`.
+    RedirectRefused
+    // More redirects than `ClientConfig.redirects`.
+    RedirectLimit
+    ExchangeNoMemory
+
+// Which limit a response passed.
+pub type LimitError:
+    HeadOverLimit
+    BodyOverLimit
+
+// Why a terminal operation gave no value. The four kinds are told apart: the request was
+// never sent, the exchange failed, the response passed a limit, the server answered with
+// a status that is not success, and the body did not decode.
+pub type ClientError:
+    RequestInvalid(RequestError)
+    ExchangeFailed(ExchangeError)
+    LimitExceeded(LimitError)
+    // The exchange completed with this status, which is not 2xx.
+    StatusUnsuccessful(U64)
+    DecodeFailed(JsonError)
+
+// --- Requests ---
+
+// A value written into one path segment.
+pub trait ToSegment:
+    // Appends the value's text, unencoded.
+    fn segment(self: &Self, out: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>
+
+impl ToSegment for U64:
+    fn segment(self: &U64, out: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
+        var digits: [U8; 20] = [0; 20]
+        var at: U64 = 20
+        var rest = *self
+        while at == 20 || rest > 0:
+            at -= 1
+            digits[at] = U8.truncate(48 + rest % 10)
+            rest = rest / 10
+        return out.extend_from_slice_mut(allocator, digits.slice().part(at, 20))
+
+impl ToSegment for String:
+    fn segment(self: &String, out: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
+        return out.extend_from_slice_mut(allocator, self.as_bytes())
+
+impl ToSegment for Text:
+    fn segment(self: &Text, out: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
+        return out.extend_from_slice_mut(allocator, (*self).as_str().as_bytes())
+
+// A request not yet sent: owned, and borrowing nothing of the client.
+pub sealed type Call:
+    method: Text
+    target: Vec<U8>
+    fields: Vec<U8>
+    body: Vec<U8>
+    has_body: Bool
+    allocator: Allocator
+    // 0, or why it cannot be sent: the first reason found.
+    failed: U64
+
+fn request_error(code: U64) -> RequestError:
+    match code:
+        1:
+            return TargetNotRelative
+        2:
+            return PlaceholderUnbound
+        3:
+            return PlaceholderUnknown
+        4:
+            return PathValueInvalid
+        5:
+            return HeaderInvalid
+        6:
+            return RequestTooLong
+        _:
+            return RequestNoMemory
+
+fn hex_digit(value: U64) -> U8:
+    if value < 10:
+        return U8.truncate(48 + value)
+    return U8.truncate(55 + value)
+
+// Letters, digits, `-`, `.`, `_` and `~` stand for themselves in a path segment or a query.
+fn unreserved(byte: U8) -> Bool:
+    return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~'
+
+// Appends `raw` percent-encoded: every byte that is not unreserved becomes `%XX`, so the
+// value cannot end its segment, begin a query, or name another place.
+fn push_encoded(out: &mut Vec<U8>, allocator: &Allocator, raw: &[U8]) -> Result<(), U64>:
+    for byte in raw:
+        if unreserved(*byte):
+            if let Err(back) = out.push_mut(allocator, *byte):
+                return Err(1)
+        else:
+            let value = U8.to_u64(*byte)
+            let escaped: [U8; 3] = ['%', hex_digit(value / 16), hex_digit(value % 16)]
+            out.extend_from_slice_mut(allocator, escaped.slice())?
+    return Ok(())
+
+// Where `{name}` begins in `target`, or its length when it is not there.
+fn placeholder_at(target: &[U8], name: &[U8]) -> U64:
+    let length = target.len()
+    let wanted = name.len() + 2
+    var at: U64 = 0
+    while at + wanted <= length:
+        if target[at] == '{' && target[at + wanted - 1] == '}':
+            var same = true
+            for index in 0..name.len():
+                if target[at + 1 + index] != name[index]:
+                    same = false
+            if same:
+                return at
+        at += 1
+    return length
+
+fn field_value_ok(value: &[U8]) -> Bool:
+    for byte in value:
+        if (*byte < 32 && *byte != 9) || *byte == 127:
+            return false
+    return true
+
+// The fields a client writes itself, or that would change how the exchange is framed.
+fn field_reserved(name: Span) -> Bool:
+    return name.equals_text_ignore_ascii_case("host") || name.equals_text_ignore_ascii_case("content-length") || name.equals_text_ignore_ascii_case("transfer-encoding") || name.equals_text_ignore_ascii_case("connection") || name.equals_text_ignore_ascii_case("expect") || name.equals_text_ignore_ascii_case("upgrade") || name.equals_text_ignore_ascii_case("te") || name.equals_text_ignore_ascii_case("trailer")
+
+impl Call:
+    fn begin(allocator: &Allocator, method: Text, template: &str) -> Call:
+        var call = Call(method, Vec.new(), Vec.new(), Vec.new(), false, allocator.share(), 0)
+        let bytes = template.as_bytes()
+        if bytes.len() == 0 || bytes[0] != '/':
+            call.failed = 1
+        else if bytes.len() > 8192:
+            call.failed = 6
+        else if let Err(code) = call.target.extend_from_slice_mut(allocator, bytes):
+            call.failed = 7
+        return move call
+
+    fn fail(self: &mut Call, code: U64):
+        if (*self).failed == 0:
+            (*self).failed = code
+
+    // Binds `{name}` to `value`, encoded as one path segment: the value cannot add a
+    // segment, a query or a fragment, whatever bytes it holds. A value that is empty, `.`
+    // or `..` is refused, since a server may read those as another place.
+    pub fn path<T: Any + ToSegment>(self: Call, name: &str, value: &T) -> Call:
+        var call = move self
+        if call.failed != 0:
+            return move call
+        var raw: Vec<U8> = Vec.new()
+        if let Err(code) = value.segment(&mut raw, &call.allocator):
+            raw.close()
+            call.fail(7)
+            return move call
+        let at = placeholder_at(call.target.as_slice(), name.as_bytes())
+        let dots = (raw.len() == 1 && raw.index(0) == '.') || (raw.len() == 2 && raw.index(0) == '.' && raw.index(1) == '.')
+        if at == call.target.len():
+            call.fail(3)
+        else if raw.len() == 0 || dots:
+            call.fail(4)
+        else:
+            var built: Vec<U8> = Vec.new()
+            var good = true
+            if let Err(code) = built.extend_from_slice_mut(&call.allocator, call.target.as_slice().part(0, at)):
+                good = false
+            if good:
+                if let Err(code) = push_encoded(&mut built, &call.allocator, raw.as_slice()):
+                    good = false
+            if good:
+                if let Err(code) = built.extend_from_slice_mut(&call.allocator, call.target.as_slice().part(at + name.as_bytes().len() + 2, call.target.len())):
+                    good = false
+            if good && built.len() > 8192:
+                call.fail(6)
+                good = false
+            else if !good:
+                call.fail(7)
+            if good:
+                memory.exchange(&mut call.target, &mut built)
+            built.close()
+        raw.close()
+        return move call
+
+    // Adds `name=value` to the query, both encoded.
+    pub fn query<T: Any + ToSegment>(self: Call, name: &str, value: &T) -> Call:
+        var call = move self
+        if call.failed != 0:
+            return move call
+        var raw: Vec<U8> = Vec.new()
+        var good = true
+        if let Err(code) = value.segment(&mut raw, &call.allocator):
+            good = false
+        var mark: U8 = '?'
+        for byte in call.target.as_slice():
+            if *byte == '?':
+                mark = '&'
+        if good:
+            if let Err(back) = call.target.push_mut(&call.allocator, mark):
+                good = false
+        if good:
+            if let Err(code) = push_encoded(&mut call.target, &call.allocator, name.as_bytes()):
+                good = false
+        if good:
+            if let Err(back) = call.target.push_mut(&call.allocator, '='):
+                good = false
+        if good:
+            if let Err(code) = push_encoded(&mut call.target, &call.allocator, raw.as_slice()):
+                good = false
+        raw.close()
+        if !good:
+            call.fail(7)
+        else if call.target.len() > 8192:
+            call.fail(6)
+        return move call
+
+    // Adds a header. The client writes `Host`, `Content-Length` and `Connection` itself.
+    pub fn header(self: Call, name: &str, value: &str) -> Call:
+        var call = move self
+        if call.failed != 0:
+            return move call
+        let key = name.as_bytes()
+        var allowed = key.len() != 0 && !field_reserved(Span.of(key)) && field_value_ok(value.as_bytes())
+        for byte in key:
+            if !http_head.field_name_byte(*byte):
+                allowed = false
+        if !allowed:
+            call.fail(5)
+            return move call
+        var good = true
+        if let Err(code) = call.fields.extend_from_slice_mut(&call.allocator, key):
+            good = false
+        if good:
+            if let Err(code) = call.fields.extend_from_slice_mut(&call.allocator, ": ".as_bytes()):
+                good = false
+        if good:
+            if let Err(code) = call.fields.extend_from_slice_mut(&call.allocator, value.as_bytes()):
+                good = false
+        if good:
+            if let Err(code) = call.fields.extend_from_slice_mut(&call.allocator, "\r\n".as_bytes()):
+                good = false
+        if !good:
+            call.fail(7)
+        else if call.fields.len() > 16384:
+            call.fail(6)
+        return move call
+
+    // The body, as bytes of the kind `content_type` names.
+    pub fn body(self: Call, content_type: &str, bytes: &[U8]) -> Call:
+        var call = (move self).header("Content-Type", content_type)
+        if call.failed != 0:
+            return move call
+        call.body.clear_mut()
+        if let Err(code) = call.body.extend_from_slice_mut(&call.allocator, bytes):
+            call.fail(7)
+        call.has_body = true
+        return move call
+
+    // The body, as the JSON of `value`.
+    pub fn json_body<T: Any + ToJson>(self: Call, value: &T) -> Call:
+        var call = move self
+        if call.failed != 0:
+            return move call
+        match to_json_text(value, &call.allocator, 16777216):
+            Ok(text):
+                call = (move call).body("application/json", text.as_bytes())
+                text.close()
+            Err(error):
+                call.fail(7)
+        return move call
+
+    pub fn close(self: Call):
+        let Call(method, target, fields, body, has_body, allocator, failed) = move self
+        target.close()
+        fields.close()
+        body.close()
+
+impl Discard for Call:
+    fn discard(self: Call):
+        self.close()
+
+// --- Responses ---
+
+// A whole response, owned: its status, its header lines and its body.
+pub sealed type ClientResponse:
+    status: U64
+    head: Vec<U8>
+    body: Vec<U8>
+
+impl ClientResponse:
+    pub fn status(self: &ClientResponse) -> U64:
+        return (*self).status
+
+    // Whether the status is 2xx.
+    pub fn success(self: &ClientResponse) -> Bool:
+        return (*self).status >= 200 && (*self).status < 300
+
+    // The value of the first header called `name`, in any case. Err(1): there is none.
+    pub fn header(self: &ClientResponse, name: &str) -> Result<Span, U64>:
+        let Ok(parts): ParsedResponseHead = http_head.head(Span.of((*self).head.as_slice())) else Err(bad):
+            return Err(1)
+        return http.header(parts.headers, name)
+
+    pub fn body(self: &ClientResponse) -> &[U8]:
+        return (*self).body.as_slice()
+
+    // The body as text. Err: it is not UTF-8, or there is no memory.
+    pub fn text(self: &ClientResponse, allocator: &Allocator) -> Result<String, U64>:
+        return String.from_utf8_bytes(allocator, (*self).body.as_slice())
+
+    pub fn close(self: ClientResponse):
+        let ClientResponse(status, head, body) = move self
+        head.close()
+        body.close()
+
+impl Discard for ClientResponse:
+    fn discard(self: ClientResponse):
+        self.close()
+
+// --- The client ---
+
+// What a client keeps beside its connection: its origin, its limits and its scratch space.
+type Kept:
+    origin: Text
+    config: ClientConfig
+    roots: Vec<U8>
+    transcript: Vec<U8>
+    plaintext: Vec<U8>
+    wire: Vec<U8>
+    head: Vec<U8>
+    body: Vec<U8>
+    line: Vec<U8>
+    // Connections opened so far.
+    opened: U64
+
+// A client for one HTTPS origin. One exchange at a time.
+pub sealed type HttpClient:
+    net: Net
+    rand: Rand
+    clock: Clock
+    allocator: Allocator
+    kept: Box<Kept>
+    session: Option<SecureSession>
+
+// The origin's `host:port`, as a `Net` grant is written.
+fn endpoint(allocator: &Allocator, origin: HttpOrigin) -> Result<String, U64>:
+    let Ok(authority): &str = origin.authority().as_str() else Err(code):
+        return Err(1)
+    var address = String.from_str(allocator, authority)?
+    if origin.port() == 443:
+        if let Err(code) = address.push_text(allocator, ":443"):
+            address.close()
+            return Err(code)
+    return Ok(move address)
+
+fn close_all(a: Vec<U8>, b: Vec<U8>, c: Vec<U8>, d: Vec<U8>, e: Vec<U8>, f: Vec<U8>, g: Vec<U8>):
+    a.close()
+    b.close()
+    c.close()
+    d.close()
+    e.close()
+    f.close()
+    g.close()
+
+fn space(allocator: &Allocator, bytes: U64) -> Vec<U8>:
+    let zero: U8 = 0
+    match Vec.filled(allocator, bytes, zero):
+        Ok(made):
+            return move made
+        Err(code):
+            return Vec.new()
+
+impl HttpClient:
+    // A client for `origin` (`https://host` or `https://host:port`). `net` must reach it;
+    // the client keeps a `Net` narrowed to that one endpoint. `roots` is the trust anchors
+    // a server's certificate must chain to (`tls_trust_pem.read_trust_bundle`): the client
+    // takes it, and gives it back to the allocator when closed or when not made.
+    pub fn new(net: &Net, origin: Text, roots: Vec<U8>, rand: &Rand, clock: &Clock, allocator: &Allocator, config: ClientConfig) -> Result<HttpClient, SetupError>:
+        if config.head_bytes < 64 || config.body_bytes == 0 || config.exchange_ms == 0 || config.head_bytes > 1048576 || config.body_bytes > 1073741824:
+            roots.close()
+            return Err(SetupBadConfig)
+        let Ok(parsed): HttpOrigin = url.parse_origin(Span.of(origin.as_str().as_bytes())) else Err(why):
+            roots.close()
+            match why:
+                InvalidScheme:
+                    return Err(OriginNotHttps)
+                _:
+                    return Err(OriginInvalid)
+        if !parsed.is_https():
+            roots.close()
+            return Err(OriginNotHttps)
+        let Ok(address): String = endpoint(allocator, parsed) else Err(code):
+            roots.close()
+            return Err(SetupNoMemory)
+        let narrowed = net.only(address.as_str())
+        address.close()
+        let Ok(own): Net = move narrowed else Err(error):
+            roots.close()
+            return Err(OriginNotGranted)
+        let transcript = space(allocator, 72704)
+        let plaintext = space(allocator, 16385)
+        let wire = space(allocator, 16406)
+        let head = space(allocator, config.head_bytes)
+        let body = space(allocator, config.body_bytes)
+        let line = space(allocator, 1024)
+        if transcript.len() == 0 || plaintext.len() == 0 || wire.len() == 0 || head.len() == 0 || body.len() == 0 || line.len() == 0:
+            close_all(move roots, move transcript, move plaintext, move wire, move head, move body, move line)
+            let closed = own.raw_close()
+            return Err(SetupNoMemory)
+        let boxed: Result<Box<Kept>, Kept> = memory.try_box(allocator, Kept(origin, config, move roots, move transcript, move plaintext, move wire, move head, move body, move line, 0))
+        let Ok(kept): Box<Kept> = move boxed else Err(back):
+            let Kept(text, bounds, a, b, c, d, e, f, g, count) = move back
+            close_all(move a, move b, move c, move d, move e, move f, move g)
+            let closed = own.raw_close()
+            return Err(SetupNoMemory)
+        return Ok(HttpClient(move own, rand.share(), clock.share(), allocator.share(), move kept, None))
+
+    pub fn get(self: &HttpClient, template: &str) -> Call:
+        return Call.begin(&(*self).allocator, "GET", template)
+
+    pub fn post(self: &HttpClient, template: &str) -> Call:
+        return Call.begin(&(*self).allocator, "POST", template)
+
+    pub fn put(self: &HttpClient, template: &str) -> Call:
+        return Call.begin(&(*self).allocator, "PUT", template)
+
+    pub fn delete(self: &HttpClient, template: &str) -> Call:
+        return Call.begin(&(*self).allocator, "DELETE", template)
+
+    // Connections opened so far: one, while the connection keeps being reused.
+    pub fn opened(self: &HttpClient) -> U64:
+        let kept: &Kept = memory.box_ref(&(*self).kept)
+        return (*kept).opened
+
+    // Whether a connection is kept for the next exchange.
+    pub fn connected(self: &HttpClient) -> Bool:
+        match &(*self).session:
+            Some(session):
+                return true
+            None:
+                return false
+
+    // Closes the kept connection, if there is one.
+    pub fn disconnect(self: &mut HttpClient):
+        var old: Option<SecureSession> = None
+        memory.exchange(&mut (*self).session, &mut old)
+        match move old:
+            Some(session):
+                session.close()
+            None:
+                return
+
+    // Sends the request and gives the whole response, whatever its status.
+    pub fn send(self: &mut HttpClient, call: Call) -> Result<ClientResponse, ClientError> suspends:
+        let Call(method, target, fields, body, has_body, allocator, failed) = move call
+        var path = move target
+        var unbound = false
+        for byte in path.as_slice():
+            if *byte == '{' || *byte == '}':
+                unbound = true
+        if failed != 0 || unbound:
+            path.close()
+            fields.close()
+            body.close()
+            if failed != 0:
+                return Err(RequestInvalid(request_error(failed)))
+            return Err(RequestInvalid(PlaceholderUnbound))
+        let outcome = (*self).run(method, &mut path, fields.as_slice(), body.as_slice(), has_body)
+        path.close()
+        fields.close()
+        body.close()
+        return move outcome
+
+    // Sends the request and gives the body of a successful response as text.
+    pub fn text(self: &mut HttpClient, call: Call) -> Result<String, ClientError> suspends:
+        let response = (*self).send(move call)?
+        if !response.success():
+            let status = response.status()
+            response.close()
+            return Err(StatusUnsuccessful(status))
+        let read = response.text(&(*self).allocator)
+        response.close()
+        match move read:
+            Ok(text):
+                return Ok(move text)
+            Err(code):
+                return Err(DecodeFailed(Malformed(0)))
+
+    // Sends the request, checks for a successful status, and decodes the body by `FromJson`.
+    pub fn json<T: Any + FromJson>(self: &mut HttpClient, call: Call) -> Result<T, ClientError> suspends:
+        let text = (*self).text(move call)?
+        let decoded: Result<T, JsonError> = from_json_text(&text, &(*self).allocator)
+        text.close()
+        match move decoded:
+            Ok(value):
+                return Ok(move value)
+            Err(error):
+                return Err(DecodeFailed(error))
+
+    // The exchange, redirects included, under one deadline.
+    fn run(self: &mut HttpClient, method: Text, path: &mut Vec<U8>, fields: &[U8], body: &[U8], has_body: Bool) -> Result<ClientResponse, ClientError> suspends:
+        let kept: &Kept = memory.box_ref(&(*self).kept)
+        let config = (*kept).config
+        let due = (*self).clock.now_ms() + config.exchange_ms
+        let timer = (*self).clock.timer(due)
+        let outcome = (*self).follow(method, path, fields, body, has_body, config.redirects, timer, due)
+        (*self).clock.end_timer(timer)
+        return move outcome
+
+    fn follow(self: &mut HttpClient, method: Text, path: &mut Vec<U8>, fields: &[U8], body: &[U8], has_body: Bool, limit: U64, timer: U64, due: U64) -> Result<ClientResponse, ClientError> suspends:
+        var verb = method
+        var sending = has_body
+        var followed: U64 = 0
+        while true:
+            let payload = if sending:
+                body
+            else:
+                body.part(0, 0)
+            let response = (*self).once(verb, path.as_slice(), fields, payload, sending, timer, due)?
+            let status = response.status()
+            let redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+            if !redirect || limit == 0:
+                return Ok(move response)
+            if followed >= limit:
+                response.close()
+                (*self).disconnect()
+                return Err(ExchangeFailed(RedirectLimit))
+            let next = (*self).location(&response, path)
+            response.close()
+            if let Err(error) = next:
+                (*self).disconnect()
+                return Err(ExchangeFailed(error))
+            followed += 1
+            // 303, and 301 or 302 after anything but GET, become a GET with no body; 307
+            // and 308 repeat the request.
+            if status == 303 || ((status == 301 || status == 302) && !Span.of(verb.as_str().as_bytes()).equals_text("GET")):
+                verb = "GET"
+                sending = false
+        return Err(ExchangeFailed(RedirectLimit))
+
+    // Puts the target a redirect names into `path`. Only this origin over HTTPS is followed:
+    // a path, or an `https://` URL whose scheme, host and port are the client's own.
+    fn location(self: &HttpClient, response: &ClientResponse, path: &mut Vec<U8>) -> Result<(), ExchangeError>:
+        let Ok(place): Span = response.header("location") else Err(code):
+            return Err(RedirectRefused)
+        var resource = place
+        if place.len() == 0 || place.len() > 8192:
+            return Err(RedirectRefused)
+        if place.byte_or_end(0) != '/':
+            let Ok(there): HttpUrl = url.parse_url(place) else Err(why):
+                return Err(RedirectRefused)
+            let kept: &Kept = memory.box_ref(&(*self).kept)
+            let Ok(here): HttpOrigin = url.parse_origin(Span.of((*kept).origin.as_str().as_bytes())) else Err(why):
+                return Err(RedirectRefused)
+            let other = there.origin()
+            if !other.is_https() || other.port() != here.port() || !same_host(other.hostname(), here.hostname()):
+                return Err(RedirectRefused)
+            resource = there.resource()
+            if resource.len() == 0:
+                return Err(RedirectRefused)
+        else if place.len() > 1 && place.byte_or_end(1) == '/':
+            // `//host/...` names another authority.
+            return Err(RedirectRefused)
+        for byte in resource.as_bytes():
+            if *byte <= 32 || *byte >= 127 || *byte == '#' || *byte == '{' || *byte == '}':
+                return Err(RedirectRefused)
+        path.clear_mut()
+        if let Err(code) = path.extend_from_slice_mut(&(*self).allocator, resource.as_bytes()):
+            return Err(ExchangeNoMemory)
+        return Ok(())
+
+    // One request and its response on the kept connection, or on a new one.
+    fn once(self: &mut HttpClient, method: Text, path: &[U8], fields: &[U8], body: &[U8], has_body: Bool, timer: U64, due: U64) -> Result<ClientResponse, ClientError> suspends:
+        let Ok(head): Vec<U8> = (*self).request_head(method, path, fields, body.len(), has_body) else Err(error):
+            return Err(error)
+        // A kept connection is checked before it is given anything. One that has ended is
+        // replaced here, with nothing of this request sent on it.
+        var usable = false
+        if let Some(session) = &mut (*self).session:
+            usable = session.idle()
+        if !usable:
+            (*self).disconnect()
+            if let Err(error) = (*self).connect(due):
+                head.close()
+                return Err(ExchangeFailed(error))
+        let outcome = (*self).exchange(head.as_slice(), body, Span.of(method.as_str().as_bytes()).equals_text("HEAD"), timer, due)
+        head.close()
+        match move outcome:
+            Ok(pair):
+                let (response, reusable) = move pair
+                if !reusable:
+                    (*self).disconnect()
+                return Ok(move response)
+            Err(error):
+                (*self).disconnect()
+                return Err(error)
+
+    fn request_head(self: &HttpClient, method: Text, path: &[U8], fields: &[U8], length: U64, has_body: Bool) -> Result<Vec<U8>, ClientError>:
+        let kept: &Kept = memory.box_ref(&(*self).kept)
+        let Ok(parsed): HttpOrigin = url.parse_origin(Span.of((*kept).origin.as_str().as_bytes())) else Err(why):
+            return Err(RequestInvalid(TargetNotRelative))
+        var head: Vec<U8> = Vec.new()
+        if let Err(code) = head_into(&mut head, &(*self).allocator, method.as_str().as_bytes(), path, parsed.authority().as_bytes(), fields, length, has_body):
+            head.close()
+            return Err(RequestInvalid(RequestNoMemory))
+        if head.len() > 32768:
+            head.close()
+            return Err(RequestInvalid(RequestTooLong))
+        return Ok(move head)
+
+    // Dials the origin and authenticates it. The handshake's reads and writes do not pause.
+    fn connect(self: &mut HttpClient, due: U64) -> Result<(), ExchangeError>:
+        if (*self).clock.now_ms() >= due:
+            return Err(ExchangeTimedOut)
+        let kept: &mut Kept = memory.box_mut(&mut (*self).kept)
+        let Ok(parsed): HttpOrigin = url.parse_origin(Span.of((*kept).origin.as_str().as_bytes())) else Err(why):
+            return Err(HandshakeRefused)
+        let made = https_client.connect(&(*self).net, parsed, (*kept).roots.as_slice(), &(*self).rand, &(*self).clock, &(*self).allocator, (*kept).transcript.as_mut_slice(), (*kept).plaintext.as_mut_slice(), (*kept).wire.as_mut_slice())
+        match move made:
+            Ok(session):
+                var fresh: Option<SecureSession> = Some(move session)
+                memory.exchange(&mut (*self).session, &mut fresh)
+                match move fresh:
+                    Some(old):
+                        old.close()
+                    None:
+                        ()
+                let counted: &mut Kept = memory.box_mut(&mut (*self).kept)
+                (*counted).opened += 1
+                return Ok(())
+            Err(error):
+                match error:
+                    TcpConnectFailed(code):
+                        return Err(ConnectFailed(code))
+                    _:
+                        return Err(HandshakeRefused)
+
+    // Writes the request and reads the response on the connection. true with the response:
+    // the connection may carry another exchange.
+    fn exchange(self: &mut HttpClient, head: &[U8], body: &[U8], head_only: Bool, timer: U64, due: U64) -> Result<(ClientResponse, Bool), ClientError> suspends:
+        match &mut (*self).session:
+            Some(session):
+                return exchange_on(session, memory.box_mut(&mut (*self).kept), &(*self).clock, &(*self).allocator, head, body, head_only, timer, due)
+            None:
+                return Err(ExchangeFailed(WriteFailed))
+
+    // Closes the connection and gives the client's memory back.
+    pub fn close(self: HttpClient):
+        let HttpClient(net, rand, clock, allocator, kept, session) = move self
+        match move session:
+            Some(open):
+                open.close()
+            None:
+                ()
+        let Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, count) = memory.unbox(move kept)
+        close_all(move roots, move transcript, move plaintext, move wire, move head, move body, move line)
+        let closed = net.raw_close()
+
+// Work that holds a client and is dropped unstarted gives it back whole.
+impl Discard for HttpClient:
+    fn discard(self: HttpClient):
+        self.close()
+
+fn same_host(a: Span, b: Span) -> Bool:
+    if a.len() != b.len():
+        return false
+    for index in 0..a.len():
+        var x = a.byte_or_end(index)
+        var y = b.byte_or_end(index)
+        if x >= 'A' && x <= 'Z':
+            x += 32
+        if y >= 'A' && y <= 'Z':
+            y += 32
+        if x != y:
+            return false
+    return true
+
+fn push_number(out: &mut Vec<U8>, allocator: &Allocator, value: U64) -> Result<(), U64>:
+    return value.segment(out, allocator)
+
+// The request head: the client's own fields, then the caller's.
+fn head_into(head: &mut Vec<U8>, allocator: &Allocator, method: &[U8], path: &[U8], authority: &[U8], fields: &[U8], length: U64, has_body: Bool) -> Result<(), U64>:
+    head.extend_from_slice_mut(allocator, method)?
+    head.extend_from_slice_mut(allocator, " ".as_bytes())?
+    head.extend_from_slice_mut(allocator, path)?
+    head.extend_from_slice_mut(allocator, " HTTP/1.1\r\nHost: ".as_bytes())?
+    head.extend_from_slice_mut(allocator, authority)?
+    head.extend_from_slice_mut(allocator, "\r\n".as_bytes())?
+    if has_body || Span.of(method).equals_text("POST") || Span.of(method).equals_text("PUT"):
+        head.extend_from_slice_mut(allocator, "Content-Length: ".as_bytes())?
+        push_number(head, allocator, length)?
+        head.extend_from_slice_mut(allocator, "\r\n".as_bytes())?
+    head.extend_from_slice_mut(allocator, fields)?
+    return head.extend_from_slice_mut(allocator, "\r\n".as_bytes())
+
+fn exchange_on(session: &mut SecureSession, kept: &mut Kept, clock: &Clock, allocator: &Allocator, head: &[U8], body: &[U8], head_only: Bool, timer: U64, due: U64) -> Result<(ClientResponse, Bool), ClientError> suspends:
+    if let Err(error) = session.write(head, (*kept).plaintext.as_mut_slice(), (*kept).wire.as_mut_slice()):
+        return Err(ExchangeFailed(WriteFailed))
+    if body.len() != 0:
+        if let Err(error) = session.write(body, (*kept).plaintext.as_mut_slice(), (*kept).wire.as_mut_slice()):
+            return Err(ExchangeFailed(WriteFailed))
+    var decoder = http_framing.response_decoder()
+    if head_only:
+        decoder = http_framing.head_response_decoder()
+    var ended = false
+    while !decoder.complete():
+        // Wait for the socket or the deadline; a cancel ends the exchange here.
+        pause(ALSO + timer)
+        if pause_for(session.read_entry()) == CANCELLED:
+            return Err(ExchangeFailed(ExchangeCancelled))
+        if clock.now_ms() >= due:
+            return Err(ExchangeFailed(ExchangeTimedOut))
+        let Ok(step): SessionRead = session.read_available((*kept).plaintext.as_mut_slice(), (*kept).wire.as_mut_slice()) else Err(error):
+            return Err(ExchangeFailed(ReadFailed))
+        match step:
+            ReadNothing:
+                continue
+            ReadClosed:
+                ended = true
+                if let Err(reason) = decoder.finish():
+                    return Err(ExchangeFailed(ResponseInvalid))
+            ReadBytes(count):
+                if let Err(reason) = decoder.push_bytes((*kept).plaintext.as_slice().part(0, count), (*kept).head.as_mut_slice(), (*kept).body.as_mut_slice(), (*kept).line.as_mut_slice()):
+                    match reason:
+                        HeaderLimit:
+                            return Err(LimitExceeded(HeadOverLimit))
+                        BodyLimit:
+                            return Err(LimitExceeded(BodyOverLimit))
+                        _:
+                            return Err(ExchangeFailed(ResponseInvalid))
+    let raw = Span.of((*kept).head.as_slice().part(0, decoder.head_len()))
+    // Reused only when the framing said where the response ended, the peer did not
+    // close, and neither side asked to.
+    var reusable = !ended && raw.starts_with_text("HTTP/1.1 ")
+    if let Ok(parts) = http_head.head(raw):
+        if let Ok(option) = http.header(parts.headers, "connection"):
+            if !option.equals_text_ignore_ascii_case("keep-alive"):
+                reusable = false
+    else:
+        reusable = false
+    var head_copy: Vec<U8> = Vec.new()
+    var body_copy: Vec<U8> = Vec.new()
+    var copied = true
+    if let Err(code) = head_copy.extend_from_slice_mut(allocator, (*kept).head.as_slice().part(0, decoder.head_len())):
+        copied = false
+    if copied:
+        if let Err(code) = body_copy.extend_from_slice_mut(allocator, (*kept).body.as_slice().part(0, decoder.body_len())):
+            copied = false
+    if !copied:
+        head_copy.close()
+        body_copy.close()
+        return Err(ExchangeFailed(ExchangeNoMemory))
+    return Ok((ClientResponse(decoder.status(), move head_copy, move body_copy), reusable))

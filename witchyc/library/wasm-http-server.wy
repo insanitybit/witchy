@@ -438,8 +438,13 @@ impl Reply:
     pub fn number(self: &mut Reply, value: U64):
         if (*self).failed != 0:
             return
+        var digits: U64 = 1
+        var rest = value / 10
+        while rest > 0:
+            digits += 1
+            rest = rest / 10
         let used = (*self).body.byte_len()
-        if used > (*self).limit || 20 > (*self).limit - used:
+        if used > (*self).limit || digits > (*self).limit - used:
             (*self).fail(2)
             return
         if let Err(_) = (*self).body.push_decimal(&(*self).allocator, value):

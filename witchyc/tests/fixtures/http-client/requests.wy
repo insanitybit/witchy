@@ -1,0 +1,104 @@
+// What the client refuses before anything is sent, and how a failed connection reads: each
+// is its own error, and none of them reaches the network but the last.
+import console
+import net
+import tasks
+import vec
+import string
+import rand
+import discard
+import discard_core
+import http_client
+
+fn kind(outcome: Result<String, ClientError>) -> U64:
+    match move outcome:
+        Ok(text):
+            text.close()
+            return 0
+        Err(error):
+            match error:
+                RequestInvalid(why):
+                    match why:
+                        TargetNotRelative:
+                            return 1
+                        PlaceholderUnbound:
+                            return 2
+                        PlaceholderUnknown:
+                            return 3
+                        PathValueInvalid:
+                            return 4
+                        HeaderInvalid:
+                            return 5
+                        RequestTooLong:
+                            return 6
+                        RequestNoMemory:
+                            return 7
+                ExchangeFailed(why):
+                    match why:
+                        ConnectFailed(code):
+                            return 20
+                        _:
+                            return 21
+                _:
+                    return 30
+
+fn work(console: Console<Write>, net: Net, rand: Rand, clock: Clock, allocator: Allocator) suspends:
+    let roots: Vec<U8> = Vec.new()
+    match HttpClient.new(&net, "https://localhost:47999", move roots, &rand, &clock, &allocator, client_config()):
+        Ok(made):
+            var api = move made
+            let id: U64 = 7
+            let dots: Text = ".."
+            let dot: Text = "."
+            let empty: Text = ""
+            console.print("not relative ${kind(api.text(api.get("users")))} ${kind(api.text(api.get("https://elsewhere.test/")))}")
+            console.print("unbound ${kind(api.text(api.get("/users/{id}")))} ${kind(api.text(api.get("/users/{id}/posts/{post}").path("id", &id)))}")
+            console.print("unknown ${kind(api.text(api.get("/users/{id}").path("user", &id)))} ${kind(api.text(api.get("/users/{id}").path("id", &id).path("id", &id)))}")
+            console.print("path value ${kind(api.text(api.get("/users/{id}").path("id", &dots)))} ${kind(api.text(api.get("/users/{id}").path("id", &dot)))} ${kind(api.text(api.get("/users/{id}").path("id", &empty)))}")
+            console.print("header ${kind(api.text(api.get("/").header("Host", "x")))} ${kind(api.text(api.get("/").header("Content-Length", "0")))} ${kind(api.text(api.get("/").header("X A", "b")))} ${kind(api.text(api.get("/").header("X-A", "b\r\nX-B: c")))}")
+            console.print("first reason kept ${kind(api.text(api.get("nowhere").path("id", &dots).header("Host", "x")))}")
+            console.print("opened ${api.opened()} connected ${api.connected()}")
+            // Nothing listens there: the one request that is made fails to connect.
+            console.print("connect ${kind(api.text(api.get("/users/{id}").path("id", &id)))} connected ${api.connected()}")
+            api.close()
+        Err(error):
+            console.line("no client")
+    let closed = net.raw_close()
+
+fn setup(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, allocator: &Allocator, origin: Text, config: ClientConfig):
+    let roots: Vec<U8> = Vec.new()
+    match HttpClient.new(net, origin, move roots, rand, clock, allocator, config):
+        Ok(made):
+            made.close()
+            console.print("${origin}: made")
+        Err(error):
+            match error:
+                OriginNotHttps:
+                    console.print("${origin}: not HTTPS")
+                OriginInvalid:
+                    console.print("${origin}: not an origin")
+                OriginNotGranted:
+                    console.print("${origin}: not granted")
+                SetupNoMemory:
+                    console.print("${origin}: no memory")
+                SetupBadConfig:
+                    console.print("${origin}: bad limits")
+
+fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator: Allocator):
+    setup(&console, &net, &random, &clock, &allocator, "https://localhost:47999", client_config())
+    setup(&console, &net, &random, &clock, &allocator, "http://localhost:47999", client_config())
+    setup(&console, &net, &random, &clock, &allocator, "https://localhost:47999/api", client_config())
+    setup(&console, &net, &random, &clock, &allocator, "https://elsewhere.test", client_config())
+    var none = client_config()
+    none.body_bytes = 0
+    setup(&console, &net, &random, &clock, &allocator, "https://localhost:47999", none)
+    let Ok(own): Net = net.only("localhost:47999") else Err(error):
+        return
+    let dice: Rand = random.share()
+    let timer: Clock = clock.share()
+    let shared: Allocator = allocator.share()
+    match run_task_net(&allocator, &net, 262144, fn() -> (): work(move console, move own, move dice, move timer, move shared)):
+        Ok(reported):
+            return
+        Err(code):
+            return

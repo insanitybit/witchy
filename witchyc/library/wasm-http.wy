@@ -150,6 +150,10 @@ impl RequestHeaders:
         (*self).has_content_type = (*self).has_content_type || content_type
         return Ok(())
 
+    // The fields as they are written in a request head, each ending in CRLF.
+    pub fn encoded(self: &RequestHeaders) -> &str:
+        return (*self).encoded.as_str()
+
     pub fn close(self: RequestHeaders):
         let RequestHeaders(encoded, has_content_type) = move self
         encoded.close()

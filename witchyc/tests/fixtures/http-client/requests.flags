@@ -1,0 +1,2 @@
+build: --heap-pages=32
+run: --net=localhost:47999 --rand --clock --memory-pages=64 --module-bytes=1048576 --fuel=400000000 --deadline-ms=8000
