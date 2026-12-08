@@ -1,0 +1,11 @@
+// A type that does not say how it is discarded is still handed on or closed by hand.
+import console
+import string
+
+type Holder:
+    text: String
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let held = Holder(String.from_str(&allocator, "kept")?)
+    console.print_int(1)
+    return Ok(())

@@ -29,6 +29,41 @@ section 8): disposal is asked for, not an invisible destructor, and every exit
 performs exactly one disposition. The disposer is `Discard.discard`, which
 `String`, `Vec<T>`, `HashMap`, `Heap` and the JSON tree implement.
 
+## The end of a scope does the same, unasked
+
+A `let`, a `var`, a `let Ok(name) = value else`, a `let name = value?`, a match
+arm's binding and a parameter taken by value are each disposed of where their
+scope ends, as a destructor would be: at the end of the block, at a `return`,
+at a `?` that hands an error back, and at a `break` or `continue` that leaves
+it. Nothing is written for it.
+
+```
+fn total(allocator: &Allocator, count: U64) -> Result<U64, U64>:
+    let squares = numbers(allocator, count)?
+    let name = String.from_str(allocator, "sum")?
+    ...
+    if sum > 100:
+        return Err(3)
+    return Ok(sum + name.byte_len())
+```
+
+The rules are the ones below for `using`: an owner handed on is not disposed
+of, one handed on in only one branch is disposed of at the end of the other,
+and a value a `return` reads is worked out before the disposal. The disposal
+is `Discard.discard`, made by the language, so the file need not import where
+it is declared. What differs from `using` is what happens when it cannot be
+made. A `using` block refuses a type with no `Discard`. A scope's end leaves
+such a value to the rule for owners, and it is refused where it is left
+(`cleanup/no-discard.refused.wy`): a `Task`, a socket that reports on close
+and a `Vec` of owners are still ended by a call the program writes.
+
+`Vec<T>`'s `Discard` is in `import discard`, since the `Vec` file imports
+nothing; a program that never imports it is told so where a `Vec` is left.
+Every other library type carries its own.
+
+`using` is still the way to end an owner before its scope does.
+(`cleanup/scope-end.wy`, `cleanup/scope-end-moved.wy`.)
+
 ## Handing the owner on
 
 Each exit disposes of the owner exactly once. Where every path to an exit has

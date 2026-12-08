@@ -4259,3 +4259,22 @@ admits exactly that type beside `() -> ()`. With a declared supervisor, a
 worker that returns `Err` ends its connection as a failed one. This is the
 shape "An exit status: design only" set out; "main must return unit" is
 gone.
+
+## An owner is disposed of where its scope ends (2026-12-08)
+
+Reverses "no implicit disposal" (open decision 5 of the language and
+runtime design). A binding, a match arm's binding and a parameter taken by
+value are disposed of at every way out of their scope when the type has a
+`Discard` and the value is still held: docs/wasm-using.md. It is the
+`using` rewrite applied to every binding in one walk of the function
+(`src/compiler/using.rs`), so the disposal is an ordinary checked call that
+the authority report, the suspension check and the proofs see. A type with
+no `Discard` is refused where it is left, as before. Refusals that existed
+only to ask for a hand-written close are gone ("this `?` returns early
+while ... still holds an owner", for a type that can be discarded).
+
+Measured on the whole Wasm corpus, warm, the pass on and off in one binary:
+19.5, 20.1, 20.3 s on; 19.5, 19.4, 19.8, 20.1 s off.
+
+Not yet: a `Vec` needs `import discard` in the program; a temporary that
+holds an owner and is not bound is still refused.

@@ -48,7 +48,7 @@ impl Checker<'_> {
                         .is_some_and(|sig| sig.public || sig.module == self.module)).map(|m| (shown, m))
                 });
                 let call = match (&how, what.strip_prefix('`').and_then(|w| w.strip_suffix('`'))) {
-                    (Some((_, "discard")), Some(name)) => format!(" (`{name}.discard()`, with `import discard`)"),
+                    (Some((_, "discard")), Some(name)) => format!(" (`import discard` disposes of `{name}` where its scope ends)"),
                     (Some((_, m)), Some(name)) => format!(" (`{name}.{m}()`)"),
                     (Some((ty, m)), None) => format!(" (a `{ty}` with `.{m}()`)"),
                     _ => String::new(),

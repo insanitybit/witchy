@@ -309,6 +309,7 @@ fn check_bodies(
                 own_keeps: sig.keeps.clone(),
                 scope_kept: Vec::new(),
                 kept_sink: false,
+                dropping: false,
                 loop_starts: Vec::new(),
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),
@@ -494,6 +495,11 @@ fn check_bodies(
             checker.labels(&mut source_body,&mut assertion_sites,&f.name)?;
             deref_lets(&mut source_body);
             if sig.result != Ty::Unit { source_body = tail(source_body); }
+            // Each parameter's scope is the body: an owner taken by value and still held
+            // where the function ends is disposed of there.
+            let taken: Vec<String> = f.parameters.iter().map(|parameter| parameter.0.clone()).collect();
+            source_body = crate::compiler::using::parameters(source_body, &taken, &f.result)?;
+            checker.note_disposers(&source_body);
             let checked = checker.block(&source_body);
             // Fail closed: a caller that asked for a hint and went on without one must not decide
             // what the program means, or which refusal is shown, once the work has run out.

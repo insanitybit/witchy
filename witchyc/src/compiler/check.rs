@@ -402,6 +402,9 @@ struct Checker<'a> {
     scope_kept: Vec<(u32, u32)>,
     /// Whether the value being checked is given to a function that may end such an owner.
     kept_sink: bool,
+    /// Checking the `discard` a scope's end makes: it is the language's call, so the file
+    /// need not import where `discard` is declared.
+    dropping: bool,
     /// For each loop being checked, how many locals there were when it began.
     loop_starts: Vec<u32>,
     /// Its parameters' names, for refusals.

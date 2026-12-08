@@ -1,0 +1,16 @@
+// A value handed on is not disposed of where its scope ends, and one handed on in only one
+// branch is disposed of at the end of the other.
+import console
+import string
+
+fn keep(text: String) -> U64:
+    return text.byte_len()
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let first = String.from_str(&allocator, "one")?
+    let second = String.from_str(&allocator, "three")?
+    var total: U64 = keep(first)
+    if total > 2:
+        total = total + keep(second)
+    console.print_int(total)
+    return Ok(())

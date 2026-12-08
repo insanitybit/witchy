@@ -85,7 +85,7 @@ impl Checker<'_> {
     /// A call of `name`, resolved to `sig`, that this file cannot make because it does not
     /// import the declaring file.
     pub(super) fn out_of_reach(&self, name: &str, sig: &Signature, span: &std::ops::Range<usize>) -> Option<Diagnostic> {
-        if self.reach.language.contains(name) { return None; }
+        if self.dropping || self.reach.language.contains(name) { return None; }
         // `#Trait.method`: a blanket impl's method (`impl<T> Trait for T`), found through the
         // trait whatever the value's type: in reach where the impl's file is, or where it is
         // written in the trait's own file of this package or the standard library (review of

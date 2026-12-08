@@ -1,0 +1,28 @@
+// Owners are disposed of where their scope ends, as a destructor would: at the end of the
+// block, at an early `return`, and at a `?` that hands an error back. Nothing is closed by
+// hand. A `Vec` is disposed of by `import discard`, which holds how; a `String` by its own file.
+import console
+import vec
+import string
+import discard
+
+fn numbers(allocator: &Allocator, count: U64) -> Result<Vec<U64>, U64>:
+    var made: Vec<U64> = Vec.with_capacity(allocator, count)?
+    for n in 0..count:
+        made.push_mut(allocator, n * n)?
+    return Ok(made)
+
+fn total(allocator: &Allocator, count: U64) -> Result<U64, U64>:
+    let squares = numbers(allocator, count)?
+    let name = String.from_str(allocator, "sum")?
+    var sum: U64 = 0
+    for n in &squares:
+        sum = sum + *n
+    if sum > 100:
+        return Err(3)
+    return Ok(sum + name.byte_len())
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    console.print_int(total(&allocator, 5)?)
+    console.print_int(total(&allocator, 9)?)
+    return Ok(())

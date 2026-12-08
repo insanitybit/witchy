@@ -6,7 +6,7 @@ use super::*;
 
 impl Checker<'_> {
     /// Records the disposal call of each `using` name in an expanded block.
-    fn note_disposers(&mut self, body: &[a::Statement]) {
+    pub(super) fn note_disposers(&mut self, body: &[a::Statement]) {
         for statement in body {
             match statement {
                 a::Statement::Dispose { name, call } => { self.disposers.entry(name.clone()).or_insert_with(|| call.clone()); }
@@ -16,6 +16,38 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+    }
+    /// The method a scope-end disposal is written with, if `call` is one.
+    fn scope_end(call: &a::Expr) -> Option<&str> {
+        let a::Expression::Call(callee, _) = &call.kind else { return None };
+        let a::Expression::Field(_, method) = &callee.kind else { return None };
+        [crate::compiler::using::DROP, crate::compiler::using::DROP_LATE].into_iter().find(|m| m == method)
+    }
+    /// `name.discard()` for a scope-end disposal of `name`.
+    fn discard_call(call: &a::Expr) -> a::Expr {
+        let mut real = call.clone();
+        if let a::Expression::Call(callee, _) = &mut real.kind && let a::Expression::Field(_, method) = &mut callee.kind { *method = "discard".into(); }
+        real
+    }
+    /// Whether the end of `name`'s scope disposes of it here: an owner with a `Discard`,
+    /// still held on every path to this point.
+    fn to_drop(&mut self, name: &str) -> bool {
+        let Some(local) = self.scope.get(name).copied() else { return false };
+        if matches!(local.ty, Ty::Borrow { .. }) { return false; }
+        let p = self.layouts.properties(local.ty);
+        if p.copy || p.implicit_discard || self.flow.held(local.id) != Some(true) { return false; }
+        self.satisfies(local.ty, "Discard", &[]).is_ok()
+    }
+    /// At `index`: scope-end disposals, one at least of them for a `return` that reads its
+    /// owner and that would be made, then that `return`. Its place in `body`.
+    fn late_disposals(&mut self, body: &[a::Statement], index: usize) -> Option<usize> {
+        let mut end = index;
+        let mut late = false;
+        while let Some(a::Statement::Dispose { name, call }) = body.get(end) {
+            if Self::scope_end(call) == Some(crate::compiler::using::DROP_LATE) && self.to_drop(name) { late = true; }
+            end += 1;
+        }
+        (late && end > index && matches!(body.get(end), Some(a::Statement::Return(Some(_))))).then_some(end)
     }
     /// The `using` owners in scope that were held when a branching statement began.
     fn cleanup_names(&self, starting: &Flow) -> Vec<(u32, String, a::Expr)> {
@@ -30,11 +62,13 @@ impl Checker<'_> {
     /// and the state is as it was.
     fn checked_disposal(&mut self, name: &str, call: &a::Expr, keep: bool) -> Option<Vec<Stmt>> {
         let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
+        // A disposal tried and put back is not work the function does.
+        let counted = self.nodes;
         let checked = self.block(&[a::Statement::Dispose { name: name.to_owned(), call: call.clone() }]);
         match checked {
             Ok((statements, _)) if keep => Some(statements),
-            Ok((statements, _)) => { (self.flow, self.loans, self.holds, self.carried) = saved; Some(statements) }
-            Err(_) => { (self.flow, self.loans, self.holds, self.carried) = saved; None }
+            Ok((statements, _)) => { (self.flow, self.loans, self.holds, self.carried) = saved; self.nodes = counted; Some(statements) }
+            Err(_) => { (self.flow, self.loans, self.holds, self.carried) = saved; self.nodes = counted; None }
         }
     }
     /// For each `using` owner still held at the end of a branch: its checked disposal, not
@@ -43,6 +77,7 @@ impl Checker<'_> {
         let mut out = Vec::new();
         for (slot, name, call) in self.cleanup_names(starting) {
             if only.is_some_and(|slots| !slots.contains(&slot)) || self.flow.held(slot) != Some(true) { continue; }
+            if Self::scope_end(&call).is_some() && !self.to_drop(&name) { continue; }
             if let Some(disposal) = self.checked_disposal(&name, &call, false) { out.push((slot, disposal)); }
         }
         out
@@ -76,12 +111,37 @@ impl Checker<'_> {
             }
         }
         let looping = self.loop_starts.len();
+        let mut skip = 0;
         for (index, stmt) in body.iter().enumerate() {
+            if index < skip { continue; }
+            // Disposals a scope's end asks for, then a `return` whose value reads one of the
+            // owners: where one is to be made, the value is worked out first.
+            if let Some(end) = self.late_disposals(body, index) {
+                let a::Statement::Return(Some(value)) = &body[end] else { unreachable!() };
+                let hidden = format!("?using{}.{}", value.span.start, value.span.end);
+                let mut ordered = vec![a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(self.written_result.clone()), value: value.clone(), proof: None }];
+                ordered.extend(body[index..end].iter().map(|disposal| match disposal {
+                    a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() => {
+                        let mut early = call.clone();
+                        if let a::Expression::Call(callee, _) = &mut early.kind && let a::Expression::Field(_, method) = &mut callee.kind { *method = crate::compiler::using::DROP.into(); }
+                        a::Statement::Dispose { name: name.clone(), call: early }
+                    }
+                    other => other.clone(),
+                }));
+                let held = a::Expr { kind: a::Expression::Name(hidden), span: value.span.clone() };
+                ordered.push(a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value.span.clone() })));
+                let (inner, inner_returns) = self.block(&ordered)?;
+                out.extend(inner);
+                returns |= inner_returns;
+                skip = end + 1;
+                continue;
+            }
             // A loop's condition, header and body run again after what the body did.
             self.loop_starts.truncate(looping);
             if matches!(stmt, a::Statement::While { .. } | a::Statement::For { .. }) { self.loop_starts.push(self.locals.len() as u32); }
             if index > 0 { self.settle(&mut watch, index - 1, body); }
-            self.count()?;
+            // A scope's end where there is nothing to dispose of is no work of the function's.
+            if !matches!(stmt, a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() && !self.to_drop(name)) { self.count()?; }
             // A refusal of the statement itself (a type, a name) is placed at its own first
             // expression, not at the last one checked before it.
             if let Some(span) = leading(stmt) { self.at = span; }
@@ -349,6 +409,21 @@ impl Checker<'_> {
                     returns |= inner_returns;
                 }
                 a::Statement::Using { .. } => unreachable!("expanded at the start of the block"),
+                a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() => {
+                    // A scope's end: `discard` where the value has one and is still held on
+                    // every path here. Anything else is left to the rules for owners.
+                    if self.to_drop(name) {
+                        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
+                        let real = Self::discard_call(call);
+                        self.dropping = true;
+                        let checked = self.expr(&real);
+                        self.dropping = false;
+                        match checked {
+                            Ok(value) => out.push(Stmt::Eval(value)),
+                            Err(_) => (self.flow, self.loans, self.holds, self.carried) = saved,
+                        }
+                    }
+                }
                 a::Statement::Dispose { name, call } => {
                     let local = *self.scope.get(name).ok_or_else(|| error("a `using` name is not in scope at its exit"))?;
                     let held = if self.layouts.properties(local.ty).copy { Some(true) } else { self.flow.held(local.id) };

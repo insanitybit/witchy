@@ -80,6 +80,7 @@ pub(super) fn only_handed_on(f: &a::Function, name: &str) -> bool {
             S::Choose { inner, .. } => all(std::slice::from_ref(inner), name),
             S::Using { value, body, .. } => ok(value, name, false) && all(body, name),
             S::Block(body) => all(body, name),
+            S::Dispose { call, .. } if matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(_, m) if m.starts_with("?drop"))) => true,
             S::Dispose { name: held, call } => held != name && ok(call, name, false),
             S::Proof(_) | S::Break | S::Continue | S::Unreachable(_) => true,
             S::Assert(_) => false,
@@ -105,7 +106,9 @@ fn statement(s: &a::Statement, name: &str) -> bool {
         S::Proof(_) | S::Break | S::Continue | S::Unreachable(_) => false,
         S::Using { value, body, .. } => expr(value, name) || block(body, name),
         S::Block(body) => block(body, name),
-        S::Dispose { name: held, .. } => held == name,
+        // A disposal a scope's end asks for is not a use: a reference's loan ends at its last
+        // use, and such a disposal is made only for an owner.
+        S::Dispose { name: held, call } => held == name && !matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(_, m) if m.starts_with("?drop"))),
         // Unread here, so assumed to name everything: the loan only lasts longer.
         S::Assert(_) => true,
     }
