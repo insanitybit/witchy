@@ -3,8 +3,8 @@
 pub pure fn es256_point(encoded: &[U8], output: &mut [U8; 65]) -> Bool:
     if encoded.len() != 77 || encoded[0] != 165:
         return false
-    var index: U64 = 1
-    var present: U64 = 0
+    let mut index: U64 = 1
+    let mut present: U64 = 0
     (*output)[0] = 4
     for entry in 0..5:
         if encoded.len() - index < 2:

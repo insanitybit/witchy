@@ -15,11 +15,11 @@ type Line:
 fn name(allocator: &Allocator, who: Text) -> Result<String, U64>:
     let Ok(made): String = String.new(allocator) else Err(code):
         return Err(code)
-    var text = move made
+    let mut text = made
     if let Err(_) = text.push_text(allocator, who):
         text.close()
         return Err(1)
-    Ok(move text)
+    Ok(text)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let entries = [
@@ -31,7 +31,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     ]
     let Ok(made): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(code):
         return
-    var balances = move made
+    let mut balances = made
     for e in entries:
         let Ok(key): String = name(&allocator, e.who) else Err(code):
             break
@@ -39,19 +39,19 @@ fn main(console: Console<Write>, allocator: Allocator):
             *balance = if e.credit: *balance + e.amount else: *balance - e.amount
             key.close()
         else:
-            match balances.insert(move key, if e.credit: 100 + e.amount else: 100 - e.amount):
+            match balances.insert(key, if e.credit: 100 + e.amount else: 100 - e.amount):
                 Ok:
                     ()
                 Err(entry):
-                    discard(move entry)
+                    discard(entry)
     let Ok(made_names): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(code):
         balances.discard()
         return
-    var names = move made_names
+    let mut names = made_names
     while let Ok(entry) = balances.take_any():
-        let Entry(who, balance) = move entry
+        let Entry(who, balance) = entry
         console.print("${balance}")
-        match names.push_mut(&allocator, move who):
+        match names.push_mut(&allocator, who):
             Ok:
                 ()
             Err(back):

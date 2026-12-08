@@ -19,23 +19,23 @@ fn scalar(flag: Bool) -> U64:
 
 fn recover(data: Box<U64>, flag: Bool) -> Result<Box<U64>, Box<U64>>:
     if flag:
-        return Ok(move data)
-    return Err(move data)
+        return Ok(data)
+    return Err(data)
 
 fn ordinary_cleanup(allocator: &Allocator) -> U64:
     let made: Result<Box<()>, ()> = memory.try_box(allocator, ())
-    match move made:
+    match made:
         Ok(temporary):
-            memory.unbox(move temporary)
+            memory.unbox(temporary)
         Err(original):
             return 5
     return 5
 
 fn owned(allocator: &Allocator, data: Box<U64>, flag: Bool) -> Result<Box<U64>, Box<U64>>:
-    let Ok(value) = recover(move data, flag) else Err(retained):
+    let Ok(value) = recover(data, flag) else Err(retained):
         let marker = ordinary_cleanup(allocator)
-        return Err(move retained)
-    return Ok(move value)
+        return Err(retained)
+    return Ok(value)
 
 fn optional(flag: Bool) -> Option<U64>:
     if flag:
@@ -54,13 +54,13 @@ type Signalled:
 fn signal(console: Console<Write>, flag: Bool) -> Result<Signalled, Signalled>:
     console.print_int(17)
     if flag:
-        return Ok(Signalled(move console, 19))
-    return Err(Signalled(move console, 23))
+        return Ok(Signalled(console, 19))
+    return Err(Signalled(console, 23))
 
 fn observed(console: Console<Write>, flag: Bool) -> Signalled:
-    let Ok(value) = signal(move console, flag) else Err(retained):
-        return move retained
-    return move value
+    let Ok(value) = signal(console, flag) else Err(retained):
+        return retained
+    return value
 
 fn unused_guard(flag: Bool) -> U64:
     ensures result == 7 || result == 9
@@ -76,21 +76,21 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(option_value(true))
     console.print_int(option_value(false))
     let allocation: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(data) = move allocation else Err(_):
+    let Ok(data) = allocation else Err(_):
         unreachable
-    match owned(&allocator, move data, true):
+    match owned(&allocator, data, true):
         Ok(kept):
-            match owned(&allocator, move kept, false):
+            match owned(&allocator, kept, false):
                 Ok(unexpected):
-                    let _ = memory.unbox(move unexpected)
+                    let _ = memory.unbox(unexpected)
                 Err(retained):
-                    console.print_int(memory.unbox(move retained))
+                    console.print_int(memory.unbox(retained))
         Err(unexpected):
-            let _ = memory.unbox(move unexpected)
-    let first = observed(move console, true)
+            let _ = memory.unbox(unexpected)
+    let first = observed(console, true)
     let first_number = first.number
-    let second = observed(move first.console, false)
+    let second = observed(first.console, false)
     let second_number = second.number
-    let returned_console = move second.console
+    let returned_console = second.console
     returned_console.print_int(first_number)
     returned_console.print_int(second_number)

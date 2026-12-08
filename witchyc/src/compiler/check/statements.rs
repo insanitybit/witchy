@@ -278,7 +278,7 @@ impl Checker<'_> {
                     // outright (a dropped `Result` is otherwise refused). What holds an owner
                     // cannot be dropped this way either.
                     let ignored = name == "_";
-                    if ignored && *mutable { return Err(error("`let _ = ...` drops a value; `var _` would name a variable nothing can read")); }
+                    if ignored && *mutable { return Err(error("`let _ = ...` drops a value; `let mut _` would name a variable nothing can read")); }
                     if !ignored && self.scope.contains_key(name) {
                         return Err(error(shadowed(name, self.bound_at.get(name.as_str()).copied())));
                     }
@@ -294,7 +294,7 @@ impl Checker<'_> {
                     } else {
                         match self.expr(value) {
                             Ok(value) => value,
-                            // `var names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
+                            // `let mut names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
                             // later: the first later method call says what the type arguments are.
                             Err(e) if e.message == "generic call has ambiguous type arguments" || e.message.contains("is already a reference: pass") => match self.later_use(name, value, &body[index + 1..])? {
                                 Some(expected) => self.expect(value, expected)?,
@@ -337,7 +337,7 @@ impl Checker<'_> {
                     // of copies is opened by reading it (`*item`).
                     let read;
                     let value = match self.hint(value) {
-                        // A `let` through a shared reference only: `var (a, b) = r` or a `&mut`
+                        // A `let` through a shared reference only: `let mut (a, b) = r` or a `&mut`
                         // would look as if it changed `*r` (review).
                         Some(Ty::Borrow { pointee, mutable: false }) if annotation.is_none() && !*mutable && self.layouts.is_anonymous(pointee.ty()) && self.layouts.properties(pointee.ty()).copy => {
                             read = a::Expr { kind: a::Expression::Unary("*", Box::new(value.clone())), span: value.span.clone() };
@@ -350,7 +350,7 @@ impl Checker<'_> {
                         None => self.expr(value)?,
                     };
                     let mutable = *mutable;
-                    if matches!(value.ty, Ty::Borrow { .. }) { return Err(error("opening by label requires an anonymous record, and this is a reference to one: read it first, `var (a, b) = *r`, so the copies are plainly copies")); }
+                    if matches!(value.ty, Ty::Borrow { .. }) { return Err(error("opening by label requires an anonymous record, and this is a reference to one: read it first, `let mut (a, b) = *r`, so the copies are plainly copies")); }
                     if !self.layouts.is_anonymous(value.ty) { return Err(error("opening by label requires an anonymous record; a named record is opened with `let Name(a, b) = value`")); }
                     let fields = self.layouts.get(value.ty).unwrap().fields.clone();
                     if fields.len() != bound.len() {
@@ -398,13 +398,13 @@ impl Checker<'_> {
                     let expired = self.expire_visible().map_err(|e| match &self.try_exit {
                         Some(at) if e.message.contains("still holds an owner when it goes out of scope") => {
                             let what = e.message.split(" still holds").next().unwrap_or("a value");
-                            Diagnostic::new(e.code, at.clone(), format!("this `?` returns early while {what} still holds an owner: bind it with `using var name: Type = value:` so it is discarded on every way out, or match the error and close it first"))
+                            Diagnostic::new(e.code, at.clone(), format!("this `?` returns early while {what} still holds an owner: bind it with `using mut name: Type = value:` so it is discarded on every way out, or match the error and close it first"))
                         }
                         // A `return` the author wrote: the refusal is at it, and says where the owner was bound.
                         None if e.message.contains("still holds an owner when it goes out of scope") && e.span != (0..0) => match &written_at {
                             Some(at) if *at != e.span && e.message.starts_with('`') => {
                                 let what = e.message.split(" still holds").next().unwrap_or("a value");
-                                Diagnostic::new(e.code, at.clone(), format!("this `return` leaves while {what} (bound at ⟪at {}⟫) still holds an owner: hand it on, or close or discard it before returning, or bind it with `using var name: Type = value:` so it is discarded on every way out", e.span.start))
+                                Diagnostic::new(e.code, at.clone(), format!("this `return` leaves while {what} (bound at ⟪at {}⟫) still holds an owner: hand it on, or close or discard it before returning, or bind it with `using mut name: Type = value:` so it is discarded on every way out", e.span.start))
                             }
                             _ => e,
                         },
@@ -534,21 +534,28 @@ impl Checker<'_> {
                     let [value] = args.as_slice() else { return Err(Diagnostic::new("W0401", span.clone(), "`memory.vacant` takes one value: the one that is proved to hold no owner")); };
                     out.extend(self.vacant_discard(&a::Expr { kind: a::Expression::Unit, span: span.clone() }, value)?);
                 }
-                // A value nobody binds that owns something is disposed of where its statement
-                // ends, as a temporary is.
-                a::Statement::Expr(expression) if self.hint(expression).is_some_and(|ty| self.layouts.result_sum(ty).is_none() && self.discardable(ty).is_err()
-                    && matches!(self.drop_way(ty, 0), DropWay::Discard | DropWay::Fields | DropWay::Variants)) => {
-                    let at = expression.span.clone();
-                    let name = format!("_unnamed{}_{}", at.start, at.end);
-                    let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
-                    let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
-                    let (made, _) = self.block(&[
-                        a::Statement::Bind { mutable: false, name: name.clone(), ty: None, value: expression.clone(), proof: None },
-                        a::Statement::Dispose { name, call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } },
-                    ])?;
-                    out.extend(made);
-                }
                 a::Statement::Expr(expression) => {
+                    // A value nobody binds that owns something is disposed of where its statement
+                    // ends, as a temporary is. Tried, and put back where the guess at its type
+                    // was wrong.
+                    if self.hint(expression).is_some_and(|ty| ty != Ty::Unit && self.layouts.result_sum(ty).is_none() && self.discardable(ty).is_err()) && self.hint(expression).is_some_and(|ty| self.droppable(ty)) {
+                        let at = expression.span.clone();
+                        let name = format!("_unnamed{}_{}", at.start, at.end);
+                        let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
+                        let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
+                        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone(), self.scope.clone(), self.locals.len(), self.nodes, self.temporaries.len());
+                        let tried = self.block(&[
+                            a::Statement::Bind { mutable: false, name: name.clone(), ty: None, value: expression.clone(), proof: None },
+                            a::Statement::Dispose { name, call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } },
+                        ]);
+                        match tried {
+                            Ok((made, _)) => { out.extend(made); continue; }
+                            Err(_) => {
+                                (self.flow, self.loans, self.holds, self.carried, self.scope) = (saved.0, saved.1, saved.2, saved.3, saved.4);
+                                self.locals.truncate(saved.5); self.nodes = saved.6; self.temporaries.truncate(saved.7);
+                            }
+                        }
+                    }
                     let value = self.expr(expression)?;
                     if self.assertion_result == Some(value.ty) {
                         return Err(Diagnostic::new("W0401", expression.span.clone(), "an assertion result must be returned, propagated or handled"));
@@ -619,7 +626,7 @@ impl Checker<'_> {
                     // `let _ = if ...:` and `let Ok(_): T = ... else ...:` name nothing, as the
                     // plain `let _ = value` does: the value is computed and nothing can read it.
                     let ignored = name == "_";
-                    if ignored && *mutable { return Err(error("`let _ = ...` drops a value; `var _` would name a variable nothing can read")); }
+                    if ignored && *mutable { return Err(error("`let _ = ...` drops a value; `let mut _` would name a variable nothing can read")); }
                     if !ignored && self.scope.contains_key(name) { return Err(error(shadowed(name, self.bound_at.get(name.as_str()).copied()))); }
                     let ty = match ty { Some(ty) => Some(self.layouts.ty_in(ty, self.definition, &self.generics)?), None => None };
                     self.yields.push((name.clone(), *mutable, ty, None));

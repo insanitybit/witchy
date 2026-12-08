@@ -9,7 +9,7 @@ fn tick(console: &Console<Write>, n: U64) -> U64:
 
 gen fn pairs(limit: U64) -> U64:
     for i in 0..limit:
-        var x: U64 = i
+        let mut x: U64 = i
         yield x * 10 + (if i % 2 == 0: 1 else: 2)
 
 fn step(n: U64) -> U64 suspends:
@@ -17,7 +17,7 @@ fn step(n: U64) -> U64 suspends:
     n + 1
 
 fn work(console: Console<Write>) suspends:
-    var x: U64 = 5
+    let mut x: U64 = 5
     let y = tick(&console, x) + (if x > 3: step(x) else: 0)
     console.print_int(y)
 
@@ -26,9 +26,9 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(v)
     let add = fn(a: U64, b: U64): a * 100 + (if b > 1: b else: 0)
     console.print_int(add(3, 4))
-    let Ok(made): Task = Task.spawn(&allocator, 4096, work, move console) else Err(back):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, work, console) else Err(back):
         return
-    var task = move made
+    let mut task = made
     while let Err(token) = task.step():
         ()
     task.close()

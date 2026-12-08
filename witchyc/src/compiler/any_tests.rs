@@ -6,21 +6,21 @@ const OBSERVE_ANY:&str="fn inspect<T: Any>(boxed: &Box<T>):\n    let item = memo
 const OBSERVE_COPY:&str="fn inspect<T>(boxed: &Box<T>):\n    let item = memory.box_ref(boxed)\n\n";
 const NESTED_BOX:&str=r#"fn main(allocator: Allocator):
     let child_result: Result<Box<U8>, U8> = memory.try_box(&allocator, 7)
-    let Ok(child) = move child_result else Err(_):
+    let Ok(child) = child_result else Err(_):
         return
-    let parent_result: Result<Box<Box<U8>>, Box<U8>> = memory.try_box(&allocator, move child)
-    match move parent_result:
+    let parent_result: Result<Box<Box<U8>>, Box<U8>> = memory.try_box(&allocator, child)
+    match parent_result:
         Ok(parent):
             inspect(&parent)
-            let inner = memory.unbox(move parent)
-            let _ = memory.unbox(move inner)
+            let inner = memory.unbox(parent)
+            let _ = memory.unbox(inner)
         Err(original):
-            let _ = memory.unbox(move original)
+            let _ = memory.unbox(original)
 "#;
 #[test]
 fn a_box_can_own_another_box_and_pass_through_any_parameters(){
     checked(&format!("{OBSERVE_ANY}{NESTED_BOX}")).unwrap();
-    checked("fn pass<T: Any>(item: T) -> T:\n    return move item\n\nfn main():\n    let x: U64 = pass(3)\n    return\n").unwrap();
+    checked("fn pass<T: Any>(item: T) -> T:\n    return item\n\nfn main():\n    let x: U64 = pass(3)\n    return\n").unwrap();
 }
 #[test]
 fn a_plain_type_parameter_still_means_copy_and_refuses_owners(){
@@ -30,33 +30,33 @@ fn a_plain_type_parameter_still_means_copy_and_refuses_owners(){
 fn an_any_body_cannot_copy_or_drop_its_values(){
     checked("fn pass<T: Any>(item: T) -> T:\n    return item\n\nfn main():\n    return\n").unwrap();
     assert!(refused("fn lose<T: Any>(item: T):\n    return\n\nfn main():\n    return\n").contains("discard"));
-    assert!(refused("fn both<T: Any>(item: T, sink: &mut Allocation<T>):\n    memory.init_unchecked(sink, 0, move item)\n    memory.init_unchecked(sink, 1, move item)\n    return\n\nfn main():\n    return\n").contains("moved"));
+    assert!(refused("fn both<T: Any>(item: T, sink: &mut Allocation<T>):\n    memory.init_unchecked(sink, 0, item)\n    memory.init_unchecked(sink, 1, item)\n    return\n\nfn main():\n    return\n").contains("moved"));
 }
 #[test]
 fn only_take_and_unchecked_init_touch_cells_that_may_own(){
     assert!(refused("fn peek<T: Any>(storage: &Allocation<T>) -> T:\n    return memory.get_unchecked(storage, 0)\n\nfn main():\n    return\n").contains("Copy storage"));
     assert!(refused("fn clear<T: Any>(storage: &mut Allocation<T>):\n    memory.take_prefix_unchecked(storage, 1)\n\nfn main():\n    return\n").contains("empties Copy elements only"));
-    checked("fn out<T: Any>(storage: Box<T>) -> T:\n    return memory.unbox(move storage)\n\nfn main():\n    return\n").unwrap();
+    checked("fn out<T: Any>(storage: Box<T>) -> T:\n    return memory.unbox(storage)\n\nfn main():\n    return\n").unwrap();
     assert!(refused("fn spill<T: Any>(storage: &mut Allocation<T>):\n    let _ = memory.take_unchecked(storage, 0)\n    return\n\nfn main():\n    return\n").contains("discard"));
 }
 const PAIR:&str="type Pair<T>:\n    left: Box<U8>\n    right: T\n\n";
-const CLOSE:&str="fn close(boxed: Box<U8>):\n    let _ = memory.unbox(move boxed)\n\n";
+const CLOSE:&str="fn close(boxed: Box<U8>):\n    let _ = memory.unbox(boxed)\n\n";
 #[test]
 fn a_record_with_several_owners_is_built_and_opened_whole(){
-    checked(&format!("{PAIR}{CLOSE}fn join(left: Box<U8>, right: Box<U8>) -> Pair<Box<U8>>:\n    return Pair(move left, move right)\n\nfn finish(pair: Pair<Box<U8>>):\n    let Pair(left, right) = move pair\n    close(move left)\n    close(move right)\n\nfn swap<T: Any>(pair: Pair<T>, other: Box<U8>) -> Pair<T>:\n    let Pair(left, right) = move pair\n    close(move left)\n    return Pair(move other, move right)\n\nfn main():\n    return\n")).unwrap();
+    checked(&format!("{PAIR}{CLOSE}fn join(left: Box<U8>, right: Box<U8>) -> Pair<Box<U8>>:\n    return Pair(left, right)\n\nfn finish(pair: Pair<Box<U8>>):\n    let Pair(left, right) = pair\n    close(left)\n    close(right)\n\nfn swap<T: Any>(pair: Pair<T>, other: Box<U8>) -> Pair<T>:\n    let Pair(left, right) = pair\n    close(left)\n    return Pair(other, right)\n\nfn main():\n    return\n")).unwrap();
     // A Copy field is simply read.
-    checked(&format!("{PAIR}{CLOSE}fn right(pair: Pair<U64>) -> U64:\n    let Pair(left, right) = move pair\n    close(move left)\n    return right\n\nfn main():\n    return\n")).unwrap();
+    checked(&format!("{PAIR}{CLOSE}fn right(pair: Pair<U64>) -> U64:\n    let Pair(left, right) = pair\n    close(left)\n    return right\n\nfn main():\n    return\n")).unwrap();
 }
 #[test]
 fn every_owner_in_an_opened_record_is_still_owed(){
     let finish=|body:&str|format!("{PAIR}{CLOSE}fn finish(pair: Pair<Box<U8>>):\n{body}\nfn main():\n    return\n");
-    assert!(refused(&finish("    let Pair(left, right) = move pair\n    close(move left)\n    return\n")).contains("discard"));
-    assert!(refused(&finish("    let Pair(left, right) = move pair\n    close(move left)\n    close(move right)\n    close(move left)\n    return\n")).contains("moved"));
-    assert!(refused(&finish("    let Pair(left, right) = move pair\n    let Pair(a, b) = move pair\n    return\n")).contains("moved"));
+    assert!(refused(&finish("    let Pair(left, right) = pair\n    close(left)\n    return\n")).contains("discard"));
+    assert!(refused(&finish("    let Pair(left, right) = pair\n    close(left)\n    close(right)\n    close(left)\n    return\n")).contains("moved"));
+    assert!(refused(&finish("    let Pair(left, right) = pair\n    let Pair(a, b) = pair\n    return\n")).contains("moved"));
     // Taking one owner out would lose the other.
-    assert!(refused(&finish("    let left = move pair.left\n    close(move left)\n    return\n")).contains("several owners"));
-    assert!(refused(&finish("    let Pair(left) = move pair\n    return\n")).contains("every field"));
-    assert!(refused(&format!("{PAIR}type Other:\n    left: Box<U8>\n    right: Box<U8>\n\n{CLOSE}fn finish(pair: Pair<Box<U8>>):\n    let Other(left, right) = move pair\n    return\n\nfn main():\n    return\n")).contains("named record type"));
+    assert!(refused(&finish("    let left = pair.left\n    close(left)\n    return\n")).contains("cannot move an owner out of"));
+    assert!(refused(&finish("    let Pair(left) = pair\n    return\n")).contains("every field"));
+    assert!(refused(&format!("{PAIR}type Other:\n    left: Box<U8>\n    right: Box<U8>\n\n{CLOSE}fn finish(pair: Pair<Box<U8>>):\n    let Other(left, right) = pair\n    return\n\nfn main():\n    return\n")).contains("named record type"));
 }
 #[test]
 fn a_bound_is_any_or_a_declared_trait(){

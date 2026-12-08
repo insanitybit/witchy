@@ -9,7 +9,7 @@ type Option<T>:
     None
 
 fn record(out: Option<Dir<Write>>, line: Text) -> Bool:
-    match move out:
+    match out:
         Some(dir):
             match dir.create("log.txt"):
                 Ok(file):
@@ -25,7 +25,7 @@ fn record(out: Option<Dir<Write>>, line: Text) -> Bool:
             return false
 
 fn main(console: Console<Write>, dir: Dir<Write>):
-    let wrote = record(Some(move dir), "started")
+    let wrote = record(Some(dir), "started")
     let skipped = record(None, "goes nowhere")
     if wrote:
         console.line("wrote")

@@ -6,7 +6,7 @@ type Seen:
     n: U64
 fn main():
     let p = Point(1)
-    var seen = Seen(&p, 1)
+    let mut seen = Seen(&p, 1)
     let r = &mut seen.n
     seen = Seen(&p, 2)
     *r = 5

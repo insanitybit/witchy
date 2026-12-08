@@ -35,7 +35,7 @@ impl VerifiedPackage:
         return &(*self).package_version
 
     pub fn close(self: VerifiedPackage):
-        let VerifiedPackage(payload, digest, name, version) = move self
+        let VerifiedPackage(payload, digest, name, version) = self
         payload.close()
         digest.close()
         name.close()
@@ -61,7 +61,7 @@ pub fn verify_release_package(input: &String, trust: &ReleaseTrust, name: &Strin
     else:
         check_target(&target, input, trust, name, version, now_ms / 1000, allocator)
     target.discard()
-    return move checked
+    return checked
 
 fn infer_target(target: &Json, bundle: &String, trust: &ReleaseTrust, now: U64, allocator: &Allocator) -> Result<VerifiedPackage, ReleaseError>:
     let Ok(approval): &Json = target.field("approval") else Err(code):
@@ -102,7 +102,7 @@ fn check_target(target: &Json, bundle: &String, trust: &ReleaseTrust, name: &Str
     let Ok(package): Vec<U8> = decode_field(target, "package", allocator, 1048576) else Err(code):
         return Err(InvalidPackage)
     let calculated = package_digest(package.as_slice(), name, version, allocator)
-    let Ok(digest): String = move calculated else Err(error):
+    let Ok(digest): String = calculated else Err(error):
         package.close()
         return Err(error)
     if let Err(error) = check_evidence(target, bundle, trust, name, version, &digest, now, allocator):
@@ -118,7 +118,7 @@ fn check_target(target: &Json, bundle: &String, trust: &ReleaseTrust, name: &Str
         digest.close()
         package.close()
         return Err(EvidenceResourceFailure)
-    return Ok(VerifiedPackage(move package, move digest, move owned_name, move owned_version))
+    return Ok(VerifiedPackage(package, digest, owned_name, owned_version))
 
 pub fn package_digest(bytes: &[U8], name: &String, version: &String, allocator: &Allocator) -> Result<String, ReleaseError>:
     if let Err(error) = validate_package(bytes, name.span(), version.span(), allocator):
@@ -127,7 +127,7 @@ pub fn package_digest(bytes: &[U8], name: &String, version: &String, allocator: 
         return Err(InvalidPackage)
     let Ok(digest): String = digest_text(bytes, allocator) else Err(code):
         return Err(EvidenceResourceFailure)
-    return Ok(move digest)
+    return Ok(digest)
 
 fn check_evidence(target: &Json, bundle: &String, trust: &ReleaseTrust, name: &String, version: &String, digest: &String, now: U64, allocator: &Allocator) -> Result<(), ReleaseError>:
     let Ok(approval): &Json = target.field("approval") else Err(code):
@@ -230,7 +230,7 @@ fn check_signatures(target: &Json, trust: &ReleaseTrust, claim: ReleaseClaim, pu
 fn verify_publisher(key: &[U8], claim: ReleaseClaim, signature: &[U8], allocator: &Allocator) -> Result<(), ReleaseError>:
     let Ok(empty): String = String.with_capacity(allocator, 512) else Err(code):
         return Err(EvidenceResourceFailure)
-    var message = move empty
+    let mut message = empty
     let prepared = publisher_message(&mut message, claim, allocator)
     let checked = check_message(key, signature, &message, prepared)
     message.close()
@@ -271,7 +271,7 @@ fn verify_witness(trust: &ReleaseTrust, claim: ReleaseClaim, publisher: &[U8], a
 fn check_witness(key: &[U8], claim: ReleaseClaim, publisher: &[U8], approval: &Json, attested_at: U64, signature: &[U8], allocator: &Allocator) -> Result<(), ReleaseError>:
     let Ok(empty): String = String.with_capacity(allocator, 768) else Err(code):
         return Err(EvidenceResourceFailure)
-    var message = move empty
+    let mut message = empty
     let prepared = witness_message(&mut message, claim, publisher, approval, attested_at, allocator)
     let checked = check_message(key, signature, &message, prepared)
     message.close()

@@ -2,7 +2,7 @@
 //! (docs/wasm-exchange.md).
 //!
 //! The checker writes `place = value` as `held = value; memory.exchange(&mut place, &mut held);
-//! match move held:` with an empty arm for each variant that holds no owner and `unreachable`
+//! match held:` with an empty arm for each variant that holds no owner and `unreachable`
 //! for the others. Once the function's proof is accepted (`proved_unreachable`: every explicit
 //! trap in it has its own kernel-checked obligation), the arms that trap are never taken, the
 //! others do nothing, and `held` is moved away, so nothing can read it again. What is left is
@@ -64,7 +64,7 @@ fn assignment(window: &[Stmt], marked: &BTreeSet<u32>) -> bool {
 mod tests {
     use super::*;
     const TYPES: &str = "type Slot<T>:\n    Vacant\n    Full(T)\n\ntype Either<T>:\n    Left(T)\n    Right(T)\n\ntype Shelf<T>:\n    count: U64\n    slot: Slot<T>\n    side: Either<T>\n\n";
-    const REFILL: &str = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    var held: Slot<T> = Vacant\n    memory.exchange(&mut (*shelf).slot, &mut held)\n    (*shelf).slot = Full(move item)\n    return move held\n\n";
+    const REFILL: &str = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let mut held: Slot<T> = Vacant\n    memory.exchange(&mut (*shelf).slot, &mut held)\n    (*shelf).slot = Full(item)\n    return held\n\n";
     fn checked(body: &str) -> Result<Program, crate::diagnostic::Diagnostic> {
         let source = format!("{TYPES}{body}");
         super::super::concrete::program(crate::compiler::check::program(&crate::compiler::parse(&source)?)?)
@@ -80,7 +80,7 @@ mod tests {
     }
     #[test]
     fn an_owner_assignment_is_one_store_only_where_the_function_is_proved() {
-        let mut program = checked(&format!("{REFILL}fn main():\n    var shelf: Shelf<U64> = Shelf(0, Full(7), Left(1))\n    let old = refill(&mut shelf, 9)\n")).unwrap();
+        let mut program = checked(&format!("{REFILL}fn main():\n    let mut shelf: Shelf<U64> = Shelf(0, Full(7), Left(1))\n    let old = refill(&mut shelf, 9)\n")).unwrap();
         let count = |program: &Program| program.functions.iter().map(|f| exchanges(&f.body)).sum::<usize>();
         // The emptying exchange and the one the assignment is written as.
         assert_eq!(count(&program), 2);
@@ -93,8 +93,8 @@ mod tests {
     }
     /// The assignment written out by hand, as the checker writes it: the same three statements,
     /// through a local of the author's own.
-    const BY_HAND: &str = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    var held: Slot<T> = Vacant\n    memory.exchange(&mut (*shelf).slot, &mut held)\n    var incoming: Slot<T> = Full(move item)\n    memory.exchange(&mut (*shelf).slot, &mut incoming)\n    match move incoming:\n        Vacant:\nARM        Full(lost):\n            unreachable\n    return move held\n\n";
-    const MAIN: &str = "fn main():\n    var shelf: Shelf<U64> = Shelf(0, Full(7), Left(1))\n    let old = refill(&mut shelf, 9)\n";
+    const BY_HAND: &str = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let mut held: Slot<T> = Vacant\n    memory.exchange(&mut (*shelf).slot, &mut held)\n    let mut incoming: Slot<T> = Full(item)\n    memory.exchange(&mut (*shelf).slot, &mut incoming)\n    match incoming:\n        Vacant:\nARM        Full(lost):\n            unreachable\n    return held\n\n";
+    const MAIN: &str = "fn main():\n    let mut shelf: Shelf<U64> = Shelf(0, Full(7), Left(1))\n    let old = refill(&mut shelf, 9)\n";
     #[test]
     fn only_the_checkers_own_statements_become_a_store() {
         let count = |program: &Program| program.functions.iter().map(|f| exchanges(&f.body)).sum::<usize>();
@@ -102,7 +102,7 @@ mod tests {
         let mut program = checked(&format!("{REFILL}{MAIN}")).unwrap();
         assert_eq!(program.functions.iter().map(|f| f.overwrites.len()).sum::<usize>(), 1);
         // By hand, in the same shape (every arm traps), and with an arm that does something: no mark, and both exchanges stay whatever is proved.
-        let trapping = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    var incoming: Slot<T> = Full(move item)\n    memory.exchange(&mut (*shelf).slot, &mut incoming)\n    match move incoming:\n        Vacant:\n            unreachable\n        Full(lost):\n            unreachable\n\n".to_string();
+        let trapping = "fn refill<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let mut incoming: Slot<T> = Full(item)\n    memory.exchange(&mut (*shelf).slot, &mut incoming)\n    match incoming:\n        Vacant:\n            unreachable\n        Full(lost):\n            unreachable\n\n".to_string();
         for (arm, by_hand, left) in [("every arm traps", trapping, 1), ("an arm with an effect", BY_HAND.replace("ARM", "            (*shelf).count = 77\n"), 2)] {
             let mut by_hand = checked(&format!("{by_hand}{MAIN}")).unwrap();
             assert!(by_hand.functions.iter().all(|f| f.overwrites.is_empty()));
@@ -126,11 +126,11 @@ mod tests {
     #[test]
     fn an_owner_assignment_is_refused_where_it_must_lose_an_owner_or_cannot_be_proved() {
         let refused = |body: &str| checked(body).expect_err(body).message.to_string();
-        assert!(refused("fn put<T: Any>(shelf: &mut Shelf<T>, item: T):\n    (*shelf).side = Left(move item)\n\nfn main():\n    return\n").contains("no variant without one"));
-        assert!(refused("fn put<T: Any>(shelf: &mut Shelf<T>, other: Shelf<T>):\n    *shelf = move other\n\nfn main():\n    return\n").contains("no variant without one"));
+        assert!(refused("fn put<T: Any>(shelf: &mut Shelf<T>, item: T):\n    (*shelf).side = Left(item)\n\nfn main():\n    return\n").contains("no variant without one"));
+        assert!(refused("fn put<T: Any>(shelf: &mut Shelf<T>, other: Shelf<T>):\n    *shelf = other\n\nfn main():\n    return\n").contains("no variant without one"));
         // The same authority as the exchange it is written as: not through a shared reference.
-        assert!(refused("fn put<T: Any>(shelf: &Shelf<T>, item: T):\n    (*shelf).slot = Full(move item)\n\nfn main():\n    return\n").contains("shared reference"));
+        assert!(refused("fn put<T: Any>(shelf: &Shelf<T>, item: T):\n    (*shelf).slot = Full(item)\n\nfn main():\n    return\n").contains("shared reference"));
         // The value moved the shelf away: the place is asked for again after it.
-        assert!(refused("fn eat<T: Any>(shelf: Shelf<T>, item: T) -> T:\n    unreachable\n\nfn put<T: Any>(shelf: Shelf<T>, item: T):\n    var mine = move shelf\n    mine.slot = Full(eat(move mine, move item))\n    unreachable\n\nfn main():\n    return\n").contains("moved"));
+        assert!(refused("fn eat<T: Any>(shelf: Shelf<T>, item: T) -> T:\n    unreachable\n\nfn put<T: Any>(shelf: Shelf<T>, item: T):\n    let mut mine = shelf\n    mine.slot = Full(eat(mine, item))\n    unreachable\n\nfn main():\n    return\n").contains("moved"));
     }
 }

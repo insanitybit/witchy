@@ -13,9 +13,9 @@ type Token:
     Close
 
 fn tokens(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
-    var out: Vec<Token> = Vec.with_capacity(allocator, 16)?
-    var number: U64 = 0
-    var reading = false
+    let mut out: Vec<Token> = Vec.with_capacity(allocator, 16)?
+    let mut number: U64 = 0
+    let mut reading = false
     for c in source.chars():
         if c >= 48 && c <= 57:
             number = number * 10 + (c - 48)
@@ -27,7 +27,7 @@ fn tokens(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
                 return Err(1)
             number = 0
             reading = false
-        var token = Plus
+        let mut token = Plus
         if c == 32:
             continue
         else if c == 43:
@@ -52,10 +52,10 @@ fn tokens(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
         if !push(&mut out, allocator, Number(number)):
             out.close()
             return Err(1)
-    return Ok(move out)
+    return Ok(out)
 
 fn push(out: &mut Vec<Token>, allocator: &Allocator, token: Token) -> Bool:
-    match out.push_mut(allocator, move token):
+    match out.push_mut(allocator, token):
         Ok:
             return true
         Err(back):
@@ -76,7 +76,7 @@ fn precedence(token: &Token) -> U64:
 
 // Evaluates from `at`; `at` moves past what was used.
 fn expression(tokens: &[Token], at: &mut U64, least: U64) -> Result<U64, U64>:
-    var left = primary(tokens, at)?
+    let mut left = primary(tokens, at)?
     while *at < tokens.len():
         let level = precedence(&tokens[*at])
         if level == 0 || level < least:
@@ -121,7 +121,7 @@ fn primary(tokens: &[Token], at: &mut U64) -> Result<U64, U64>:
 fn run(console: &Console<Write>, allocator: &Allocator, source: Text):
     match tokens(allocator, source):
         Ok(list):
-            var at: U64 = 0
+            let mut at: U64 = 0
             match expression(list.as_slice(), &mut at, 1):
                 Ok(value):
                     console.print("${value}")

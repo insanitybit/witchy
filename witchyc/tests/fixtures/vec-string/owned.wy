@@ -4,13 +4,13 @@ import "../../../library/wasm-vec.wy"
 
 fn text(console: &Console<Write>, allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
     let made: Result<String, U64> = String.new(allocator)
-    match move made:
+    match made:
         Ok(empty):
             match empty.push_scalar(allocator, first):
                 Ok(one):
                     match one.push_scalar(allocator, second):
                         Ok(two):
-                            return Ok(move two)
+                            return Ok(two)
                         Err(back):
                             back.close()
                             return Err(902)
@@ -21,9 +21,9 @@ fn text(console: &Console<Write>, allocator: &Allocator, first: U64, second: U64
             return Err(code)
 
 fn store(console: &Console<Write>, names: &mut Vec<String>, item: Result<String, U64>):
-    match move item:
+    match item:
         Ok(name):
-            match names.push_spare_mut(move name):
+            match names.push_spare_mut(name):
                 Ok:
                     return
                 Err(rejected):
@@ -50,20 +50,20 @@ fn drain(console: &Console<Write>, names: &mut Vec<String>):
 // Close every String, then the vector. Release only fails while a slot is
 // occupied, so a second round means the headers were wrong.
 fn finish(console: &Console<Write>, names: Vec<String>):
-    var rest = move names
+    let mut rest = names
     drain(console, &mut rest)
     match rest.try_release():
         Ok:
             console.print_int(1)
         Err(stuck):
             console.print_int(907)
-            finish(console, move stuck)
+            finish(console, stuck)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<String>, U64> = Vec.with_capacity(&allocator, 2)
-    match move made:
+    match made:
         Ok(empty):
-            var names = move empty
+            let mut names = empty
             store(&console, &mut names, text(&console, &allocator, 104, 105))
             store(&console, &mut names, text(&console, &allocator, 233, 10003))
             // No spare slot is left: the third String comes back and is closed.
@@ -74,6 +74,6 @@ fn main(console: Console<Write>, allocator: Allocator):
                 Ok:
                     console.print_int(906)
                 Err(kept):
-                    finish(&console, move kept)
+                    finish(&console, kept)
         Err(code):
             console.print_int(code)

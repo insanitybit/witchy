@@ -8,7 +8,7 @@ fn keep(a: &mut U64) -> &mut U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
         return
-    var v = move made
+    let mut v = made
     let s = v.as_mut_slice()
     let held = keep(s.cell(0))
     v.close()

@@ -9,9 +9,9 @@ type Shelf<T>:
     slot: Slot<T>
 
 fn clobber<T: Any>(shelf: &mut Shelf<T>, item: T):
-    (*shelf).slot = Full(move item)
+    (*shelf).slot = Full(item)
 
 fn main(out: Console<Write>):
-    var shelf: Shelf<U64> = Shelf(0, Full(7))
+    let mut shelf: Shelf<U64> = Shelf(0, Full(7))
     clobber(&mut shelf, 9)
     out.print_int(shelf.count)

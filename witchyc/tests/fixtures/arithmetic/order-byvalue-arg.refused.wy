@@ -25,7 +25,7 @@ fn over(x: U64) -> U64:
     ensures true
     proof:
         auto
-    var p = Pair(x, 0)
+    let mut p = Pair(x, 0)
     return inc(p, reset(&mut p.left))
 
 fn main(console: Console<Write>):

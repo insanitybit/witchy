@@ -99,9 +99,6 @@ impl Parser {
             Kind::Name(s) if s == "fn" && self.at(&Kind::Symbol("(")) => self.closure(token.span.clone(), false)?,
             // `once fn(...)`: work run once, though it takes nothing over (closure.rs).
             Kind::Name(s) if s == "once" && self.at(&Kind::Name("fn".into())) => { self.keyword("fn"); self.closure(token.span.clone(), true)? }
-            Kind::Name(s) if s == "move" => {
-                Expression::Unary("move", Box::new(self.expression(17)?))
-            }
             Kind::Name(s) => match self.constants.get(&s) { Some(value) => value.clone(), None => Expression::Name(s) },
             Kind::Symbol("(") => {
                 if self.symbol(")") {

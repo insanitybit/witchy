@@ -82,7 +82,7 @@ fn words(input: Span, width: U64) -> Result<Span, HelloError>:
     return Ok(parts.head)
 
 fn has(input: Span, value: U64) -> Bool:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at + 1 < input.len():
         if word(input, at) == value:
             return true
@@ -107,8 +107,8 @@ fn http11(input: Span) -> Result<Bool, HelloError>:
     let protocols = vector(input, 2)?
     if !protocols.tail.is_empty() || protocols.head.is_empty():
         return Err(Malformed)
-    var remaining = protocols.head
-    var found = false
+    let mut remaining = protocols.head
+    let mut found = false
     while !remaining.is_empty():
         let name = vector(remaining, 1)?
         if name.head.is_empty():
@@ -121,10 +121,10 @@ fn share(input: Span, profile: Profile) -> Result<Span, HelloError>:
     let shares = vector(input, 2)?
     if !shares.tail.is_empty():
         return Err(Malformed)
-    var groups: [U64; 64] = [0; 64]
-    var count: U64 = 0
-    var remaining = shares.head
-    var found = input.part(0, 0)
+    let mut groups: [U64; 64] = [0; 64]
+    let mut count: U64 = 0
+    let mut remaining = shares.head
+    let mut found = input.part(0, 0)
     while !remaining.is_empty():
         if remaining.len() < 4 || count == groups.slice().len():
             return Err(Malformed)
@@ -145,17 +145,17 @@ fn share(input: Span, profile: Profile) -> Result<Span, HelloError>:
     return Ok(found)
 
 fn negotiate(encoded: Span, session: Span, entries: Span, profile: Profile, allow_retry: Bool) -> Result<ClientHello, HelloError>:
-    var seen: [U64; 64] = [0; 64]
-    var count: U64 = 0
-    var remaining = entries
-    var selected = entries.part(0, 0)
-    var dns = selected
-    var version = false
-    var supported_group = false
-    var has_share = false
-    var ecdsa = false
-    var rsa = false
-    var alpn = false
+    let mut seen: [U64; 64] = [0; 64]
+    let mut count: U64 = 0
+    let mut remaining = entries
+    let mut selected = entries.part(0, 0)
+    let mut dns = selected
+    let mut version = false
+    let mut supported_group = false
+    let mut has_share = false
+    let mut ecdsa = false
+    let mut rsa = false
+    let mut alpn = false
     while !remaining.is_empty():
         if remaining.len() < 4 || count == seen.slice().len():
             return Err(Malformed)
@@ -253,7 +253,7 @@ fn same(left: Span, right: Span) -> Bool:
     return true
 
 fn next_stable_extension(entries: Span) -> Result<Halves, HelloError>:
-    var remaining = entries
+    let mut remaining = entries
     while !remaining.is_empty():
         if remaining.len() < 4:
             return Err(Malformed)
@@ -265,7 +265,7 @@ fn next_stable_extension(entries: Span) -> Result<Halves, HelloError>:
     return Ok(.{head: remaining, tail: remaining})
 
 fn single_retry_share(entries: Span) -> Result<Bool, HelloError>:
-    var remaining = entries
+    let mut remaining = entries
     while !remaining.is_empty():
         if remaining.len() < 4:
             return Err(Malformed)
@@ -288,8 +288,8 @@ pub fn parse_retry_client_hello(first: ClientHello, message: Span) -> Result<Cli
     let share_is_single = single_retry_share(new.extensions)?
     if !same(old.stable, new.stable) || !share_is_single:
         return Err(Malformed)
-    var left = old.extensions
-    var right = new.extensions
+    let mut left = old.extensions
+    let mut right = new.extensions
     while !left.is_empty() || !right.is_empty():
         let a = next_stable_extension(left)?
         let b = next_stable_extension(right)?

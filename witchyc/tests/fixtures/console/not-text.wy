@@ -5,13 +5,13 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-string.wy"
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
-    var faults: U64 = 0
-    var lines: U64 = 0
+    let mut faults: U64 = 0
+    let mut lines: U64 = 0
     for round in 0..20:
         text.clear()
         match input.read_line(&allocator, &mut text):

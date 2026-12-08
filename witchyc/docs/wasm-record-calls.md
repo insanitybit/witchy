@@ -11,7 +11,7 @@ fn utf8_lead(scalar: U64) -> U64:
 
     fn push_scalar(input: String, allocator: &Allocator, scalar: U64) -> Result<String, String>:
         ...
-        match utf8_push(allocator, move vector, U8.truncate(utf8_lead(scalar)), keep):
+        match utf8_push(allocator, vector, U8.truncate(utf8_lead(scalar)), keep):
 ```
 
 A function proved by the record model (library code that reads a sealed

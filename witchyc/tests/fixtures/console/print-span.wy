@@ -7,7 +7,7 @@ import span
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var name = move made
+    let mut name = made
     if let Err(_) = name.push_text(&allocator, "witchy"):
         name.close()
         return
@@ -16,7 +16,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(other): String = String.new(&allocator) else Err(code):
         name.close()
         return
-    var copy = move other
+    let mut copy = other
     if let Ok(_) = copy.push_format(&allocator, "<${name.span()}>"):
         console.write_string(&copy)
         console.print("")

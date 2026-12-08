@@ -15,7 +15,7 @@ fn same_bytes(made: &[U8], original: &[U8]) -> Bool:
 fn roundtrip(allocator: &Allocator, bytes: &[U8], expected: Text) -> Bool:
     let Ok(initial): String = String.new(allocator) else Err(code):
         return false
-    var encoded = move initial
+    let mut encoded = initial
     if let Err(code) = encoding.push_base64url(&mut encoded, allocator, bytes):
         encoded.close()
         return false
@@ -24,7 +24,7 @@ fn roundtrip(allocator: &Allocator, bytes: &[U8], expected: Text) -> Bool:
         return false
     let result = encoding.decode_base64url_bounded(allocator, encoded.as_bytes(), bytes.len())
     encoded.close()
-    let Ok(decoded): Vec<U8> = move result else Err(reason):
+    let Ok(decoded): Vec<U8> = result else Err(reason):
         return false
     let matches = same_bytes(decoded.as_slice(), bytes)
     decoded.close()
@@ -33,13 +33,13 @@ fn roundtrip(allocator: &Allocator, bytes: &[U8], expected: Text) -> Bool:
 fn rejects(allocator: &Allocator, input: Text, expected: U64) -> Bool:
     let Ok(initial): String = String.new(allocator) else Err(code):
         return false
-    var text = move initial
+    let mut text = initial
     if let Err(code) = text.push_text(allocator, input):
         text.close()
         return false
     let result = encoding.decode_base64url(allocator, text.as_bytes())
     text.close()
-    match move result:
+    match result:
         Ok(bytes):
             bytes.close()
             return false

@@ -58,7 +58,7 @@ pub fn verify_jwk_signature(document: &Json, kid: &String, message: &[U8], signa
 fn verify_key(key: &Json, message: &[U8], signature: &[U8], allocator: &Allocator) -> Result<(), U64>:
     let modulus = decode_jwk_field(key, "n", allocator, 1024)?
     let decoded = decode_jwk_field(key, "e", allocator, 4)
-    let Ok(exponent): Vec<U8> = move decoded else Err(code):
+    let Ok(exponent): Vec<U8> = decoded else Err(code):
         modulus.close()
         return Err(code)
     let valid = crypto.rsa_pkcs1_sha256_verify(modulus.as_slice(), exponent.as_slice(), message, signature)

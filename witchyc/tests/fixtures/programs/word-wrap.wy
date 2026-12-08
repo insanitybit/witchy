@@ -10,16 +10,16 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let width: U64 = 30
     let Ok(t): String = String.new(&allocator) else Err(e):
         return
-    var all = move t
+    let mut all = t
     let Ok(l): String = String.new(&allocator) else Err(e):
         all.close()
         return
-    var line = move l
+    let mut line = l
     let Ok(c): String = String.new(&allocator) else Err(e):
         all.close()
         line.close()
         return
-    var current = move c
+    let mut current = c
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -32,10 +32,10 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 break
             .NoRoom:
                 break
-    var count: U64 = 0
+    let mut count: U64 = 0
     for word in all.span().words():
         let length = word.to_string(&allocator)
-        match move length:
+        match length:
             Ok(w):
                 let have = current.scalar_count()
                 if have > 0 && have + 1 + w.scalar_count() > width:

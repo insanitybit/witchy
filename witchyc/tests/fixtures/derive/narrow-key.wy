@@ -12,7 +12,7 @@ type Key derive(Eq, Hash, Discard):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<Key, U64> = HashMap.new(&allocator, 8) else Err(code):
         return
-    var map = move made
+    let mut map = made
     match map.insert(Key(kind: 1, port: 80, on: true), 7):
         Ok:
             ()

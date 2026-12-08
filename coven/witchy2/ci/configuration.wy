@@ -16,7 +16,7 @@ pub fn checked_configuration(document: &String, key_set: &String, allocator: &Al
         return Err(104)
     let checked = encode_checked(&config, key_set, allocator)
     config.discard()
-    return move checked
+    return checked
 
 fn encode_checked(config: &Json, key_set: &String, allocator: &Allocator) -> Result<String, U64>:
     validate(config, key_set, allocator)?

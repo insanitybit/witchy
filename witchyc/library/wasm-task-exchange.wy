@@ -2,7 +2,7 @@
 // (`import task_exchange`, docs/wasm-task-exchange.md).
 //
 //     // the server, which owns `world`
-//     using var desk: Exchange<Command, Reply> = Exchange.new(&allocator, 16)?:
+//     using mut desk: Exchange<Command, Reply> = Exchange.new(&allocator, 16)?:
 //         let port = desk.port(&allocator)?          // moved into a task
 //         ...
 //         let (ticket, command) = desk.next()?
@@ -74,83 +74,83 @@ fn desk_get(word: U64, slot: U64, column: U64) -> U64:
     let owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_ref(&owner)
     let value = (*desk).slots[slot * WIDTH + column]
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
     return value
 
 fn desk_set(word: U64, slot: U64, column: U64, value: U64):
-    var owner: Box<Desk> = memory.box_from_word(word)
+    let mut owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_mut(&mut owner)
     (*desk).slots.index_set(slot * WIDTH + column, value)
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
 
 fn desk_capacity(word: U64) -> U64:
     let owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_ref(&owner)
     let count = (*desk).slots.len() / WIDTH
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
     return count
 
 fn desk_open(word: U64) -> Bool:
     let owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_ref(&owner)
     let open = (*desk).open
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
     return open
 
 fn desk_ports(word: U64) -> U64:
     let owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_ref(&owner)
     let ports = (*desk).ports
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
     return ports
 
 fn desk_held(word: U64) -> U64:
     let owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_ref(&owner)
     let held = (*desk).held
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
     return held
 
 fn desk_ports_add(word: U64, more: Bool):
-    var owner: Box<Desk> = memory.box_from_word(word)
+    let mut owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_mut(&mut owner)
     if more:
         (*desk).ports += 1
     else:
         (*desk).ports -= 1
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
 
 fn desk_shut(word: U64):
-    var owner: Box<Desk> = memory.box_from_word(word)
+    let mut owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_mut(&mut owner)
     (*desk).open = false
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
 
 // Marks a free slot as handed over, and gives it its place in the order.
 fn desk_queue(word: U64, slot: U64):
-    var owner: Box<Desk> = memory.box_from_word(word)
+    let mut owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_mut(&mut owner)
     let order = (*desk).sequence
     (*desk).sequence = order + 1
     (*desk).held += 1
     (*desk).slots.index_set(slot * WIDTH + STATE, QUEUED)
     (*desk).slots.index_set(slot * WIDTH + ORDER, order)
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
 
 // Frees a slot under a new generation: whatever named the request names nothing now.
 fn desk_free(word: U64, slot: U64):
-    var owner: Box<Desk> = memory.box_from_word(word)
+    let mut owner: Box<Desk> = memory.box_from_word(word)
     let desk = memory.box_mut(&mut owner)
     let generation = (*desk).slots[slot * WIDTH + GENERATION]
     (*desk).slots.index_set(slot * WIDTH + STATE, FREE)
     (*desk).slots.index_set(slot * WIDTH + GENERATION, generation + 1)
     (*desk).held -= 1
-    let kept = memory.box_into_word(move owner)
+    let kept = memory.box_into_word(owner)
 
 // The first free slot, or the capacity when there is none.
 fn desk_find_free(word: U64) -> U64:
     let count = desk_capacity(word)
-    var slot: U64 = 0
+    let mut slot: U64 = 0
     while slot < count && desk_get(word, slot, STATE) != FREE:
         slot += 1
     return slot
@@ -158,9 +158,9 @@ fn desk_find_free(word: U64) -> U64:
 // The slot handed over first among those not yet taken, or the capacity when there is none.
 fn desk_first(word: U64) -> U64:
     let count = desk_capacity(word)
-    var found = count
-    var least: U64 = 0
-    var slot: U64 = 0
+    let mut found = count
+    let mut least: U64 = 0
+    let mut slot: U64 = 0
     while slot < count:
         let state = desk_get(word, slot, STATE)
         if state == QUEUED || state == WITHDRAWN:
@@ -186,32 +186,32 @@ fn shut_key(word: U64) -> U64:
 // A cell that holds one value or none, as a word.
 fn cell_new<T: Any + Discard>(allocator: &Allocator, like: *const Option<T>) -> Result<U64, U64>:
     let none: Option<T> = None
-    let made: Result<Box<Option<T>>, Option<T>> = memory.try_box(allocator, move none)
-    match move made:
+    let made: Result<Box<Option<T>>, Option<T>> = memory.try_box(allocator, none)
+    match made:
         Ok(owner):
-            return Ok(memory.box_into_word(move owner))
+            return Ok(memory.box_into_word(owner))
         Err(lost):
             lost.discard()
             return Err(1)
 
 fn cell_put<T: Any + Discard>(word: U64, value: T):
-    var owner: Box<Option<T>> = memory.box_from_word(word)
+    let mut owner: Box<Option<T>> = memory.box_from_word(word)
     let place = memory.box_mut(&mut owner)
-    let before = place.replace(Some(move value))
-    let kept = memory.box_into_word(move owner)
+    let before = place.replace(Some(value))
+    let kept = memory.box_into_word(owner)
     before.discard()
 
 fn cell_take<T: Any + Discard>(word: U64, like: *const Option<T>) -> Option<T>:
-    var owner: Box<Option<T>> = memory.box_from_word(word)
+    let mut owner: Box<Option<T>> = memory.box_from_word(word)
     let place = memory.box_mut(&mut owner)
     let none: Option<T> = None
-    let before = place.replace(move none)
-    let kept = memory.box_into_word(move owner)
-    return move before
+    let before = place.replace(none)
+    let kept = memory.box_into_word(owner)
+    return before
 
 fn cell_end<T: Any + Discard>(word: U64, like: *const Option<T>):
     let owner: Box<Option<T>> = memory.box_from_word(word)
-    let last: Option<T> = memory.unbox(move owner)
+    let last: Option<T> = memory.unbox(owner)
     last.discard()
 
 // A request the server took: its slot and the slot's generation.
@@ -265,12 +265,12 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             return Err(2)
         let Ok(made): Vec<U64> = Vec.with_capacity(allocator, capacity * WIDTH) else Err(code):
             return Err(1)
-        var slots = move made
-        var failed = false
-        var slot: U64 = 0
+        let mut slots = made
+        let mut failed = false
+        let mut slot: U64 = 0
         while slot < capacity && !failed:
-            var command: U64 = 0
-            var reply: U64 = 0
+            let mut command: U64 = 0
+            let mut reply: U64 = 0
             match cell_new(allocator, commands):
                 Ok(word):
                     command = word
@@ -288,7 +288,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                     if let Err(_) = slots.push_spare_mut(*value):
                         unreachable
                 slot += 1
-        var asking: U64 = 0
+        let mut asking: U64 = 0
         if !failed:
             match request(allocator):
                 Ok(word):
@@ -296,15 +296,15 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                 Err(code):
                     failed = true
         if !failed:
-            let boxed: Result<Box<Desk>, Desk> = memory.try_box(allocator, Desk(move slots, 0, 0, true, 0))
-            match move boxed:
+            let boxed: Result<Box<Desk>, Desk> = memory.try_box(allocator, Desk(slots, 0, 0, true, 0))
+            match boxed:
                 Ok(owner):
-                    return Ok(Exchange(memory.box_into_word(move owner), asking, commands, replies))
+                    return Ok(Exchange(memory.box_into_word(owner), asking, commands, replies))
                 Err(lost):
-                    let Desk(back, sequence, ports, open, held) = move lost
-                    slots = move back
+                    let Desk(back, sequence, ports, open, held) = lost
+                    slots = back
                     end_request(asking)
-        var made_slots: U64 = 0
+        let mut made_slots: U64 = 0
         while made_slots < slot:
             cell_end(slots[made_slots * WIDTH + COMMAND], commands)
             cell_end(slots[made_slots * WIDTH + REPLY], replies)
@@ -339,27 +339,27 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
     // The next command, if one waits: the one handed over first. A command whose task has
     // gone is disposed of here, unapplied, and the one after it is looked at.
     pub fn try_next(exchange: &mut Exchange<C, R>) -> Result<Option<(Ticket, C)>, TakeError> suspends:
-        var freed = false
+        let mut freed = false
         let found = (*exchange).take(&mut freed)
         if freed:
             if let Err(_) = raise((*exchange).request, room_key((*exchange).desk)):
-                match move found:
+                match found:
                     Some(pair):
-                        let (ticket, command) = move pair
+                        let (ticket, command) = pair
                         command.discard()
                         return Err(Unscheduled)
                     None:
                         return Err(Unscheduled)
-        return Ok(move found)
+        return Ok(found)
 
     // `try_next` for an owner that is not a task but the code stepping them: it holds the
     // scheduler itself.
     pub fn try_next_on(exchange: &mut Exchange<C, R>, scheduler: &mut Scheduler, allocator: &Allocator) -> Option<(Ticket, C)>:
-        var freed = false
+        let mut freed = false
         let found = (*exchange).take(&mut freed)
         if freed:
             scheduler.raise(allocator, room_key((*exchange).desk))
-        return move found
+        return found
 
     fn take(exchange: &mut Exchange<C, R>, freed: &mut Bool) -> Option<(Ticket, C)>:
         let desk = (*exchange).desk
@@ -374,10 +374,10 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                 desk_free(desk, slot)
                 *freed = true
             else:
-                match move taken:
+                match taken:
                     Some(command):
                         desk_set(desk, slot, STATE, TAKEN)
-                        return Some((Ticket(slot, desk_get(desk, slot, GENERATION)), move command))
+                        return Some((Ticket(slot, desk_get(desk, slot, GENERATION)), command))
                     None:
                         unreachable
         return None
@@ -387,7 +387,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
         while true:
             match (*exchange).try_next()?:
                 Some(pair):
-                    return Ok(move pair)
+                    return Ok(pair)
                 None:
                     if pause_for((*exchange).entry()) == CANCELLED:
                         return Err(Stopped)
@@ -396,13 +396,13 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
     // Answers the request a ticket names. If its task has gone, or the ticket names a
     // request that has ended, the reply is disposed of here.
     pub fn reply(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) suspends:
-        let key = (*exchange).answer(ticket, move reply)
+        let key = (*exchange).answer(ticket, reply)
         if key != 0:
             let raised = raise((*exchange).request, key)
 
     // `reply` for an owner that is the code stepping the tasks.
     pub fn reply_on(exchange: &mut Exchange<C, R>, scheduler: &mut Scheduler, allocator: &Allocator, ticket: Ticket, reply: R):
-        let key = (*exchange).answer(ticket, move reply)
+        let key = (*exchange).answer(ticket, reply)
         if key != 0:
             scheduler.raise(allocator, key)
 
@@ -414,7 +414,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             return 0
         let state = desk_get(desk, ticket.slot, STATE)
         if state == TAKEN:
-            cell_put(desk_get(desk, ticket.slot, REPLY), move reply)
+            cell_put(desk_get(desk, ticket.slot, REPLY), reply)
             desk_set(desk, ticket.slot, STATE, REPLIED)
             return desk_get(desk, ticket.slot, COMMAND)
         reply.discard()
@@ -430,7 +430,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
         let desk = (*exchange).desk
         if !(*exchange).shut_slots():
             return
-        var slot: U64 = 0
+        let mut slot: U64 = 0
         while slot < desk_capacity(desk):
             let raised = raise((*exchange).request, desk_get(desk, slot, COMMAND))
             slot += 1
@@ -442,7 +442,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
         let desk = (*exchange).desk
         if !(*exchange).shut_slots():
             return
-        var slot: U64 = 0
+        let mut slot: U64 = 0
         while slot < desk_capacity(desk):
             scheduler.raise(allocator, desk_get(desk, slot, COMMAND))
             slot += 1
@@ -456,7 +456,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             return false
         desk_shut(desk)
         let count = desk_capacity(desk)
-        var slot: U64 = 0
+        let mut slot: U64 = 0
         while slot < count:
             let state = desk_get(desk, slot, STATE)
             if state == QUEUED || state == WITHDRAWN:
@@ -474,11 +474,11 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
     pub fn close(exchange: Exchange<C, R>) -> Result<(), Exchange<C, R>>:
         let desk = exchange.desk
         if desk_open(desk) || desk_ports(desk) > 0 || desk_held(desk) > 0:
-            return Err(move exchange)
-        let Exchange(word, asking, commands, replies) = move exchange
+            return Err(exchange)
+        let Exchange(word, asking, commands, replies) = exchange
         let owner: Box<Desk> = memory.box_from_word(word)
-        let Desk(slots, sequence, ports, open, held) = memory.unbox(move owner)
-        var slot: U64 = 0
+        let Desk(slots, sequence, ports, open, held) = memory.unbox(owner)
+        let mut slot: U64 = 0
         while slot < slots.len() / WIDTH:
             cell_end(slots[slot * WIDTH + COMMAND], commands)
             cell_end(slots[slot * WIDTH + REPLY], replies)
@@ -493,7 +493,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
 // port held anywhere else keeps this exit running the other tasks until it closes.
 impl<C: Any + Discard, R: Any + Discard> Drain for Exchange<C, R>:
     fn drain(self: Exchange<C, R>) suspends:
-        var exchange = move self
+        let mut exchange = self
         exchange.shut()
         while desk_ports(exchange.desk) > 0 || desk_held(exchange.desk) > 0:
             pass()
@@ -509,19 +509,19 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
         let desk = (*port).desk
         let count = desk_capacity(desk)
         // Room first: while the exchange is full the task still owns its command.
-        var slot = count
+        let mut slot = count
         while slot == count:
             if !desk_open(desk):
-                return Err(Closed(move command))
+                return Err(Closed(command))
             slot = desk_find_free(desk)
             if slot == count:
                 if pause_for(signal_entry(room_key(desk))) == CANCELLED:
-                    return Err(Cancelled(move command))
+                    return Err(Cancelled(command))
         // The handoff: from here the command is the server's.
         let cell = desk_get(desk, slot, COMMAND)
         if let Err(_) = raise((*port).request, commands_key(desk)):
-            return Err(NoScheduler(move command))
-        cell_put(cell, move command)
+            return Err(NoScheduler(command))
+        cell_put(cell, command)
         desk_queue(desk, slot)
         // The state decides, never the wakeup.
         while true:
@@ -530,9 +530,9 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
                 let given = cell_take(desk_get(desk, slot, REPLY), (*port).replies)
                 desk_free(desk, slot)
                 let raised = raise((*port).request, room_key(desk))
-                match move given:
+                match given:
                     Some(reply):
-                        return Ok(move reply)
+                        return Ok(reply)
                     None:
                         unreachable
             if state == SHUT:
@@ -560,7 +560,7 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
 
     // Closes the port.
     pub fn close(port: Port<C, R>):
-        let Port(desk, asking, commands, replies) = move port
+        let Port(desk, asking, commands, replies) = port
         desk_ports_add(desk, false)
         end_request(asking)
 

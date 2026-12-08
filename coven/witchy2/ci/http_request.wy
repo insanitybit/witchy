@@ -79,8 +79,8 @@ fn field(line: Span) -> Result<Halves, U64>:
     return Ok(parts)
 
 pub fn check_headers(headers: Span) -> Result<(), U64>:
-    var rest = headers
-    var count: U64 = 0
+    let mut rest = headers
+    let mut count: U64 = 0
     while !rest.is_empty():
         let Ok(line): Halves = rest.split(10) else Err(stopped):
             return Err(400)
@@ -101,9 +101,9 @@ pub fn ci_header(headers: Span, name: Text) -> Result<Span, U64>:
     return Ok(value)
 
 pub fn optional_header(headers: Span, name: Text) -> Result<Span, U64>:
-    var rest = headers
-    var result = headers.part(0, 0)
-    var found = false
+    let mut rest = headers
+    let mut result = headers.part(0, 0)
+    let mut found = false
     while !rest.is_empty():
         let Ok(line): Halves = rest.split(10) else Err(stopped):
             return Err(400)

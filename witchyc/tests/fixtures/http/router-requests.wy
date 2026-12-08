@@ -8,11 +8,11 @@ import http
 fn route(console: &Console<Write>, allocator: &Allocator, raw: Text):
     let Ok(made): String = String.new(allocator) else Err(c):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(allocator, raw)
     match request(text.span()):
         Ok(head):
-            var length: U64 = 0
+            let mut length: U64 = 0
             match header(head.headers, "content-length"):
                 Ok(value):
                     match value.parse_u64():

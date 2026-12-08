@@ -46,7 +46,7 @@ fn full(slot: &Slot) -> Bool:
             return false
 
 fn close(slot: Slot):
-    match move slot:
+    match slot:
         Full(items):
             items.close()
         _:
@@ -57,7 +57,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(weight(Plus))
     console.print_int(weight(Minus))
     console.print_int(weight(End))
-    var count: U64 = 0
+    let mut count: U64 = 0
     // The `_` arm falls through to the code after the match.
     match Open:
         Close:
@@ -70,16 +70,16 @@ fn main(console: Console<Write>, allocator: Allocator):
     if !is_number(&End):
         console.print_int(8)
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
-    match move made:
+    match made:
         Ok(items):
-            let slot = Full(move items)
+            let slot = Full(items)
             console.print_int(marked(&slot))
             if full(&slot):
                 console.print_int(9)
-            close(move slot)
+            close(slot)
         Err(_):
             console.print_int(900)
     let other = Marked(55)
     console.print_int(marked(&other))
-    close(move other)
+    close(other)
     close(Empty)

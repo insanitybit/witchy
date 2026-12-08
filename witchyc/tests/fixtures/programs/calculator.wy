@@ -35,26 +35,26 @@ fn peek(reader: &mut Reader) -> U64:
 
 fn pair(allocator: &Allocator, left: Node, right: Node) -> Result<Vec<Node>, Problem>:
     let Ok(made): Vec<Node> = Vec.with_capacity(allocator, 2) else Err(code):
-        release(move left)
-        release(move right)
+        release(left)
+        release(right)
         return Err(NoRoom)
-    var both = move made
-    match both.push_mut(allocator, move left):
+    let mut both = made
+    match both.push_mut(allocator, left):
         Ok:
             ()
         Err(back):
-            release(move back)
-            release(move right)
+            release(back)
+            release(right)
             both.discard_nodes()
             return Err(NoRoom)
-    match both.push_mut(allocator, move right):
+    match both.push_mut(allocator, right):
         Ok:
             ()
         Err(back):
-            release(move back)
+            release(back)
             both.discard_nodes()
             return Err(NoRoom)
-    return Ok(move both)
+    return Ok(both)
 
 // number | '(' sum ')'
 fn atom(allocator: &Allocator, reader: &mut Reader) -> Result<Node, Problem>:
@@ -63,13 +63,13 @@ fn atom(allocator: &Allocator, reader: &mut Reader) -> Result<Node, Problem>:
         (*reader).at += 1
         let inner = sum(allocator, reader)?
         if peek(reader) != 41:
-            release(move inner)
+            release(inner)
             return Err(Syntax((*reader).at))
         (*reader).at += 1
-        return Ok(move inner)
+        return Ok(inner)
     if next < 48 || next > 57:
         return Err(Syntax((*reader).at))
-    var value: U64 = 0
+    let mut value: U64 = 0
     while (*reader).text.byte_or_end((*reader).at) >= 48 && (*reader).text.byte_or_end((*reader).at) <= 57:
         value = value * 10 + (*reader).text.byte_or_end((*reader).at) - 48
         (*reader).at += 1
@@ -77,35 +77,35 @@ fn atom(allocator: &Allocator, reader: &mut Reader) -> Result<Node, Problem>:
 
 // atom (('*' | '/') atom)*
 fn product(allocator: &Allocator, reader: &mut Reader) -> Result<Node, Problem>:
-    var left = atom(allocator, reader)?
+    let mut left = atom(allocator, reader)?
     while peek(reader) == 42 || peek(reader) == 47:
         let op = peek(reader)
         (*reader).at += 1
         let right = match atom(allocator, reader):
             Ok(node):
-                move node
+                node
             Err(problem):
-                release(move left)
+                release(left)
                 return Err(problem)
-        let both = pair(allocator, move left, move right)?
-        left = Apply(op, move both)
-    return Ok(move left)
+        let both = pair(allocator, left, right)?
+        left = Apply(op, both)
+    return Ok(left)
 
 // product (('+' | '-') product)*
 fn sum(allocator: &Allocator, reader: &mut Reader) -> Result<Node, Problem>:
-    var left = product(allocator, reader)?
+    let mut left = product(allocator, reader)?
     while peek(reader) == 43 || peek(reader) == 45:
         let op = peek(reader)
         (*reader).at += 1
         let right = match product(allocator, reader):
             Ok(node):
-                move node
+                node
             Err(problem):
-                release(move left)
+                release(left)
                 return Err(problem)
-        let both = pair(allocator, move left, move right)?
-        left = Apply(op, move both)
-    return Ok(move left)
+        let both = pair(allocator, left, right)?
+        left = Apply(op, both)
+    return Ok(left)
 
 fn evaluate(node: &Node) -> Result<U64, Problem>:
     match node:
@@ -125,20 +125,20 @@ fn evaluate(node: &Node) -> Result<U64, Problem>:
             return Ok(left / right)
 
 fn release(node: Node):
-    match move node:
+    match node:
         Number(value):
             ()
         Apply(op, both):
-            var rest = move both
+            let mut rest = both
             rest.discard_nodes()
 
 impl Vec<Node>:
     fn discard_nodes(nodes: Vec<Node>):
-        var rest = move nodes
+        let mut rest = nodes
         while rest.len() > 0:
             match rest.take_last_mut():
                 Ok(node):
-                    release(move node)
+                    release(node)
                 Err(code):
                     unreachable
         rest.release_empty()
@@ -148,9 +148,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     for line in &lines:
         let Ok(made): String = String.new(&allocator) else Err(code):
             return
-        var text = move made
+        let mut text = made
         let _ = text.push_text(&allocator, *line)
-        var reader = Reader(text.span(), 0)
+        let mut reader = Reader(text.span(), 0)
         match sum(&allocator, &mut reader):
             Ok(tree):
                 if peek(&mut reader) != 256:
@@ -163,7 +163,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                             console.line("division by zero")
                         Err(_):
                             console.line("failed")
-                release(move tree)
+                release(tree)
             Err(Syntax(at)):
                 console.print("syntax error at ${at}")
             Err(_):

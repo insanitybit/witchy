@@ -18,7 +18,7 @@ fn draw(x: U64) -> U64:
     return (x * 3877 + 29573) % 139968
 
 fn main(console: Console<Write>):
-    var s: U64 = 42
+    let mut s: U64 = 42
     step(&mut s)
     console.print_int(s)
     console.print_int(draw(s))

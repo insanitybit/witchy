@@ -46,7 +46,7 @@ fn letter(allocator: &Allocator, scalar: U64) -> Result<Option<String>, U64>:
     let empty = String.new(allocator)?
     match empty.push_scalar(allocator, scalar):
         Ok(text):
-            return Ok(Some(move text))
+            return Ok(Some(text))
         Err(back):
             back.close()
             return Err(9)

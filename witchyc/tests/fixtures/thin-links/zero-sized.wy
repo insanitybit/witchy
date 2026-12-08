@@ -1,12 +1,12 @@
 fn boxes(out: &Console<Write>, arena: &Allocator):
     let made: Result<Box<()>, ()> = memory.try_box(arena, ())
-    match move made:
+    match made:
         Ok(owner):
             let p: *const () = memory.as_ptr(&owner)
             let loan: &() = memory.box_ref(&owner)
             discard(*loan)
             out.print_int(memory.ptr_address(p))
-            memory.unbox(move owner)
+            memory.unbox(owner)
             return
         Err:
             out.print_int(0)
@@ -25,12 +25,12 @@ impl Units:
         proof:
             auto
         let made: Result<Allocation<()>, U64> = memory.try_allocate(arena, 2)
-        match move made:
+        match made:
             Ok(data):
-                var live = move data
+                let mut live = data
                 memory.init_unchecked(&mut live, 0, ())
                 memory.init_unchecked(&mut live, 1, ())
-                return Ok(Units(move live))
+                return Ok(Units(live))
             Err(code):
                 return Err(code)
 
@@ -44,10 +44,10 @@ impl Units:
         ensures memory.released(old(units.data))
         proof:
             auto
-        var live = move units.data
+        let mut live = units.data
         memory.take_unchecked(&mut live, 0)
         memory.take_unchecked(&mut live, 1)
-        memory.release_allocation(move live, 2)
+        memory.release_allocation(live, 2)
 
 fn check(items: &[()], out: &Console<Write>):
     let left = items.cell(0)

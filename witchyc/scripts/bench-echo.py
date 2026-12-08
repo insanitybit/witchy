@@ -19,8 +19,8 @@ import net
 import vec
 
 fn echo(socket: &Socket, buffer: &mut [U8]) -> Result<U64, NetError>:
-    var total: U64 = 0
-    var more = true
+    let mut total: U64 = 0
+    let mut more = true
     while more:
         let n = socket.read_some(buffer)?
         if n == 0:
@@ -37,7 +37,7 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
     let zero: U8 = 0
     let Ok(made): Vec<U8> = Vec.filled(&allocator, 16384, zero) else Err(code):
         return
-    var buffer = move made
+    let mut buffer = made
     match listener.accept():
         Ok(socket):
             match echo(&socket, buffer.as_mut_slice()):
@@ -57,8 +57,8 @@ import net
 fn main(console: Console<Write>, listener: Listener):
     match listener.accept():
         Ok(socket):
-            var total: U64 = 0
-            var more = true
+            let mut total: U64 = 0
+            let mut more = true
             while more:
                 match socket.next_byte():
                     Ok(byte):

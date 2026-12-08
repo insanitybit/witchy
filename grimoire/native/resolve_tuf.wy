@@ -19,7 +19,7 @@ fn main(project: Dir<Read>, stage: Dir<Write>, tools: Exec, args: Args, clock: C
     let result = begin(&project, &stage, &tools, &args, &clock, &allocator)
     project.close()
     stage.close()
-    let Ok(text): String = move result else Err(code):
+    let Ok(text): String = result else Err(code):
         if code == 5:
             err.line("the verified release receipt differs from witchy.lock")
         else if code == 6:
@@ -38,20 +38,20 @@ fn begin(project_dir: &Dir<Read>, stage: &Dir<Write>, tools: &Exec, args: &Args,
         return Err(1)
     let Ok(project_text): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(error):
         return Err(1)
-    let Ok(project_tree): Toml = Toml.parse_1_0(allocator, move project_text) else Err(error):
+    let Ok(project_tree): Toml = Toml.parse_1_0(allocator, project_text) else Err(error):
         return Err(1)
     let result = with_manifest(&project_tree, project_dir, stage, tools, args, clock, allocator)
     project_tree.close()
-    return move result
+    return result
 
 fn with_manifest(manifest: &Toml, project_dir: &Dir<Read>, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
     let Ok(lock_text): String = project.read_control(project_dir, allocator, "witchy.lock") else Err(error):
         return Err(1)
-    let Ok(lock): Toml = Toml.parse_1_0(allocator, move lock_text) else Err(error):
+    let Ok(lock): Toml = Toml.parse_1_0(allocator, lock_text) else Err(error):
         return Err(1)
     let result = with_documents(manifest, &lock, stage, tools, args, clock, allocator)
     lock.close()
-    return move result
+    return result
 
 fn with_documents(manifest: &Toml, lock: &Toml, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
     brand manifest.doc() as project_doc:
@@ -66,10 +66,10 @@ fn resolve<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, stage: &Dir<Writ
             return Err(1)
         let Ok(project_path): String = args.get(allocator, 0) else Err(error):
             return Err(1)
-        using base: String = move project_path:
+        using base: String = project_path:
             let Ok(state_path): String = args.get(allocator, 1) else Err(error):
                 return Err(1)
-            using state: String = move state_path:
+            using state: String = state_path:
                 if !base.span().starts_with_text("/") || !state.span().starts_with_text("/"):
                     return Err(1)
                 using mirror: Registry = registry(project, table, &base, allocator)?:
@@ -80,19 +80,19 @@ fn resolve<P: Brand, L: Brand>(project: &Doc<P>, lock: &Doc<L>, stage: &Dir<Writ
                         return Err(1)
                     let result = fetch_graph(lock, &plan, &mirror, &packages, tools, &state, clock, deadline, allocator)
                     packages.close()
-                    return move result
+                    return result
 
 fn fetch_graph<L: Brand>(lock: &Doc<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, clock: &Clock, budget: U64, allocator: &Allocator) -> Result<String, U64>:
     let start = clock.now_ms()
     using snapshot: String = String.with_capacity(allocator, 103)?:
         let ca = String.with_capacity(allocator, 103)?
-        using var current: Snapshot = Snapshot(move snapshot, move ca, 0):
-            using var listing: String = String.with_capacity(allocator, 1024)?:
+        using mut current: Snapshot = Snapshot(snapshot, ca, 0):
+            using mut listing: String = String.with_capacity(allocator, 1024)?:
                 for row in (*plan).rows.as_slice():
                     let left = resolution_remaining(clock, start, budget)?
                     fetch_package(lock, *row, plan, mirror, packages, tools, state, left, &mut current, &mut listing, allocator)?
                 resolution_remaining(clock, start, budget)?
-                return Ok(move listing)
+                return Ok(listing)
 
 fn fetch_package<L: Brand>(lock: &Doc<L>, row: Table<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, deadline: U64, current: &mut Snapshot, listing: &mut String, allocator: &Allocator) -> Result<(), U64>:
     using name: String = value(lock, row, "name", allocator)?:
@@ -119,19 +119,19 @@ fn stage_locked<L: Brand>(lock: &Doc<L>, row: Table<L>, plan: &FrozenLock<L>, mi
 fn verify_and_stage<L: Brand>(lock: &Doc<L>, row: Table<L>, plan: &FrozenLock<L>, mirror: &Registry, packages: &Dir<Write>, tools: &Exec, state: &String, deadline: U64, current: &mut Snapshot, listing: &mut String, name: &str, version: &str, source: &str, target: &str, publisher: &str, allocator: &Allocator) -> Result<(), U64>:
     let Ok(location): Dir<Write> = packages.dir(name) else Err(error):
         return Err(6)
-    using reply: String = receipt(fetch(move location, tools, mirror, state, name, version, source, target, current, deadline), allocator)?:
+    using reply: String = receipt(fetch(location, tools, mirror, state, name, version, source, target, current, deadline), allocator)?:
         check_receipt(&reply, plan, mirror, current, source, target, publisher, allocator)?
-        using var requirements: String = String.new(allocator)?:
+        using mut requirements: String = String.new(allocator)?:
             requirements_text(lock, row, &mut requirements, allocator)?
             using pin: String = digest.sha384_pin(requirements.as_bytes(), allocator)?:
                 let Ok(stage_dir): Dir<Write> = packages.dir(name) else Err(error):
                     return Err(6)
-                using entry: String = receipt(stage_package(move stage_dir, tools, name, version, source, &pin), allocator)?:
+                using entry: String = receipt(stage_package(stage_dir, tools, name, version, source, &pin), allocator)?:
                     append_package(listing, name, version, &entry, &requirements, allocator)?
     return Ok(())
 
 fn stage_package(location: Dir<Write>, tools: &Exec, name: &str, version: &str, source: &str, pin: &String) -> Result<Run, ExecError>:
-    let command = tools.command("grimoire-stage-package").cwd_writable(move location).arg("--payload-file").arg("release").arg("--stage-root").arg(".").arg("--")
+    let command = tools.command("grimoire-stage-package").cwd_writable(location).arg("--payload-file").arg("release").arg("--stage-root").arg(".").arg("--")
     return command.arg(name).arg(version).arg(source).arg_string(pin).deadline_ms(30000).run()
 
 fn check_receipt<L: Brand>(receipt: &String, plan: &FrozenLock<L>, mirror: &Registry, current: &mut Snapshot, source: &str, target: &str, publisher: &str, allocator: &Allocator) -> Result<(), U64>:
@@ -169,7 +169,7 @@ fn append_package(listing: &mut String, name: &str, version: &str, entry: &Strin
     listing.push_text(allocator, "/files/")?
     listing.push_utf8_slice(allocator, file.as_bytes())?
     listing.push_text(allocator, " ; requires")?
-    var at: U64 = 0
+    let mut at: U64 = 0
     let wire = requirements.span()
     while at < wire.len():
         let Ok(line): Halves = wire.part(at, wire.len()).split(10) else Err(rest):

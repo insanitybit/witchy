@@ -8,6 +8,6 @@ fn step(pair: &Pair, cursor: &mut U64) -> &U64:
     return &(*pair).a
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
-    var flag = false
+    let mut pair = Pair(1, 2)
+    let mut flag = false
     console.print_int(1)

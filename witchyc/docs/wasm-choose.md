@@ -1,7 +1,7 @@
 # `match` and `if` as values
 
 ```
-let area = match move shape:
+let area = match shape:
     Dot:
         0
     Box(width, height):
@@ -11,7 +11,7 @@ let area = match move shape:
             width * height
 ```
 
-`let name = match ...:` and `let name = if ...: ... else: ...` (also `var`, also
+`let name = match ...:` and `let name = if ...: ... else: ...` (also `let mut`, also
 with a written type) bind the value that ends whichever path runs. A path may
 instead leave with `return`, `break` or `continue`. `else if` chains are accepted
 everywhere an `else` is.
@@ -47,7 +47,7 @@ An owner is live only from its `Yield`; after the statement it is an ordinary
 local: it must be consumed once, and cannot be consumed twice.
 
 A written type also settles a generic call being matched: in
-`var out: Vec<Token> = match Vec.with_capacity(allocator, 0): Ok(empty): move empty ...`
+`let mut out: Vec<Token> = match Vec.with_capacity(allocator, 0): Ok(empty): empty ...`
 the arm hands `Ok`'s value to `out`, so `Ok` holds a `Vec<Token>`. The hint is
 used only for type parameters the arguments leave open, so it cannot change a
 call that was already accepted.

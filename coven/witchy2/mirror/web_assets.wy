@@ -16,7 +16,7 @@ pub fn read_web_asset(root: &Dir<Read>, expected: Span, route: WebRoute, output:
     if !shipped_script(route, expected):
         return Err(503)
     let empty = String.with_capacity(allocator, 107)?
-    var path = move empty
+    let mut path = empty
     let named = asset_path(&mut path, expected, allocator)
     let read = load_body(named, root, &path, output.part(0, asset_limit(route)))
     path.close()

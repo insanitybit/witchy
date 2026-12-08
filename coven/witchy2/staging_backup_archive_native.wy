@@ -17,11 +17,11 @@ fn main(spool: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator)
 fn dispatch(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(mode) = args.get(allocator, 0) else Err(reason):
         return Err(1)
-    using operation: String = move mode:
+    using operation: String = mode:
         if operation.equals_text("verify-request"):
             let Ok(selected) = args.get(allocator, 1) else Err(reason):
                 return Err(1)
-            using pin: String = move selected:
+            using pin: String = selected:
                 using manifest: String = read_text(spool, "manifest", 1024, allocator)?:
                     return verify_request(&manifest, &pin, out, allocator)
         if operation.equals_text("expected"):
@@ -30,7 +30,7 @@ fn dispatch(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Al
         return Err(1)
 
 fn verify_request(manifest: &String, pin: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var request: String = String.with_capacity(allocator, 8192)?:
+    using mut request: String = String.with_capacity(allocator, 8192)?:
         request.push_text(allocator, "{\"manifest\":")?
         quote(&mut request, manifest, allocator)?
         request.push_text(allocator, ",\"mode\":\"verify\",\"pin\":")?

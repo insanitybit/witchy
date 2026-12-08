@@ -55,11 +55,11 @@ impl JsonSink for Tally:
 
 fn run(console: &Console<Write>, allocator: &Allocator, source: Text):
     let made: Result<String, U64> = String.new(allocator)
-    match move made:
+    match made:
         Ok(empty):
-            match source.show(move empty, allocator):
+            match source.show(empty, allocator):
                 Ok(input):
-                    var tally = Tally(0, 0, 0, 0, 0, 0, 0)
+                    let mut tally = Tally(0, 0, 0, 0, 0, 0, 0)
                     match json_parse(&input, &mut tally, allocator):
                         Ok:
                             console.print_int(tally.values)

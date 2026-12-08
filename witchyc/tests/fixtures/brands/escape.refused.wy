@@ -25,7 +25,7 @@ fn apart<G: Brand>(a: Node<G>, b: Node<G>) -> U64:
 
 fn main(console: Console<Write>):
     let roads = Graph(count: 80)
-    var keep: Node<U64> = Node(offset: 0)
+    let mut keep: Node<U64> = Node(offset: 0)
     brand roads.nodes() as r:
         keep = first(&r)
     console.print_int(keep.offset)

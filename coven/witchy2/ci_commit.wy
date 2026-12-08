@@ -38,16 +38,16 @@ fn run(db: &Sqlite, input: &Console<Read>, output: &Console<Write>, key: &Secret
 
 fn read_header(input: &Console<Read>, length: U64, allocator: &Allocator) -> Result<Json, U64>:
     let empty: Vec<U8> = Vec.filled(allocator, length, 0)?
-    var bytes = move empty
+    let mut bytes = empty
     if let Err(reason) = input.read_exact(bytes.as_mut_slice()):
         bytes.close()
         return Err(1)
-    let Ok(header): String = String.from_utf8(move bytes) else Err(invalid):
+    let Ok(header): String = String.from_utf8(bytes) else Err(invalid):
         invalid.close()
         return Err(1)
     let parsed = parse_release_json(&header, allocator)
     header.close()
-    return move parsed
+    return parsed
 
 fn prepare(request: &Json, remaining_bytes: U64, db: &Sqlite, input: &Console<Read>, output: &Console<Write>, key: &Secret<Seal>, now: U64, allocator: &Allocator) -> Result<(), U64>:
     if count_fields(request, 1):
@@ -65,7 +65,7 @@ fn prepare(request: &Json, remaining_bytes: U64, db: &Sqlite, input: &Console<Re
     if length > 1048576 || length > remaining_bytes || stage != (length != 0) || (!stage && !route.equals_text("/v1/ci/receipt")):
         return Err(101)
     let empty: Vec<U8> = Vec.filled(allocator, length, 0)?
-    var body = move empty
+    let mut body = empty
     if let Err(reason) = input.read_exact_to_end(body.as_mut_slice()):
         body.close()
         return Err(101)

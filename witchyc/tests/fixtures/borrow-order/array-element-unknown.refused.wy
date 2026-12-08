@@ -8,5 +8,5 @@ fn poke(g: &mut Grid, i: U64):
     let n = *r
 
 fn main():
-    var g = Grid([1, 2, 3])
+    let mut g = Grid([1, 2, 3])
     poke(&mut g, 1)

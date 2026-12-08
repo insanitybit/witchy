@@ -13,7 +13,7 @@ fn f(x: U64) -> U64:
     ensures result == 5
     proof:
         auto
-    var v = x
+    let mut v = x
     let r = &mut v
     *r = 5
     return *r

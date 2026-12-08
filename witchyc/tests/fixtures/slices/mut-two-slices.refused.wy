@@ -9,7 +9,7 @@ fn fill(s: &mut [U64], value: U64):
                 return
 
 fn main(console: Console<Write>):
-    var numbers: [U64; 4] = [0, 0, 0, 0]
+    let mut numbers: [U64; 4] = [0, 0, 0, 0]
     let s = numbers.slice_mut()
     let t = numbers.slice_mut()
     fill(s, 10)

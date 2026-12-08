@@ -5,7 +5,7 @@ fn release<T: Any>(storage: Allocation<T>, capacity: U64):
     ensures memory.released(old(storage))
     proof:
         auto
-    memory.release_allocation(move storage, capacity)
+    memory.release_allocation(storage, capacity)
     return
 
 fn fill_and_release<T>(storage: Allocation<T>, capacity: U64, index: U64, item: T):
@@ -15,18 +15,18 @@ fn fill_and_release<T>(storage: Allocation<T>, capacity: U64, index: U64, item: 
     ensures memory.released(old(storage))
     proof:
         auto
-    var buffer = move storage
+    let mut buffer = storage
     memory.init_unchecked(&mut buffer, index, item)
     let _ = memory.take_unchecked(&mut buffer, index)
-    release(move buffer, capacity)
+    release(buffer, capacity)
     return
 
 fn main(out: Console<Write>, allocator: Allocator):
     let capacity: U64 = 4
     let made: Result<Allocation<U64>, U64> = memory.try_allocate(&allocator, capacity)
-    match move made:
+    match made:
         Ok(storage):
-            fill_and_release(move storage, capacity, 3, capacity)
+            fill_and_release(storage, capacity, 3, capacity)
             out.print_int(capacity)
         Err(code):
             out.print_int(code)

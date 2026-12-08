@@ -6,19 +6,19 @@ import vec
 import string
 
 fn word(allocator: &Allocator, text: Text) -> Result<String, U64>:
-    var out = String.new(allocator)?
+    let mut out = String.new(allocator)?
     match out.push_text(allocator, text):
         Ok:
-            return Ok(move out)
+            return Ok(out)
         Err(code):
             out.close()
             return Err(code)
 
 fn fill(allocator: &Allocator) -> Result<Vec<Option<String>>, U64>:
-    var slots: Vec<Option<String>> = Vec.with_capacity(allocator, 3)?
+    let mut slots: Vec<Option<String>> = Vec.with_capacity(allocator, 3)?
     match word(allocator, "kept"):
         Ok(text):
-            match slots.push_mut(allocator, Some(move text)):
+            match slots.push_mut(allocator, Some(text)):
                 Ok:
                     ()
                 Err(back):
@@ -30,7 +30,7 @@ fn fill(allocator: &Allocator) -> Result<Vec<Option<String>>, U64>:
             ()
         Err(back):
             back.discard()
-    return Ok(move slots)
+    return Ok(slots)
 
 fn main(console: Console<Write>, allocator: Allocator):
     match fill(&allocator):

@@ -5,9 +5,9 @@ import string
 
 pub fn check_ci_schema(db: &Sqlite, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.new(allocator)?
-    var plan = move empty
+    let mut plan = empty
     let bindings_result = String.new(allocator)
-    let Ok(bindings): String = move bindings_result else Err(code):
+    let Ok(bindings): String = bindings_result else Err(code):
         plan.close()
         return Err(code)
     let checked = check(db, output, &mut plan, &bindings, allocator)

@@ -11,7 +11,7 @@ fn check(flag: Bool) -> Result<U64, U64>:
 
 fn body(own: &Allocator, flag: Bool) -> Result<U64, U64> suspends:
     nosuspend:
-        using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
+        using mut group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
             let value = check(flag)?
             return Ok(value)
 

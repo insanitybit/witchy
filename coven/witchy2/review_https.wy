@@ -23,12 +23,12 @@ fn main(connection: Socket, allocator: Allocator, root: Dir<Read>, random: Rand,
         Err(reason):
             connection.close()
         Ok(made):
-            let ServerBuffers(client, flight, plaintext, ciphertext) = move made
-            var hello = move client
-            var data = move flight
-            var scratch = move plaintext
-            var wire = move ciphertext
-            handle(move connection, &root, &allocator, &random, &issuer, &actions, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
+            let ServerBuffers(client, flight, plaintext, ciphertext) = made
+            let mut hello = client
+            let mut data = flight
+            let mut scratch = plaintext
+            let mut wire = ciphertext
+            handle(connection, &root, &allocator, &random, &issuer, &actions, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
             wire.close()
             scratch.close()
             data.close()
@@ -39,7 +39,7 @@ fn handle(connection: Socket, root: &Dir<Read>, allocator: &Allocator, random: &
     let Ok(origin): String = ci_origin(root, allocator, data.part(0, 261)) else Err(reason):
         connection.close()
         return
-    connect(move connection, root, &origin, allocator, random, issuer, actions, hello, data, plaintext, wire)
+    connect(connection, root, &origin, allocator, random, issuer, actions, hello, data, plaintext, wire)
     origin.close()
 
 fn connect(connection: Socket, root: &Dir<Read>, origin: &String, allocator: &Allocator, random: &Rand, issuer: &TlsSigner, actions: &LocalService, hello: &mut [U8], data: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]):
@@ -52,11 +52,11 @@ fn connect(connection: Socket, root: &Dir<Read>, origin: &String, allocator: &Al
     let Ok(chain): CertificateChain = tls_certificates.from_der_list(allocator, data.part(0, size)) else Err(reason):
         connection.close()
         return
-    let accepted = accept_named(move connection, allocator, random, issuer, &chain, host, hello, data, plaintext, wire)
+    let accepted = accept_named(connection, allocator, random, issuer, &chain, host, hello, data, plaintext, wire)
     chain.close()
-    let Ok(session): SecureSession = move accepted else Err(reason):
+    let Ok(session): SecureSession = accepted else Err(reason):
         return
-    var stream = move session
+    let mut stream = session
     let sent = serve(&mut stream, root, origin.span(), actions, data, hello.part(0, 16384), plaintext, wire, allocator)
     stream.close()
 
@@ -101,7 +101,7 @@ fn page_response(stream: &mut SecureSession, root: &Dir<Read>, origin: Span, pag
         return error_response(stream, 503, plaintext, wire, allocator)
     let rendered = render_page(page, &script, &style, allocator)
     style.close()
-    let Ok(body): String = move rendered else Err(reason):
+    let Ok(body): String = rendered else Err(reason):
         script.close()
         return error_response(stream, 503, plaintext, wire, allocator)
     let sent = review_response(stream, 200, page.route(), body.span(), PageAssets(origin, &script), plaintext, wire, allocator)
@@ -116,9 +116,9 @@ fn read_integrity(root: &Dir<Read>, filename: Text, asset: &mut [U8], allocator:
 
 fn action_response(stream: &mut SecureSession, service: &LocalService, request: ReviewRequest, operation: U8, capacity: U64, plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator) -> Result<(), SessionError>:
     let packet: Result<Vec<U8>, U64> = Vec.filled(allocator, request.length + 1, 0)
-    let Ok(buffer): Vec<U8> = move packet else Err(reason):
+    let Ok(buffer): Vec<U8> = packet else Err(reason):
         return error_response(stream, 503, plaintext, wire, allocator)
-    var payload = move buffer
+    let mut payload = buffer
     let prefix: [U8; 1] = [operation]
     payload.as_mut_slice().part(0, 1).copy_from(prefix.slice())
     let read = receive_ci_body(stream, request.initial, payload.as_mut_slice().part(1, request.length + 1), plaintext, wire)
@@ -131,9 +131,9 @@ fn action_response(stream: &mut SecureSession, service: &LocalService, request: 
 
 fn exchange(stream: &mut SecureSession, service: &LocalService, route: ReviewRoute, capacity: U64, payload: &[U8], plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator) -> Result<(), SessionError>:
     let prepared: Result<Vec<U8>, U64> = Vec.filled(allocator, capacity, 0)
-    let Ok(buffer): Vec<U8> = move prepared else Err(reason):
+    let Ok(buffer): Vec<U8> = prepared else Err(reason):
         return error_response(stream, 503, plaintext, wire, allocator)
-    var reply = move buffer
+    let mut reply = buffer
     let result = service.exchange(payload, reply.as_mut_slice())
     let sent = send_reply(stream, route, result, reply.as_slice(), plaintext, wire, allocator)
     reply.close()

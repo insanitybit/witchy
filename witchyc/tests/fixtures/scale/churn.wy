@@ -5,11 +5,11 @@ import "../../../library/wasm-vec.wy"
 import "../../../library/wasm-string.wy"
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var items: Vec<String> = Vec.with_capacity(allocator, 0)?
+    let mut items: Vec<String> = Vec.with_capacity(allocator, 0)?
     for number in 0..600:
-        var made = match String.new(allocator):
+        let mut made = match String.new(allocator):
             Ok(empty):
-                move empty
+                empty
             Err(code):
                 items.discard()
                 return Err(code)
@@ -17,18 +17,18 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
             made.close()
             items.discard()
             return Err(7)
-        match items.push_mut(allocator, move made):
+        match items.push_mut(allocator, made):
             Ok:
                 continue
             Err(back):
                 back.close()
                 items.discard()
                 return Err(8)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for round in 0..5000:
-        var made = match String.new(allocator):
+        let mut made = match String.new(allocator):
             Ok(empty):
-                move empty
+                empty
             Err(code):
                 items.discard()
                 return Err(code)
@@ -41,7 +41,7 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
         made.close()
     console.print_int(total)
     // The Strings that stayed alive still hold what was written.
-    var kept: U64 = 0
+    let mut kept: U64 = 0
     for item in &items:
         match item.parse_u64():
             Ok(value):

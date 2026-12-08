@@ -3,5 +3,5 @@ import exec
 import fs
 
 fn main(exec: Exec, data: Dir<Read>):
-    let command = exec.command("where").cwd(move data)
+    let command = exec.command("where").cwd(data)
     let again = data.dir("sub")

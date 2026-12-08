@@ -13,7 +13,7 @@ fn other(s: Seen) -> U64:
     let r = &s
     return r.n
 fn main(console: Console<Write>):
-    var p = Point(1, 2)
+    let mut p = Point(1, 2)
     let r = escape(Seen(&p, 3))
     console.print_int(r.n)
     console.print_int(other(Seen(&p, 4444)))

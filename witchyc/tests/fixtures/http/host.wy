@@ -13,10 +13,10 @@ fn check(console: &Console<Write>, allocator: &Allocator, authority: Text, sent:
 fn check_with_scheme(console: &Console<Write>, allocator: &Allocator, authority: Text, sent: Text, secure: Bool):
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var whole = move made
+    let mut whole = made
     let Ok(named): String = String.new(allocator) else Err(code):
         unreachable
-    var granted = move named
+    let mut granted = named
     if whole.push_text(allocator, sent).is_err() || granted.push_text(allocator, authority).is_err():
         unreachable
     match http.request(whole.span()):

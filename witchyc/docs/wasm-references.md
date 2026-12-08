@@ -243,7 +243,7 @@ fn add(doc: &mut Doc, allocator: &Allocator, more: Text) -> Result<(), U64>:
         Words(words):
             return words.push_text(allocator, more)
         Many(items):
-            ...items.push_mut(allocator, move made)...
+            ...items.push_mut(allocator, made)...
         Nothing:
             return false
 ```
@@ -285,7 +285,7 @@ cannot yet hold a `&mut` reference as a value, so not `Vec.at_mut` or
 match groups.get_mut(&name):
     Ok(group):
         name.close()                    // the key is free
-        group.push_mut(allocator, move word)
+        group.push_mut(allocator, word)
 ```
 
 A call whose result holds a reference keeps its reference arguments lent while

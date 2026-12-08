@@ -56,7 +56,7 @@ fn check(list: &mut DoublyLinkedList<U64>, a: &Allocator, out: &Console<Write>):
         unreachable
 
 fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<U64> = DoublyLinkedList.new()
     check(&mut list, &a, &out)
     while list.move_prev():
         continue

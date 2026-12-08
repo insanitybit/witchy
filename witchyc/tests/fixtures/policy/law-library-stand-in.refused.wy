@@ -11,6 +11,6 @@ import "stand-in/wasm-heap.wy"
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): KeyMap<String, U64> = KeyMap.new(&allocator, 4, Reference(1)) else Err(code):
         return
-    var map = move made
+    let mut map = made
     console.print_int(map.len())
     map.discard()

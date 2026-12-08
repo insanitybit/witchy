@@ -30,7 +30,7 @@ fn size(route: Route) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "hello you")
     console.print_int(size(pick(text.span())))
     match pick(text.span()):

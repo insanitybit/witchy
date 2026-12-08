@@ -65,13 +65,13 @@ pub fn select_web_asset(table: Span, path: Span) -> Result<WebSelection, U64>:
     return select_rows(publication.head, publication.tail, path, framed)
 
 fn select_rows(timestamp: Span, entries: Span, path: Span, framed: Bool) -> Result<WebSelection, U64>:
-    var rows = entries
+    let mut rows = entries
     let empty = rows.part(0, 0)
-    var previous = empty
-    var digest = empty
-    var bootstrap = empty
-    var fixed: U64 = 0
-    var packages: U64 = 0
+    let mut previous = empty
+    let mut digest = empty
+    let mut bootstrap = empty
+    let mut fixed: U64 = 0
+    let mut packages: U64 = 0
     while !rows.is_empty():
         let Ok(row): Halves = rows.split(10) else Err(rest):
             return Err(503)
@@ -117,7 +117,7 @@ fn route_before(left: Span, right: Span) -> Bool:
     return left.len() < right.len()
 
 pub fn matches_sha384(body: &[U8], expected: Span) -> Bool:
-    var hash: [U8; 48] = [0; 48]
+    let mut hash: [U8; 48] = [0; 48]
     if let Err(reason) = crypto.sha384(body, hash.slice_mut()):
         return false
     for i in 0..48:

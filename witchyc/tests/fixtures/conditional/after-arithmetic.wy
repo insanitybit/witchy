@@ -7,7 +7,7 @@ type S:
     b: U64
 
 fn main(console: Console<Write>):
-    var s = S(a: 1, b: 2)
+    let mut s = S(a: 1, b: 2)
     let r: U64 = 5
     s = S(a: s.a + 1, b: if r > s.b: r else: s.b)
     console.print_int(s.a * 10 + s.b)

@@ -5,22 +5,22 @@ import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
 
 fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
-    var made = String.new(allocator)?
+    let mut made = String.new(allocator)?
     if let Err(_) = made.push_text(allocator, value):
         made.close()
         return Err(1)
-    return Ok(move made)
+    return Ok(made)
 
 fn names(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var items: Vec<String> = Vec.with_capacity(allocator, 0)?
+    let mut items: Vec<String> = Vec.with_capacity(allocator, 0)?
     for round in 0..3:
         let made = match text(allocator, "name"):
             Ok(made):
-                move made
+                made
             Err(code):
                 items.discard()
                 return Err(code)
-        match items.push_mut(allocator, move made):
+        match items.push_mut(allocator, made):
             Ok:
                 continue
             Err(back):
@@ -49,9 +49,9 @@ fn names(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    var numbers = match move made:
+    let mut numbers = match made:
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
     for step in 0..4:

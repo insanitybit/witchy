@@ -10,7 +10,7 @@ import testing
 
 fn check(allocator: &Allocator, wire: Text, expected: U64, length: U64, site: U64 = source_site()) -> Result<(), Failure>:
     let empty = testing.set_up(String.with_capacity(allocator, wire.byte_len() + 32))?
-    var raw = move empty
+    let mut raw = empty
     if let Err(code) = raw.push_text(allocator, wire):
         raw.close()
         return Err(Failure(7, site, code, 0))
@@ -54,7 +54,7 @@ test fn review_page_integrity_agrees_with_its_policy(allocator: &Allocator) -> R
 
 fn check_pages(integrity: &Integrity, allocator: &Allocator) -> Result<(), Failure>:
     let empty = testing.set_up(String.with_capacity(allocator, 1024))?
-    var wire = move empty
+    let mut wire = empty
     let result = check_responses(&mut wire, integrity, allocator)
     wire.close()
     return result
@@ -86,16 +86,16 @@ fn check_policy(origin: Span, script: &Integrity, allocator: &Allocator) -> Resu
 fn encode(status: U64, route: ReviewRoute, policy: PagePolicy, allocator: &Allocator, site: U64 = source_site()) -> Result<String, Failure>:
     let Ok(initial): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(Failure(7, site, 0, 0))
-    var fields = move initial
+    let mut fields = initial
     let result = encode_fields(&mut fields, status, route, policy, allocator)
     fields.close()
-    return move result
+    return result
 
 fn encode_fields(fields: &mut ResponseHeaders, status: U64, route: ReviewRoute, policy: PagePolicy, allocator: &Allocator, site: U64 = source_site()) -> Result<String, Failure>:
     testing.set_up(make_fields(fields, status, route, policy, allocator))?
     let Ok(head): String = http.response_head_with_headers(allocator, status, content_type(status, route), 4, fields) else Err(reason):
         return Err(Failure(7, site, 0, 0))
-    return Ok(move head)
+    return Ok(head)
 
 fn check_review_wire(review: Span) -> Result<(), Failure>:
     contains(review, "\r\nContent-Type: text/html; charset=utf-8\r\n")?

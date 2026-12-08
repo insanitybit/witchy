@@ -13,8 +13,8 @@ pub fn foldhash(bytes: &[U8]) -> U64:
     let n = bytes.len()
     // Rotating an all-ones seed by the byte length leaves it unchanged.
     let initial = 18446744073709551615
-    var s0 = initial
-    var s1 = 4577018097722394903
+    let mut s0 = initial
+    let mut s1 = 4577018097722394903
     if n < 17:
         if n > 7:
             s0 = s0 ^ (bytes.read_le64(0))
@@ -25,7 +25,7 @@ pub fn foldhash(bytes: &[U8]) -> U64:
                 s1 = s1 ^ (load_word_le32(bytes, n - 4))
             else:
                 if n > 0:
-                    var mid: U64 = 0
+                    let mut mid: U64 = 0
                     if n > 1:
                         mid = 1
                     s0 = s0 ^ (U8.to_u64(bytes[0]))
@@ -33,14 +33,14 @@ pub fn foldhash(bytes: &[U8]) -> U64:
                     s1 = s1 ^ (hi * 256 + U8.to_u64(bytes[mid]))
         return fold(s0, s1)
     s1 = U64.wrapping_add(initial, 4577018097722394903)
-    var pos = 0
-    var remaining = n
+    let mut pos = 0
+    let mut remaining = n
     if n > 128:
-        var s2 = U64.wrapping_add(initial, 10526836309316205339)
-        var s3 = U64.wrapping_add(initial, 15073842237943035308)
+        let mut s2 = U64.wrapping_add(initial, 10526836309316205339)
+        let mut s3 = U64.wrapping_add(initial, 15073842237943035308)
         if n > 256:
-            var s4 = U64.wrapping_add(initial, 3458046377305235383)
-            var s5 = U64.wrapping_add(initial, 13322122606961655446)
+            let mut s4 = U64.wrapping_add(initial, 3458046377305235383)
+            let mut s5 = U64.wrapping_add(initial, 13322122606961655446)
             while remaining > 256:
                 s0 = mix(bytes.read_le64(pos), bytes.read_le64(pos + 48), s0)
                 s1 = mix(bytes.read_le64(pos + 8), bytes.read_le64(pos + 56), s1)

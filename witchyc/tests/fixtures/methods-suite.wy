@@ -68,25 +68,25 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(2003)
 
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let offered: Result<Box<U64>, U64> = memory.try_box(&allocator, 73)
-    let Ok(item) = move offered else Err(_):
+    let Ok(item) = offered else Err(_):
         unreachable
     let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
-    let Ok(_) = vector.push_mut(&allocator, move item) else Err(rejected):
-        let _ = memory.unbox(move rejected)
+    let mut vector = empty
+    let Ok(_) = vector.push_mut(&allocator, item) else Err(rejected):
+        let _ = memory.unbox(rejected)
         vector.release_empty()
-        let _ = memory.unbox(move owner)
+        let _ = memory.unbox(owner)
         return
     let Ok(_) = vector.reserve_mut(&allocator, 3) else Err(_):
         unreachable
     let Ok(recovered) = vector.take_last_mut() else Err(_):
         unreachable
-    console.print_int(memory.unbox(move recovered))
+    console.print_int(memory.unbox(recovered))
     vector.release_empty()
     console.print_int(74)
-    console.print_int(memory.unbox(move owner))
+    console.print_int(memory.unbox(owner))

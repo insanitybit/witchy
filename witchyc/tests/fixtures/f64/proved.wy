@@ -9,8 +9,8 @@ fn whole_roots(n: U64) -> U64:
     ensures result <= n
     proof:
         auto
-    var count: U64 = 0
-    var i: U64 = 0
+    let mut count: U64 = 0
+    let mut i: U64 = 0
     while i < n:
         invariant count <= i
         invariant i <= n

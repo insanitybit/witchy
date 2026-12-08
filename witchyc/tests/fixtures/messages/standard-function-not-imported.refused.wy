@@ -6,6 +6,6 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var t = move made
+    let mut t = made
     let ok = push_base64(&mut t, &allocator, t.as_bytes())
     t.close()

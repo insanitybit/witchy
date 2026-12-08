@@ -3,8 +3,8 @@ import console
 import "../modules/parts/choose.wy"
 
 fn main(console: Console<Write>):
-    var a: U64 = 1
-    var b: U64 = 2
+    let mut a: U64 = 1
+    let mut b: U64 = 2
     match choose(&a, &b, a < b):
         Ok(item):
             a = 3

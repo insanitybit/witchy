@@ -9,11 +9,11 @@ import text
 import vec
 
 fn word(allocator: &Allocator, number: U64) -> Result<String, U64>:
-    var made = String.new(allocator)?
+    let mut made = String.new(allocator)?
     if made.push_text(allocator, "w").is_err() || made.push_u64(allocator, number).is_err():
         made.close()
         return Err(1)
-    return Ok(move made)
+    return Ok(made)
 
 // A Vec moved in and out by value.
 fn through(input: Vec<U64>, keep: U64) -> Vec<U64>:
@@ -23,7 +23,7 @@ fn through(input: Vec<U64>, keep: U64) -> Vec<U64>:
 // back. `dst` is `&mut`, so the write reaches nothing `src` names (the shape alias regions are
 // for), and the read of `dst` after the write must see it.
 fn mirror(src: &Vec<U64>, dst: &mut Vec<U64>) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..src.len():
         match src.get(i):
             Ok(x):
@@ -51,7 +51,7 @@ fn write_through(target: &mut Vec<U64>, at: U64, value: U64):
 // model sees. It uses accessors `mirror` does not (`index`, `cell_mut`), so `shadow` reaches
 // them first through here and they are lowered before it.
 fn settle(v: &mut Vec<U64>) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..v.len():
         let before = v.index(i)
         write_through(&mut *v, i, before * 3 % 1000003)
@@ -66,7 +66,7 @@ fn settle(v: &mut Vec<U64>) -> U64:
 fn shadow(console: &Console<Write>, allocator: &Allocator, numbers: &Vec<U64>):
     match Vec.filled(allocator, numbers.len(), 0):
         Ok(made):
-            var copy = move made
+            let mut copy = made
             let mirrored = mirror(numbers, &mut copy)
             let settled = settle(&mut copy)
             copy.close()
@@ -78,7 +78,7 @@ fn shadow(console: &Console<Write>, allocator: &Allocator, numbers: &Vec<U64>):
             console.line("no shadow")
 
 fn show(console: &Console<Write>, numbers: &Vec<U64>, owners: &Vec<String>):
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for value in numbers:
         sum = (sum * 31 + *value) % 1000000007
     console.write_u64(numbers.len())
@@ -94,17 +94,17 @@ fn show(console: &Console<Write>, numbers: &Vec<U64>, owners: &Vec<String>):
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(first): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):
         return
-    var numbers = move first
+    let mut numbers = first
     shadow(&console, &allocator, &numbers)
     let Ok(second): Vec<String> = Vec.with_capacity(&allocator, 1) else Err(e):
         numbers.close()
         return
-    var owners = move second
-    var going = true
+    let mut owners = second
+    let mut going = true
     while going:
-        var op: U64 = 0
-        var a: U64 = 0
-        var b: U64 = 0
+        let mut op: U64 = 0
+        let mut a: U64 = 0
+        let mut b: U64 = 0
         match input.read_byte():
             Ok(byte):
                 op = U8.to_u64(byte) % 16
@@ -177,7 +177,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             else if op == 8:
                 match word(&allocator, a * 256 + b):
                     Ok(item):
-                        match owners.push_mut(&allocator, move item):
+                        match owners.push_mut(&allocator, item):
                             Ok:
                                 ()
                             Err(back):
@@ -196,7 +196,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             else if op == 10:
                 match word(&allocator, 70000 + b):
                     Ok(item):
-                        match owners.replace_mut(a % 8, move item):
+                        match owners.replace_mut(a % 8, item):
                             Ok(old):
                                 console.write_string(&old)
                                 console.line(" replaced")
@@ -209,7 +209,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             else if op == 11:
                 match word(&allocator, 80000 + b):
                     Ok(item):
-                        match owners.insert_at(&allocator, a % 8, move item):
+                        match owners.insert_at(&allocator, a % 8, item):
                             Ok:
                                 ()
                             Err(back):
@@ -230,7 +230,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                         console.line("empty")
             else if op == 14:
                 let huge: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 1152921504606846976 + a)
-                match move huge:
+                match huge:
                     Ok(made):
                         made.close()
                         console.line("made")
@@ -243,19 +243,19 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                         console.line("not reserved")
             else:
                 let length = numbers.len()
-                var keep = length
+                let mut keep = length
                 if a % 8 <= length:
                     keep = a % 8
-                numbers = through(move numbers, keep)
+                numbers = through(numbers, keep)
                 match numbers.try_release():
                     Ok:
                         console.line("released")
                         let Ok(again): Vec<U64> = Vec.with_capacity(&allocator, b % 4) else Err(e):
                             owners.discard()
                             return
-                        numbers = move again
+                        numbers = again
                     Err(back):
-                        numbers = move back
+                        numbers = back
             show(&console, &numbers, &owners)
             shadow(&console, &allocator, &numbers)
     numbers.close()

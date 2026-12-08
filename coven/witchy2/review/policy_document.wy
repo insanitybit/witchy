@@ -44,7 +44,7 @@ fn validate_credential(entry: &Member, allocator: &Allocator) -> Result<(), U64>
                 return Err(1)
             let Ok(empty): Vec<String> = Vec.with_capacity(allocator, items.len()) else Err(code):
                 return Err(code)
-            var names = move empty
+            let mut names = empty
             let checked = unique_packages(items, &mut names, allocator)
             names.discard()
             return checked
@@ -58,7 +58,7 @@ fn unique_packages(items: &Vec<Json>, names: &mut Vec<String>, allocator: &Alloc
             return Err(1)
         let Ok(copy): String = String.from_utf8_bytes(allocator, name.as_bytes()) else Err(code):
             return Err(code)
-        if let Err(unused) = names.push_mut(allocator, move copy):
+        if let Err(unused) = names.push_mut(allocator, copy):
             unused.close()
             return Err(1)
     sort(names)

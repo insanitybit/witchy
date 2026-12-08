@@ -7,10 +7,10 @@ import "diagnostics.wy"
 fn publish(args: &Args, target: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(stage): String = args.get(allocator, 0) else Err(_):
         return Err(2)
-    using var name: String = move stage:
+    using mut name: String = stage:
         let path = name.span()
         let stem = ".grimoire-build."
-        var valid = path.starts_with_text(stem) && path.len() == stem.byte_len() + 6
+        let mut valid = path.starts_with_text(stem) && path.len() == stem.byte_len() + 6
         if valid:
             for value in path.part(stem.byte_len(), path.len()).as_bytes():
                 let byte = *value

@@ -27,7 +27,7 @@ access is introduced. The source names `Box` and `Pair` have no special meaning.
 A local annotation, function parameter/result, or an enclosing aggregate field
 can supply constructor context. Without one, the field values settle the type
 when their own types are known: `Pair(first, flag)` with `first: U64` and
-`flag: Bool` is a `Pair<U64, Bool>`, and `Pack(move data, 0)` with
+`flag: Bool` is a `Pair<U64, Bool>`, and `Pack(data, 0)` with
 `data: Allocation<U64>` is a `Pack<U64>` (2026-11-15,
 `tests/fixtures/generic/constructed.wy`). A bare literal settles nothing, so
 `let x = Box(1)` is still refused and asks for the type to be written.

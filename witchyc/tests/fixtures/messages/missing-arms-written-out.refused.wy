@@ -5,7 +5,7 @@ import string
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
+    let mut line = made
     match input.read_line(&allocator, &mut line):
         .Line:
             console.line("x")

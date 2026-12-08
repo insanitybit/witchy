@@ -10,8 +10,8 @@ type Reader:
     buffer: Vec<U8>
 
 fn listen(reader: Reader) suspends:
-    let Reader(socket, made) = move reader
-    var buffer = move made
+    let Reader(socket, made) = reader
+    let mut buffer = made
     match socket.read(buffer.as_mut_slice()):
         Ok(count):
             report(100 + count)
@@ -32,11 +32,11 @@ fn reader(listener: &Listener, allocator: &Allocator) -> Result<Task, U64>:
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 16, zero) else Err(code):
         socket.close()
         return Err(code)
-    match Task.spawn(allocator, 2048, listen, Reader(move socket, move buffer)):
+    match Task.spawn(allocator, 2048, listen, Reader(socket, buffer)):
         Ok(task):
-            return Ok(move task)
+            return Ok(task)
         Err(back):
-            let Reader(lost, bytes) = move back
+            let Reader(lost, bytes) = back
             lost.close()
             bytes.close()
             return Err(1)
@@ -53,16 +53,16 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         one.close()
         two.close()
         return
-    var waiting = move made
-    var started: U64 = 0
+    let mut waiting = made
+    let mut started: U64 = 0
     while started < 2:
         match reader(&listener, &allocator):
             Ok(task):
-                match waiting.start(&allocator, move task):
+                match waiting.start(&allocator, task):
                     Ok(stepped):
                         started += 1
                     Err(back):
-                        var lost = move back
+                        let mut lost = back
                         let cancelled = lost.cancel()
                         lost.close()
                         started = 2

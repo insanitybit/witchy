@@ -10,9 +10,9 @@ type Named derive(Eq, Hash, Discard):
 fn make(allocator: &Allocator, text: Text, id: U64) -> Result<Named, U64>:
     let Ok(made): String = String.new(allocator) else Err(code):
         return Err(code)
-    var name = move made
+    let mut name = made
     let _ = name.push_text(allocator, text)
-    Ok(Named(name: move name, id: id))
+    Ok(Named(name: name, id: id))
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(a): Named = make(&allocator, "ab", 1) else Err(code):

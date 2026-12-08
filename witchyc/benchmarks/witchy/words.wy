@@ -8,8 +8,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     let word_count: U64 = 1200000
     let Ok(made): String = String.with_capacity(&allocator, word_count * 4) else Err(code):
         return
-    var text = move made
-    var seed: U64 = 7
+    let mut text = made
+    let mut seed: U64 = 7
     for i in 0..word_count:
         seed = seed * 48271 % 2147483647
         let word = seed % 1000
@@ -24,8 +24,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 2048) else Err(code):
         text.close()
         return
-    var counts = move m
-    var words: U64 = 0
+    let mut counts = m
+    let mut words: U64 = 0
     for word in text.span().words():
         words += 1
         match counts.get_or_insert(&allocator, &word, 0):

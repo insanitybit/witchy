@@ -48,7 +48,7 @@ impl Shelf:
         return (*shelf).items.len()
 
 fn main(console: Console<Write>):
-    var shelf = Shelf.new(3)
+    let mut shelf = Shelf.new(3)
     let k: U64 = 0
     shelf.poke(&k)
     console.print_int(shelf.count())

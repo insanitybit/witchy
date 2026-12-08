@@ -5,12 +5,12 @@ fn keep_prefix(input: Vec<U8>, allocator: &Allocator, requested: U64) -> Vec<U8>
     ensures memory.equal_prefix(result.data, old(input.data), result.length)
     proof:
         auto
-    var vector = move input
+    let mut vector = input
     match vector.reserve_mut(allocator, requested):
         Ok:
-            return move vector
+            return vector
         Err(code):
-            return move vector
+            return vector
 
 fn main():
     return

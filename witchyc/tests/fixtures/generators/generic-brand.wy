@@ -15,13 +15,13 @@ impl Graph:
         return Nodes((*self).count)
 
 gen fn all<G: Brand>(nodes: &Nodes<G>) -> Node<G>:
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < (*nodes).count:
         yield Node(i)
         i += 1
 
 fn sum<G: Brand>(nodes: &Nodes<G>) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for n in all(nodes):
         total += n.offset
     return total

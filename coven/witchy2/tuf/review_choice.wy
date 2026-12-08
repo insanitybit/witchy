@@ -8,7 +8,7 @@ pub fn previous_coordinate(role: &VerifiedRole, name: Span, version: Span, alloc
     let offered = role.targets()?
     match offered:
         Object(entries):
-            var choice: U64 = entries.len()
+            let mut choice: U64 = entries.len()
             for i in 0..entries.len():
                 let Ok(entry): &Member = entries.at(i) else Err(code):
                     return Err(1)

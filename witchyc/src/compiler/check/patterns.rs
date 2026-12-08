@@ -79,7 +79,7 @@ impl Checker<'_> {
     /// Nothing may be lost, so the value there now must be in a variant that holds no owner.
     /// That is a fact about a value, which only a proof knows; this is exactly what an author
     /// writes by hand, checked as if written so, with `value` already evaluated:
-    /// `var held = value; memory.exchange(&mut place, &mut held); match move held:` with an
+    /// `let mut held = value; memory.exchange(&mut place, &mut held); match held:` with an
     /// empty arm for each owner-free variant and `unreachable` for each of the others. The
     /// exchange asks again, after the value, for all the authority it needs; each `unreachable`
     /// is an obligation of the function's proof, stated on the state after the value.
@@ -147,7 +147,7 @@ impl Checker<'_> {
         let Some(ty) = self.infer_hint(value, None, 0, &mut visits)? else {
             return Err(refuse("`memory.vacant` needs a value whose type is known here: bind it with `let` first"));
         };
-        if matches!(ty, Ty::Borrow { .. }) { return Err(refuse("`memory.vacant` ends the value itself, not a reference to it: pass `move name`")); }
+        if matches!(ty, Ty::Borrow { .. }) { return Err(refuse("`memory.vacant` ends the value itself, not a reference to it: pass `name`")); }
         let Some(sum) = self.layouts.sum(ty) else {
             return Err(refuse("`memory.vacant` ends a value of a type with variants, proved to be in one that holds no owner; this type has none: close or discard the value through its type"));
         };

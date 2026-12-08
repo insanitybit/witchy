@@ -13,7 +13,7 @@ pub fn authorize_request(request: &Json, body: &[U8], key: &Secret<Seal>, now: U
     let keys = read_rs256_jwks(keyset, allocator)?
     let checked = with_keys(request, &keys, body, key, now, allocator)
     keys.close()
-    return move checked
+    return checked
 
 fn with_keys(request: &Json, keys: &Rs256Keys, body: &[U8], key: &Secret<Seal>, now: U64, allocator: &Allocator) -> Result<String, U64>:
     let origin = string_field(request, "origin")?
@@ -21,7 +21,7 @@ fn with_keys(request: &Json, keys: &Rs256Keys, body: &[U8], key: &Secret<Seal>, 
     let audience = build_ci_audience(origin, registry.span(), allocator)?
     let checked = check_identity(request, keys, body, key, &audience, now, allocator)
     audience.close()
-    return move checked
+    return checked
 
 fn check_identity(request: &Json, keys: &Rs256Keys, body: &[U8], key: &Secret<Seal>, audience: &String, now: U64, allocator: &Allocator) -> Result<String, U64>:
     let nonce = string_field(request, "nonce")?
@@ -32,4 +32,4 @@ fn check_identity(request: &Json, keys: &Rs256Keys, body: &[U8], key: &Secret<Se
     let identity = verify_rs256_id_token(token, keys, github_oidc_issuer(), audience, now, 900, allocator)?
     let checked = attest_workload(identity.claims(), enrollment, request, body, identity.expires_at(), expiry, allocator)
     identity.close()
-    return move checked
+    return checked

@@ -128,9 +128,9 @@ not execution evidence or completion of the Witchy ownership/proof milestones.
 
 ```witchy
 fn word(allocator: &Allocator, input: String, first: U64, second: U64) -> Result<String, String>:
-    let one = String.push_scalar(allocator, move input, first)?
-    let two = String.push_scalar(allocator, move one, second)?
-    return Ok(move two)
+    let one = String.push_scalar(allocator, input, first)?
+    let two = String.push_scalar(allocator, one, second)?
+    return Ok(two)
 
 fn quarter_or(value: U64, otherwise: U64) -> U64:
     let Ok(part) = quarter(value) else Err(code):
@@ -147,11 +147,11 @@ An error of another type is converted when the function's error type says how: i
 function returns `Result<T, F>`, the `?` meets an `E`, and `F` has a static
 `pub fn from(error: E) -> F`, the error leaves as `Err(F.from(error))`
 (`tests/fixtures/try/try-from.wy`). `FsError` has one for an allocator's code, so file code
-writes `using var text: String = String.new(allocator)?:` beside `dir.read_text(...)?`
+writes `using mut text: String = String.new(allocator)?:` beside `dir.read_text(...)?`
 (`tests/fixtures/fs/dir-walk.wy`). Without a `from`, the refusal names both error types and the
 `from` to add.
 
-`?` also works where a value is wanted: `var word = String.new(allocator)?`,
+`?` also works where a value is wanted: `let mut word = String.new(allocator)?`,
 `current = half(current)?`, `add(half(a)?, half(b)?)`, `return Ok(half(v)?)`,
 `match half(v)?:`, `if half(v)? > 2:` (`tests/fixtures/try/inside.wy`). The `?` that runs
 first is taken out of the statement and its value given a hidden name; the statement,

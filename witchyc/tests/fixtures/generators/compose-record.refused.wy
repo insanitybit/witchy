@@ -9,7 +9,7 @@ fn make_pair(n: U64) -> Pair:
     return Pair(n, n)
 
 gen fn pairs(n: U64) -> U64:
-    var p: Pair = make_pair(n)
+    let mut p: Pair = make_pair(n)
     while p.a < n:
         yield p.a
 

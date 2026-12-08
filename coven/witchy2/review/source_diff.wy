@@ -18,7 +18,7 @@ type LineSet:
 
 impl LineSet:
     fn discard(self: LineSet):
-        let LineSet(wire, lines) = move self
+        let LineSet(wire, lines) = self
         wire.close()
         lines.close()
 
@@ -46,9 +46,9 @@ type Search derive(Discard):
     Matched(Block)
 
 pub fn source_diff(path: Span, before: Span, after: Span, allocator: &Allocator) -> Result<String, U64>:
-    using var out: String = String.new(allocator)?:
+    using mut out: String = String.new(allocator)?:
         if before.same(after):
-            return Ok(move out)
+            return Ok(out)
         if line_count(before) + line_count(after) > MATCH_LIMIT:
             diff_header(&mut out, path, allocator)?
             whole(&mut out, "-", before, allocator)?
@@ -57,10 +57,10 @@ pub fn source_diff(path: Span, before: Span, after: Span, allocator: &Allocator)
             using old: LineSet = render(before, allocator)?:
                 using new: LineSet = render(after, allocator)?:
                     unified(&mut out, path, &old, &new, allocator)?
-        return Ok(move out)
+        return Ok(out)
 
 fn line_count(raw: Span) -> U64:
-    var count: U64 = 0
+    let mut count: U64 = 0
     for byte in raw.as_bytes():
         if *byte == 10:
             count += 1
@@ -78,7 +78,7 @@ fn diff_header(out: &mut String, path: Span, allocator: &Allocator) -> Result<()
     return out.push_text(allocator, "\n")
 
 fn whole(out: &mut String, prefix: Text, raw: Span, allocator: &Allocator) -> Result<(), U64>:
-    var rest = raw
+    let mut rest = raw
     while !rest.is_empty():
         out.push_text(allocator, prefix)?
         match rest.split(10):
@@ -90,9 +90,9 @@ fn whole(out: &mut String, prefix: Text, raw: Span, allocator: &Allocator) -> Re
     return Ok(())
 
 fn render(raw: Span, allocator: &Allocator) -> Result<LineSet, U64>:
-    using var wire: String = String.with_capacity(allocator, raw.len())?:
-        using var lines: Vec<Line> = Vec.with_capacity(allocator, line_count(raw))?:
-            var rest = raw
+    using mut wire: String = String.with_capacity(allocator, raw.len())?:
+        using mut lines: Vec<Line> = Vec.with_capacity(allocator, line_count(raw))?:
+            let mut rest = raw
             while !rest.is_empty():
                 let start = wire.byte_len()
                 match rest.split(10):
@@ -104,10 +104,10 @@ fn render(raw: Span, allocator: &Allocator) -> Result<LineSet, U64>:
                         rest = rest.part(rest.len(), rest.len())
                 if let Err(item) = lines.push_mut(allocator, Line(start, wire.byte_len())):
                     return Err(1)
-            return Ok(LineSet(move wire, move lines))
+            return Ok(LineSet(wire, lines))
 
 fn unified(out: &mut String, path: Span, old: &LineSet, new: &LineSet, allocator: &Allocator) -> Result<(), U64>:
-    using var edits: Vec<Range> = Vec.with_capacity(allocator, 8)?:
+    using mut edits: Vec<Range> = Vec.with_capacity(allocator, 8)?:
         find_edits(old, new, &mut edits, allocator)?
         if edits.len() == 0:
             return Ok(())
@@ -115,13 +115,13 @@ fn unified(out: &mut String, path: Span, old: &LineSet, new: &LineSet, allocator
         return hunks(out, old, new, &edits, allocator)
 
 fn find_edits(old: &LineSet, new: &LineSet, edits: &mut Vec<Range>, allocator: &Allocator) -> Result<(), U64>:
-    using var popular: Vec<Bool> = Vec.filled(allocator, new.count(), false)?:
+    using mut popular: Vec<Bool> = Vec.filled(allocator, new.count(), false)?:
         mark_popular(new, &mut popular)?
-        using var queue: Vec<Search> = Vec.with_capacity(allocator, 16)?:
+        using mut queue: Vec<Search> = Vec.with_capacity(allocator, 16)?:
             if let Err(item) = queue.push_mut(allocator, Pending(Range(0, old.count(), 0, new.count()))):
                 return Err(1)
-            var old_at: U64 = 0
-            var new_at: U64 = 0
+            let mut old_at: U64 = 0
+            let mut new_at: U64 = 0
             while queue.len() != 0:
                 match queue.take_last_mut()?:
                     Pending(range):
@@ -144,7 +144,7 @@ fn mark_popular(new: &LineSet, popular: &mut Vec<Bool>) -> Result<(), U64>:
     let threshold = new.count() / 100 + 1
     for i in 0..new.count():
         let needle = new.line(i)?
-        var count: U64 = 0
+        let mut count: U64 = 0
         for j in 0..new.count():
             let other = new.line(j)?
             if needle.same(other):
@@ -172,11 +172,11 @@ fn queue_matches(old: &LineSet, new: &LineSet, popular: &Vec<Bool>, range: Range
     return Ok(())
 
 fn longest(old: &LineSet, new: &LineSet, popular: &Vec<Bool>, range: Range, allocator: &Allocator) -> Result<Block, U64>:
-    using var row: Vec<U64> = Vec.filled(allocator, range.new_end - range.new_start + 1, 0)?:
-        var best = Block(range.old_start, range.new_start, 0)
+    using mut row: Vec<U64> = Vec.filled(allocator, range.new_end - range.new_start + 1, 0)?:
+        let mut best = Block(range.old_start, range.new_start, 0)
         for i in range.old_start..range.old_end:
             let needle = old.line(i)?
-            var end = range.new_end
+            let mut end = range.new_end
             while end > range.new_start:
                 let j = end - 1
                 let column = end - range.new_start
@@ -195,9 +195,9 @@ fn longest(old: &LineSet, new: &LineSet, popular: &Vec<Bool>, range: Range, allo
         return extend(old, new, range, best)
 
 fn extend(old: &LineSet, new: &LineSet, range: Range, block: Block) -> Result<Block, U64>:
-    var start_old = block.old
-    var start_new = block.new
-    var length = block.count
+    let mut start_old = block.old
+    let mut start_new = block.new
+    let mut length = block.count
     while start_old > range.old_start && start_new > range.new_start:
         let a = old.line(start_old - 1)?
         let b = new.line(start_new - 1)?
@@ -215,9 +215,9 @@ fn extend(old: &LineSet, new: &LineSet, range: Range, block: Block) -> Result<Bl
     return Ok(Block(start_old, start_new, length))
 
 fn hunks(out: &mut String, old: &LineSet, new: &LineSet, edits: &Vec<Range>, allocator: &Allocator) -> Result<(), U64>:
-    var first: U64 = 0
+    let mut first: U64 = 0
     while first < edits.len():
-        var end = first + 1
+        let mut end = first + 1
         while end < edits.len():
             let previous = edits.at(end - 1)?
             let next = edits.at(end)?
@@ -240,7 +240,7 @@ fn hunk(out: &mut String, old: &LineSet, new: &LineSet, edits: &Vec<Range>, firs
     out.push_text(allocator, " +")?
     show_range(out, new_start, new_end, allocator)?
     out.push_text(allocator, " @@\n")?
-    var old_at = old_start
+    let mut old_at = old_start
     for i in first..end:
         let edit = edits.at(i)?
         emit_lines(out, " ", old, old_at, (*edit).old_start, allocator)?

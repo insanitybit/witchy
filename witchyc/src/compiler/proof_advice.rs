@@ -167,7 +167,7 @@ pub(super) fn changed_by(text: &str, names: &[String]) -> Vec<String> {
 }
 
 /// Where a body check was written, from what its label says: the value given to `name` that
-/// holds this operator, when exactly one `let`, `var` or assignment of `name` in the body does.
+/// holds this operator, when exactly one `let`, `let mut` or assignment of `name` in the body does.
 pub(super) fn assigned_with(body: &[a::Statement], name: &str, operator: &str) -> Option<Range<usize>> {
     fn has(e: &a::Expr, operator: &str) -> bool {
         let mut found = false;

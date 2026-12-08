@@ -2,7 +2,7 @@
 import console
 
 fn main(console: Console<Write>):
-    var (count, total): (U64, U64) = (0, 0)
+    let mut (count, total): (U64, U64) = (0, 0)
     for i in 1..=4:
         count += 1
         total += i

@@ -2,10 +2,10 @@ import vec
 
 fn main(out: Console<Write>, allocator: Allocator):
     let allocation: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move allocation else Err(_):
+    let Ok(empty) = allocation else Err(_):
         out.print_int(903)
         return
-    var vector = move empty
+    let mut vector = empty
     let Ok(_) = vector.push_mut(&allocator, 73) else Err(_):
         vector.close()
         return
@@ -16,12 +16,12 @@ fn main(out: Console<Write>, allocator: Allocator):
         out.print_int(replacement)
         vector.close()
         return
-    let first = move out
+    let first = out
     first.print_int(previous)
     let Ok(next) = vector.take_last_mut() else Err(_):
         vector.close()
         return
-    let second = move first
+    let second = first
     second.print_int(next)
     vector.release_empty()
     second.print_int(75)

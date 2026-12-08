@@ -26,7 +26,7 @@ pub derive VariantKey:
                 static for v, tag in variants:
                     v(..mine):
                         // The tag first, explicitly: two variants holding equal values differ.
-                        var folded: U64 = tag
+                        let mut folded: U64 = tag
                         folded = folded.fold_hash(0)
                         static for a in mine:
                             folded = folded.fold_hash((*a).hash())

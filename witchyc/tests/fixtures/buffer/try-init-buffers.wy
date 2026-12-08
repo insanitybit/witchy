@@ -8,55 +8,55 @@ type Held:
 
 // 0 when the cell took the box; otherwise the payload of the returned box.
 fn put(rows: &mut Buckets<Box<U64>>, index: U64, row: Box<U64>) -> U64:
-    match rows.try_init(index, move row):
+    match rows.try_init(index, row):
         Ok:
             return 0
         Err(back):
-            return memory.unbox(move back)
+            return memory.unbox(back)
 
 fn hold(rows: &mut Buckets<Held>, index: U64, row: Held) -> U64:
-    match rows.try_init(index, move row):
+    match rows.try_init(index, row):
         Ok:
             return 0
         Err(back):
-            let Held(cells) = move back
-            return memory.unbox(move cells)
+            let Held(cells) = back
+            return memory.unbox(cells)
 
 fn offer(console: &Console<Write>, allocator: &Allocator, rows: &mut Buckets<Box<U64>>, index: U64, size: U64):
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, size)
-    match move made:
+    match made:
         Ok(row):
-            console.print_int(put(rows, index, move row))
+            console.print_int(put(rows, index, row))
         Err(code):
             console.print_int(900 + code)
 
 fn offer_held(console: &Console<Write>, allocator: &Allocator, rows: &mut Buckets<Held>, index: U64, size: U64):
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, size)
-    match move made:
+    match made:
         Ok(row):
-            console.print_int(hold(rows, index, Held(cells: move row)))
+            console.print_int(hold(rows, index, Held(cells: row)))
         Err(code):
             console.print_int(900 + code)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let outer: Result<Buckets<Box<U64>>, U64> = Buckets.new(&allocator, 2)
-    match move outer:
+    match outer:
         Err(code):
             console.print_int(900 + code)
         Ok(made):
-            var rows = move made
+            let mut rows = made
             offer(&console, &allocator, &mut rows, 0, 3)
             offer(&console, &allocator, &mut rows, 0, 4)
             offer(&console, &allocator, &mut rows, 2, 5)
             offer(&console, &allocator, &mut rows, 1, 6)
             match rows.take(0):
                 Ok(row):
-                    console.print_int(memory.unbox(move row))
+                    console.print_int(memory.unbox(row))
                 Err(code):
                     console.print_int(900 + code)
             match rows.take(1):
                 Ok(row):
-                    console.print_int(memory.unbox(move row))
+                    console.print_int(memory.unbox(row))
                 Err(code):
                     console.print_int(900 + code)
             match rows.try_release():
@@ -65,17 +65,17 @@ fn main(console: Console<Write>, allocator: Allocator):
                 Err(stuck):
                     unreachable
     let wrapped: Result<Buckets<Held>, U64> = Buckets.new(&allocator, 1)
-    match move wrapped:
+    match wrapped:
         Err(code):
             console.print_int(900 + code)
         Ok(made):
-            var rows = move made
+            let mut rows = made
             offer_held(&console, &allocator, &mut rows, 0, 8)
             offer_held(&console, &allocator, &mut rows, 0, 9)
             match rows.take(0):
                 Ok(row):
-                    let Held(cells) = move row
-                    console.print_int(memory.unbox(move cells))
+                    let Held(cells) = row
+                    console.print_int(memory.unbox(cells))
                 Err(code):
                     console.print_int(900 + code)
             match rows.try_release():

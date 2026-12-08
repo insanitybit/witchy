@@ -8,5 +8,5 @@ fn set(seen: &mut Seen):
     (*seen).n = 1
 fn main():
     let p = Point(3)
-    var s = Seen(&p, 5)
+    let mut s = Seen(&p, 5)
     set(&mut s)

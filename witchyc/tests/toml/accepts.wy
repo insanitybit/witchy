@@ -9,7 +9,7 @@ import "@toml"
 fn main(console: Console<Write>, dir: Dir<Read>, allocator: Allocator):
     let Ok(wanted): String = dir.read_text(&allocator, "count") else Err(error):
         return
-    var count: U64 = 0
+    let mut count: U64 = 0
     let digits = wanted.as_bytes()
     for at in 0..digits.len():
         let digit = U8.to_u64(digits[at])
@@ -18,16 +18,16 @@ fn main(console: Console<Write>, dir: Dir<Read>, allocator: Allocator):
     wanted.close()
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var out = move made
+    let mut out = made
     for number in 0..count:
         let Ok(blank): String = String.new(&allocator) else Err(code):
             break
-        var name = move blank
+        let mut name = blank
         let m = name.push(&allocator, 109)
         let n = name.push_decimal(&allocator, number)
-        var accepted: U64 = 48
+        let mut accepted: U64 = 48
         if let Ok(text) = dir.read_text_path(&allocator, &name):
-            match Toml.parse(&allocator, move text):
+            match Toml.parse(&allocator, text):
                 Ok(tree):
                     accepted = 49
                     tree.close()

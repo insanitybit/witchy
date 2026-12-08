@@ -6,8 +6,8 @@ import string
 import text
 
 fn count_in(line: &String, word: &str) -> U64:
-    var found: U64 = 0
-    var from: U64 = 0
+    let mut found: U64 = 0
+    let mut from: U64 = 0
     while true:
         match line.find_text(word, from):
             Ok(at):
@@ -20,9 +20,9 @@ fn count_in(line: &String, word: &str) -> U64:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
-    var number: U64 = 0
-    var matched: U64 = 0
+    let mut line = made
+    let mut number: U64 = 0
+    let mut matched: U64 = 0
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):

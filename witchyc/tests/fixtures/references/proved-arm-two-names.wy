@@ -20,7 +20,7 @@ fn grow(s: &mut Shape) -> U64:
             return 0
 
 fn main(console: Console<Write>):
-    var s = Rect(1, 1)
+    let mut s = Rect(1, 1)
     let r = grow(&mut s)
     match s:
         Rect(w, h):

@@ -7,6 +7,6 @@ fn running(s: &mut [U64]):
         s[j] = s[j] + s[j - 1]
 
 fn main(console: Console<Write>):
-    var a: [U64; 4] = [1, 2, 3, 4]
+    let mut a: [U64; 4] = [1, 2, 3, 4]
     running(a.slice_mut())
     console.print_int(a[3])

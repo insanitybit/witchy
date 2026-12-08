@@ -12,9 +12,9 @@ gen fn noisy<T>(w: &Wrap<T>) -> U64:
         yield i
 
 fn main(console: Console<Write>):
-    let w: Wrap<U64> = Wrap(move console, 5)
-    var total: U64 = 0
+    let w: Wrap<U64> = Wrap(console, 5)
+    let mut total: U64 = 0
     for i in noisy(&w):
         total += i
-    let Wrap(c, v) = move w
+    let Wrap(c, v) = w
     c.print_int(total)

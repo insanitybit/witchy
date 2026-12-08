@@ -9,7 +9,7 @@ fn add(into: &mut U64, from: &U64):
     *into += *from
 
 fn main(console: Console<Write>):
-    var p = Pair(1, 2)
+    let mut p = Pair(1, 2)
     swap_in(&mut p)
     console.print_int(p.left)
 

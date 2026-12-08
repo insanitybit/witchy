@@ -14,6 +14,6 @@ impl Lease:
         (*lease).id = job.id
 
 fn main(out: Console<Write>):
-    var lease = Lease(id: 0)
+    let mut lease = Lease(id: 0)
     lease.fill(Job(0, 3))
     out.print_int(lease.id)

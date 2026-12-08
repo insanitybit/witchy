@@ -12,7 +12,7 @@ pub fn emit_catalog(source: &Dir<Read>, generation: &VerifiedTopLevel, output: &
     let count = generation.role_count()?
     if count > 64:
         return Err(1)
-    var remaining: U64 = 4096
+    let mut remaining: U64 = 4096
     for index in 0..count:
         let name = generation.role_name(index)?
         remaining = emit_role(source, generation, name, remaining, output, allocator)?
@@ -31,7 +31,7 @@ fn emit_targets(role: &VerifiedRole, limit: U64, output: &Console<Write>, alloca
             if entries.len() > limit:
                 return Err(1)
             let empty = String.with_capacity(allocator, 96)?
-            var digest = move empty
+            let mut digest = empty
             let result = emit_entries(entries, &mut digest, output, allocator)
             digest.close()
             result?

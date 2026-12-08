@@ -1,7 +1,7 @@
 import cell_list
 
 nopanic fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<U64> = DoublyLinkedList.new()
     let first_failure = list.push_back(&a, 11)
     if first_failure.is_some():
         list.close()

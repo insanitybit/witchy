@@ -13,7 +13,7 @@ pub fn ci_origin(root: &Dir<Read>, allocator: &Allocator, raw: &mut [U8]) -> Res
 fn origin_from(bytes: &[U8], allocator: &Allocator) -> Result<String, U64>:
     let authority = line(Span.of(bytes))
     let empty = String.with_capacity(allocator, 269)?
-    var origin = move empty
+    let mut origin = empty
     if let Err(code) = origin.push_text(allocator, "https://"):
         origin.close()
         return Err(code)
@@ -24,7 +24,7 @@ fn origin_from(bytes: &[U8], allocator: &Allocator) -> Result<String, U64>:
     if !valid:
         origin.close()
         return Err(1)
-    return Ok(move origin)
+    return Ok(origin)
 
 fn valid_origin(origin: &String) -> Bool:
     let Ok(host): Span = relying_party(origin.span()) else Err(code):

@@ -13,9 +13,9 @@ fn same(items: &mut Vec<U64>) -> U64:
     return 0
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 8)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         console.print_int(code)
         return
-    var items = move empty
+    let mut items = empty
     console.print_int(same(&mut items))
-    Vec.close(move items)
+    Vec.close(items)

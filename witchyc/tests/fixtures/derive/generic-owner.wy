@@ -14,11 +14,11 @@ type Maybe<T> derive(Eq, Discard):
     None
 
 fn text(allocator: &Allocator, word: Text) -> Result<String, U64>:
-    var s: String = String.new(allocator)?
+    let mut s: String = String.new(allocator)?
     if let Err(_) = s.push_text(allocator, word):
         s.close()
         return Err(1)
-    return Ok(move s)
+    return Ok(s)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(a): String = text(&allocator, "apple") else Err(c):
@@ -30,9 +30,9 @@ fn main(console: Console<Write>, allocator: Allocator):
         a.close()
         b.close()
         return
-    let x: Pair<String> = Pair(move a, 1)
-    let y: Pair<String> = Pair(move b, 1)
-    let z: Maybe<String> = Some(move c)
+    let x: Pair<String> = Pair(a, 1)
+    let y: Pair<String> = Pair(b, 1)
+    let z: Maybe<String> = Some(c)
     console.print("${x == y} ${x.before(&y)} ${x.hash() == y.hash()}")
     x.discard()
     y.discard()

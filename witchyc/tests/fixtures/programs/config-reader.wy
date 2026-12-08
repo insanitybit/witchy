@@ -8,13 +8,13 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "# server settings\nhost = example.org\nport=8080\n\n  name =  witchy  \nbroken line\nmode = fast # trailing\n")
     let Ok(m): HashMap<String, String> = HashMap.new(&allocator, 16) else Err(e):
         text.close()
         return
-    var settings = move m
-    var number: U64 = 0
+    let mut settings = m
+    let mut number: U64 = 0
     for raw in text.span().lines():
         number += 1
         let line = raw.trim()
@@ -27,7 +27,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 let Ok(value): String = halves.tail.trim().to_string(&allocator) else Err(e):
                     key.close()
                     continue
-                match settings.put(&allocator, move key, move value):
+                match settings.put(&allocator, key, value):
                     Ok:
                         ()
                     Err(entry):

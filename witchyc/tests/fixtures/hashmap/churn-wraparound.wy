@@ -27,14 +27,14 @@ fn main(console: Console<Write>, allocator: Allocator):
 
 fn churn(console: &Console<Write>, allocator: &Allocator, capacity: U64):
     let made: Result<HashMap<Key, U64>, U64> = HashMap.new(allocator, capacity)
-    match move made:
+    match made:
         Ok(empty):
-            var map = move empty
-            var shadow: U64 = 0
-            var count: U64 = 0
-            var seed: U64 = 12345
-            var bad: U64 = 0
-            var round: U64 = 0
+            let mut map = empty
+            let mut shadow: U64 = 0
+            let mut count: U64 = 0
+            let mut seed: U64 = 12345
+            let mut bad: U64 = 0
+            let mut round: U64 = 0
             while round < 600:
                 seed = (seed * 1103515245 + 12345) % 2147483648
                 let id = (seed >> 8) % 16
@@ -70,8 +70,8 @@ fn churn(console: &Console<Write>, allocator: &Allocator, capacity: U64):
                 round += 1
             console.print_int(bad)
             console.print_int(count)
-            var cursor: U64 = 0
-            var drained: U64 = 0
+            let mut cursor: U64 = 0
+            let mut drained: U64 = 0
             while take(&mut map, &mut cursor):
                 drained += 1
             console.print_int(drained)

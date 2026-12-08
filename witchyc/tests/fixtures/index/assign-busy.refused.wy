@@ -6,9 +6,9 @@ fn at(n: U64) -> U64:
     return n
 
 fn main(allocator: Allocator):
-    var items: Vec<U64> = match Vec.filled(&allocator, 2, 0):
+    let mut items: Vec<U64> = match Vec.filled(&allocator, 2, 0):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     items[at(1)] += 1

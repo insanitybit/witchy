@@ -12,7 +12,7 @@ type Row derive(Eq, Before):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Row> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var rows = move made
+    let mut rows = made
     let a = rows.push_mut(&allocator, Row(true, 1, 7))
     let b = rows.push_mut(&allocator, Row(false, 9, 3))
     let c = rows.push_mut(&allocator, Row(false, 2, 8))

@@ -20,7 +20,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(3)
     let Ok(made): HashMap<Point, U64> = HashMap.new(&allocator, 8) else Err(code):
         return
-    var counts = move made
+    let mut counts = made
     match counts.insert(a, 10):
         Ok:
             ()
@@ -34,7 +34,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     counts.discard()
     let Ok(made_points): Vec<Point> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var points = move made_points
+    let mut points = made_points
     add(&mut points, &allocator, Point(x: 2, y: 1))
     add(&mut points, &allocator, Point(x: 1, y: 9))
     add(&mut points, &allocator, Point(x: 1, y: 3))

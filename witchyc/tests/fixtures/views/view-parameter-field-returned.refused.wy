@@ -9,7 +9,7 @@ type Mixed:
 
 fn leak(m: Mixed) -> Span:
     let w = Span.of(m.data.slice()).words()
-    var c: U64 = 0
+    let mut c: U64 = 0
     match w.next(&mut c):
         Ok(word):
             return word

@@ -2,7 +2,7 @@
 
 ```
 fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:
-    using var letters: Vec<U64> = Vec.with_capacity(allocator, word.byte_len())?:
+    using mut letters: Vec<U64> = Vec.with_capacity(allocator, word.byte_len())?:
         for index in 0..word.byte_len():
             match letters.push_mut(allocator, word.byte_or_end(index)):
                 Ok(done):
@@ -10,13 +10,13 @@ fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:
                 Err(back):
                     return Err(1)
         sort(&mut letters)
-        using var made = String.new(allocator)?:
+        using mut made = String.new(allocator)?:
             for letter in &letters:
                 made.push(allocator, *letter)?
-            return Ok(move made)
+            return Ok(made)
 ```
 
-`using name = value:` (or `using var name = value:`) binds an owner for the
+`using name = value:` (or `using mut name = value:`) binds an owner for the
 indented block and discards it on every way out of the block: falling off its
 end, `return`, a `?` that hands back an error, `break` or `continue` of a loop
 outside the block, and the value a `let x = match` takes when the block ends a
@@ -31,7 +31,7 @@ performs exactly one disposition. The disposer is `Discard.discard`, which
 
 ## The end of a scope does the same, unasked
 
-A `let`, a `var`, a `let Ok(name) = value else`, a `let name = value?`, a match
+A `let`, a `let mut`, a `let Ok(name) = value else`, a `let name = value?`, a match
 arm's binding and a parameter taken by value are each disposed of where their
 scope ends, as a destructor would be: at the end of the block, at a `return`,
 at a `?` that hands an error back, and at a `break` or `continue` that leaves
@@ -83,7 +83,7 @@ match arm leaves unnamed (`Ok(_):`, or the `_:` arm)
 
 Each exit disposes of the owner exactly once. Where every path to an exit has
 moved it away (into a container, to a function, or in the exit itself, as
-`return Ok(move made)`), that exit discards nothing
+`return Ok(made)`), that exit discards nothing
 (`tests/fixtures/using/handed-on.wy`). `programs/diff.wy` reads lines into a
 `using` String and moves each into a Vec before `continue`.
 

@@ -5,7 +5,7 @@ import graph
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Graph = Graph.new(&allocator, 3) else Err(code):
         return
-    var roads = move made
+    let mut roads = made
     brand roads.nodes() as nodes:
         let ok = roads.connect(&allocator, 0, 1)
         if let Some(home) = nodes.first():

@@ -5,9 +5,9 @@ fn count_large(limit: U64) -> U64:
     ensures result <= 100
     proof:
         auto
-    var seen: [U8; 100] = [0; 100]
-    var i: U64 = 0
-    var total: U64 = 0
+    let mut seen: [U8; 100] = [0; 100]
+    let mut i: U64 = 0
+    let mut total: U64 = 0
     while i < 100:
         invariant total <= i
         invariant i <= 100

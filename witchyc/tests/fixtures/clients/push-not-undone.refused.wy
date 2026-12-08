@@ -8,8 +8,8 @@ fn count_below(items: &Vec<U64>, limit: U64) -> U64:
     ensures result <= items.len()
     proof:
         auto
-    var index = 0
-    var found = 0
+    let mut index = 0
+    let mut found = 0
     while index < items.len():
         invariant index <= items.len()
         invariant found <= index
@@ -51,7 +51,7 @@ fn drain(items: &mut Vec<U64>) -> U64:
     ensures result == old(items.len())
     proof:
         auto
-    var taken = 0
+    let mut taken = 0
     while items.len() > 0:
         invariant taken + items.len() == old(items.len())
         match items.take_last_mut():
@@ -63,14 +63,14 @@ fn drain(items: &mut Vec<U64>) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 8)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         console.print_int(code)
         return
-    var items = move empty
+    let mut items = empty
     if push_two(&mut items, 3, 40):
         if push_two(&mut items, 5, 60):
             console.print_int(count_below(&items, 10))
             console.print_int(last_index(&items))
     console.print_int(drain(&mut items))
     console.print_int(items.len())
-    Vec.close(move items)
+    Vec.close(items)

@@ -9,33 +9,33 @@ type Envelope:
 
 fn filled(allocator: &Allocator, count: U64) -> Storage:
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, count)
-    let Ok(data) = move made else Err(_):
+    let Ok(data) = made else Err(_):
         unreachable
-    var values = move data
+    let mut values = data
     for i in 0..count:
         if let Err(_) = values.push_spare_mut(i + 40):
             unreachable
-    return Storage(move values)
+    return Storage(values)
 
 fn replaced(allocator: &Allocator, input: Storage) -> Storage:
-    let previous = move input.data
+    let previous = input.data
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, previous.len())
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var replacement = move empty
+    let mut replacement = empty
     for value in previous.as_slice():
         if let Err(_) = replacement.push_spare_mut(*value):
             unreachable
     previous.close()
-    return Storage(move replacement)
+    return Storage(replacement)
 
 fn take_data(storage: Storage) -> Vec<U64>:
-    return move storage.data
+    return storage.data
 
 fn choose(allocator: &Allocator, storage: Storage, keep: Bool) -> Storage:
     if keep:
-        return move storage
-    consume(move storage)
+        return storage
+    consume(storage)
     return filled(allocator, 0)
 
 fn pick(reader: &Vec<U64>, index: U64) -> U64:
@@ -52,32 +52,32 @@ fn classify(value: U64) -> U64:
 
 fn sample(allocator: &Allocator, flag: Bool) -> U64:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, 9)
-    let Ok(local) = move made else Err(_):
+    let Ok(local) = made else Err(_):
         unreachable
     if flag:
-        return memory.unbox(move local)
-    let _ = memory.unbox(move local)
+        return memory.unbox(local)
+    let _ = memory.unbox(local)
     return 0
 
 fn consume(storage: Storage):
     storage.data.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var holder = Envelope(filled(&allocator, 4), 1)
+    let mut holder = Envelope(filled(&allocator, 4), 1)
     consume(filled(&allocator, 0))
     consume(choose(&allocator, filled(&allocator, 0), false))
     consume(choose(&allocator, filled(&allocator, 0), true))
     let orphan = take_data(filled(&allocator, 0))
     orphan.close()
     for iteration in 0..2:
-        var previous = filled(&allocator, 0)
+        let mut previous = filled(&allocator, 0)
         memory.exchange(&mut holder.storage, &mut previous)
-        var next = replaced(&allocator, move previous)
+        let mut next = replaced(&allocator, previous)
         memory.exchange(&mut holder.storage, &mut next)
-        consume(move next)
+        consume(next)
         let reader = &holder.storage.data
         if classify(pick(reader, 1)) == 0:
-            consume(move holder.storage)
+            consume(holder.storage)
             console.print_int(999)
             return
     let fallback = sample(&allocator, false)
@@ -86,4 +86,4 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(pick(&holder.storage.data, 1))
     else:
         console.print_int(998)
-    consume(move holder.storage)
+    consume(holder.storage)

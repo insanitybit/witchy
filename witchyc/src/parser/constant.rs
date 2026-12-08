@@ -202,19 +202,19 @@ fn qualify(tokens: Vec<Token>, named: &BTreeMap<usize, BTreeMap<String, usize>>,
     tokens
 }
 
-/// Whether the name at `index` declares something: after `let`, `var`, `for`, `fn`, `type`,
+/// Whether the name at `index` declares something: after `let`, `let mut`, `for`, `fn`, `type`,
 /// `trait` or `using`; a parameter or field (`NAME:` first in a list or on a line; `if x <
 /// NAME:` is a use); or a variant's binding (`Ok(NAME)`).
 fn declaring(kept: &[Token], index: usize) -> bool {
     let before = index.checked_sub(1).map(|i| &kept[i].kind);
-    matches!(before, Some(Kind::Name(word)) if matches!(word.as_str(), "let" | "var" | "for" | "fn" | "type" | "trait" | "using"))
+    matches!(before, Some(Kind::Name(word)) if matches!(word.as_str(), "let" | "mut" | "for" | "fn" | "type" | "trait" | "using"))
         || (matches!(kept.get(index + 1).map(|t| &t.kind), Some(Kind::Symbol(":")))
             && matches!(before, None | Some(Kind::Symbol("(" | ",") | Kind::Newline | Kind::Indent)))
         || in_pattern(kept, index)
 }
 
 /// Whether the name at `index` is bound by a pattern: an element of `Variant(a, b)` (or of a
-/// pattern nested in one) whose outermost group begins a line or follows `let`, `var` or
+/// pattern nested in one) whose outermost group begins a line or follows `let`, `let mut` or
 /// `else`, and is followed by `:` (an arm, an annotated `let`) or `=`. `if x == Ok(NAME):`,
 /// `return Err(NAME)` and `f(Ok(NAME), x)` are expressions.
 fn in_pattern(kept: &[Token], index: usize) -> bool {
@@ -256,7 +256,7 @@ fn in_pattern(kept: &[Token], index: usize) -> bool {
             Some(Kind::Symbol(":" | "=")) => {
                 return match open.checked_sub(2).map(|i| &kept[i].kind) {
                     None => true,
-                    Some(Kind::Name(word)) => matches!(word.as_str(), "let" | "var" | "else"),
+                    Some(Kind::Name(word)) => matches!(word.as_str(), "let" | "mut" | "else"),
                     Some(kind) => line_end(kind),
                 };
             }

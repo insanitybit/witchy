@@ -10,7 +10,7 @@ type Shape:
     Box(U64, U64)
 
 fn size(shape: Shape) -> U64:
-    let area = match move shape:
+    let area = match shape:
         Dot:
             0
         Circle(radius):
@@ -41,9 +41,9 @@ fn quarter(value: U64) -> Result<U64, U64>:
 
 // An owner chosen by a match: each path makes one String, or leaves.
 fn greeting(allocator: &Allocator, formal: Bool) -> Result<String, U64>:
-    var text = match String.new(allocator):
+    let mut text = match String.new(allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return Err(code)
     let done = if formal:
@@ -53,13 +53,13 @@ fn greeting(allocator: &Allocator, formal: Bool) -> Result<String, U64>:
     if !done:
         text.close()
         return Err(7)
-    return Ok(move text)
+    return Ok(text)
 
 // The written type of the `let` says what `Ok` holds, which settles the call's type.
 fn count(allocator: &Allocator) -> U64:
-    var items: Vec<U64> = match Vec.with_capacity(allocator, 2):
+    let mut items: Vec<U64> = match Vec.with_capacity(allocator, 2):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return 0
     match items.push_mut(allocator, 5):
@@ -80,7 +80,7 @@ fn sign(left: U64, right: U64) -> U64:
         2
 
 fn tally(found: Result<U64, U64>, start: U64) -> U64:
-    var total = start
+    let mut total = start
     total += match found:
         Ok(value):
             value
@@ -119,9 +119,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(tally(Ok(5), 10))
     console.print_int(tally(Ok(500), 10))
     console.print_int(tally(Err(5), 10))
-    var total: U64 = 0
+    let mut total: U64 = 0
     for index in 0..6:
-        var step = if index % 2 == 0:
+        let mut step = if index % 2 == 0:
             continue
         else:
             index

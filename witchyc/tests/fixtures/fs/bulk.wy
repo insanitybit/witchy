@@ -19,10 +19,10 @@ fn main(console: Console<Write>, dir: Dir):
     let Ok(first): U8 = back.next_byte() else Err(reason):
         return
     console.print_int(back.snapshot_remaining())
-    var buffer: [U8; 3] = [0, 0, 0]
-    var total = U8.to_u64(first)
-    var calls: U64 = 0
-    var more = true
+    let mut buffer: [U8; 3] = [0, 0, 0]
+    let mut total = U8.to_u64(first)
+    let mut calls: U64 = 0
+    let mut more = true
     while more:
         let count = back.read_some(buffer.slice_mut())
         calls += 1

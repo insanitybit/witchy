@@ -76,7 +76,7 @@ fn choose(source: &Dir<Read>, request: &Json, initial: Span, trust_wire: Span, f
     let wire = trust_wire.to_string(allocator)?
     let verified = parse_trust(&wire, pin, allocator)
     wire.close()
-    let Ok(trust): ReleaseTrust = move verified else Err(code):
+    let Ok(trust): ReleaseTrust = verified else Err(code):
         return Err(code)
     let result = with_trust(source, request, &trust, initial, floor_wire, name, version, output, destination, now, allocator)
     trust.close()
@@ -87,7 +87,7 @@ fn parse_trust(wire: &String, pin: &String, allocator: &Allocator) -> Result<Rel
         return Err(1)
     let Ok(trust): ReleaseTrust = parse_release_trust(wire, allocator) else Err(error):
         return Err(1)
-    return Ok(move trust)
+    return Ok(trust)
 
 fn with_trust(source: &Dir<Read>, request: &Json, trust: &ReleaseTrust, initial: Span, floor_wire: Span, name: &String, version: &String, output: &Console<Write>, destination: &File<Write>, now: U64, allocator: &Allocator) -> Result<ReviewResult, U64>:
     let policy = trust.policy()?
@@ -124,7 +124,7 @@ fn mirror_root_version(source: &Dir<Read>, allocator: &Allocator) -> Result<U64,
         return Err(1)
     let listed = folder.list(allocator)
     folder.close()
-    let Ok(names): String = move listed else Err(error):
+    let Ok(names): String = listed else Err(error):
         return Err(1)
     let result = last_root(names.span())
     names.close()
@@ -134,10 +134,10 @@ fn mirror_root_version(source: &Dir<Read>, allocator: &Allocator) -> Result<U64,
 
 fn with_roots(source: &Dir<Read>, timestamp: &String, trust: &ReleaseTrust, initial: Span, pin: &String, latest: U64, floor: RootFloor, reserved: &[U8], name: &String, version: &String, output: &Console<Write>, destination: &File<Write>, now: U64, allocator: &Allocator) -> Result<ReviewResult, U64>:
     let empty = String.new(allocator)?
-    var latest_pin = move empty
-    var retired_at: U64 = 1
+    let mut latest_pin = empty
+    let mut retired_at: U64 = 1
     let fetched = fetch_root(source, "metadata/", initial, pin, latest, floor, reserved, &mut latest_pin, &mut retired_at, allocator)
-    let Ok(root): TrustedRoot = move fetched else Err(code):
+    let Ok(root): TrustedRoot = fetched else Err(code):
         latest_pin.close()
         return Err(code)
     let result = with_root(source, &root, timestamp, trust, latest, &latest_pin, floor, reserved, name, version, output, destination, now, allocator)
@@ -147,9 +147,9 @@ fn with_roots(source: &Dir<Read>, timestamp: &String, trust: &ReleaseTrust, init
 
 fn with_root(source: &Dir<Read>, root: &TrustedRoot, timestamp: &String, trust: &ReleaseTrust, latest: U64, latest_pin: &String, floor: RootFloor, reserved: &[U8], name: &String, version: &String, output: &Console<Write>, destination: &File<Write>, now: U64, allocator: &Allocator) -> Result<ReviewResult, U64>:
     let saved = review_generation(source, root, timestamp, latest, latest_pin, floor, reserved, destination, now, allocator)
-    let Ok(checked): ReviewGeneration = move saved else Err(code):
+    let Ok(checked): ReviewGeneration = saved else Err(code):
         return Err(code)
-    let ReviewGeneration(generation, checkpoint_size) = move checked
+    let ReviewGeneration(generation, checkpoint_size) = checked
     output.write_u64(checkpoint_size)
     output.print_byte(10)
     let result = read_comparison(source, &generation, trust, name, version, output, destination, allocator)

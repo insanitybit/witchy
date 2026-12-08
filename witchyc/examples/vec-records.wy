@@ -10,7 +10,7 @@ fn print_pair(console: &Console<Write>, value: Pair):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<Pair>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         console.print_int(903)
         return
     let first = Pair(U8.truncate(0), 4294967297)
@@ -21,7 +21,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(grown) = initial.push(&allocator, last) else Err(failed):
         failed.vector.close()
         return
-    var pairs = move grown
+    let mut pairs = grown
     match pairs.replace_mut(0, Pair(U8.truncate(7), 12884901889)):
         Ok(previous):
             print_pair(&console, previous)

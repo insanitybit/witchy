@@ -7,7 +7,7 @@ type Counter:
 
 impl Counter:
     gen fn upto(self: Counter) -> U64:
-        var i: U64 = 0
+        let mut i: U64 = 0
         while i < self.n:
             yield i
             i = i + self.step

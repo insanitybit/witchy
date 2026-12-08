@@ -16,7 +16,7 @@ type BuildPlan:
 
 impl BuildPlan:
     fn close(plan: BuildPlan):
-        let BuildPlan(entry, manifest, launch, frozen) = move plan
+        let BuildPlan(entry, manifest, launch, frozen) = plan
         entry.close()
         manifest.close()
         launch.snapshot.close()
@@ -40,7 +40,7 @@ fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
     return Err(1)
 
 fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool, run: Bool, fallback: Bool) -> Result<BuildPlan, U64>:
-    var frozen = false
+    let mut frozen = false
     if let Some(section) = doc.get(doc.root(), "dependencies"):
         let Some(dependencies) = doc.table(section) else None:
             err.line("invalid [dependencies] in witchy.toml")
@@ -52,20 +52,20 @@ fn prepare<G: Brand>(doc: &Doc<G>, dir: &Dir<Read>, allocator: &Allocator, err: 
     let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
         err.line("witchy.toml requires [run].entry")
         return Err(1)
-    using source: String = move entry:
+    using source: String = entry:
         let Ok(document): Option<String> = project.grant_document(doc, allocator) else Err(_):
             err.line("invalid [grants] in witchy.toml")
             return Err(1)
-        let Some(path) = move document else None:
+        let Some(path) = document else None:
             err.line("a native project needs [grants].document")
             return Err(1)
-        using manifest: String = move path:
+        using manifest: String = path:
             let Ok(launch): LaunchPlan = project.admit_native_plan(dir, allocator, manifest.as_str(), run) else Err(error):
                 return reject_plan(error, err)
             if local && frozen:
                 launch.snapshot.close()
                 return Err(75)
-            return Ok(BuildPlan(move source, move manifest, move launch, frozen))
+            return Ok(BuildPlan(source, manifest, launch, frozen))
 
 fn read_plan(tree: &Toml, dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Bool, run: Bool, fallback: Bool) -> Result<BuildPlan, U64>:
     brand tree.doc() as doc:
@@ -75,12 +75,12 @@ fn project_plan(dir: &Dir<Read>, allocator: &Allocator, err: &Stderr, local: Boo
     let Ok(text): String = project.read_control(dir, allocator, "witchy.toml") else Err(_):
         err.line("could not read witchy.toml")
         return Err(1)
-    let Ok(tree): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
+    let Ok(tree): Toml = Toml.parse_1_0(allocator, text) else Err(_):
         err.line("witchy.toml is invalid TOML")
         return Err(1)
     let plan = read_plan(&tree, dir, allocator, err, local, run, fallback)
     tree.close()
-    return move plan
+    return plan
 
 // Compile a prepared local tree. The caller is responsible for checkout and
 // lock verification and for selecting an output within its authority.
@@ -88,7 +88,7 @@ pub fn build_prepared(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir
     let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, false, false, false) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.snapshot.as_str(), plan.frozen)
+    let result = compile.native_build(exec, err, allocator, cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.snapshot.as_str(), plan.frozen)
     plan.close()
     return result
 
@@ -101,7 +101,7 @@ pub fn build_local(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir, s
         cwd.close()
         plan.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.launch.snapshot.as_str(), false)
+    let result = compile.native_build(exec, err, allocator, cwd, sdk, plan.entry.as_str(), "target/main", plan.manifest.as_str(), plan.launch.snapshot.as_str(), false)
     plan.close()
     return result
 
@@ -123,7 +123,7 @@ pub fn build_for_run(exec: &Exec, err: &Stderr, out: &Console<Write>, allocator:
     let Ok(plan): BuildPlan = project_plan(&cwd, allocator, err, local, true, fallback) else Err(code):
         cwd.close()
         return Err(code)
-    let result = compile.native_build(exec, err, allocator, move cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.snapshot.as_str(), plan.frozen)
+    let result = compile.native_build(exec, err, allocator, cwd, sdk, plan.entry.as_str(), output, plan.manifest.as_str(), plan.launch.snapshot.as_str(), plan.frozen)
     let arguments = plan.launch.arguments
     let input = plan.launch.input
     plan.close()

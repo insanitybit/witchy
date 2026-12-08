@@ -39,8 +39,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     // Two temporaries in one call have a cell each.
     console.print_int(both(&Point(1, 2), &Point(30, 40)))
     // A temporary inside a loop is written again each time round.
-    var index: U64 = 0
-    var total: U64 = 0
+    let mut index: U64 = 0
+    let mut total: U64 = 0
     while index < 4:
         total += double(&index) + double(&(index + 100))
         index += 1
@@ -51,11 +51,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(*kept)
     // A literal is shown without a name.
     let made: Result<String, U64> = String.new(&allocator)
-    match move made:
+    match made:
         Ok(empty):
-            match "ok".show(move empty, &allocator):
+            match "ok".show(empty, &allocator):
                 Ok(text):
-                    match 42.show(move text, &allocator):
+                    match 42.show(text, &allocator):
                         Ok(more):
                             console.print_int(more.byte_len())
                             more.close()

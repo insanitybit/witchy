@@ -7,7 +7,7 @@ import deque
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): String = String.new(&allocator) else Err(c):
         return
-    var maze = move m
+    let mut maze = m
     // 8 x 6, `#` wall, `S` start, `E` end.
     let _ = maze.push_text(&allocator, "S..#....#.#..##.#...#...##.#.#.#.....#...##.###E")
     let width: U64 = 8
@@ -16,15 +16,15 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(d): Vec<U64> = Vec.filled(&allocator, cells, 18446744073709551615) else Err(c):
         maze.close()
         return
-    var distance = move d
+    let mut distance = d
     let Ok(q): Deque<U64> = Deque.new(&allocator, 16) else Err(c):
         maze.close()
         distance.close()
         return
-    var queue = move q
+    let mut queue = q
     let bytes = maze.as_bytes()
-    var start: U64 = 0
-    var end: U64 = 0
+    let mut start: U64 = 0
+    let mut end: U64 = 0
     for i in 0..cells:
         if bytes[i] == 83:
             start = i
@@ -40,7 +40,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         let here = distance[at]
         // Up, down, left, right, each only inside the grid.
         for k in 0..4:
-            var next = cells
+            let mut next = cells
             if k == 0 && y > 0:
                 next = at - width
             else if k == 1 && y + 1 < height:

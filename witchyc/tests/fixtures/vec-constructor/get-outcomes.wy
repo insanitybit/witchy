@@ -9,9 +9,9 @@ fn inspect_get(console: &Console<Write>, vector: &Vec<U8>, index: U64):
 
 fn get_cases(console: &Console<Write>, allocator: &Allocator):
     let made: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, 2)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     inspect_get(console, &vector, 0)
     let first: U8 = 73
     let last: U8 = 37

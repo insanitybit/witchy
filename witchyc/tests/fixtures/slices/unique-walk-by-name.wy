@@ -5,7 +5,7 @@ import console
 fn scale(s: &mut [U64], k: U64) -> U64:
     for x in s:
         *x = *x * k
-    var t: U64 = 0
+    let mut t: U64 = 0
     for y in s:
         *y += 1
     for z in s:
@@ -13,6 +13,6 @@ fn scale(s: &mut [U64], k: U64) -> U64:
     return t + s.len()
 
 fn main(console: Console<Write>):
-    var a: [U64; 4] = [1, 2, 3, 4]
+    let mut a: [U64; 4] = [1, 2, 3, 4]
     console.print_int(scale(a.slice_mut(), 10))
     console.print("${a[0]} ${a[3]}")

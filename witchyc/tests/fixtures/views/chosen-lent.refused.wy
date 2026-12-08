@@ -3,8 +3,8 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-span.wy"
 
 fn pick(first: Bool) -> U64:
-    var a: U64 = 1
-    var b: U64 = 2
+    let mut a: U64 = 1
+    let mut b: U64 = 2
     let r = if first:
         &a
     else:

@@ -53,7 +53,7 @@ fn dispatch(db: &Sqlite, request: &Json, output: &Console<Write>, allocator: &Al
     return verify_and_commit(db, request, output, allocator)
 
 fn provenance_schema(db: &Sqlite, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var plan: String = String.with_capacity(allocator, 192)?:
+    using mut plan: String = String.with_capacity(allocator, 192)?:
         plan.push_text(allocator, "result\tinvalid provenance schema\tSELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ci_receipts') THEN 'true' ELSE 'false' END AS BLOB)\n")?
         using bindings: String = String.new(allocator)?:
             return emit_transaction(db, &plan, &bindings, bindings.as_bytes(), output, 64, allocator)
@@ -61,7 +61,7 @@ fn provenance_schema(db: &Sqlite, output: &Console<Write>, allocator: &Allocator
 fn verify_and_commit(db: &Sqlite, request: &Json, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let bindings = approval_bindings(request, allocator)?
     let wire = release_json(request, allocator)
-    let Ok(blob): String = move wire else Err(code):
+    let Ok(blob): String = wire else Err(code):
         bindings.close()
         return Err(1)
     let checked = commit(db, &bindings, &blob, output, allocator)

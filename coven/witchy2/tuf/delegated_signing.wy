@@ -62,7 +62,7 @@ pub fn signing_key(parent: &Metadata, role: &Json, trust: &ReleaseTrust, public:
     return matching_key(ids, keys, public, allocator)
 
 fn key_is_independent(public: &[U8], reserved: &[U8]) -> Bool:
-    var hash: [U8; 48] = [0; 48]
+    let mut hash: [U8; 48] = [0; 48]
     if let Err(error) = crypto.sha384(public, hash.slice_mut()):
         return false
     for i in 0..reserved.len() / 48:
@@ -75,8 +75,8 @@ fn matching_key(ids: &Json, keys: &Json, public: &[U8], allocator: &Allocator) -
     borrows Ok from ids
     match ids:
         Array(assigned):
-            var matches: U64 = 0
-            var index: U64 = 0
+            let mut matches: U64 = 0
+            let mut index: U64 = 0
             for i in 0..assigned.len():
                 let entry = assigned.at(i)?
                 let id = entry.text()?
@@ -108,7 +108,7 @@ fn matches_key_id(key: &Json, id: &String, allocator: &Allocator) -> Bool:
         return false
     let Ok(wire): String = canonical(key, allocator) else Err(code):
         return false
-    var hash: [U8; 32] = [0; 32]
+    let mut hash: [U8; 32] = [0; 32]
     let hashed = crypto.sha256(wire.as_bytes(), hash.slice_mut())
     wire.close()
     if let Err(code) = hashed:

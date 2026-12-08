@@ -18,7 +18,7 @@ pub fn read_snapshot(request: &Json, purpose: SnapshotPurpose, db: &Sqlite, outp
         return Err(1)
     let credential = string_field(request, "credential")?
     let empty = String.with_capacity(allocator, 256)?
-    var bindings = move empty
+    let mut bindings = empty
     let bound = snapshot_bindings(&mut bindings, token, credential, allocator)
     let checked = fetch_snapshot(db, &bindings, token, purpose, output, bound, allocator)
     bindings.close()
@@ -31,7 +31,7 @@ fn snapshot_bindings(out: &mut String, token: &String, credential: &String, allo
 fn fetch_snapshot(db: &Sqlite, bindings: &String, token: &String, purpose: SnapshotPurpose, output: &Console<Write>, bound: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     bound?
     let empty = String.with_capacity(allocator, 2048)?
-    var plan = move empty
+    let mut plan = empty
     let prepared = snapshot_plan(&mut plan, purpose, allocator)
     let checked = query_snapshot(db, &plan, bindings, token, purpose, output, prepared, allocator)
     plan.close()
@@ -54,7 +54,7 @@ fn query_snapshot(db: &Sqlite, plan: &String, bindings: &String, token: &String,
     prepared?
     // One full package plus the framed policy, challenge and counter.
     let empty: Vec<U8> = Vec.filled(allocator, 1835264, 0)?
-    var reply = move empty
+    let mut reply = empty
     let bytes = bindings.as_bytes()
     let size = db.transact(plan.as_bytes(), bytes, bytes.part(0, 0), reply.as_mut_slice())
     let checked = emit_snapshot(size, reply.as_slice(), token, purpose, output, allocator)

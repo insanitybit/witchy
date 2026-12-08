@@ -18,9 +18,9 @@ import vec
 
 fn main(state: Dir<Write>, guard: Dir<Read>, roots: File<Read>, trust: Console<Read>, tools: Exec, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
     guard.close()
-    let result = fetch(&state, move roots, &trust, &tools, &args, &allocator)
+    let result = fetch(&state, roots, &trust, &tools, &args, &allocator)
     state.close()
-    if let Ok(receipt) = move result:
+    if let Ok(receipt) = result:
         out.write_string(&receipt)
         receipt.close()
         return Ok(())
@@ -33,7 +33,7 @@ fn main(state: Dir<Write>, guard: Dir<Read>, roots: File<Read>, trust: Console<R
 fn fetch(state: &Dir<Write>, roots: File<Read>, trust: &Console<Read>, tools: &Exec, args: &Args, allocator: &Allocator) -> Result<String, U64>:
     let Ok(initial): String = roots.read_text_bounded(allocator, 512000) else Err(error):
         return Err(1)
-    using root: String = move initial:
+    using root: String = initial:
         if args.count() != 12 || root.byte_len() == 0:
             return Err(1)
         check_expected_pins(args, allocator)?
@@ -50,7 +50,7 @@ fn fetch(state: &Dir<Write>, roots: File<Read>, trust: &Console<Read>, tools: &E
 fn argument(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
     let Ok(value): String = args.get(allocator, index) else Err(error):
         return Err(1)
-    return Ok(move value)
+    return Ok(value)
 
 fn check_expected_pins(args: &Args, allocator: &Allocator) -> Result<(), U64>:
     for index in 8..11:
@@ -82,21 +82,21 @@ fn require_pin(pin: &String, bytes: &[U8], allocator: &Allocator) -> Result<(), 
         return Ok(())
 
 fn cache_digest(origin: &String, root_pin: &String, allocator: &Allocator) -> Result<String, U64>:
-    using var key: String = String.with_capacity(allocator, 400)?:
+    using mut key: String = String.with_capacity(allocator, 400)?:
         key.push_text(allocator, "[")?
         append_json_string(&mut key, allocator, origin, JsonAscii)?
         key.push_text(allocator, ",")?
         append_json_string(&mut key, allocator, root_pin, JsonAscii)?
         key.push_text(allocator, "]")?
-        var hash: [U8; 32] = [0; 32]
+        let mut hash: [U8; 32] = [0; 32]
         if let Err(error) = crypto.sha256(key.as_bytes(), hash.slice_mut()):
             return Err(1)
-        using var name: String = String.with_capacity(allocator, 64)?:
+        using mut name: String = String.with_capacity(allocator, 64)?:
             push_hex(&mut name, allocator, hash.slice())?
-            return Ok(move name)
+            return Ok(name)
 
 fn refresh(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String, root: &String, trust: &[U8], allocator: &Allocator) -> Result<String, U64>:
-    var version = prepare_cache(state, tools, key, allocator)?
+    let mut version = prepare_cache(state, tools, key, allocator)?
     if version == 0:
         using first: String = step(state, tools, args, key, root, trust, true, 1, allocator)?:
             if !root_reply(&first):
@@ -121,7 +121,7 @@ fn refresh_metadata(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String,
             if catalog && reply.span().starts_with_text("catalog\n"):
                 return catalog_result(&reply, args, allocator)
             if reply.span().starts_with_text("{") && reply.span().ends_with_text("}\n"):
-                return Ok(move reply)
+                return Ok(reply)
             if !reply.equals_text("staged\n"):
                 return Err(1)
     return Err(1)
@@ -140,7 +140,7 @@ fn root_reply(receipt: &String) -> Bool:
 fn prepare_cache(state: &Dir<Write>, tools: &Exec, key: &String, allocator: &Allocator) -> Result<U64, U64>:
     let Ok(cache): Dir<Write> = state.dir(key.as_str()) else Err(error):
         return Err(1)
-    let command = tools.command("tuf_prepare_cache").cwd_writable(move cache).deadline_ms(77000)
+    let command = tools.command("tuf_prepare_cache").cwd_writable(cache).deadline_ms(77000)
     using answer: String = response(command.run(), allocator)?:
         if answer.equals_text("0\n"):
             return Ok(0)
@@ -159,7 +159,7 @@ type Transport:
 
 impl Transport:
     fn discard(self: Transport):
-        let Transport(origin, ca, pin, path, snapshot, target, source) = move self
+        let Transport(origin, ca, pin, path, snapshot, target, source) = self
         origin.close()
         ca.close()
         pin.close()
@@ -176,7 +176,7 @@ fn transport_args(args: &Args, allocator: &Allocator) -> Result<Transport, U64>:
                     using snapshot: String = argument(args, 8, allocator)?:
                         using target: String = argument(args, 9, allocator)?:
                             let source = argument(args, 10, allocator)?
-                            return Ok(Transport(move origin, move ca, move pin, move path, move snapshot, move target, move source))
+                            return Ok(Transport(origin, ca, pin, path, snapshot, target, source))
 
 fn step(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String, root: &String, trust: &[U8], rotating: Bool, version: U64, allocator: &Allocator) -> Result<String, U64>:
     let mode: Text = if rotating: "root" else: "refresh"
@@ -186,7 +186,7 @@ fn step(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String, root: &Stri
                 return Err(1)
             let catalog = config.path.byte_len() == 0
             let deadline: U64 = if !rotating && catalog: 330000 else: 77000
-            let started = tools.command("tuf_fetch_staged").cwd_writable(move cache).arg("--").deadline_ms(deadline)
+            let started = tools.command("tuf_fetch_staged").cwd_writable(cache).arg("--").deadline_ms(deadline)
             let console = started.input(header.as_bytes()).input(root.as_bytes()).input(trust)
             let command = console.arg_string(&config.origin).arg_string(&config.ca)
             if (rotating || catalog) && config.pin.byte_len() == 0:
@@ -198,16 +198,16 @@ fn step(state: &Dir<Write>, tools: &Exec, args: &Args, key: &String, root: &Stri
             return response(output.run(), allocator)
 
 fn response(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
-    let Ok(run): Run = move result else Err(error):
+    let Ok(run): Run = result else Err(error):
         return Err(1)
     if run.code() != 0 || run.raw_err_byte() != 256:
         return Err(1)
     let Ok(receipt): String = run.read_text(allocator) else Err(error):
         return Err(1)
-    return Ok(move receipt)
+    return Ok(receipt)
 
 fn selector_header(args: &Args, mode: Text, version: U64, root_size: U64, trust_size: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var header: String = String.with_capacity(allocator, 512)?:
+    using mut header: String = String.with_capacity(allocator, 512)?:
         header.push_text(allocator, "{\"registry\":")?
         append_argument(&mut header, args, 1, allocator)?
         header.push_text(allocator, ",\"root\":")?
@@ -231,7 +231,7 @@ fn selector_header(args: &Args, mode: Text, version: U64, root_size: U64, trust_
         header.push_text(allocator, "}\n")?
         if header.byte_len() > 1025:
             return Err(1)
-        return Ok(move header)
+        return Ok(header)
 
 fn append_argument(header: &mut String, args: &Args, index: U64, allocator: &Allocator) -> Result<(), U64>:
     using value: String = argument(args, index, allocator)?:

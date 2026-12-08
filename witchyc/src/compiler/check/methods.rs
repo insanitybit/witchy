@@ -466,7 +466,7 @@ impl Checker<'_> {
         // A view receiver: `c.bump()` lends only the fields `bump` lists, each as it says.
         if !signature.view.is_empty() {
             if !lent && !Self::place_syntax(receiver) {
-                return Err(Diagnostic::new("W0401", receiver.span.clone(), "this method borrows fields of its receiver, which must be a named value: bind it with `let` or `var` first"));
+                return Err(Diagnostic::new("W0401", receiver.span.clone(), "this method borrows fields of its receiver, which must be a named value: bind it with `let` or `let mut` first"));
             }
             let view = signature.view.clone();
             // A field that is itself a reference is passed as it is (the method takes its type).
@@ -483,7 +483,7 @@ impl Checker<'_> {
             return Err(Diagnostic::new("W0401", callee.span.clone(), "this function takes no receiver: call it on the type, `Type.name(...)`"));
         };
         if matches!(wanted, Ty::Borrow { mutable: true, .. }) && !lent && !Self::place_syntax(receiver) {
-            return Err(Diagnostic::new("W0401", receiver.span.clone(), "this method changes its receiver, which must be a named value: bind it with `var` first"));
+            return Err(Diagnostic::new("W0401", receiver.span.clone(), "this method changes its receiver, which must be a named value: bind it with `let mut` first"));
         }
         let wrap = |operator: &'static str| a::Expr { kind: a::Expression::Unary(operator, receiver.clone()), span: receiver.span.clone() };
         let first = match wanted {

@@ -3,7 +3,7 @@
 gen fn ticks(n: U64) -> U64:
     yield n
 pub fn first(n: U64) -> U64:
-    var t: Ticks = ticks(n)
+    let mut t: Ticks = ticks(n)
     for v in t:
         return v
     return 0

@@ -30,7 +30,7 @@ fn main(console: Console<Write>):
         console.print_int(1)
     if !(price < tax):
         console.print_int(2)
-    var sum = Money(cents: 0)
+    let mut sum = Money(cents: 0)
     sum += price
     sum += tax
     console.print_int(sum.cents)

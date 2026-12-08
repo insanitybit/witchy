@@ -195,7 +195,7 @@ fn large_source_is_checked_without_the_retired_token_ceiling() {
     let mut source = String::new();
     for index in 0..64 {
         let previous = if index == 0 { "input".to_string() } else { format!("f{}(input)", index - 1) };
-        source.push_str(&format!("fn f{index}(input: U64) -> U64:\n    var value = {previous}\n"));
+        source.push_str(&format!("fn f{index}(input: U64) -> U64:\n    let mut value = {previous}\n"));
         for _ in 0..34 { source.push_str("    value += 1\n"); }
         source.push_str("    return value\n");
     }
@@ -393,12 +393,12 @@ fn session_refuses_a_changed_helper(case: usize) {
     let helper = |body: &str| format!("pub type Slot<T>:\n    Vacant\n    Full(T)\n\npub nopanic fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n{body}");
     const EXCHANGE: &str = "    memory.exchange(&mut *slot, &mut previous)\n";
     // Leaves the slot vacant and returns what was in it.
-    let empties = helper(&format!("    var previous: Slot<T> = Vacant\n{EXCHANGE}    return move previous\n"));
+    let empties = helper(&format!("    let mut previous: Slot<T> = Vacant\n{EXCHANGE}    return previous\n"));
     // Exchanges twice: the slot holds what it held, which may be an owner.
-    let leaves_full = helper(&format!("    var previous: Slot<T> = Vacant\n{EXCHANGE}{EXCHANGE}    return move previous\n"));
+    let leaves_full = helper(&format!("    let mut previous: Slot<T> = Vacant\n{EXCHANGE}{EXCHANGE}    return previous\n"));
     // Not a rearrangement at all (a branch): the caller knows nothing of the slot.
-    let may_empty = helper(&format!("    var previous: Slot<T> = Vacant\n    match &*slot:\n        Vacant:\n            return move previous\n        Full(_):\n            ()\n{EXCHANGE}    return move previous\n"));
-    write("main.wy", "import \"helper.wy\"\n\ntype Shelf<T>:\n    slot: Slot<T>\n\nnopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let held = drain(&mut (*shelf).slot)\n    (*shelf).slot = Full(move item)\n    return move held\n\nfn main(out: Console<Write>):\n    out.print_int(1)\n");
+    let may_empty = helper(&format!("    let mut previous: Slot<T> = Vacant\n    match &*slot:\n        Vacant:\n            return previous\n        Full(_):\n            ()\n{EXCHANGE}    return previous\n"));
+    write("main.wy", "import \"helper.wy\"\n\ntype Shelf<T>:\n    slot: Slot<T>\n\nnopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let held = drain(&mut (*shelf).slot)\n    (*shelf).slot = Full(item)\n    return held\n\nfn main(out: Console<Write>):\n    out.print_int(1)\n");
     write("grants.toml", "");
     let build = ["build", "main.wy", "result.wasm", "3", "16384"];
     const REFUSAL: &str = "not proved: an owner assigned over a value that may still hold one";
@@ -455,7 +455,7 @@ fn native_slice_reads_the_selected_field_and_requires_the_output_grant() {
     data: [U64; 3]
 
 fn read(values: &[U64], index: U64) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for i in 0..values.len():
         sum += values[i]
     for item in values:
@@ -528,8 +528,8 @@ fn positive_quotient(divisor: U64) -> Bool:
     return 12 / divisor > 0
 
 fn run(limit: U64, use_borrow: Bool) -> U64:
-    var borrowed: U64 = 11
-    var total: U64 = 0
+    let mut borrowed: U64 = 11
+    let mut total: U64 = 0
     for i in 0..limit:
         if use_borrow && i % 2 == 0:
             total += read(&borrowed)
@@ -635,14 +635,14 @@ fn borrowed(x: &U64) -> U64:
     return *x + across(x) + *x
 
 fn weighted(row: &Row) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for cell in row.cells:
         total += *cell * row.factor
     return total
 
 fn subset(row: &Row, count: U64, index: U64) -> U64:
-    var total: U64 = 0
-    var i: U64 = 0
+    let mut total: U64 = 0
+    let mut i: U64 = 0
     while i < count:
         total += row.cells[index] * row.factor
         i += 1
@@ -652,7 +652,7 @@ fn main(console: Console<Write>):
     let row = Row([1, 2, 3], 2)
     console.print_int(weighted(&row))
     console.print_int(subset(&row, 0, 99))
-    var x: U64 = 5
+    let mut x: U64 = 5
     console.print_int(borrowed(&x))
     x += 3
     console.print_int(across(&x))

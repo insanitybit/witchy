@@ -25,12 +25,12 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let nodes: U64 = 8
     let Ok(e): Vec<Vec<Edge>> = Vec.with_capacity(&allocator, nodes) else Err(code):
         return
-    var edges = move e
+    let mut edges = e
     for n in 0..nodes:
         let Ok(list): Vec<Edge> = Vec.with_capacity(&allocator, 4) else Err(code):
             edges.discard()
             return
-        match edges.push_mut(&allocator, move list):
+        match edges.push_mut(&allocator, list):
             Ok:
                 ()
             Err(back):
@@ -38,13 +38,13 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         edges.discard()
         return
-    var line = move made
+    let mut line = made
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
             .Line:
-                var numbers: [U64; 3] = [0, 0, 0]
-                var count: U64 = 0
+                let mut numbers: [U64; 3] = [0, 0, 0]
+                let mut count: U64 = 0
                 for word in line.span().words():
                     match word.parse_u64():
                         Ok(value):
@@ -71,12 +71,12 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 break
     line.close()
     let unreached: U64 = 18446744073709551615
-    var distance: [U64; 8] = [unreached; 8]
-    var previous: [U64; 8] = [unreached; 8]
+    let mut distance: [U64; 8] = [unreached; 8]
+    let mut previous: [U64; 8] = [unreached; 8]
     let Ok(h): Heap<Visit> = Heap.new(&allocator) else Err(code):
         edges.discard()
         return
-    var queue = move h
+    let mut queue = h
     distance[0] = 0
     match queue.push(&allocator, Visit(0, 0)):
         Ok:
@@ -105,14 +105,14 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         else:
             console.write_format("${n}: ${distance[n]} via")
             // The path, written from the node back to 0, then turned around.
-            var path: [U64; 8] = [0; 8]
-            var length: U64 = 0
-            var at = n
+            let mut path: [U64; 8] = [0; 8]
+            let mut length: U64 = 0
+            let mut at = n
             while at != unreached && length < 8:
                 path[length] = at
                 length += 1
                 at = previous[at]
-            var k = length
+            let mut k = length
             while k > 0:
                 k -= 1
                 console.write_format(" ${path[k]}")

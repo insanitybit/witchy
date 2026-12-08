@@ -31,9 +31,9 @@ fn collect(source: &Dir<Read>, trust: &ReleaseTrust, offers: &mut Vec<String>, e
         let bundle = read_bundle(source, pin, allocator)?
         let made = make_offer(&bundle, pin, trust, empty, now, allocator)
         bundle.close()
-        let Ok(offer): String = move made else Err(code):
+        let Ok(offer): String = made else Err(code):
             return Err(code)
-        if let Err(unused) = offers.push_mut(allocator, move offer):
+        if let Err(unused) = offers.push_mut(allocator, offer):
             unused.close()
             return Err(1)
     return Ok(())
@@ -43,11 +43,11 @@ fn read_bundle(source: &Dir<Read>, pin: Span, allocator: &Allocator) -> Result<S
         if !(*byte >= '0' && *byte <= '9') && !(*byte >= 'a' && *byte <= 'f'):
             return Err(4)
     let empty = String.with_capacity(allocator, 103)?
-    var path = move empty
+    let mut path = empty
     let named = name_bundle(&mut path, pin, allocator)
     let read = read_named(source, &path, named, allocator)
     path.close()
-    return move read
+    return read
 
 fn name_bundle(path: &mut String, pin: Span, allocator: &Allocator) -> Result<(), U64>:
     path.push_text(allocator, "target-")?
@@ -57,14 +57,14 @@ fn read_named(source: &Dir<Read>, path: &String, named: Result<(), U64>, allocat
     named?
     let Ok(bundle): String = read_text_object(source, path, 2097152, allocator) else Err(error):
         return Err(4)
-    return Ok(move bundle)
+    return Ok(bundle)
 
 fn make_offer(bundle: &String, pin: Span, trust: &ReleaseTrust, empty: &String, now: U64, allocator: &Allocator) -> Result<String, U64>:
     let Ok(package): VerifiedPackage = verify_release_package(bundle, trust, empty, empty, now, allocator) else Err(error):
         return Err(4)
     let result = offer_for(bundle, pin, &package, allocator)
     package.close()
-    return move result
+    return result
 
 fn offer_for(bundle: &String, pin: Span, package: &VerifiedPackage, allocator: &Allocator) -> Result<String, U64>:
     let digest = digest_text(bundle.as_bytes(), allocator)?
@@ -73,15 +73,15 @@ fn offer_for(bundle: &String, pin: Span, package: &VerifiedPackage, allocator: &
         return Err(4)
     let result = make_entry(package, &digest, bundle.byte_len(), allocator)
     digest.close()
-    return move result
+    return result
 
 fn make_entry(package: &VerifiedPackage, digest: &String, size: U64, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 256)?
-    var entry = move empty
+    let mut entry = empty
     if let Err(code) = write_entry(&mut entry, package, digest, size, allocator):
         entry.close()
         return Err(code)
-    return Ok(move entry)
+    return Ok(entry)
 
 fn write_entry(entry: &mut String, package: &VerifiedPackage, digest: &String, size: U64, allocator: &Allocator) -> Result<(), U64>:
     let name = package.name()

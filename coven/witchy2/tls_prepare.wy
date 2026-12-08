@@ -44,7 +44,7 @@ fn with_roots(source: &Dir<Read>, output: &Console<Write>, signer: &TlsSigner, h
 fn load_pem(source: &Dir<Read>, name: Text, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let Ok(file): File<Read> = source.open(name) else Err(reason):
         return Err(1)
-    return read_trust_bundle(move file, allocator)
+    return read_trust_bundle(file, allocator)
 
 fn emit(output: &Console<Write>, signer: &TlsSigner, hostname: Span, roots: &[U8], chain: &[U8], now: U64, allocator: &Allocator) -> Result<(), U64>:
     let Ok(framed): CertificateChain = from_der_list(allocator, chain) else Err(reason):

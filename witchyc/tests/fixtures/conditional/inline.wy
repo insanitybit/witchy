@@ -14,7 +14,7 @@ fn main(console: Console<Write>):
     console.print_int(if wrote: 1 else: 0)
     let big = if larger(3, 9) > 5: 100 else: 200
     console.print_int(big)
-    var total: U64 = 0
+    let mut total: U64 = 0
     total = if big == 100: total + 7 else: total
     console.print_int(total)
     // Only the chosen side runs: this prints 5, not 6.

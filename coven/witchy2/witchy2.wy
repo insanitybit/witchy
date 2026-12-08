@@ -15,7 +15,7 @@ pub fn message_bound() -> U64:
 // The first blank line terminates the release record, including both newlines.
 // Zero means that the packed release has no complete record.
 pub fn release_record_end(bytes: &[U8]) -> U64:
-    var at: U64 = 1
+    let mut at: U64 = 1
     while at < bytes.len():
         if bytes[at] == 10 && bytes[at - 1] == 10:
             return at + 1
@@ -24,8 +24,8 @@ pub fn release_record_end(bytes: &[U8]) -> U64:
 
 // Fill `buffer` from `at` up to `end` from `file`: the count read.
 fn fill(file: &File<Read>, buffer: &mut Vec<U8>, at: U64, end: U64) -> U64:
-    var next = at
-    var more = true
+    let mut next = at
+    let mut more = true
     while more && next < end:
         let count = file.read_some(buffer.as_mut_slice().part(next, end))
         next += count
@@ -50,7 +50,7 @@ fn public_key_only(console: &Console<Write>, allocator: &Allocator, signer: &Sig
     let Ok(made): Vec<U8> = Vec.filled(allocator, 1952, 0) else Err(code):
         console.line("refused: out of memory")
         return
-    var key = move made
+    let mut key = made
     match signer.public_key(key.as_mut_slice()):
         Ok:
             if write_file(out, "public-key", key.as_slice()):
@@ -79,7 +79,7 @@ pub fn sign_message(console: &Console<Write>, allocator: &Allocator, signer: &Si
         file.close()
         console.line("refused: out of memory")
         return
-    var message = move message_made
+    let mut message = message_made
     let length = fill(&file, &mut message, 0, message_bound() + 1)
     file.close()
     if length > message_bound():
@@ -92,7 +92,7 @@ pub fn sign_message(console: &Console<Write>, allocator: &Allocator, signer: &Si
         message.close()
         console.line("refused: out of memory")
         return
-    var out_bytes = move made
+    let mut out_bytes = made
     match signer.public_key(out_bytes.as_mut_slice().part(0, 1952)):
         Ok:
             match signer.sign(message.as_slice().part(0, length), out_bytes.as_mut_slice().part(1952, 5261)):
@@ -138,7 +138,7 @@ fn check(role: U64, key: &[U8], message: &[U8], signature: &[U8]) -> Bool:
 fn role_of(work: &Dir<Read>) -> U64:
     let Ok(file): File<Read> = work.open("role") else Err(error):
         return 0
-    var role: U64 = 0
+    let mut role: U64 = 0
     match file.next_byte():
         Ok(byte):
             role = U8.to_u64(byte)
@@ -149,8 +149,8 @@ fn role_of(work: &Dir<Read>) -> U64:
 
 // Fill `buffer` from `at` up to `end` from the launcher's input: the count read.
 fn take(input: &Console<Read>, buffer: &mut Vec<U8>, at: U64, end: U64) -> U64:
-    var next = at
-    var more = true
+    let mut next = at
+    let mut more = true
     while more && next < end:
         match input.read_byte():
             Ok(byte):
@@ -163,7 +163,7 @@ fn take(input: &Console<Read>, buffer: &mut Vec<U8>, at: U64, end: U64) -> U64:
     return next - at
 
 fn read_length(input: &Console<Read>) -> U64:
-    var length: U64 = 0
+    let mut length: U64 = 0
     for index in 0..4:
         match input.read_byte():
             Ok(byte):
@@ -180,8 +180,8 @@ fn read_length(input: &Console<Read>) -> U64:
 // is): a program that acts on what the launcher decided from these objects acts only then
 // (`verified_first`).
 pub fn verify_batch(console: &Console<Write>, allocator: &Allocator, input: &Console<Read>) -> Bool:
-    var all_valid = true
-    var more = true
+    let mut all_valid = true
+    let mut more = true
     while more:
         match input.read_byte():
             Ok(role_byte):
@@ -189,7 +189,7 @@ pub fn verify_batch(console: &Console<Write>, allocator: &Allocator, input: &Con
                 let Ok(key_made): Vec<U8> = Vec.filled(allocator, 1952, 0) else Err(code):
                     console.line("refused: out of memory")
                     return false
-                var key = move key_made
+                let mut key = key_made
                 let key_length = take(input, &mut key, 0, 1952)
                 let length = read_length(input)
                 if key_length != 1952 || length > message_bound():
@@ -200,7 +200,7 @@ pub fn verify_batch(console: &Console<Write>, allocator: &Allocator, input: &Con
                     key.close()
                     console.line("refused: out of memory")
                     return false
-                var message = move message_made
+                let mut message = message_made
                 if take(input, &mut message, 0, length + 3309) != length + 3309:
                     message.close()
                     key.close()

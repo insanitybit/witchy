@@ -11,7 +11,7 @@ type Nap:
     ms: U64
 
 fn sleeper(nap: Nap) suspends:
-    let Nap(clock, ms) = move nap
+    let Nap(clock, ms) = nap
     match clock.sleep(ms):
         Ok:
             report(1)
@@ -19,8 +19,8 @@ fn sleeper(nap: Nap) suspends:
             report(0)
 
 fn chatty(nap: Nap) suspends:
-    let Nap(clock, ms) = move nap
-    var i: U64 = 0
+    let Nap(clock, ms) = nap
+    let mut i: U64 = 0
     while i < 1100:
         report(0)
         i += 1
@@ -31,9 +31,9 @@ fn chatty(nap: Nap) suspends:
             report(0)
 
 fn keep(tasks: &mut Vec<Task>, made: Result<Task, Nap>):
-    match move made:
+    match made:
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     return
                 Err(back):
@@ -42,9 +42,9 @@ fn keep(tasks: &mut Vec<Task>, made: Result<Task, Nap>):
             return
 
 fn keep_n(tasks: &mut Vec<Task>, made: Result<Task, U64>):
-    match move made:
+    match made:
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     return
                 Err(back):
@@ -57,11 +57,11 @@ type Parent:
     clock: Clock
 
 fn parent(input: Parent) suspends:
-    let Parent(allocator, clock) = move input
+    let Parent(allocator, clock) = input
     let start = clock.now_ms()
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 3) else Err(code):
         return
-    var tasks = move made
+    let mut tasks = made
     keep(&mut tasks, Task.spawn(&allocator, 4096, sleeper, Nap(clock.share(), 100)))
     keep(&mut tasks, Task.spawn(&allocator, 4096, sleeper, Nap(clock.share(), 2500)))
     keep(&mut tasks, Task.spawn(&allocator, 4096, chatty, Nap(clock.share(), 4000)))
@@ -80,22 +80,22 @@ fn parent(input: Parent) suspends:
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
     let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
     match Task.spawn(&allocator, 16384, parent, Parent(allocator.share(), clock.share())):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(started):
                     reported += started.reported
                     finished += started.finished
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(input):
             reported += 0
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while finished == 0 && rounds < 20:
         let stepped = waiting.step_ready(&allocator, &listener)
         reported += stepped.reported

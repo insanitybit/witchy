@@ -23,6 +23,6 @@ fn f(o: Option<Seen>) -> &Seen:
         None:
             unreachable
 fn main(console: Console<Write>):
-    var p = Point(1, 2)
+    let mut p = Point(1, 2)
     let r = f(Some(Seen(&p, 3)))
     console.print_int(r.n)

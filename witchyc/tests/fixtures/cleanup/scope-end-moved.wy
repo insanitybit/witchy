@@ -9,7 +9,7 @@ fn keep(text: String) -> U64:
 fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
     let first = String.from_str(&allocator, "one")?
     let second = String.from_str(&allocator, "three")?
-    var total: U64 = keep(first)
+    let mut total: U64 = keep(first)
     if total > 2:
         total = total + keep(second)
     console.print_int(total)

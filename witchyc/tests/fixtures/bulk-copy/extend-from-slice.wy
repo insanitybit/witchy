@@ -5,21 +5,21 @@ import console
 import vec
 
 fn sum(bytes: &[U8]) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for index in 0..bytes.len():
         total = (total * 31 + U8.to_u64(bytes[index])) % 1000000007
     return total
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var source: [U8; 70] = [0; 70]
+    let mut source: [U8; 70] = [0; 70]
     for i in 0..70:
         source[i] = U8.truncate(i * 3 + 1)
-    var wrong: U64 = 0
-    var check: U64 = 0
+    let mut wrong: U64 = 0
+    let mut check: U64 = 0
     for count in 0..71:
         let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 3) else Err(code):
             return
-        var target = move made
+        let mut target = made
         let _ = target.push_mut(&allocator, 250)
         let _ = target.push_mut(&allocator, 251)
         let _ = target.push_mut(&allocator, 252)
@@ -39,7 +39,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     // Twice into one vector, the second through reserved room.
     let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 200) else Err(code):
         return
-    var twice = move made
+    let mut twice = made
     let _ = twice.extend_from_slice_mut(&allocator, source.slice())
     let _ = twice.extend_from_slice_mut(&allocator, source.slice().part(60, 70))
     console.print_int(twice.len())

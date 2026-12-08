@@ -4,9 +4,9 @@ import console
 import rand
 
 fn main(console: Console<Write>, rand: Rand):
-    var seen: U64 = 0
-    var low: U64 = 10
-    var high: U64 = 0
+    let mut seen: U64 = 0
+    let mut low: U64 = 10
+    let mut high: U64 = 0
     for step in 0..200:
         match rand.below(10):
             Ok(n):

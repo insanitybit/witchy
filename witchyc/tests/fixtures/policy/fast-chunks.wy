@@ -12,21 +12,21 @@ type Quad derive(keys.Key, keys.Fed):
     d: U32
 
 fn main(console: Console<Write>):
-    var one = HashState.start(Fast(9))
+    let mut one = HashState.start(Fast(9))
     for b in 0..16:
         one.word(b, 1)
-    var words = HashState.start(Fast(9))
+    let mut words = HashState.start(Fast(9))
     words.word(506097522914230528, 8)
     words.word(1084818905618843912, 8)
     let q = Quad(a: U32.truncate(50462976), b: U32.truncate(117835012), c: U32.truncate(185207048), d: U32.truncate(252579084))
-    var split = HashState.start(Fast(9))
+    let mut split = HashState.start(Fast(9))
     split.word(131328, 3)
     split.word(30165763075, 5)
     split.word(1084818905618843912, 8)
     let h = one.finish()
     if h == words.finish() && h == hash_key(&q, Fast(9)) && h == split.finish():
         console.print_int(1)
-    var longer = HashState.start(Fast(9))
+    let mut longer = HashState.start(Fast(9))
     for b in 0..17:
         longer.word(b, 1)
     let swapped = Quad(a: U32.truncate(117835012), b: U32.truncate(50462976), c: U32.truncate(185207048), d: U32.truncate(252579084))

@@ -14,9 +14,9 @@ fn read(counter: &Counter) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(empty):
-            var items = move empty
+            let mut items = empty
             for round in 0..5:
                 match items.push_mut(&allocator, items.len() * 10):
                     Ok:
@@ -34,7 +34,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             items.close()
         Err(code):
             console.print_int(code)
-    var counter = Counter(1)
+    let mut counter = Counter(1)
     // The inner call changes the counter first; the outer one then adds what it returned.
     console.print_int(add(&mut counter, add(&mut counter, 2)))
     console.print_int(add(&mut counter, read(&counter)))

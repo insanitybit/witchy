@@ -12,9 +12,9 @@ pub type RedisError:
 
 pub fn connect(net: &Net, endpoint: Text) -> Result<Redis, RedisError>:
     let connected = net.connect(endpoint)
-    match move connected:
+    match connected:
         Ok(socket):
-            return Ok(Redis(move socket))
+            return Ok(Redis(socket))
         Err(error):
             return Err(Connection(error))
 
@@ -72,7 +72,7 @@ impl Redis:
     pub fn set(redis: &Redis, allocator: &Allocator, key: Text, value: Text) -> Result<(), RedisError>:
         let Ok(made): String = String.new(allocator) else Err(_):
             return Err(NoMemory)
-        using var command = move made:
+        using mut command = made:
             push(&mut command, allocator, "*3\r\n$3\r\nSET\r\n")?
             argument(&mut command, allocator, key)?
             argument(&mut command, allocator, value)?
@@ -82,5 +82,5 @@ impl Redis:
             return status(socket, ok.slice())
 
     pub fn close(redis: Redis):
-        let Redis(socket) = move redis
+        let Redis(socket) = redis
         socket.close()

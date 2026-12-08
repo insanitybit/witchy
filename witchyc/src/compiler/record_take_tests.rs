@@ -57,13 +57,13 @@ fn concrete_u64_returned_payload_cannot_be_reinterpreted_as_nat() {
         auto
 "#;
     let caller=r#"fn repeat(input: Vec<U64>, first: U64, second: U64) -> Result<Vec<U64>, VecPushError<U64>>:
-    match vec_push_spare(move input, first):
+    match vec_push_spare(input, first):
         Ok(once):
-            return vec_push_spare(move once, second)
+            return vec_push_spare(once, second)
         Err(back):
             if back.item == second:
-                return vec_push_spare(move back.vector, second)
-            return Err(move back)
+                return vec_push_spare(back.vector, second)
+            return Err(back)
 fn main():
     return
 "#;

@@ -22,7 +22,7 @@ fn main(output: Console<Write>, input: Console<Read>, net: Net, ca: File<Read>, 
         ca.close()
         output.line("refused 1")
         return
-    let result = query(&request, &net, move ca, &rng, &clock, &allocator)
+    let result = query(&request, &net, ca, &rng, &clock, &allocator)
     request.discard()
     match result:
         Ok(length):
@@ -35,10 +35,10 @@ fn main(output: Console<Write>, input: Console<Read>, net: Net, ca: File<Read>, 
             output.print_byte(10)
 
 fn query(request: &Json, net: &Net, ca: File<Read>, rng: &Rand, clock: &Clock, allocator: &Allocator) -> Result<U64, U64>:
-    let pem = read_trust_pem(move ca, allocator)?
+    let pem = read_trust_pem(ca, allocator)?
     let parsed = pinned_roots(request, &pem, allocator)
     pem.close()
-    let Ok(roots): Vec<U8> = move parsed else Err(code):
+    let Ok(roots): Vec<U8> = parsed else Err(code):
         return Err(code)
     let result = check_route(request, net, roots.as_slice(), rng, clock, allocator)
     roots.close()
@@ -66,16 +66,16 @@ fn check_route(request: &Json, net: &Net, roots: &[U8], rng: &Rand, clock: &Cloc
 
 fn with_buffers(net: &Net, endpoint: HttpOrigin, catalog: Bool, roots: &[U8], rng: &Rand, clock: &Clock, allocator: &Allocator) -> Result<U64, U64>:
     let buffer: Vec<U8> = Vec.filled(allocator, 72704, 0)?
-    var transcript = move buffer
+    let mut transcript = buffer
     let Ok(clear): Vec<U8> = Vec.filled(allocator, 16385, 0) else Err(code):
         transcript.close()
         return Err(code)
-    var plaintext = move clear
+    let mut plaintext = clear
     let Ok(ciphertext): Vec<U8> = Vec.filled(allocator, 16406, 0) else Err(code):
         plaintext.close()
         transcript.close()
         return Err(code)
-    var wire = move ciphertext
+    let mut wire = ciphertext
     let result = connect(net, endpoint, catalog, roots, rng, clock, allocator, transcript.as_mut_slice(), plaintext.as_mut_slice(), wire.as_mut_slice())
     wire.close()
     plaintext.close()
@@ -84,9 +84,9 @@ fn with_buffers(net: &Net, endpoint: HttpOrigin, catalog: Bool, roots: &[U8], rn
 
 fn connect(net: &Net, endpoint: HttpOrigin, catalog: Bool, roots: &[U8], rng: &Rand, clock: &Clock, allocator: &Allocator, transcript: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<U64, U64>:
     let connected = connect_https(net, endpoint, roots, rng, clock, allocator, transcript, plaintext, wire)
-    let Ok(session): SecureSession = move connected else Err(reason):
+    let Ok(session): SecureSession = connected else Err(reason):
         return Err(3)
-    var secure = move session
+    let mut secure = session
     let result = inspect(&mut secure, allocator, endpoint.authority(), catalog, plaintext, wire)
     secure.close()
     return result
@@ -96,7 +96,7 @@ fn inspect(session: &mut SecureSession, allocator: &Allocator, authority: Span, 
     let timestamp_path: Text = "/metadata/timestamp.json"
     let path = if catalog: catalog_path else: timestamp_path
     let storage: Vec<U8> = Vec.filled(allocator, 4096, 0)?
-    var head = move storage
+    let mut head = storage
     let received = https.head(session, allocator, authority, Span.of(path.as_str().as_bytes()), head.as_mut_slice(), plaintext, wire)
     let result = read_length(received, head.as_slice(), catalog)
     head.close()
@@ -121,7 +121,7 @@ fn read_length(received: Result<Reply, HttpsError>, head: &[U8], catalog: Bool) 
     return Ok(size)
 
 fn exact_field(headers: Span, name: Text, expected: Text) -> Bool:
-    var found = false
+    let mut found = false
     for line in headers.lines():
         let Ok(field): Halves = line.split(':') else Err(rest):
             return false

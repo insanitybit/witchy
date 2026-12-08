@@ -5,8 +5,8 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 666667) else Err(code):
         return
-    var map = move made
-    var seed: U64 = 42
+    let mut map = made
+    let mut seed: U64 = 42
     for i in 0..1000000:
         seed = seed * 48271 % 2147483647
         let key = seed % 500000
@@ -16,8 +16,8 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(missed):
                 missed.discard()
                 console.line("full")
-    var hits: U64 = 0
-    var total: U64 = 0
+    let mut hits: U64 = 0
+    let mut total: U64 = 0
     for key in 0..1000000:
         match map.get(&key):
             Ok(count):

@@ -49,14 +49,14 @@ impl ReleaseFiles:
         return payload.part(view.layout.requires_at, view.layout.requires_end)
 
     pub fn close(view: ReleaseFiles):
-        let ReleaseFiles(bytes, layout) = move view
+        let ReleaseFiles(bytes, layout) = view
         layout.files.close()
         bytes.close()
 
 pub fn release_files(payload: Vec<U8>, name: Span, version: Span, allocator: &Allocator) -> Result<ReleaseFiles, U64>:
-    using bytes: Vec<U8> = move payload:
+    using bytes: Vec<U8> = payload:
         let layout = inspect(Span.of(bytes.as_slice()), name, version, allocator)?
-        return Ok(ReleaseFiles(move bytes, move layout))
+        return Ok(ReleaseFiles(bytes, layout))
 
 fn inspect(wire: Span, name: Span, version: Span, allocator: &Allocator) -> Result<ReleaseLayout, U64>:
     let Ok(header) = package_header(wire) else Err(_):
@@ -68,14 +68,14 @@ fn inspect(wire: Span, name: Span, version: Span, allocator: &Allocator) -> Resu
     let requires_end = wire.len() - header.after_requires.len()
     let requires_at = requires_end - header.requirements.len()
     let capacity: U64 = if header.multi: 4 else: 0
-    var files: Vec<PackageFile> = Vec.with_capacity(allocator, capacity)?
+    let mut files: Vec<PackageFile> = Vec.with_capacity(allocator, capacity)?
     if !header.multi:
         let body_at = wire.len() - header.after_requires.len() + 1
-        return Ok(ReleaseLayout(move files, 0, body_at, false, requires_at, requires_end))
+        return Ok(ReleaseLayout(files, 0, body_at, false, requires_at, requires_end))
     let Ok(entry) = package_files(wire, header.after_requires, &mut files, allocator) else Err(_):
         files.close()
         return Err(1)
     if let Err(_) = check_import_closure(wire, header.requirements, &files, entry, allocator):
         files.close()
         return Err(1)
-    return Ok(ReleaseLayout(move files, entry, 0, true, requires_at, requires_end))
+    return Ok(ReleaseLayout(files, entry, 0, true, requires_at, requires_end))

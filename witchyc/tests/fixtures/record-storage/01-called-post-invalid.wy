@@ -7,17 +7,17 @@ fn bounce(input: Entry) -> Entry:
     ensures result.word == old(input.word)
     let saved: U8 = input.byte
     let observed: U64 = 0
-    discard(move input)
+    discard(input)
     return Entry(saved, observed)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let zero: U8 = 0
     let wide: U64 = 4294967297
     let made: Result<Box<Entry>, Entry> = memory.try_box(&allocator, Entry(zero, wide))
-    let Ok(data) = move made else Err(_):
+    let Ok(data) = made else Err(_):
         unreachable
-    let taken = memory.unbox(move data)
-    let checked = bounce(move taken)
+    let taken = memory.unbox(data)
+    let checked = bounce(taken)
     console.print_int(U8.to_u64(checked.byte))
     console.print_int(checked.word)
-    discard(move checked)
+    discard(checked)

@@ -1,6 +1,6 @@
 fn bad(owner: Box<U64>) -> U64:
     let item = memory.box_ref(&owner)
-    let value = memory.unbox(move owner)
+    let value = memory.unbox(owner)
     return *item
 
 fn main():

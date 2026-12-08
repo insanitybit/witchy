@@ -7,7 +7,7 @@ fn total(bytes: &[U8]) -> U64:
     ensures true
     proof:
         auto
-    var count: U64 = 0
+    let mut count: U64 = 0
     for b in bytes:
         if U8.to_u64(*b) > 200:
             return count
@@ -18,11 +18,11 @@ fn total(bytes: &[U8]) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var v = move made
+    let mut v = made
     let Ok(e): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(code):
         v.close()
         return
-    let empty = move e
+    let empty = e
     for x in &empty:
         console.print("never ${*x}")
     for i in 0..6:
@@ -34,7 +34,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             break
         console.print("${i}:${*x}")
     let s = v.as_slice()
-    var pairs: U64 = 0
+    let mut pairs: U64 = 0
     for a in s:
         for b in s:
             if *a < *b:

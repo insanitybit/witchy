@@ -9,7 +9,7 @@ import text
 fn hog(console: &Console<Write>, allocator: &Allocator, text: &mut String, bytes: &mut Vec<U8>, size: U64):
     match Vec.filled(allocator, size, 7):
         Ok(made):
-            let held: Vec<U8> = move made
+            let held: Vec<U8> = made
             hog(console, allocator, text, bytes, size)
             held.close()
         Err(code):
@@ -40,12 +40,12 @@ fn hog(console: &Console<Write>, allocator: &Allocator, text: &mut String, bytes
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.reserve(&allocator, 300)
     let Ok(other): Vec<U8> = Vec.with_capacity(&allocator, 300) else Err(code):
         text.close()
         return
-    var bytes = move other
+    let mut bytes = other
     hog(&console, &allocator, &mut text, &mut bytes, 2048)
     bytes.close()
     text.close()

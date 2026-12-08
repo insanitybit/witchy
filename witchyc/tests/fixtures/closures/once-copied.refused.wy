@@ -10,4 +10,4 @@ fn twice<W: WitchyOnce0<()>>(work: W):
     work.call_once()
     work.discard()
 fn main(console: Console<Write>):
-    twice(fn() -> (): say(move console))
+    twice(fn() -> (): say(console))

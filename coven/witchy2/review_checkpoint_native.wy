@@ -20,9 +20,9 @@ let PACKAGE_BYTES = 1048576
 fn main(state: Dir<Read>, destination: File<Write>, tools: Exec, args: Args, input: Console<Read>, out: Console<Write>, allocator: Allocator):
     let compared = compare(&state, &tools, &args, &input, &destination, &allocator)
     state.close()
-    match move compared:
+    match compared:
         Ok(receipt):
-            let ReviewAnswer(wire, update) = move receipt
+            let ReviewAnswer(wire, update) = receipt
             if update:
                 if let Err(reason) = destination.finish():
                     wire.close()
@@ -46,12 +46,12 @@ type ReviewAnswer:
 fn compare(state: &Dir<Read>, tools: &Exec, args: &Args, input: &Console<Read>, destination: &File<Write>, allocator: &Allocator) -> Result<ReviewAnswer, U64>:
     let Ok(mirror) = args.get(allocator, 0) else Err(reason):
         return Err(1)
-    using source: String = move mirror:
+    using source: String = mirror:
         using history: String = read_review_history(state, allocator)?:
             let request = read_signing_request(input, allocator)?
             let result = verify(state, tools, input, &source, &history, &request, destination, allocator)
             request.discard()
-            return move result
+            return result
 
 fn verify(state: &Dir<Read>, tools: &Exec, input: &Console<Read>, mirror: &String, history: &String, request: &Json, destination: &File<Write>, allocator: &Allocator) -> Result<ReviewAnswer, U64>:
     if !count_fields(request, 7):
@@ -67,29 +67,29 @@ fn verify(state: &Dir<Read>, tools: &Exec, input: &Console<Read>, mirror: &Strin
             let Ok(update): Bool = saved else Err(code):
                 receipt.close()
                 return Err(code)
-            return Ok(ReviewAnswer(move receipt, update))
+            return Ok(ReviewAnswer(receipt, update))
 
 fn with_floor(request: &Json, floor: U64, allocator: &Allocator) -> Result<String, U64>:
     using prefix: String = release_json(request, allocator)?:
-        using var line: String = String.with_capacity(allocator, prefix.byte_len() + 32)?:
+        using mut line: String = String.with_capacity(allocator, prefix.byte_len() + 32)?:
             line.push_part(allocator, &prefix, 0, prefix.byte_len() - 1)?
             line.push_text(allocator, ",\"floor_size\":")?
             line.push_u64(allocator, floor)?
             line.push_text(allocator, "}\n")?
-            return Ok(move line)
+            return Ok(line)
 
 fn run_baseline(state: &Dir<Read>, tools: &Exec, mirror: &String, header: &String, body: &[U8], history: &String, allocator: &Allocator) -> Result<String, U64>:
     let Ok(spool) = state.dir("spool") else Err(reason):
         return Err(1)
-    let command = tools.command("tuf_review_baseline").cwd(move spool).arg("--mirror").arg_string(mirror).arg("--out").arg("baseline")
+    let command = tools.command("tuf_review_baseline").cwd(spool).arg("--mirror").arg_string(mirror).arg("--out").arg("baseline")
     let executed = command.deadline_ms(11000).output_limit(256).input(header.as_bytes()).input(body).input(history.as_bytes()).run()
-    let Ok(run) = move executed else Err(reason):
+    let Ok(run) = executed else Err(reason):
         return Err(1)
     if run.code() != 0 || run.raw_err_byte() != 256:
         return Err(1)
     let Ok(receipt) = run.read_text(allocator) else Err(reason):
         return Err(1)
-    return Ok(move receipt)
+    return Ok(receipt)
 
 fn save_result(state: &Dir<Read>, receipt: Span, history: &String, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
     if receipt.equals_text("rollback\n"):
@@ -109,7 +109,7 @@ fn save_result(state: &Dir<Read>, receipt: Span, history: &String, destination: 
 
 fn check_artifact(file: &File<Read>, length: U64, status: Span, history: &String, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
     let reserved: Vec<U8> = Vec.filled(allocator, length + PACKAGE_BYTES, 0)?
-    var buffer = move reserved
+    let mut buffer = reserved
     let available = file.read_to_end_into(buffer.as_mut_slice())
     let result = check_bytes(available, buffer.as_slice(), length, status, history, destination, allocator)
     buffer.close()

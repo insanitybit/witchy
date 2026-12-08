@@ -16,9 +16,9 @@ pub fn transact(service: &LocalService, stream: &mut SecureSession, request: CiR
     let prepared = packet(&prefix, request.length, allocator)
     let prefix_length = prefix.byte_len()
     prefix.close()
-    let Ok(buffer): Vec<U8> = move prepared else Err(status):
+    let Ok(buffer): Vec<U8> = prepared else Err(status):
         return Err(status)
-    var payload = move buffer
+    let mut payload = buffer
     let read = receive_ci_body(stream, request.initial, payload.as_mut_slice().part(prefix_length, prefix_length + request.length), plaintext, wire)
     if let Err(status) = read:
         payload.close()
@@ -44,18 +44,18 @@ fn transaction_reply(sent: Result<U64, U64>, reply: &[U8]) -> Result<U64, U64>:
 fn packet(prefix: &String, length: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let Ok(empty): Vec<U8> = Vec.filled(allocator, prefix.byte_len() + length, 0) else Err(code):
         return Err(503)
-    var payload = move empty
+    let mut payload = empty
     payload.as_mut_slice().part(0, prefix.byte_len()).copy_from(prefix.as_bytes())
-    return Ok(move payload)
+    return Ok(payload)
 
 fn transaction_header(route: CiRoute, headers: Span, allocator: &Allocator) -> Result<String, U64>:
     let Ok(empty): String = String.with_capacity(allocator, 15000) else Err(code):
         return Err(503)
-    var prefix = move empty
+    let mut prefix = empty
     if let Err(status) = append_transaction(&mut prefix, route, headers, allocator):
         prefix.close()
         return Err(status)
-    return Ok(move prefix)
+    return Ok(prefix)
 
 fn append_transaction(prefix: &mut String, route: CiRoute, headers: Span, allocator: &Allocator) -> Result<(), U64>:
     match route:

@@ -23,7 +23,7 @@ pub type Connection:
 impl Connection:
     // Given up unstarted: what it holds is closed.
     pub fn discard(connection: Connection):
-        let Connection(socket, buffer, root) = move connection
+        let Connection(socket, buffer, root) = connection
         socket.close()
         buffer.close()
         root.close()
@@ -40,18 +40,18 @@ fn requested(socket: &Socket, bytes: &[U8], count: U64, allocator: &Allocator) -
         return Err(400)
     match head.target.part(1, head.target.len()).to_string(allocator):
         Ok(path):
-            return Ok(move path)
+            return Ok(path)
         Err(code):
             return Err(400)
 
 // Answers one request; reports its status (200, 400, 404, 421), or 0 when the client went away, was
 // cut off before sending a whole head, or stopped taking the answer.
 pub fn answer(connection: Connection, allocator: Allocator) suspends:
-    let Connection(socket, made, root) = move connection
-    var buffer = move made
+    let Connection(socket, made, root) = connection
+    let mut buffer = made
     let size = buffer.len()
-    var count: U64 = 0
-    var reading = true
+    let mut count: U64 = 0
+    let mut reading = true
     while reading && count < size:
         match socket.read(buffer.as_mut_slice().part(count, size)):
             Ok(got):
@@ -67,7 +67,7 @@ pub fn answer(connection: Connection, allocator: Allocator) suspends:
                 root.close()
                 report(0)
                 return
-    var status: U64 = 400
+    let mut status: U64 = 400
     match requested(&socket, buffer.as_slice(), count, &allocator):
         Ok(path):
             match root.open_path(&path):
@@ -78,7 +78,7 @@ pub fn answer(connection: Connection, allocator: Allocator) suspends:
                     // short, the answer is reported as 0.
                     let head = socket.send("HTTP/1.0 200 OK\r\n\r\n")
                     status = 200
-                    var going = true
+                    let mut going = true
                     while going:
                         let got = file.read_some(buffer.as_mut_slice())
                         if got == 0:
@@ -112,7 +112,7 @@ fn wait(clock: Clock, ms: U64) suspends:
 // `answer`, cut off after `ms` milliseconds: the connection is closed whatever happens.
 pub fn answer_within(connection: Connection, allocator: Allocator, clock: Clock, ms: U64) suspends:
     let shared = allocator.share()
-    match race(&allocator, 8192, fn() -> (): answer(move connection, move shared), fn() -> (): wait(move clock, ms)):
+    match race(&allocator, 8192, fn() -> (): answer(connection, shared), fn() -> (): wait(clock, ms)):
         Ok(winner):
             report(1000 * (winner + 1))
         Err(why):

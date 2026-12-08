@@ -5,13 +5,13 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     // Take the whole heap in halves until nothing is left.
-    var hoard: Vec<Vec<U8>> = Vec.new()
-    var size: U64 = 65536
+    let mut hoard: Vec<Vec<U8>> = Vec.new()
+    let mut size: U64 = 65536
     while size > 0:
         let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
-        match move made:
+        match made:
             Ok(block):
-                match hoard.push_mut(&allocator, move block):
+                match hoard.push_mut(&allocator, block):
                     Ok(done):
                         ()
                     Err(back):
@@ -19,7 +19,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         size = size / 2
             Err(code):
                 size = size / 2
-    var numbers: Vec<U64> = Vec.new()
+    let mut numbers: Vec<U64> = Vec.new()
     match numbers.push_mut(&allocator, 7):
         Ok(done):
             console.line("pushed")

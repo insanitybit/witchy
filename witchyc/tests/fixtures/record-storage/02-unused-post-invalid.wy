@@ -7,7 +7,7 @@ fn unused_bounce(input: Entry) -> Entry:
     ensures result.word == old(input.word)
     let saved: U8 = input.byte
     let observed: U64 = 0
-    discard(move input)
+    discard(input)
     return Entry(saved, observed)
 
 fn main(console: Console<Write>):

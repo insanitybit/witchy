@@ -6,7 +6,7 @@ type Grid:
     n: U64
 
 fn main(console: Console<Write>):
-    var g = Grid([1, 2, 3], 0)
+    let mut g = Grid([1, 2, 3], 0)
     let r = &g.cells[0]
     g.cells[1] = 9
     let w = &mut g.cells[2]

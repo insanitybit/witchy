@@ -6,11 +6,11 @@ pub fn build_ci_audience(origin: &String, registry: Span, allocator: &Allocator)
     if !valid_registry(registry):
         return Err(1)
     let empty = String.with_capacity(allocator, origin.byte_len() + 7 + registry.len())?
-    var audience = move empty
+    let mut audience = empty
     if let Err(code) = write_audience(&mut audience, origin, registry, allocator):
         audience.close()
         return Err(code)
-    return Ok(move audience)
+    return Ok(audience)
 
 fn write_audience(audience: &mut String, origin: &String, registry: Span, allocator: &Allocator) -> Result<(), U64>:
     audience.push_part(allocator, origin, 0, origin.byte_len())?

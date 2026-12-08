@@ -6,9 +6,9 @@ impl Vec<U64>:
         self.length = 99
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
+    let mut numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
-            move made
+            made
         Err(reason):
             return
     numbers.cheat()

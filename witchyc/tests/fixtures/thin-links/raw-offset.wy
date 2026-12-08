@@ -11,15 +11,15 @@ fn make<T>(allocator: &Allocator, first: T, second: T, third: T) -> Result<Row<T
     proof:
         auto
     let storage: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 3)
-    match move storage:
+    match storage:
         Err(code):
             return Err(code)
         Ok(empty):
-            var data = move empty
+            let mut data = empty
             memory.init_unchecked(&mut data, 0, first)
             memory.init_unchecked(&mut data, 1, second)
             memory.init_unchecked(&mut data, 2, third)
-            return Ok(Row(move data))
+            return Ok(Row(data))
 
 impl<T: Any> Row<T>:
     fn shared(row: &Row<T>, index: U64) -> &T:
@@ -65,16 +65,16 @@ impl<T> Row<T>:
         ensures memory.released(old(row.data))
         proof:
             auto
-        var data = move row.data
+        let mut data = row.data
         let first = memory.take_unchecked(&mut data, 0)
         let second = memory.take_unchecked(&mut data, 1)
         let third = memory.take_unchecked(&mut data, 2)
-        memory.release_allocation(move data, 3)
+        memory.release_allocation(data, 3)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Row<U64> = make(&allocator, 10, 20, 30) else Err(code):
         return
-    var row = move made
+    let mut row = made
     let first = *row.read(0)
     console.print_int(first)
     let slot = row.write(2)

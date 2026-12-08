@@ -19,12 +19,12 @@ fn main(connection: Socket, allocator: Allocator, root: Dir<Read>, random: Rand,
         Err(reason):
             connection.close()
         Ok(made):
-            let ServerBuffers(client, flight, plaintext, ciphertext) = move made
-            var hello = move client
-            var data = move flight
-            var scratch = move plaintext
-            var wire = move ciphertext
-            handle(move connection, &root, &allocator, &random, &issuer, &transactions, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
+            let ServerBuffers(client, flight, plaintext, ciphertext) = made
+            let mut hello = client
+            let mut data = flight
+            let mut scratch = plaintext
+            let mut wire = ciphertext
+            handle(connection, &root, &allocator, &random, &issuer, &transactions, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
             wire.close()
             scratch.close()
             data.close()
@@ -35,7 +35,7 @@ fn handle(connection: Socket, root: &Dir<Read>, allocator: &Allocator, random: &
     let Ok(origin): String = ci_origin(root, allocator, data.part(0, 261)) else Err(reason):
         connection.close()
         return
-    serve_origin(move connection, root, &origin, allocator, random, issuer, transactions, hello, data, plaintext, wire)
+    serve_origin(connection, root, &origin, allocator, random, issuer, transactions, hello, data, plaintext, wire)
     origin.close()
 
 fn serve_origin(connection: Socket, root: &Dir<Read>, origin: &String, allocator: &Allocator, random: &Rand, issuer: &TlsSigner, transactions: &LocalService, hello: &mut [U8], data: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]):
@@ -48,11 +48,11 @@ fn serve_origin(connection: Socket, root: &Dir<Read>, origin: &String, allocator
     let Ok(chain): CertificateChain = tls_certificates.from_der_list(allocator, data.part(0, size)) else Err(reason):
         connection.close()
         return
-    let accepted = accept_named(move connection, allocator, random, issuer, &chain, host, hello, data, plaintext, wire)
+    let accepted = accept_named(connection, allocator, random, issuer, &chain, host, hello, data, plaintext, wire)
     chain.close()
-    let Ok(session): SecureSession = move accepted else Err(reason):
+    let Ok(session): SecureSession = accepted else Err(reason):
         return
-    var stream = move session
+    let mut stream = session
     serve(&mut stream, origin, allocator, transactions, data, hello.part(0, 16384), plaintext, wire)
     stream.close()
 

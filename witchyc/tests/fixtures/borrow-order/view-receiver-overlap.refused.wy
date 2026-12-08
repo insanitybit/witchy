@@ -8,7 +8,7 @@ impl Counter:
         self.count += 1
 
 fn main():
-    var c = Counter(7, 0)
+    let mut c = Counter(7, 0)
     let seen = &c.count
     c.bump()
     let n = *seen

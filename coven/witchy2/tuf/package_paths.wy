@@ -3,9 +3,9 @@ import span
 pub fn source_path(path: Span) -> Bool:
     if path.len() > 255 || !path.ends_with_text(".wy"):
         return false
-    var components: U64 = 1
-    var width: U64 = 0
-    var need_word = true
+    let mut components: U64 = 1
+    let mut width: U64 = 0
+    let mut need_word = true
     for byte in path.as_bytes():
         if *byte == '/':
             if need_word || components == 8:

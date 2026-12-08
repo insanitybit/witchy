@@ -7,7 +7,7 @@ fn add(counter: &mut Counter, amount: U64) -> U64:
     return (*counter).count
 
 fn main(console: Console<Write>):
-    var counter = Counter(1)
+    let mut counter = Counter(1)
     let kept = &counter
     console.print_int(add(&mut counter, 2))
     console.print_int((*kept).count)

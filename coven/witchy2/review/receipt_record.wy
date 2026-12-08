@@ -20,7 +20,7 @@ pub fn print_receipt(size: Result<U64, U64>, bytes: &[U8], digest: &String, outp
     if bytes[0] != 0:
         return Err(1)
     let checked = checked_receipt(Span.of(record), digest, allocator)
-    let Ok(receipt): String = move checked else Err(code):
+    let Ok(receipt): String = checked else Err(code):
         output.line("refused")
         if code == 2:
             output.line("staged bytes do not match their digest")
@@ -55,11 +55,11 @@ fn checked_receipt(record: Span, digest: &String, allocator: &Allocator) -> Resu
     let raw = String.from_utf8_bytes(allocator, parts.head.as_bytes())?
     let parsed = parse_release_json(&raw, allocator)
     raw.close()
-    let Ok(receipt): Json = move parsed else Err(code):
+    let Ok(receipt): Json = parsed else Err(code):
         return Err(1)
     let checked = write_checked(&receipt, digest, name.head, version.head, allocator)
     receipt.discard()
-    return move checked
+    return checked
 
 fn write_checked(receipt: &Json, digest: &String, name: Span, version: Span, allocator: &Allocator) -> Result<String, U64>:
     let format = string_field(receipt, "format")?

@@ -6,7 +6,7 @@ type Entry:
     Named(String, U64)
 
 fn count(entry: Entry) -> U64:
-    match move entry:
+    match entry:
         Named(_, count):
             return count
         Missing:

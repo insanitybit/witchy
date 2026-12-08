@@ -24,7 +24,7 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
             // Each field's hash folded in by `hash_fold` (library/wasm-hash.wy). Generated tokens all
             // carry the type's span, so the source here writes no two-token operator such as `<<`.
             "Hash" => {
-                out += &format!("impl{bounds} Hash for {head}:\n    fn hash(self: &{head}) -> U64:\n        var folded: U64 = 0\n");
+                out += &format!("impl{bounds} Hash for {head}:\n    fn hash(self: &{head}) -> U64:\n        let mut folded: U64 = 0\n");
                 for (f, _) in fields {
                     out += &format!("        folded = folded.fold_hash((*self).{f}.hash())\n");
                 }
@@ -48,7 +48,7 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
                 out += &format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n");
                 if fields.is_empty() { out += "        return\n\n"; continue; }
                 let names = fields.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ");
-                out += &format!("        let {name}({names}) = move self\n");
+                out += &format!("        let {name}({names}) = self\n");
                 for (f, _) in fields { out += &format!("        {f}.discard()\n"); }
                 out += "\n";
             }
@@ -89,7 +89,7 @@ pub(super) fn sum_source(name: &str, generics: &[String], variants: &[(String, O
             "Hash" => {
                 out += &format!("impl{bounds} Hash for {head}:\n    fn hash(self: &{head}) -> U64:\n        match self:\n");
                 for (index, (v, values)) in held.iter().enumerate() {
-                    out += &format!("            {}\n                var folded: U64 = {index}\n                folded = folded.fold_hash(0)\n", arm(v, values.len(), "mine"));
+                    out += &format!("            {}\n                let mut folded: U64 = {index}\n                folded = folded.fold_hash(0)\n", arm(v, values.len(), "mine"));
                     for k in 0..values.len() { out += &format!("                folded = folded.fold_hash((*mine{k}).hash())\n"); }
                     out += "                return folded\n";
                 }
@@ -113,7 +113,7 @@ pub(super) fn sum_source(name: &str, generics: &[String], variants: &[(String, O
                 out += "\n";
             }
             "Discard" => {
-                out += &format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n        match move self:\n");
+                out += &format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n        match self:\n");
                 for (v, values) in &held {
                     out += &format!("            {}\n", arm(v, values.len(), "mine"));
                     if values.is_empty() { out += "                return\n"; }

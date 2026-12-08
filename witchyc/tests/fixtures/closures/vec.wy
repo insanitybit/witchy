@@ -6,7 +6,7 @@ import query
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 6, 0) else Err(code):
         return
-    var values = move made
+    let mut values = made
     for i in 0..6:
         values.index_set(i, i * 3)
     let limit: U64 = 7

@@ -11,6 +11,6 @@ fn bump(flag: &mut Flag):
     flag.count += 1
 
 fn main(console: Console<Write>):
-    var flag = Flag(false, 0)
+    let mut flag = Flag(false, 0)
     bump(&mut flag)
     console.print_int(flag.count)

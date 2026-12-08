@@ -12,10 +12,10 @@ fn edit(owner: &mut Box<U64>):
 
 fn main(out: Console<Write>, a: Allocator):
     let made: Result<Box<U64>, U64> = memory.try_box(&a, 12)
-    match move made:
+    match made:
         Ok(item):
-            var owner = move item
+            let mut owner = item
             edit(&mut owner)
-            out.print_int(memory.unbox(move owner))
+            out.print_int(memory.unbox(owner))
         Err(original):
             out.print_int(original)

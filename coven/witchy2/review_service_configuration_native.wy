@@ -19,13 +19,13 @@ fn main(spool: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocato
 fn command(spool: &Dir<Read>, args: &Args, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     let Ok(mode) = args.get(allocator, 0) else Err(reason):
         return Err(1)
-    using operation: String = move mode:
+    using operation: String = mode:
         let Ok(root) = args.get(allocator, 1) else Err(reason):
             return Err(1)
-        using root_pin: String = move root:
+        using root_pin: String = root:
             let Ok(trust) = args.get(allocator, 2) else Err(reason):
                 return Err(1)
-            using trust_pin: String = move trust:
+            using trust_pin: String = trust:
                 return with_inputs(spool, &operation, &root_pin, &trust_pin, out, err, allocator)
 
 fn with_inputs(spool: &Dir<Read>, mode: &String, root_pin: &String, trust_pin: &String, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
@@ -70,7 +70,7 @@ fn request(details: &Json, root: &String, trust: &String, root_pin: &String, tru
     let name = string_field(details, "name")?
     let registry = string_field(details, "registry")?
     let version = string_field(details, "version")?
-    using var wire: String = String.with_capacity(allocator, 512)?:
+    using mut wire: String = String.with_capacity(allocator, 512)?:
         wire.push_text(allocator, "{\"name\":")?
         quote(&mut wire, name, allocator)?
         wire.push_text(allocator, ",\"registry\":")?

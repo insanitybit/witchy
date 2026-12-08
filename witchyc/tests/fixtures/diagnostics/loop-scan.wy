@@ -6,4 +6,4 @@ pub fn scan(input: Vec<U64>) -> Vec<U64>:
     for index in 0..elements.len():
         let value = elements[index]
         discard(value)
-    return move input
+    return input

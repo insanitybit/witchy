@@ -34,9 +34,9 @@ fn prepare(request: &Json, db: &Sqlite, output: &Console<Write>, random: &Rand, 
 
 fn with_pin(request: &Json, policy: &Json, pin: &String, db: &Sqlite, output: &Console<Write>, random: &Rand, expiry: U64, browser: Bool, release: Bool, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 512)?
-    var bindings = move empty
+    let mut bindings = empty
     let made = prepare_intent(request, policy, pin, expiry, &mut bindings, browser, release, allocator)
-    let Ok(intent): String = move made else Err(code):
+    let Ok(intent): String = made else Err(code):
         bindings.close()
         return Err(code)
     let checked = with_intent(&intent, policy, pin, &mut bindings, db, output, random, expiry, release, allocator)
@@ -46,12 +46,12 @@ fn with_pin(request: &Json, policy: &Json, pin: &String, db: &Sqlite, output: &C
 
 fn prepare_intent(request: &Json, policy: &Json, pin: &String, expiry: U64, bindings: &mut String, browser: Bool, release: Bool, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 512)?
-    var intent = move empty
+    let mut intent = empty
     let checked = write_intent(request, policy, pin, expiry, bindings, &mut intent, browser, release, allocator)
     if let Err(code) = checked:
         intent.close()
         return Err(code)
-    return Ok(move intent)
+    return Ok(intent)
 
 fn write_intent(request: &Json, policy: &Json, pin: &String, expiry: U64, bindings: &mut String, intent: &mut String, browser: Bool, release: Bool, allocator: &Allocator) -> Result<(), U64>:
     if browser:
@@ -144,7 +144,7 @@ fn with_intent(intent: &String, policy: &Json, pin: &String, bindings: &mut Stri
     text_binding(bindings, "policy_pin", pin, allocator)?
     integer_binding(bindings, "expires", expiry, allocator)?
     let empty = String.with_capacity(allocator, 1024)?
-    var envelope = move empty
+    let mut envelope = empty
     let built = challenge_envelope(intent, &mut envelope, random, allocator)
     let checked = with_envelope(built, &envelope, policy, bindings, db, output, release, allocator)
     envelope.close()
@@ -154,7 +154,7 @@ fn with_envelope(built: Result<(), U64>, envelope: &String, policy: &Json, bindi
     built?
     bind_challenge_token(bindings, "token", envelope, allocator)?
     let empty = String.with_capacity(allocator, 4096)?
-    var blob = move empty
+    let mut blob = empty
     let made = encode_snapshot(envelope, policy, &mut blob, allocator)
     let checked = commit(made, db, bindings, &blob, output, release, allocator)
     blob.close()

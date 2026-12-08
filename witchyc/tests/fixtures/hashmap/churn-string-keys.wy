@@ -6,34 +6,34 @@ import hashmap
 import vec
 
 fn name(allocator: &Allocator, n: U64) -> Result<String, U64>:
-    var s: String = String.new(allocator)?
+    let mut s: String = String.new(allocator)?
     let _ = s.push_text(allocator, "key-")
-    var digits = n
+    let mut digits = n
     while true:
         let _ = s.push(allocator, 48 + digits % 10)
         digits = digits / 10
         if digits == 0:
             break
-    return Ok(move s)
+    return Ok(s)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 1024) else Err(c):
         return
-    var map = move m
+    let mut map = m
     let Ok(w): Vec<U64> = Vec.filled(&allocator, 800, 0) else Err(c):
         map.discard()
         return
-    var want = move w
+    let mut want = w
     for n in 0..600:
         let Ok(k): String = name(&allocator, n) else Err(c):
             break
-        match map.put(&allocator, move k, n):
+        match map.put(&allocator, k, n):
             Ok:
                 want[n] = n + 1
             Err(back):
                 back.discard()
-    var seed: U64 = 7
-    var wrong: U64 = 0
+    let mut seed: U64 = 7
+    let mut wrong: U64 = 0
     for step in 0..6000:
         seed = seed * 48271 % 2147483647
         let gone = seed % 800
@@ -46,13 +46,13 @@ fn main(console: Console<Write>, allocator: Allocator):
                 want[gone] = 0
                 entry.discard()
                 // Put back a different name, so the live count stays.
-                var back = (gone + 1 + seed % 199) % 800
+                let mut back = (gone + 1 + seed % 199) % 800
                 while want[back] != 0:
                     back = (back + 1) % 800
                 let Ok(fresh): String = name(&allocator, back) else Err(c):
                     probe.close()
                     break
-                match map.put(&allocator, move fresh, step):
+                match map.put(&allocator, fresh, step):
                     Ok:
                         want[back] = step + 1
                     Err(lost):
@@ -66,7 +66,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(missing):
                 ()
         probe.close()
-    var live: U64 = 0
+    let mut live: U64 = 0
     for n in 0..800:
         let Ok(k): String = name(&allocator, n) else Err(c):
             break

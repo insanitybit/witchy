@@ -9,13 +9,13 @@ import float
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "[3, 0.1, -2.5, 1e3, 6.02214076e23, 1.7976931348623157e308, 5e-324, 0.30000000000000004, \"7\"]")
     let Ok(doc): Json = json_tree(&text, &allocator) else Err(at):
         console.print("bad json at ${at}")
         text.close()
         return
-    var total = 0.0
+    let mut total = 0.0
     match &doc:
         Array(items):
             for item in items:

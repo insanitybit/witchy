@@ -13,31 +13,31 @@ fn main(socket: Socket, certificates: Dir<Read>, allocator: Allocator, random: R
     let Ok(file): File<Read> = certificates.open("chain.bin") else Err(reason):
         socket.close()
         return
-    let chain_file = move file
+    let chain_file = file
     let Ok(buffer): Vec<U8> = Vec.filled(&allocator, 4096, 0) else Err(reason):
         chain_file.close()
         socket.close()
         return
-    var certificate_bytes = move buffer
+    let mut certificate_bytes = buffer
     let count = read_chain(&chain_file, certificate_bytes.as_mut_slice())
     chain_file.close()
     let parsed = tls_certificates.from_der_list(&allocator, certificate_bytes.as_slice().part(0, count))
     certificate_bytes.close()
-    let Ok(chain): CertificateChain = move parsed else Err(reason):
+    let Ok(chain): CertificateChain = parsed else Err(reason):
         socket.close()
         return
-    serve(move socket, &allocator, &random, &issuer, &chain)
+    serve(socket, &allocator, &random, &issuer, &chain)
     chain.close()
 
 fn read_chain(file: &File<Read>, bytes: &mut [U8]) -> U64:
-    var used: U64 = 0
+    let mut used: U64 = 0
     let capacity = bytes.len()
     while used < capacity:
         let count = file.read_some(bytes.part(used, capacity))
         if count == 0:
             return used
         used += count
-    var extra: [U8; 1] = [0]
+    let mut extra: [U8; 1] = [0]
     if file.read_some(extra.slice_mut()) != 0:
         return 0
     return used
@@ -46,15 +46,15 @@ fn serve(socket: Socket, allocator: &Allocator, random: &Rand, issuer: &TlsSigne
     let Ok(buffers): ServerBuffers = tls_server_socket.server_buffers(allocator) else Err(reason):
         socket.close()
         return
-    let ServerBuffers(hello_buffer, flight_buffer, plaintext_buffer, wire_buffer) = move buffers
-    var hello = move hello_buffer
-    var flight = move flight_buffer
-    var plaintext = move plaintext_buffer
-    var wire = move wire_buffer
+    let ServerBuffers(hello_buffer, flight_buffer, plaintext_buffer, wire_buffer) = buffers
+    let mut hello = hello_buffer
+    let mut flight = flight_buffer
+    let mut plaintext = plaintext_buffer
+    let mut wire = wire_buffer
     let host: [U8; 9] = ['l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't']
     let authority = Span.of(host.slice())
-    if let Ok(session) = tls_server_socket.accept_named(move socket, allocator, random, issuer, chain, authority, hello.as_mut_slice(), flight.as_mut_slice(), plaintext.as_mut_slice(), wire.as_mut_slice()):
-        var stream = move session
+    if let Ok(session) = tls_server_socket.accept_named(socket, allocator, random, issuer, chain, authority, hello.as_mut_slice(), flight.as_mut_slice(), plaintext.as_mut_slice(), wire.as_mut_slice()):
+        let mut stream = session
         reply(&mut stream, allocator, authority, plaintext.as_mut_slice(), wire.as_mut_slice())
         stream.close()
     hello.close()
@@ -63,9 +63,9 @@ fn serve(socket: Socket, allocator: &Allocator, random: &Rand, issuer: &TlsSigne
     wire.close()
 
 fn reply(stream: &mut SecureSession, allocator: &Allocator, authority: Span, plaintext: &mut [U8], wire: &mut [U8]):
-    var head: [U8; 256] = [0; 256]
-    var body: [U8; 256] = [0; 256]
-    var line: [U8; 128] = [0; 128]
+    let mut head: [U8; 256] = [0; 256]
+    let mut body: [U8; 256] = [0; 256]
+    let mut line: [U8; 128] = [0; 128]
     let received = https.read_request(stream, authority, head.slice_mut(), body.slice_mut(), line.slice_mut(), plaintext, wire)
     match received:
         Ok(accepted):
@@ -89,7 +89,7 @@ fn reply(stream: &mut SecureSession, allocator: &Allocator, authority: Span, pla
 fn send(stream: &mut SecureSession, allocator: &Allocator, status: U64, payload: &[U8], plaintext: &mut [U8], wire: &mut [U8]):
     let Ok(initial): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return
-    var headers = move initial
+    let mut headers = initial
     let name: [U8; 13] = ['C', 'a', 'c', 'h', 'e', '-', 'C', 'o', 'n', 't', 'r', 'o', 'l']
     let value: [U8; 8] = ['n', 'o', '-', 's', 't', 'o', 'r', 'e']
     if headers.add(allocator, Span.of(name.slice()), Span.of(value.slice())).is_ok():

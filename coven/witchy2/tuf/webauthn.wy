@@ -55,7 +55,7 @@ fn assertion_id(assertion: &Json, allocator: &Allocator) -> Result<(), U64>:
 fn check_response(credential: &Json, response: &Json, client: &[U8], origin: &String, envelope: &Json, previous: U64, allocator: &Allocator) -> Result<U64, ReleaseError>:
     let Ok(host): Span = relying_party(origin.span()) else Err(code):
         return Err(AuthenticatorRefused)
-    var expected: [U8; 48] = [0; 48]
+    let mut expected: [U8; 48] = [0; 48]
     if let Err(error) = challenge(envelope, &mut expected, allocator):
         return Err(error)
     check_client(client, origin, expected.slice(), allocator)?
@@ -75,7 +75,7 @@ pub fn challenge(envelope: &Json, destination: &mut [U8; 48], allocator: &Alloca
 fn hash_challenge(encoded: &String, destination: &mut [U8; 48], allocator: &Allocator) -> Result<(), ReleaseError>:
     let Ok(empty): String = String.with_capacity(allocator, encoded.byte_len() + 25) else Err(code):
         return Err(EvidenceResourceFailure)
-    var message = move empty
+    let mut message = empty
     if let Err(code) = append_challenge(&mut message, encoded, allocator):
         message.close()
         return Err(EvidenceResourceFailure)
@@ -95,7 +95,7 @@ fn check_client(client: &[U8], origin: &String, expected: &[U8], allocator: &All
         return Err(AuthenticatorRefused)
     let parsed = parse_release_json(&input, allocator)
     input.close()
-    let Ok(fields): Json = move parsed else Err(code):
+    let Ok(fields): Json = parsed else Err(code):
         return Err(AuthenticatorRefused)
     let result = check_client_fields(&fields, origin, expected, allocator)
     fields.discard()

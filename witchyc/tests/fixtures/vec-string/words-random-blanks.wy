@@ -8,22 +8,22 @@ fn blank(b: U64) -> Bool:
     return b == 32 || b == 10 || b == 13 || b == 9
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 3
-    var wrong: U64 = 0
-    var all: U64 = 0
+    let mut seed: U64 = 3
+    let mut wrong: U64 = 0
+    let mut all: U64 = 0
     for round in 0..300:
         let Ok(made): String = String.new(&allocator) else Err(c):
             return
-        var s = move made
-        var words: U64 = 0
-        var letters: U64 = 0
-        var inside = false
+        let mut s = made
+        let mut words: U64 = 0
+        let mut letters: U64 = 0
+        let mut inside = false
         seed = seed * 48271 % 2147483647
         let n = seed % 40
         for k in 0..n:
             seed = seed * 48271 % 2147483647
             let pick = seed % 9
-            var b: U64 = 97 + seed % 26
+            let mut b: U64 = 97 + seed % 26
             if pick == 0:
                 b = 32
             else if pick == 1:
@@ -40,8 +40,8 @@ fn main(console: Console<Write>, allocator: Allocator):
                 if !inside:
                     words += 1
                 inside = true
-        var seen: U64 = 0
-        var length: U64 = 0
+        let mut seen: U64 = 0
+        let mut length: U64 = 0
         for w in s.span().words():
             seen += 1
             length += w.byte_len()

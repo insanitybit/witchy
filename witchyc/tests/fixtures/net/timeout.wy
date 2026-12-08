@@ -11,8 +11,8 @@ type Reader:
     buffer: Vec<U8>
 
 fn listen(reader: Reader) suspends:
-    let Reader(socket, made) = move reader
-    var buffer = move made
+    let Reader(socket, made) = reader
+    let mut buffer = made
     match socket.read(buffer.as_mut_slice()):
         Ok(count):
             report(100 + count)
@@ -35,27 +35,27 @@ type Limited:
 
 // The reader or the time limit, whichever comes first.
 fn limited(job: Limited) suspends:
-    let Limited(reader, clock, allocator) = move job
+    let Limited(reader, clock, allocator) = job
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
-        let Reader(socket, buffer) = move reader
+        let Reader(socket, buffer) = reader
         socket.close()
         buffer.close()
         return
-    var tasks = move made
-    match Task.spawn(&allocator, 2048, listen, move reader):
+    let mut tasks = made
+    match Task.spawn(&allocator, 2048, listen, reader):
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     report(0)
                 Err(back):
                     back.close()
         Err(back):
-            let Reader(socket, buffer) = move back
+            let Reader(socket, buffer) = back
             socket.close()
             buffer.close()
-    match Task.spawn(&allocator, 2048, nap, move clock):
+    match Task.spawn(&allocator, 2048, nap, clock):
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     report(0)
                 Err(back):
@@ -86,27 +86,27 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         buffer.close()
         near.close()
         return
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
-    let job = Limited(Reader(move far, move buffer), clock.share(), allocator.share())
-    match Task.spawn(&allocator, 8192, limited, move job):
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
+    let job = Limited(Reader(far, buffer), clock.share(), allocator.share())
+    match Task.spawn(&allocator, 8192, limited, job):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(stepped):
                     reported += stepped.reported
                     finished += stepped.finished
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(back):
-            let Limited(reader, given, shared) = move back
-            let Reader(socket, bytes) = move reader
+            let Limited(reader, given, shared) = back
+            let Reader(socket, bytes) = reader
             socket.close()
             bytes.close()
     let started = clock.now_ms()
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while finished == 0 && rounds < 20:
         let stepped = waiting.step_ready(&allocator, &listener)
         reported += stepped.reported

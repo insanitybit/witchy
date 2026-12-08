@@ -9,12 +9,12 @@ fn improve<G: Brand>(distance: &mut Distances<G>, node: Node<G>, cost: U64):
 
 fn step0(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 1)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -23,12 +23,12 @@ fn step0(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step1(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 2)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -37,12 +37,12 @@ fn step1(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step2(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 3)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -51,12 +51,12 @@ fn step2(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step3(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 4)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -65,12 +65,12 @@ fn step3(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step4(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 5)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -79,12 +79,12 @@ fn step4(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step5(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 6)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -93,12 +93,12 @@ fn step5(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step6(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 7)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -107,12 +107,12 @@ fn step6(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 
 fn step7(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 1000000)?
+        let mut distance = nodes.distances(allocator, 1000000)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
                 improve(&mut distance, next, 8)
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..nodes.count():
             if let Some(node) = nodes.node(i):
                 total += distance.get(node)
@@ -122,7 +122,7 @@ fn step7(roads: &Graph, allocator: &Allocator) -> Result<U64, U64>:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Graph = Graph.new(&allocator, 4) else Err(code):
         return
-    var roads = move made
+    let mut roads = made
     let _ = roads.connect(&allocator, 0, 1)
     match step0(&roads, &allocator):
         Ok(t):

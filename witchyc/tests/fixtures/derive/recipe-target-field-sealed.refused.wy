@@ -7,6 +7,6 @@ type T derive(fw.Each):
     t: fw.Token
 
 fn main(console: Console<Write>):
-    var x = T(t: fw.mint())
+    let mut x = T(t: fw.mint())
     x.bump()
     console.print("${fw.redeem(&x.t)}")

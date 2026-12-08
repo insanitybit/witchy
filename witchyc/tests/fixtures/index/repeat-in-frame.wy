@@ -5,26 +5,26 @@ import console
 import float
 
 fn main(console: Console<Write>):
-    var wide: [U64; 40] = [7; 40]
-    var bytes: [U8; 8] = [2; 8]
-    var floats: [F64; 9] = [1.5; 9]
-    var flags: [Bool; 12] = [true; 12]
-    var short: [U64; 3] = [5; 3]
+    let mut wide: [U64; 40] = [7; 40]
+    let mut bytes: [U8; 8] = [2; 8]
+    let mut floats: [F64; 9] = [1.5; 9]
+    let mut flags: [Bool; 12] = [true; 12]
+    let mut short: [U64; 3] = [5; 3]
     let i = wide[39]
     wide[i] = 1
     bytes[i] = 3
     floats[i] = 0.5
     flags[i] = false
     short[i - 5] = 6
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for k in 0..40:
         sum += wide[k]
     for k in 0..8:
         sum += U8.to_u64(bytes[k])
-    var total = 0.0
+    let mut total = 0.0
     for k in 0..9:
         total += floats[k]
-    var set: U64 = 0
+    let mut set: U64 = 0
     for k in 0..12:
         if flags[k]:
             set += 1

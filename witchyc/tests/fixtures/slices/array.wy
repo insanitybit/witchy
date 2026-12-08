@@ -4,7 +4,7 @@
 import console
 
 fn total(items: &[U64]) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for item in items:
         sum += *item
     return sum

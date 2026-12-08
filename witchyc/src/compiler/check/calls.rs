@@ -46,7 +46,7 @@ impl Checker<'_> {
                         a::Expression::Name(_) => self.borrowed_place(arg)?,
                         _ => return Err(error("memory.exchange takes two `&mut` references")),
                     };
-                    if !place.mutable { return Err(error("memory.exchange needs two values that can change: a `var`, or what a `&mut` reference points at")); }
+                    if !place.mutable { return Err(error("memory.exchange needs two values that can change: a `let mut`, or what a `&mut` reference points at")); }
                     // The same authority as an assignment to the place: a field of a sealed or
                     // invariant-bearing type is written only where its type allows, and nothing is lent.
                     self.unsealed_write(&place, false)?;
@@ -386,7 +386,7 @@ impl Checker<'_> {
             a::Expression::Field(receiver, method) if method == "spawn" && matches!(&receiver.kind, a::Expression::Name(name) if name == "Task") && !self.scope.contains_key("Task") => {
                 if self.contracted { return Err(error("a function with a contract cannot run, make or pause a task")); }
                 // `Task.spawn(&allocator, bytes, closure)`: work that takes over what it needs
-                // (`fn() -> (): serve(move socket)`). Its function is the closure record's own
+                // (`fn() -> (): serve(socket)`). Its function is the closure record's own
                 // `call_once`, a named non-generic function whose input is the record.
                 if let [allocator, bytes, work] = args {
                     let saved = self.loans.clone();
@@ -398,7 +398,7 @@ impl Checker<'_> {
                     let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(Box::new(work.clone()), "start_task".into()), span: work.span.clone() }), vec![]), span: expr.span.clone() };
                     let entry = self.expr(&call)?;
                     self.sites.truncate(mark);
-                    let Value::Call(ref instance) = entry.kind else { return Err(error("Task.spawn with two arguments runs a closure that takes over what it needs: `fn() -> (): serve(move socket)`")) };
+                    let Value::Call(ref instance) = entry.kind else { return Err(error("Task.spawn with two arguments runs a closure that takes over what it needs: `fn() -> (): serve(socket)`")) };
                     let [given] = instance.args.as_slice() else { return Err(error("Task.spawn runs a closure with no arguments")) };
                     let (name, definition) = self.signatures.iter().find(|(_, sig)| sig.definition == instance.definition).ok_or_else(|| error("Task.spawn runs a closure that takes over what it needs"))?;
                     // A closure's own `call_once`, or, in generic code given a `W: WitchyOnce0<()>`,
@@ -429,7 +429,7 @@ impl Checker<'_> {
                 // call by that name would be (the typed result of a group's child is written
                 // by one: library/wasm-group.wy).
                 if !matches!(&work.kind, a::Expression::Name(name) if !self.scope.contains_key(name) && self.signatures.contains_key(&self.function_named(name))) {
-                    return Err(error("Task.spawn runs a function named here: `Task.spawn(&allocator, 4096, serve, move socket)`"));
+                    return Err(error("Task.spawn runs a function named here: `Task.spawn(&allocator, 4096, serve, socket)`"));
                 }
                 // Its input arrives at the task's first step, where no caller's facts can show
                 // a `requires`; a body proved assuming one would run unchecked (review round 30).

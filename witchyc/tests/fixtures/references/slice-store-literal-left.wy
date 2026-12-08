@@ -5,6 +5,6 @@ fn double(values: &mut [U64]):
     values[1] = 1 + values[2]
 
 fn main(console: Console<Write>):
-    var a: [U64; 3] = [1, 2, 3]
+    let mut a: [U64; 3] = [1, 2, 3]
     double(&mut a)
     console.print_int(a[1])

@@ -17,7 +17,7 @@ fn show(console: &Console<Write>, allocator: &Allocator, items: &Vec<String>, se
 fn add(items: &mut Vec<String>, allocator: &Allocator, text: &str):
     let Ok(s): String = String.from_str(allocator, text) else Err(e):
         return
-    match items.push_mut(allocator, move s):
+    match items.push_mut(allocator, s):
         Ok:
             return
         Err(back):
@@ -26,7 +26,7 @@ fn add(items: &mut Vec<String>, allocator: &Allocator, text: &str):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(e):
         return
-    var items = move made
+    let mut items = made
     show(&console, &allocator, &items, ", ")
     add(&mut items, &allocator, "a")
     show(&console, &allocator, &items, ", ")

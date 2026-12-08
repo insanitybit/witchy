@@ -14,7 +14,7 @@ import vec
 
 pub fn read_enrollment(request: &Json, snapshot: Bool, db: &Sqlite, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 128)?
-    var bindings = move empty
+    let mut bindings = empty
     let bound = bind_read(request, snapshot, &mut bindings, allocator)
     let checked = fetch_enrollment(db, &bindings, request, snapshot, output, bound, allocator)
     bindings.close()
@@ -34,7 +34,7 @@ fn bind_read(request: &Json, snapshot: Bool, bindings: &mut String, allocator: &
 fn fetch_enrollment(db: &Sqlite, bindings: &String, request: &Json, snapshot: Bool, output: &Console<Write>, bound: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     bound?
     let empty = String.with_capacity(allocator, 1024)?
-    var plan = move empty
+    let mut plan = empty
     let written = read_plan(&mut plan, snapshot, allocator)
     let checked = query_enrollment(db, &plan, bindings, request, snapshot, output, written, allocator)
     plan.close()
@@ -50,7 +50,7 @@ fn read_plan(plan: &mut String, snapshot: Bool, allocator: &Allocator) -> Result
 fn query_enrollment(db: &Sqlite, plan: &String, bindings: &String, request: &Json, snapshot: Bool, output: &Console<Write>, written: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     written?
     let empty: Vec<U8> = Vec.filled(allocator, 262144, 0)?
-    var reply = move empty
+    let mut reply = empty
     let bytes = bindings.as_bytes()
     let size = db.transact(plan.as_bytes(), bytes, bytes.part(0, 0), reply.as_mut_slice())
     let checked = emit_read(size, reply.as_slice(), request, snapshot, output, allocator)
@@ -69,7 +69,7 @@ fn emit_read(size: Result<U64, U64>, reply: &[U8], request: &Json, snapshot: Boo
         return Ok(())
     let parsed = parse_release_json(&raw, allocator)
     raw.close()
-    let Ok(row): Json = move parsed else Err(code):
+    let Ok(row): Json = parsed else Err(code):
         return Err(1)
     let checked = read_row(&row, request, snapshot, output, allocator)
     row.discard()
@@ -119,7 +119,7 @@ fn emit_enrollment(row: &Json, policy: &Json, envelope: &Json, token: &String, o
         output.line("release challenge does not match its intent")
         return Ok(())
     let empty = String.new(allocator)?
-    var wire = move empty
+    let mut wire = empty
     let checked = encode_enrollment(&mut wire, policy, envelope, allocator)
     if let Err(code) = checked:
         wire.close()

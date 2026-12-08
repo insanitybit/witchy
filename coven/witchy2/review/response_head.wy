@@ -12,7 +12,7 @@ pub type PagePolicy:
 
 pub fn make_fields(headers: &mut ResponseHeaders, status: U64, route: ReviewRoute, policy: PagePolicy, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 896)?
-    var field = move empty
+    let mut field = empty
     let added = add_review_fields(headers, &mut field, status, route, policy, allocator)
     field.close()
     return added

@@ -15,15 +15,15 @@ fn actual_allocation_and_cleanup_bodies_have_owned_proofs_without_name_rules(){
 fn allocation_failure_cannot_be_replaced_with_success_and_move_posts_are_not_invented(){
     let source=actual();let original=prepared(&source).unwrap();
     let start=source.find("    pub fn reserve(input: Vec<T>").unwrap();let end=source.find("    pub fn push(input: Vec<T>").unwrap();let raw=&source[start..end];
-    let wrong=raw.replace("            Err(allocation_error):\n                return Err(move input)","            Err(allocation_error):\n                return Ok(move input)");assert_ne!(raw,wrong);
+    let wrong=raw.replace("            Err(allocation_error):\n                return Err(input)","            Err(allocation_error):\n                return Ok(input)");assert_ne!(raw,wrong);
     let changed=format!("{}{}{}",&source[..start],wrong,&source[end..]);let altered=prepared(&changed).unwrap();assert_ne!(reserve(&original).statement,reserve(&altered).statement);
     let weak=source.replace("    ensures memory.same_prefix(target, old(source), count)\n","    ensures true\n");assert_ne!(weak,source);let weakened=prepared(&weak).unwrap();assert_ne!(reserve(&original).statement,reserve(&weakened).statement);
 }
 #[test]
 fn recursive_ownership_posts_are_never_assumed(){
-    let one="fn spin<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    spin(move input)\nfn main():\n    return\n";
+    let one="fn spin<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    spin(input)\nfn main():\n    return\n";
     let goals=prepared(one).unwrap();let body=goals.iter().find(|g|g.source.as_ref().unwrap().kind=="function_body").unwrap();assert!(body.statement.contains("(False) ∧"));
-    let two="fn first<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    second(move input)\nfn second<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    first(move input)\nfn main():\n    return\n";
+    let two="fn first<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    second(input)\nfn second<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    first(input)\nfn main():\n    return\n";
     let failure=prepared(two).err().unwrap();assert_eq!(failure.code,"W0401");assert!(failure.message.contains("post import cycle"));
 }
 
@@ -78,7 +78,7 @@ fn independently_named_buffer_constructor_uses_typed_mixed_result() {
 #[test]
 fn consuming_mixed_result_remains_outside_constructor_eligibility() {
     // Outside the record model's shapes, a contract is a claim about numbers and is proved as one.
-    let source="fn relay<T>(input: Allocation<T>) -> Result<Allocation<T>, U64>:\n    ensures true\n    proof:\n        auto\n    return Ok(move input)\nfn main():\n    return\n";
+    let source="fn relay<T>(input: Allocation<T>) -> Result<Allocation<T>, U64>:\n    ensures true\n    proof:\n        auto\n    return Ok(input)\nfn main():\n    return\n";
     let goals=prepared(source).unwrap();
     assert!(!goals.is_empty()&&goals.iter().all(|g|g.source.as_ref().is_some_and(|s|!s.record&&!s.memory)));
     // A claim the record model would have to make is still refused there.
@@ -109,8 +109,8 @@ fn constructor_resource_closure_rejects_a_live_focus_on_code_return() {
 #[test]
 fn constructor_calls_never_invent_heap_history_for_nontrivial_later_calls() {
     let library=actual();let constructor=&library[..library.find("    pub fn len(").unwrap()];
-    let helper="fn observe<T>(input: Vec<T>) -> Result<Vec<T>, Vec<T>>:\n    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures true\n    proof:\n        auto\n    return Ok(move input)\n";
-    let caller="fn later<T>(allocator: &Allocator) -> Result<Vec<T>, U64>:\n    let made: Result<Vec<T>, U64> = Vec.with_capacity(allocator, 1)\n    match move made:\n        Ok(empty):\n            match observe(move empty):\n                Ok(vector):\n                    return Ok(move vector)\n                Err(back):\n                    return Ok(move back)\n        Err(code):\n            return Err(code)\nfn main():\n    return\n";
+    let helper="fn observe<T>(input: Vec<T>) -> Result<Vec<T>, Vec<T>>:\n    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures true\n    proof:\n        auto\n    return Ok(input)\n";
+    let caller="fn later<T>(allocator: &Allocator) -> Result<Vec<T>, U64>:\n    let made: Result<Vec<T>, U64> = Vec.with_capacity(allocator, 1)\n    match made:\n        Ok(empty):\n            match observe(empty):\n                Ok(vector):\n                    return Ok(vector)\n                Err(back):\n                    return Ok(back)\n        Err(code):\n            return Err(code)\nfn main():\n    return\n";
     let failure=prepared(&format!("{constructor}{helper}{caller}")).err().unwrap();
     assert!(failure.message.contains("actual allocation element/substitution mismatch"),"{}",failure.message);
 }
@@ -191,7 +191,7 @@ fn a_fixed_element_type_gets_the_same_ownership_proofs_as_a_generic_one(){
     let weaker = prepared(&weaker, &starts).unwrap();
     assert_ne!(body(&weaker, "String.byte_at").statement, body(&goals, "String.byte_at").statement);
     // U64 elements would be indistinguishable from lengths, so they are not accepted.
-    let narrow=format!("{}import 0\ntype Parcel:\n    items: Vec<U16>\nfn open(input: Parcel) -> Vec<U16>:\n    ensures result.length == old(input.items.length)\n    proof:\n        auto\n    return move input.items\nfn main():\n    return\n",include_str!("../../library/wasm-vec.wy"));
+    let narrow=format!("{}import 0\ntype Parcel:\n    items: Vec<U16>\nfn open(input: Parcel) -> Vec<U16>:\n    ensures result.length == old(input.items.length)\n    proof:\n        auto\n    return input.items\nfn main():\n    return\n",include_str!("../../library/wasm-vec.wy"));
     let narrow_starts = [0, include_str!("../../library/wasm-vec.wy").len()];
     assert!(body(&prepared(&narrow, &narrow_starts).unwrap(),"open").source.as_ref().unwrap().record);
     let failure=prepared(&narrow.replace("U16","U64"), &narrow_starts).err().unwrap();assert!(failure.message.contains("function contracts"),"{}",failure.message);

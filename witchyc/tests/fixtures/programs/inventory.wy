@@ -19,9 +19,9 @@ impl Before for Total:
         self.value > other.value
 
 fn parse(fields: Span) -> Result<Line, U64>:
-    var at: U64 = 0
-    var count: U64 = 0
-    var price: U64 = 0
+    let mut at: U64 = 0
+    let mut count: U64 = 0
+    let mut price: U64 = 0
     for word in fields.words():
         if at == 2:
             count = word.parse_u64()?
@@ -33,7 +33,7 @@ fn parse(fields: Span) -> Result<Line, U64>:
     return Ok(Line(count, price))
 
 fn category(fields: Span) -> Result<Span, U64>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     for word in fields.words():
         if at == 1:
             return Ok(word)
@@ -41,9 +41,9 @@ fn category(fields: Span) -> Result<Span, U64>:
     return Err(0)
 
 fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result<(), U64>:
-    using var totals: HashMap<String, U64> = HashMap.new(allocator, 16)?:
-        var whole = text.span()
-        var more = true
+    using mut totals: HashMap<String, U64> = HashMap.new(allocator, 16)?:
+        let mut whole = text.span()
+        let mut more = true
         while more:
             let line = match whole.split(10):
                 Ok(halves):
@@ -61,16 +61,16 @@ fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result
                 *sum += value
             else:
                 let key = name.to_string(allocator)?
-                match totals.insert(move key, value):
+                match totals.insert(key, value):
                     Ok:
                         ()
                     Err(back):
-                        let Entry(k, v) = move back
+                        let Entry(k, v) = back
                         k.close()
         console.print("categories: ${totals.len()}")
-        using var order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
-            var cursor: U64 = 0
-            var going = true
+        using mut order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
+            let mut cursor: U64 = 0
+            let mut going = true
             while going:
                 match totals.next(&mut cursor):
                     Ok(entry):
@@ -91,7 +91,7 @@ fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "bolt hardware 100 3\nnut hardware 250 1\nglue supplies 10 12\ntape supplies 4 5\nsaw tools 2 40\n")
     match run(&text, &allocator, &console):
         Ok:

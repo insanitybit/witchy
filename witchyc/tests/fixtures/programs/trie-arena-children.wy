@@ -16,7 +16,7 @@ fn letter(byte: U8) -> U64:
     return 26
 
 fn add(nodes: &mut Vec<Node>, allocator: &Allocator, word: &String) -> Bool:
-    var at: U64 = 0
+    let mut at: U64 = 0
     let bytes = word.as_bytes()
     for i in 0..bytes.len():
         let c = letter(bytes[i])
@@ -24,7 +24,7 @@ fn add(nodes: &mut Vec<Node>, allocator: &Allocator, word: &String) -> Bool:
             return false
         let Ok(node): &Node = nodes.at(at) else Err(e):
             return false
-        var next = node.children[c]
+        let mut next = node.children[c]
         if next == 0:
             next = nodes.len()
             match nodes.push_mut(allocator, empty()):
@@ -42,7 +42,7 @@ fn add(nodes: &mut Vec<Node>, allocator: &Allocator, word: &String) -> Bool:
     return true
 
 fn has(nodes: &Vec<Node>, word: Text) -> Bool:
-    var at: U64 = 0
+    let mut at: U64 = 0
     for i in 0..word.byte_len():
         let Ok(byte) = word.byte_at(i) else Err(e):
             return false
@@ -61,7 +61,7 @@ fn has(nodes: &Vec<Node>, word: Text) -> Bool:
 fn count(nodes: &Vec<Node>, at: U64) -> U64:
     let Ok(node): &Node = nodes.at(at) else Err(e):
         return 0
-    var total: U64 = if node.ends: 1 else: 0
+    let mut total: U64 = if node.ends: 1 else: 0
     for c in 0..26:
         let child = node.children[c]
         if child != 0:
@@ -71,12 +71,12 @@ fn count(nodes: &Vec<Node>, at: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Node> = Vec.with_capacity(&allocator, 0) else Err(c):
         return
-    var nodes = move made
+    let mut nodes = made
     let r = nodes.push_mut(&allocator, empty())
     let Ok(text): String = String.new(&allocator) else Err(c):
         nodes.close()
         return
-    var word = move text
+    let mut word = text
     for w in ["tea", "ten", "to", "inn", "in", "tea", "team"]:
         word.clear()
         let _ = word.push_text(&allocator, *w)

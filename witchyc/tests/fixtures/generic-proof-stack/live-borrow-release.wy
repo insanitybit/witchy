@@ -1,8 +1,8 @@
 // The shared view remains live until the call that uses it.
 fn owner_beside<T>(view: &Allocation<T>, owner: Allocation<T>) -> Allocation<T>:
-    return move owner
+    return owner
 
 fn live_borrow_release<T>(input: Allocation<T>, limit: U64):
     let view = &input
-    let owner = owner_beside(view, move input)
-    memory.release_allocation(move owner, limit)
+    let owner = owner_beside(view, input)
+    memory.release_allocation(owner, limit)

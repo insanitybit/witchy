@@ -9,7 +9,7 @@ import json_tree
 fn hex(text: &mut String, allocator: &Allocator, unit: U64) -> Bool:
     if let Err(_) = text.push_text(allocator, "\\u"):
         return false
-    var shift: U64 = 16
+    let mut shift: U64 = 16
     while shift > 0:
         shift -= 4
         let d = (unit >> shift) & 15
@@ -41,24 +41,24 @@ fn holds(document: &Json, want: &String) -> U64:
     return 1
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 23
-    var wrong: U64 = 0
-    var scalars: U64 = 0
+    let mut seed: U64 = 23
+    let mut wrong: U64 = 0
+    let mut scalars: U64 = 0
     for round in 0..150:
         let Ok(a): String = String.new(&allocator) else Err(c):
             return
-        var source = move a
+        let mut source = a
         let Ok(b): String = String.new(&allocator) else Err(c):
             source.close()
             return
-        var want = move b
-        var ok = source.push(&allocator, 34).is_ok()
+        let mut want = b
+        let mut ok = source.push(&allocator, 34).is_ok()
         seed = seed * 48271 % 2147483647
         let n = seed % 24
         for k in 0..n:
             seed = seed * 48271 % 2147483647
             let kind = seed % 8
-            var c = 97 + seed % 26
+            let mut c = 97 + seed % 26
             if kind == 0:
                 c = 34
             else if kind == 1:
@@ -98,16 +98,16 @@ fn main(console: Console<Write>, allocator: Allocator):
             Ok(document):
                 wrong += holds(&document, &want)
                 let Ok(e): String = String.new(&allocator) else Err(c):
-                    json_close(move document)
+                    json_close(document)
                     source.close()
                     want.close()
                     return
-                match document.show(move e, &allocator):
+                match document.show(e, &allocator):
                     Ok(written):
                         match json_tree(&written, &allocator):
                             Ok(again):
                                 wrong += holds(&again, &want)
-                                json_close(move again)
+                                json_close(again)
                             Err(at):
                                 console.print("rewritten refused at ${at}")
                                 wrong += 1
@@ -115,7 +115,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                     Err(back):
                         back.close()
                         wrong += 1
-                json_close(move document)
+                json_close(document)
             Err(at):
                 console.print("refused at ${at}")
                 wrong += 1

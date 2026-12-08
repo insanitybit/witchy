@@ -30,7 +30,7 @@ impl Args:
             return Err(Missing)
         let Ok(made): Vec<U8> = Vec.with_capacity(allocator, length + 1) else Err(code):
             return Err(OutOfMemory)
-        var bytes = move made
+        let mut bytes = made
         for at in 0..length:
             let byte = args.raw_byte(at)
             match bytes.push_mut(allocator, U8.truncate(byte)):
@@ -39,9 +39,9 @@ impl Args:
                 Err(lost):
                     bytes.close()
                     return Err(OutOfMemory)
-        match String.from_utf8(move bytes):
+        match String.from_utf8(bytes):
             Ok(text):
-                return Ok(move text)
+                return Ok(text)
             Err(raw):
                 raw.close()
                 return Err(Missing)

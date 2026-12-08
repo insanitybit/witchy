@@ -11,7 +11,7 @@ impl Checker<'_> {
         let a::Expression::Field(owner, _) = &callee.kind else { return Ok(None) };
         let a::Expression::Name(type_name) = &owner.kind else { return Ok(None) };
         if self.scope.contains_key(type_name) { return Ok(None); }
-        // `var numbers = move hidden` (how `var x = call()?` is written out): follow the name.
+        // `let mut numbers = hidden` (how `let mut x = call()?` is written out): follow the name.
         let (mut name, mut rest) = (name.to_string(), rest);
         let named = |e: &a::Expr, name: &str| match &e.kind {
             a::Expression::Name(n) => n == name,
@@ -19,7 +19,7 @@ impl Checker<'_> {
             _ => false,
         };
         while let Some((a::Statement::Bind { name: next, ty, value, .. }, after)) = rest.split_first() && named(value, &name) {
-            // `var map: HashMap<U64, U64> = move start`: the type is stated.
+            // `let mut map: HashMap<U64, U64> = start`: the type is stated.
             if let Some(ty) = ty { return Ok(Some(self.layouts.ty_in(ty, self.definition, &self.generics)?)); }
             (name, rest) = (next.clone(), after);
         }

@@ -7,9 +7,9 @@ import span
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "first line.txt\r\nsecond\n\nfourth has key\nlast.txt\n")
-    var n: U64 = 0
+    let mut n: U64 = 0
     for line in text.span().lines():
         n += 1
         console.write_format("${n} [")
@@ -18,7 +18,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(other): String = String.new(&allocator) else Err(e):
         text.close()
         return
-    var tail = move other
+    let mut tail = other
     let _ = tail.push_text(&allocator, "no newline at the end")
     for line in tail.span().lines():
         console.write("[")

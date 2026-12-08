@@ -28,5 +28,5 @@ fn quiet_sum<R: Read nosuspend>(reader: &mut R) -> U64:
     return reader.byte()
 
 fn main(console: Console<Write>):
-    var remote = Remote(0)
+    let mut remote = Remote(0)
     console.print_int(quiet_sum(&mut remote))

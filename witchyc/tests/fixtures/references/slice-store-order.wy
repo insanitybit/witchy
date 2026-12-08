@@ -10,8 +10,8 @@ impl Counter:
         return i * 10
 
 fn main(console: Console<Write>):
-    var data: [U64; 4] = [1, 2, 3, 4]
-    var c = Counter(0)
+    let mut data: [U64; 4] = [1, 2, 3, 4]
+    let mut c = Counter(0)
     let s = data.slice_mut()
     s[c.n] = c[5] + 1
     console.print_int(s[0])

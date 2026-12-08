@@ -2,7 +2,7 @@
 import net
 
 fn keep(group: &Group, socket: Socket):
-    let slot = group.add(move socket)
+    let slot = group.add(socket)
     socket.close()
 
 fn main():

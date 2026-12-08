@@ -27,7 +27,7 @@ impl<T: Any> Holder<T>:
         let slot = &mut (*holder).held
         let cell = slot.take()
         (*holder).mark = memory.null_ptr()
-        return move cell
+        return cell
 
 nopanic fn main(a: Allocator, out: Console<Write>):
     out.print_int(1)

@@ -2,7 +2,7 @@
 import "../../../library/wasm-console.wy"
 
 fn main(console: Console<Write>):
-    var values: [U64; 3] = [1, 2, 3]
+    let mut values: [U64; 3] = [1, 2, 3]
     for value in values:
         values[0] = 9
         console.print_int(*value)

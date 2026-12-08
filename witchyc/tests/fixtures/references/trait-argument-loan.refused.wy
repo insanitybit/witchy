@@ -26,23 +26,23 @@ fn sneak<A: Any, B: Any + Leak<A>>(b: &B) -> &A:
 fn text(allocator: &Allocator, t: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var s = move made
+    let mut s = made
     if let Err(_) = s.push_text(allocator, t):
         unreachable
-    return move s
+    return s
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
-    var names = move made
+    let mut names = made
     match names.push_mut(&allocator, text(&allocator, "victim")):
         Ok:
             console.print_int(1)
         Err(back):
             unreachable
-    var bag = Bag(move names)
+    let mut bag = Bag(names)
     let seen: &String = sneak(&bag)
     console.print_int(seen.byte_len())
-    let Bag(gone) = move bag
+    let Bag(gone) = bag
     gone.discard()
     console.print_int(seen.byte_len())

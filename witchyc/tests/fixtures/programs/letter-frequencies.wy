@@ -14,7 +14,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let text: Text = "the quick brown fox jumps over the lazy dog and the cat"
     let Ok(m): HashMap<U64, U64> = HashMap.new(&allocator, 64) else Err(c):
         return
-    var counts = move m
+    let mut counts = m
     for at in 0..text.byte_len():
         let Ok(b): U8 = text.byte_at(at) else Err(past):
             break
@@ -33,7 +33,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Freq> = Vec.with_capacity(&allocator, counts.len()) else Err(c):
         counts.discard()
         return
-    var list = move made
+    let mut list = made
     for e in &counts:
         let pushed = list.push_mut(&allocator, Freq(e.value, e.key))
     sort(&mut list)

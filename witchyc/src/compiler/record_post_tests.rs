@@ -9,11 +9,11 @@ fn source(posts: &str) -> String {
     let (signature, body) = body.split_once('\n').unwrap();
     let (_, body) = body.split_once("        auto\n").unwrap();
     let caller = r#"fn twice<T>(input: Vec<T>, first: T, second: T) -> Result<Vec<T>, VecPushError<T>>:
-    match vec_push_spare(move input, first):
+    match vec_push_spare(input, first):
         Ok(once):
-            return vec_push_spare(move once, second)
+            return vec_push_spare(once, second)
         Err(back):
-            return Err(move back)
+            return Err(back)
 fn main():
     return
 "#;
@@ -48,20 +48,20 @@ fn two_actual_sites_reuse_only_predecessor_ok_posts() {
     let old = POSTS.replace("memory.prefix(out.data, out.length, out.capacity)",
         "memory.prefix(old(input.data), old(input.length), old(input.capacity))");
     assert_ne!(goals[2].statement, prepared(&source(&old))[2].statement);
-    let corrupted = original.replace("            return vec_push_spare(move once, second)",
-        "            var changed = move once\n            changed.length = 0\n            return vec_push_spare(move changed, second)");
+    let corrupted = original.replace("            return vec_push_spare(once, second)",
+        "            let mut changed = once\n            changed.length = 0\n            return vec_push_spare(changed, second)");
     assert_ne!(goals[2].statement, prepared(&corrupted)[2].statement);
 }
 #[test]
 fn err_history_and_unknown_helper_cannot_feed_a_later_site() {
-    let err = source(POSTS).replace("            return Err(move back)",
-        "            return vec_push_spare(move back.vector, second)");
+    let err = source(POSTS).replace("            return Err(back)",
+        "            return vec_push_spare(back.vector, second)");
     let failure = super::source_vc::prepare(&program(&err)).err().unwrap();
     assert!(failure.message.contains("known allocation history"));
-    let helper = "fn hidden<T>(input: Vec<T>) -> Vec<T>:\n    return move input\n\n";
+    let helper = "fn hidden<T>(input: Vec<T>) -> Vec<T>:\n    return input\n\n";
     let unknown = source(POSTS).replace("fn twice", &format!("{helper}fn twice"))
-        .replace("            return vec_push_spare(move once, second)",
-            "            let changed = hidden(move once)\n            return vec_push_spare(move changed, second)");
+        .replace("            return vec_push_spare(once, second)",
+            "            let changed = hidden(once)\n            return vec_push_spare(changed, second)");
     let failure = super::source_vc::prepare(&program(&unknown)).err().unwrap();
     assert!(failure.message.contains("unverified helper effects"));
 }
@@ -111,8 +111,8 @@ fn err_posts() -> String {
 }
 #[test]
 fn explicit_returned_err_prefix_enables_both_paths_without_implicit_history() {
-    let caller = |posts: &str| source(posts).replace("            return Err(move back)",
-        "            return vec_push_spare(move back.vector, second)");
+    let caller = |posts: &str| source(posts).replace("            return Err(back)",
+        "            return vec_push_spare(back.vector, second)");
     let original = caller(&err_posts());
     let goals = prepared(&original);
     assert_eq!(goals.len(), 4); // universal body and all three actual sites
@@ -127,8 +127,8 @@ fn explicit_returned_err_prefix_enables_both_paths_without_implicit_history() {
         let failure = super::source_vc::prepare(&program(&caller(&posts))).err().unwrap();
         assert!(failure.message.contains("known allocation history"));
     }
-    let changed = original.replace("            return vec_push_spare(move back.vector, second)",
-        "            var retry = move back.vector\n            retry.length = 0\n            return vec_push_spare(move retry, second)");
+    let changed = original.replace("            return vec_push_spare(back.vector, second)",
+        "            let mut retry = back.vector\n            retry.length = 0\n            return vec_push_spare(retry, second)");
     assert_ne!(goals[3].statement, prepared(&changed)[3].statement);
     let false_post = err_posts().replace("back.vector.length, back.vector.capacity)",
         "back.vector.length + 1, back.vector.capacity)");

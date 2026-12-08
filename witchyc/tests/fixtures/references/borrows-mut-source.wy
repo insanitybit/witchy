@@ -18,12 +18,12 @@ fn piece(input: &String, scratch: &mut String, allocator: &Allocator) -> Piece:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var held = move made
+    let mut held = made
     let _ = held.push_text(&allocator, "TEXT")
     let Ok(other): String = String.new(&allocator) else Err(code):
         held.close()
         return
-    var space = move other
+    let mut space = other
     match piece(&held, &mut space, &allocator):
         Source(text):
             space.clear()

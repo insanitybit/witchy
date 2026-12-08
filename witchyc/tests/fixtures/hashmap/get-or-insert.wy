@@ -9,7 +9,7 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 1) else Err(code):
         return
-    var map = move made
+    let mut map = made
     for i in 0..50:
         match map.get_or_insert(&allocator, &(i % 7), 0):
             Ok(found):
@@ -27,14 +27,14 @@ fn main(console: Console<Write>, allocator: Allocator):
     map.discard()
     let Ok(t): String = String.new(&allocator) else Err(code):
         return
-    var text = move t
+    let mut text = t
     if let Err(_) = text.push_text(&allocator, "a b a c b a"):
         text.close()
         return
     let Ok(m2): HashMap<String, U64> = HashMap.new(&allocator, 4) else Err(code):
         text.close()
         return
-    var counts = move m2
+    let mut counts = m2
     for word in text.span().words():
         match counts.get_or_insert(&allocator, &word, 0):
             Ok(found):

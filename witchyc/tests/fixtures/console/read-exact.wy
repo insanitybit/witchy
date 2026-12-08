@@ -3,7 +3,7 @@ import console_bytes
 
 fn main(output: Console<Write>, input: Console<Read>):
     check_words(&input, &output)
-    var first: [U8; 8] = [0; 8]
+    let mut first: [U8; 8] = [0; 8]
     if let Err(reason) = input.read_exact(first.slice_mut().part(0, 0)):
         output.line("empty read failed")
         return
@@ -17,12 +17,12 @@ fn main(output: Console<Write>, input: Console<Read>):
             return
     output.line("exact binary prefix")
 
-    var final_body: [U8; 2] = [0; 2]
+    let mut final_body: [U8; 2] = [0; 2]
     if let Err(TrailingConsoleInput) = input.read_exact_to_end(final_body.slice_mut()):
         if final_body[0] == 18 && final_body[1] == 52:
             output.line("trailing byte refused")
 
-    var short: [U8; 4] = [238; 4]
+    let mut short: [U8; 4] = [238; 4]
     if let Err(ShortConsoleInput(count)) = input.read_exact(short.slice_mut()):
         if count == 2 && short[0] == 171 && short[1] == 205 && short[2] == 238 && short[3] == 238:
             output.line("short prefix preserved")

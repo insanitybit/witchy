@@ -4,8 +4,8 @@ use super::rearrangement::{summary, Piece, Summary};
 use super::proof::Goal;
 use crate::diagnostic::Diagnostic;
 const TYPES:&str="type Slot<T>:\n    Vacant\n    Full(T)\n\n";
-const DRAIN:&str="fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    var previous: Slot<T> = Vacant\n    memory.exchange(&mut *slot, &mut previous)\n    return move previous\n\n";
-const REPLACE:&str="fn replace<T: Any>(slot: &mut T, next: T) -> T:\n    var held = move next\n    memory.exchange(slot, &mut held)\n    return move held\n\n";
+const DRAIN:&str="fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    let mut previous: Slot<T> = Vacant\n    memory.exchange(&mut *slot, &mut previous)\n    return previous\n\n";
+const REPLACE:&str="fn replace<T: Any>(slot: &mut T, next: T) -> T:\n    let mut held = next\n    memory.exchange(slot, &mut held)\n    return held\n\n";
 fn logical(rest:&str)->Result<super::logical_body::Program,Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");super::check::program(&crate::compiler::parse(&source)?)
 }
@@ -27,7 +27,7 @@ fn a_body_of_moves_and_one_exchange_has_a_summary(){
     assert_eq!(of(REPLACE,"replace"),replace);
     assert_eq!(of(&REPLACE.replace("memory.exchange(slot,","memory.exchange(&mut *slot,"),"replace"),replace);
     // A variant built around the argument; two places exchanged with each other.
-    assert_eq!(of("fn stuff<T: Any>(slot: &mut Slot<T>, item: T) -> Slot<T>:\n    var next: Slot<T> = Full(move item)\n    memory.exchange(&mut *slot, &mut next)\n    return move next\n","stuff"),
+    assert_eq!(of("fn stuff<T: Any>(slot: &mut Slot<T>, item: T) -> Slot<T>:\n    let mut next: Slot<T> = Full(item)\n    memory.exchange(&mut *slot, &mut next)\n    return next\n","stuff"),
         Some(Summary{after:vec![Some(Piece::Variant(1,Box::new(given(1)))),None],result:given(0)}));
     assert_eq!(of("fn both<T: Any>(a: &mut T, b: &mut T):\n    memory.exchange(a, b)\n    return\n","both"),
         Some(Summary{after:vec![Some(given(1)),Some(given(0))],result:Piece::Unit}));
@@ -36,23 +36,23 @@ fn a_body_of_moves_and_one_exchange_has_a_summary(){
 fn anything_else_has_no_summary(){
     for (name,source) in [
         // A branch: the place may or may not have been emptied.
-        ("f","fn f<T: Any>(slot: &mut Slot<T>, really: Bool) -> Slot<T>:\n    var previous: Slot<T> = Vacant\n    if really:\n        memory.exchange(&mut *slot, &mut previous)\n    return move previous\n".to_string()),
+        ("f","fn f<T: Any>(slot: &mut Slot<T>, really: Bool) -> Slot<T>:\n    let mut previous: Slot<T> = Vacant\n    if really:\n        memory.exchange(&mut *slot, &mut previous)\n    return previous\n".to_string()),
         // A call of a function that has none (a branch in it), and a call inside a value.
         ("f",format!("{}fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return drain(&mut *slot)\n",DRAIN.replace("    memory.exchange(&mut *slot, &mut previous)\n","    if true:\n        memory.exchange(&mut *slot, &mut previous)\n"))),
         ("f",format!("{DRAIN}fn f<T: Any>(slot: &mut Slot<T>) -> Slot<Slot<T>>:\n    return Full(drain(&mut *slot))\n")),
         // A field of what the reference points at, an assignment through it, arithmetic, a loop.
-        ("f","type Pair<T>:\n    left: Slot<T>\n    right: Slot<T>\n\nfn f<T: Any>(pair: &mut Pair<T>) -> Slot<T>:\n    var previous: Slot<T> = Vacant\n    memory.exchange(&mut (*pair).left, &mut previous)\n    return move previous\n".to_string()),
+        ("f","type Pair<T>:\n    left: Slot<T>\n    right: Slot<T>\n\nfn f<T: Any>(pair: &mut Pair<T>) -> Slot<T>:\n    let mut previous: Slot<T> = Vacant\n    memory.exchange(&mut (*pair).left, &mut previous)\n    return previous\n".to_string()),
         ("f","fn f(slot: &mut U64, next: U64) -> U64:\n    let old = *slot\n    *slot = next\n    return old\n".to_string()),
-        ("f","fn f(slot: &mut U64, next: U64) -> U64:\n    var held = next + 1\n    memory.exchange(slot, &mut held)\n    return held\n".to_string()),
-        ("f","fn f(slot: &mut U64, next: U64) -> U64:\n    var held = next\n    while false:\n        held = 0\n    memory.exchange(slot, &mut held)\n    return held\n".to_string()),
+        ("f","fn f(slot: &mut U64, next: U64) -> U64:\n    let mut held = next + 1\n    memory.exchange(slot, &mut held)\n    return held\n".to_string()),
+        ("f","fn f(slot: &mut U64, next: U64) -> U64:\n    let mut held = next\n    while false:\n        held = 0\n    memory.exchange(slot, &mut held)\n    return held\n".to_string()),
         // A match on the value: which arm ran is not known to a summary.
-        ("f","fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    var previous: Slot<T> = Vacant\n    memory.exchange(&mut *slot, &mut previous)\n    match move previous:\n        Vacant:\n            return Vacant\n        Full(item):\n            return Full(move item)\n".to_string()),
+        ("f","fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    let mut previous: Slot<T> = Vacant\n    memory.exchange(&mut *slot, &mut previous)\n    match previous:\n        Vacant:\n            return Vacant\n        Full(item):\n            return Full(item)\n".to_string()),
     ]{
         assert_eq!(of(&source,name),None,"{source}");
     }
 }
 /// A caller that returns what a helper handed back, with a claim only the summary can show.
-const CALLER:&str="fn first() -> U64:\n    ensures result == 7\n    proof:\n        auto\n    var place: U64 = 7\n    let old = replace(&mut place, 9)\n    return old\n\nfn second() -> U64:\n    ensures result == 9\n    proof:\n        auto\n    var place: U64 = 7\n    let old = replace(&mut place, 9)\n    return place\n\n";
+const CALLER:&str="fn first() -> U64:\n    ensures result == 7\n    proof:\n        auto\n    let mut place: U64 = 7\n    let old = replace(&mut place, 9)\n    return old\n\nfn second() -> U64:\n    ensures result == 9\n    proof:\n        auto\n    let mut place: U64 = 7\n    let old = replace(&mut place, 9)\n    return place\n\n";
 #[test]
 fn a_caller_knows_where_each_value_went(){
     let known=goals(&format!("{REPLACE}{CALLER}")).unwrap();
@@ -82,7 +82,7 @@ fn a_variant_the_helper_built_is_known_and_one_it_did_not_build_is_not(){
     let drained=body(&goals(&format!("{DRAIN}{caller}")).unwrap(),"emptied");
     // The slot's variant is the literal 0 where the arm is entered: `0 = 1` is the contradiction.
     assert!(drained.contains("((0 : Nat) = (1 : Nat))"),"{drained}");
-    let stuffed=DRAIN.replace("var previous: Slot<T> = Vacant","var previous: Slot<T> = Full(move item)").replace("(slot: &mut Slot<T>)","(slot: &mut Slot<T>, item: T)");
+    let stuffed=DRAIN.replace("let mut previous: Slot<T> = Vacant","let mut previous: Slot<T> = Full(item)").replace("(slot: &mut Slot<T>)","(slot: &mut Slot<T>, item: T)");
     let full=body(&goals(&format!("{stuffed}{}",caller.replace("drain(&mut *slot)","drain(&mut *slot, 5)"))).unwrap(),"emptied");
     assert!(full.contains("((1 : Nat) = (1 : Nat))")&&!full.contains("((0 : Nat) = (1 : Nat))"),"{full}");
 }
@@ -97,7 +97,7 @@ fn holder(rest:&str)->Result<(),Diagnostic>{
 const VIEW:&str="to change storage named by a shared view invariant";
 #[test]
 fn a_field_under_a_view_invariant_is_lent_only_to_a_call_that_cannot_keep_the_reference(){
-    let pull=|body:&str|format!("impl<T: Any> Holder<T>:\n    fn pull(holder: &mut Holder<T>) -> Option<OccupiedCell<T>>:\n{body}        (*holder).mark = memory.null_ptr()\n        return move cell\n");
+    let pull=|body:&str|format!("impl<T: Any> Holder<T>:\n    fn pull(holder: &mut Holder<T>) -> Option<OccupiedCell<T>>:\n{body}        (*holder).mark = memory.null_ptr()\n        return cell\n");
     // The library's `take`: its result and parameters hold no reference.
     holder(&pull("        let cell = (*holder).held.take()\n")).unwrap();
     holder(&pull("        let cell = Option.take(&mut (*holder).held)\n")).unwrap();
@@ -129,7 +129,7 @@ fn only_the_types_decide_whether_a_borrow_ends_with_the_call(){
 /// in one session: tests/wasm_cli.rs, `a_session_never_reuses_a_helper_summary_after_the_helper_*` (one test per changed helper).
 #[test]
 fn a_changed_helper_body_changes_what_its_caller_must_prove(){
-    let caller="type Shelf<T>:\n    slot: Slot<T>\n\nnopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let held = drain(&mut (*shelf).slot)\n    (*shelf).slot = Full(move item)\n    return move held\n\n";
+    let caller="type Shelf<T>:\n    slot: Slot<T>\n\nnopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:\n    let held = drain(&mut (*shelf).slot)\n    (*shelf).slot = Full(item)\n    return held\n\n";
     let exchange="    memory.exchange(&mut *slot, &mut previous)\n";
     // Exchanged twice, the slot holds what it held; with a branch there is no summary at all.
     let twice=DRAIN.replace(exchange,&format!("{exchange}{exchange}"));
@@ -154,7 +154,7 @@ fn a_changed_helper_body_changes_what_its_caller_must_prove(){
 /// variant the helper built is known in the arms, and with no summary neither form knows it.
 #[test]
 fn a_match_made_on_the_call_knows_what_the_let_form_knows(){
-    let stuffed=DRAIN.replace("var previous: Slot<T> = Vacant","var previous: Slot<T> = Full(move item)").replace("(slot: &mut Slot<T>)","(slot: &mut Slot<T>, item: T)").replace("return move previous","var wrapped: Slot<Slot<T>> = Full(move previous)\n    return move wrapped").replace("-> Slot<T>","-> Slot<Slot<T>>");
+    let stuffed=DRAIN.replace("let mut previous: Slot<T> = Vacant","let mut previous: Slot<T> = Full(item)").replace("(slot: &mut Slot<T>)","(slot: &mut Slot<T>, item: T)").replace("return previous","let mut wrapped: Slot<Slot<T>> = Full(previous)\n    return wrapped").replace("-> Slot<T>","-> Slot<Slot<T>>");
     let head="fn old(slot: &mut Slot<U64>) -> U64:\n    ensures true\n    proof:\n        auto\n";
     let arms="        Vacant:\n            unreachable\n        Full(inner):\n            return 0\n\n";
     let bound=format!("{head}    let made = drain(&mut *slot, 5)\n    match made:\n{arms}");
@@ -177,9 +177,9 @@ fn a_match_made_on_the_call_knows_what_the_let_form_knows(){
 /// proved by a rule the hand-written form did not already use.
 #[test]
 fn ending_a_vacant_value_asks_what_the_match_written_by_hand_asks(){
-    let head="type Shelf<T>:\n    count: U64\n    slot: Slot<T>\n\nfn unpack<T: Any>(shelf: Shelf<T>) -> Slot<T>:\n    ensures true\n    proof:\n        auto\n    var whole = move shelf\n    var held: Slot<T> = Vacant\n    memory.exchange(&mut whole.slot, &mut held)\n    let Shelf(count, slot) = move whole\n";
-    let by_hand=format!("{head}    match move slot:\n        Vacant:\n            ()\n        Full(owner):\n            unreachable\n    return move held\n");
-    let vacant=format!("{head}    memory.vacant(move slot)\n    return move held\n");
+    let head="type Shelf<T>:\n    count: U64\n    slot: Slot<T>\n\nfn unpack<T: Any>(shelf: Shelf<T>) -> Slot<T>:\n    ensures true\n    proof:\n        auto\n    let mut whole = shelf\n    let mut held: Slot<T> = Vacant\n    memory.exchange(&mut whole.slot, &mut held)\n    let Shelf(count, slot) = whole\n";
+    let by_hand=format!("{head}    match slot:\n        Vacant:\n            ()\n        Full(owner):\n            unreachable\n    return held\n");
+    let vacant=format!("{head}    memory.vacant(slot)\n    return held\n");
     let statements=|source:&str|goals(source).unwrap().into_iter().filter(|g|g.source.as_ref().is_some_and(|s|s.function=="unpack")).map(|g|g.statement).collect::<Vec<_>>();
     let asked=statements(&vacant);
     assert!(!asked.is_empty()&&asked.iter().any(|s|s.contains("False")),"{asked:?}");
@@ -190,7 +190,7 @@ fn ending_a_vacant_value_asks_what_the_match_written_by_hand_asks(){
     // A type with no variant that holds no owner, and a function that could not be proved
     // (`main`), are refused by the checker before any proof.
     let refused=|source:&str|logical(source).expect_err(source).message;
-    assert!(refused("type Either<T>:\n    Left(T)\n    Right(T)\n\nfn end<T: Any>(either: Either<T>):\n    memory.vacant(move either)\n").contains("its type has no variant without one"));
+    assert!(refused("type Either<T>:\n    Left(T)\n    Right(T)\n\nfn end<T: Any>(either: Either<T>):\n    memory.vacant(either)\n").contains("its type has no variant without one"));
     assert!(refused("fn end<T: Any>(slot: &Slot<T>):\n    memory.vacant(slot)\n").contains("not a reference to it"));
 }
 /// A helper that calls a helper: the callee's summary is composed, each value it was given
@@ -200,18 +200,18 @@ fn a_call_of_a_summarised_helper_is_composed(){
     let drained=Some(Summary{after:vec![Some(Piece::Variant(0,Box::new(Piece::Unit)))],result:given(0)});
     // Returned at once, bound first, and through the reference handed on as it is.
     assert_eq!(of(&format!("{DRAIN}fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return drain(&mut *slot)\n"),"f"),drained);
-    assert_eq!(of(&format!("{DRAIN}fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    let first = drain(&mut *slot)\n    return move first\n"),"f"),drained);
+    assert_eq!(of(&format!("{DRAIN}fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    let first = drain(&mut *slot)\n    return first\n"),"f"),drained);
     assert_eq!(of(&format!("{DRAIN}fn f<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return drain(slot)\n"),"f"),drained);
     // `stuff` by `replace`: a variant built here around the argument goes where `replace` puts
     // what it is given, and its result is what was there.
-    let stuff=format!("{REPLACE}fn stuff<T: Any>(slot: &mut Slot<T>, item: T) -> Slot<T>:\n    return replace(&mut *slot, Full(move item))\n");
+    let stuff=format!("{REPLACE}fn stuff<T: Any>(slot: &mut Slot<T>, item: T) -> Slot<T>:\n    return replace(&mut *slot, Full(item))\n");
     assert_eq!(of(&stuff,"stuff"),Some(Summary{after:vec![Some(Piece::Variant(1,Box::new(given(1)))),None],result:given(0)}));
     // Two calls in a row: drained, then filled; the result is what was there first.
     let refill=format!("{DRAIN}{stuff}fn refill(slot: &mut Slot<U64>, item: U64) -> Slot<U64>:\n    let old = drain(&mut *slot)\n    let empty = stuff(&mut *slot, item)\n    return old\n");
     assert_eq!(of(&refill,"refill"),Some(Summary{after:vec![Some(Piece::Variant(1,Box::new(given(1)))),None],result:given(0)}));
     // A local of the caller lent to the callee, and a call made for what it does to two places.
     let both="fn both<T: Any>(a: &mut T, b: &mut T):\n    memory.exchange(a, b)\n    return\n\n";
-    assert_eq!(of(&format!("{both}fn rotate<T: Any>(a: &mut T, b: &mut T, c: T) -> T:\n    var held = move c\n    both(&mut *a, &mut held)\n    both(&mut *b, &mut held)\n    return move held\n"),"rotate"),
+    assert_eq!(of(&format!("{both}fn rotate<T: Any>(a: &mut T, b: &mut T, c: T) -> T:\n    let mut held = c\n    both(&mut *a, &mut held)\n    both(&mut *b, &mut held)\n    return held\n"),"rotate"),
         Some(Summary{after:vec![Some(given(2)),Some(given(0)),None],result:given(1)}));
     // Three bodies deep.
     let chain=format!("{DRAIN}fn one<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return drain(slot)\n\nfn two<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return one(slot)\n\nfn three<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return two(slot)\n\nfn four<T: Any>(slot: &mut Slot<T>) -> Slot<T>:\n    return three(slot)\n");
@@ -231,11 +231,11 @@ fn a_call_that_is_not_a_rearrangement_of_whole_places_is_not_composed(){
         // A field of what the reference points at lent to the helper: places are whole.
         ("f",format!("{DRAIN}type Pair<T>:\n    left: Slot<T>\n    right: Slot<T>\n\nfn f<T: Any>(pair: &mut Pair<T>) -> Slot<T>:\n    return drain(&mut (*pair).left)\n")),
         // A shared reference among the arguments: the callee reads through it.
-        ("f","fn peek<T: Any>(slot: &mut Slot<T>, other: &Slot<T>) -> Slot<T>:\n    var previous: Slot<T> = Vacant\n    memory.exchange(&mut *slot, &mut previous)\n    return move previous\n\nfn f<T: Any>(slot: &mut Slot<T>, other: &Slot<T>) -> Slot<T>:\n    return peek(slot, other)\n".to_string()),
+        ("f","fn peek<T: Any>(slot: &mut Slot<T>, other: &Slot<T>) -> Slot<T>:\n    let mut previous: Slot<T> = Vacant\n    memory.exchange(&mut *slot, &mut previous)\n    return previous\n\nfn f<T: Any>(slot: &mut Slot<T>, other: &Slot<T>) -> Slot<T>:\n    return peek(slot, other)\n".to_string()),
         // A result that is dropped where it is made, when it is not `()`.
-        ("f","fn h(slot: &mut U64, next: U64) -> U64:\n    var held = next\n    memory.exchange(slot, &mut held)\n    return held\n\nfn f(slot: &mut U64, next: U64) -> U64:\n    h(slot, next)\n    return next\n".to_string()),
+        ("f","fn h(slot: &mut U64, next: U64) -> U64:\n    let mut held = next\n    memory.exchange(slot, &mut held)\n    return held\n\nfn f(slot: &mut U64, next: U64) -> U64:\n    h(slot, next)\n    return next\n".to_string()),
         // An argument that is computed.
-        ("f","fn h(slot: &mut U64, next: U64) -> U64:\n    var held = next\n    memory.exchange(slot, &mut held)\n    return held\n\nfn f(slot: &mut U64, next: U64) -> U64:\n    return h(slot, next + 1)\n".to_string()),
+        ("f","fn h(slot: &mut U64, next: U64) -> U64:\n    let mut held = next\n    memory.exchange(slot, &mut held)\n    return held\n\nfn f(slot: &mut U64, next: U64) -> U64:\n    return h(slot, next + 1)\n".to_string()),
     ]{
         assert_eq!(of(&source,name),None,"{source}");
     }

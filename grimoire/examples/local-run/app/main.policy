@@ -4,4 +4,4 @@
 main.wy: *
 # The config reader may read the one file main hands it, and nothing else. Its digest is the
 # reviewed source, `shasum -a 384 reader.wy`, the same from a checkout or the registry.
-@config-reader: File<Read> ; no unchecked ; digest sha384:a34caf00e91722c0faa689cdeaba7587bbb4376e1a1569066111e2c06d26e677595c7b62e816697a68798c75506d5066
+@config-reader: File<Read> ; no unchecked ; digest sha384:bcbdda67db0d58f86e5875a60e82141ce0000c7ffa69028e47a1bee00c9b9a3189dc40cce1797b567c3e4422c20e83c6

@@ -70,7 +70,7 @@ fn install_comparing(encoded: &String, previous: &String, initial: Bool, changed
 
 fn prepare_commit(encoded: &String, previous: &String, digest: &String, initial: Bool, changed: Bool, db: &Sqlite, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 192)?
-    var bindings = move empty
+    let mut bindings = empty
     let made = write_bindings(&mut bindings, digest, initial, allocator)
     let checked = commit(made, encoded, previous, &bindings, initial, changed, db, output, allocator)
     bindings.close()
@@ -89,7 +89,7 @@ fn commit(made: Result<(), U64>, encoded: &String, previous: &String, bindings: 
     // Both documents travel in the blob. The host's text bindings are capped
     // below the size of a single policy.
     let empty = String.with_capacity(allocator, encoded.byte_len() + previous.byte_len() + 22)?
-    var blob = move empty
+    let mut blob = empty
     let framed = encode_commit(&mut blob, encoded, previous, initial, allocator)
     let checked = execute(framed, db, bindings, &blob, changed, output, allocator)
     blob.close()

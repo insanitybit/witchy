@@ -13,9 +13,9 @@ type Slot<T>:
 impl<T: Any> Slot<T>:
     // Empty the slot and hand back what was in it.
     pub nopanic fn drain(slot: &mut Slot<T>) -> Slot<T>:
-        var previous: Slot<T> = Vacant
+        let mut previous: Slot<T> = Vacant
         memory.exchange(&mut *slot, &mut previous)
-        return move previous
+        return previous
 
 // A vacant shelf counts nothing: the two fields are linked.
 sealed type Shelf<T>:
@@ -27,7 +27,7 @@ sealed type Shelf<T>:
 impl<T: Any> Shelf<T>:
     fn stocked(item: T) -> Shelf<T>:
         ensures result.count == 1
-        return Shelf(1, Full(move item))
+        return Shelf(1, Full(item))
 
     // Relies on the invariant: on a vacant shelf a count other than 0 cannot be.
     nopanic fn audit(shelf: &Shelf<T>) -> U64:
@@ -43,40 +43,40 @@ impl<T: Any> Shelf<T>:
     nopanic fn swap_in(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
         let held = (*shelf).slot.drain()
         (*shelf).count = 1
-        (*shelf).slot = Full(move item)
-        return move held
+        (*shelf).slot = Full(item)
+        return held
 
     // Drain and leave it empty: the count has to follow, or the return is refused.
     nopanic fn clear(shelf: &mut Shelf<T>) -> Slot<T>:
         let held = Slot.drain(&mut (*shelf).slot)
         (*shelf).count = 0
-        return move held
+        return held
 
     // The general form: put a value in and get the old one, full or not. No assignment over
     // the field, so nothing has to be shown vacant; the count is right because the slot is
     // known to hold what was passed in.
     nopanic fn restock(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
-        let held = replace(&mut (*shelf).slot, Full(move item))
-        return move held
+        let held = replace(&mut (*shelf).slot, Full(item))
+        return held
 
     fn take(shelf: Shelf<T>) -> Slot<T>:
         ensures true
-        let Shelf(count, slot) = move shelf
-        return move slot
+        let Shelf(count, slot) = shelf
+        return slot
 
 fn word(allocator: &Allocator, count: U64) -> Result<String, U64>:
-    var out = String.new(allocator)?
+    let mut out = String.new(allocator)?
     for index in 0..count:
         match out.push_scalar(allocator, 97):
             Ok(grown):
-                out = move grown
+                out = grown
             Err(original):
                 original.close()
                 return Err(900)
-    return Ok(move out)
+    return Ok(out)
 
 fn show(out: &Console<Write>, slot: Slot<String>):
-    match move slot:
+    match slot:
         Vacant:
             out.print_int(0)
         Full(text):
@@ -99,11 +99,11 @@ fn main(out: Console<Write>, allocator: Allocator):
                             second.close()
                             out.print_int(code)
                         Ok(third):
-                            var shelf: Shelf<String> = Shelf.stocked(move first)
-                            show(&out, shelf.swap_in(move second))
+                            let mut shelf: Shelf<String> = Shelf.stocked(first)
+                            show(&out, shelf.swap_in(second))
                             out.print_int(shelf.audit())
                             show(&out, shelf.clear())
                             out.print_int(shelf.audit())
-                            show(&out, shelf.restock(move third))
+                            show(&out, shelf.restock(third))
                             out.print_int(shelf.audit())
                             show(&out, shelf.take())

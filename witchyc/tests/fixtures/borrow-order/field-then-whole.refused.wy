@@ -4,7 +4,7 @@ type Pair:
     right: U64
 
 fn main():
-    var p = Pair(1, 2)
+    let mut p = Pair(1, 2)
     let a = &p.left
     let all = &mut p
     (*all).right = 5

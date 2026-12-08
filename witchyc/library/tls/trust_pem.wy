@@ -15,24 +15,24 @@ pub fn read_trust_pem(file: File<Read>, allocator: &Allocator) -> Result<String,
     if pem.byte_len() == 0:
         pem.close()
         return Err(1)
-    return Ok(move pem)
+    return Ok(pem)
 
 // Decode the bounded PEM contents of the granted file.
 pub fn read_trust_bundle(file: File<Read>, allocator: &Allocator) -> Result<Vec<U8>, U64>:
-    let pem = read_trust_pem(move file, allocator)?
+    let pem = read_trust_pem(file, allocator)?
     let parsed = trust_bundle(pem.span(), allocator)
     pem.close()
-    return move parsed
+    return parsed
 
 pub fn trust_bundle(source: Span, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     if source.is_empty() || source.len() > PEM_BYTES:
         return Err(1)
     let empty: Vec<U8> = Vec.with_capacity(allocator, source.len())?
-    var bundle = move empty
+    let mut bundle = empty
     if let Err(code) = append_bundle(source, &mut bundle, allocator):
         bundle.close()
         return Err(code)
-    return Ok(move bundle)
+    return Ok(bundle)
 
 fn line(source: Span) -> Halves:
     match source.split(10):
@@ -47,8 +47,8 @@ fn clean(source: Span) -> Span:
     return source.trim()
 
 fn append_bundle(source: Span, bundle: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
-    var rest = source
-    var count: U64 = 0
+    let mut rest = source
+    let mut count: U64 = 0
     while !rest.is_empty():
         let parts = line(rest)
         rest = parts.tail
@@ -66,14 +66,14 @@ fn append_bundle(source: Span, bundle: &mut Vec<U8>, allocator: &Allocator) -> R
 
 fn append_certificate(source: Span, bundle: &mut Vec<U8>, allocator: &Allocator) -> Result<U64, U64>:
     let empty = String.with_capacity(allocator, 2048)?
-    var encoded = move empty
+    let mut encoded = empty
     let consumed = collect(source, &mut encoded, allocator)
     let Ok(length): U64 = consumed else Err(code):
         encoded.close()
         return Err(code)
     let decoded = encoding.decode_base64(allocator, encoded.as_bytes())
     encoded.close()
-    let Ok(der): Vec<U8> = move decoded else Err(code):
+    let Ok(der): Vec<U8> = decoded else Err(code):
         return Err(code)
     let packed = append_der(bundle, der.as_slice(), allocator)
     der.close()
@@ -81,7 +81,7 @@ fn append_certificate(source: Span, bundle: &mut Vec<U8>, allocator: &Allocator)
     return Ok(length)
 
 fn collect(source: Span, encoded: &mut String, allocator: &Allocator) -> Result<U64, U64>:
-    var rest = source
+    let mut rest = source
     while !rest.is_empty():
         let parts = line(rest)
         if parts.head.equals_text("-----END CERTIFICATE-----"):

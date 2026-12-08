@@ -6,7 +6,7 @@ import time
 fn roundtrip(allocator: &Allocator, seconds: U64, expected: Text) -> Bool:
     let Ok(initial): String = String.new(allocator) else Err(_):
         return false
-    var text = move initial
+    let mut text = initial
     if let Err(_) = time.append_utc_seconds(&mut text, seconds, allocator):
         text.close()
         return false
@@ -22,7 +22,7 @@ fn roundtrip(allocator: &Allocator, seconds: U64, expected: Text) -> Bool:
 fn refuses_out_of_range(allocator: &Allocator) -> Bool:
     let Ok(initial): String = String.new(allocator) else Err(_):
         return false
-    var text = move initial
+    let mut text = initial
     let result = time.append_utc_seconds(&mut text, 253402300800, allocator)
     let empty = text.byte_len() == 0
     text.close()

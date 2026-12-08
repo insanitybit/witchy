@@ -3,7 +3,7 @@ import console
 import hash
 
 fn count_matching<T: Eq>(items: &[T], wanted: &T) -> U64:
-    var found: U64 = 0
+    let mut found: U64 = 0
     for item in items:
         if item.eq(wanted):
             found += 1

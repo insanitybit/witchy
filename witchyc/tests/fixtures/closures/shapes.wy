@@ -3,7 +3,7 @@
 import console
 
 fn fold(step: fn(U64, U64) -> U64, start: U64, limit: U64) -> U64:
-    var total: U64 = start
+    let mut total: U64 = start
     for i in 0..limit:
         total = step(total, i)
     return total
@@ -13,7 +13,7 @@ fn produce(make: fn() -> U64) -> U64:
 
 fn main(console: Console<Write>):
     console.print_int(fold(fn(sum: U64, i: U64) -> U64: sum + i, 0, 5))
-    var start: U64 = 7
+    let mut start: U64 = 7
     let seven = fn() -> U64: start
     start = 100
     console.print_int(produce(seven))

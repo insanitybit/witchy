@@ -121,7 +121,7 @@ mod tests{
     }
     #[test]
     fn calls_in_branches_and_loops_carry_the_facts_on_the_way_there(){
-        let source=format!("{BUMP}fn main():\n    var value = 0\n    while value < 9:\n        if value > 3:\n            bump(value)\n        value += 1\n");
+        let source=format!("{BUMP}fn main():\n    let mut value = 0\n    while value < 9:\n        if value > 3:\n            bump(value)\n        value += 1\n");
         let goals=prepared(&source).unwrap();
         let call=goals.iter().find(|g|g.source.as_ref().is_some_and(|m|m.function=="main"&&m.kind=="call_precondition")).unwrap();
         // The loop assigned `value`, so the call sees a fresh name under the loop and branch conditions.
@@ -130,7 +130,7 @@ mod tests{
     }
     #[test]
     fn loops_show_invariants_on_entry_and_after_each_pass_and_forget_assigned_locals(){
-        let source="fn count(limit: U64) -> U64:\n    ensures result == limit\n    proof:\n        auto\n    var counter = 0\n    while counter < limit:\n        invariant counter <= limit\n        counter += 1\n    return counter\nfn main():\n    return\n";
+        let source="fn count(limit: U64) -> U64:\n    ensures result == limit\n    proof:\n        auto\n    let mut counter = 0\n    while counter < limit:\n        invariant counter <= limit\n        counter += 1\n    return counter\nfn main():\n    return\n";
         let goals=prepared(source).unwrap();assert_eq!(goals.len(),1);
         let body=&goals[0];
         // entry, overflow of the increment, preservation, ensures
@@ -141,7 +141,7 @@ mod tests{
     }
     #[test]
     fn a_local_lent_with_mut_is_unknown_after_the_call(){
-        let source=format!("{BUMP}fn change(x: &mut U64):\n    *x = 18446744073709551615\nfn main():\n    var value = 1\n    change(&mut value)\n    bump(value)\n");
+        let source=format!("{BUMP}fn change(x: &mut U64):\n    *x = 18446744073709551615\nfn main():\n    let mut value = 1\n    change(&mut value)\n    bump(value)\n");
         let goals=prepared(&source).unwrap();
         let call=goals.iter().find(|g|g.source.as_ref().is_some_and(|m|m.function=="main")).unwrap();
         assert!(!call.statement.contains("(1 : Nat) <"),"{}",call.statement);

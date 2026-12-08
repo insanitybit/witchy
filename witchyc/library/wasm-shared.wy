@@ -27,14 +27,14 @@ pub sealed type Shared<T>:
 impl<T: Any> Shared<T>:
     // A cell holding `value`. Err(the value): no memory.
     pub fn new(allocator: &Allocator, value: T) -> Result<Shared<T>, T>:
-        let slot: Slot<T> = Slot(0, move value)
-        let boxed: Result<Box<Slot<T>>, Slot<T>> = memory.try_box(allocator, move slot)
-        match move boxed:
+        let slot: Slot<T> = Slot(0, value)
+        let boxed: Result<Box<Slot<T>>, Slot<T>> = memory.try_box(allocator, slot)
+        match boxed:
             Ok(made):
-                return Ok(Shared(move made))
+                return Ok(Shared(made))
             Err(back):
-                let Slot(lent, unstored) = move back
-                return Err(move unstored)
+                let Slot(lent, unstored) = back
+                return Err(unstored)
 
     // Runs `f` with the value lent to it and gives what it gives. Err(Busy): the value is
     // lent already, and `f` was not run.
@@ -48,15 +48,15 @@ impl<T: Any> Shared<T>:
     // where it is passed.
     pub fn update<R, F: WitchyFn1<&mut T, R> nosuspend>(self: &Shared<T>, f: F) -> Result<R, SharedError>:
         let at: *const Slot<T> = memory.as_ptr(&(*self).slot)
-        var alias: Box<Slot<T>> = memory.box_from_word(memory.ptr_address(at))
+        let mut alias: Box<Slot<T>> = memory.box_from_word(memory.ptr_address(at))
         let slot = memory.box_mut(&mut alias)
         if (*slot).lent != 0:
-            let left = memory.box_into_word(move alias)
+            let left = memory.box_into_word(alias)
             return Err(Busy)
         (*slot).lent = 1
         let result: R = f.call(&mut (*slot).value)
         (*slot).lent = 0
-        let left = memory.box_into_word(move alias)
+        let left = memory.box_into_word(alias)
         return Ok(result)
 
     // Whether the value is lent now.
@@ -66,9 +66,9 @@ impl<T: Any> Shared<T>:
 
     // Ends the cell and gives its value back.
     pub fn into_inner(self: Shared<T>) -> T:
-        let Shared(boxed) = move self
-        let Slot(lent, held) = memory.unbox(move boxed)
-        return move held
+        let Shared(boxed) = self
+        let Slot(lent, held) = memory.unbox(boxed)
+        return held
 
 impl<T: Any + Discard> Discard for Shared<T>:
     fn discard(self: Shared<T>):

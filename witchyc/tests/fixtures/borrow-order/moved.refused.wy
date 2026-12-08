@@ -11,8 +11,8 @@ fn both(items: &Vec<U64>, count: U64) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(items):
-            console.print_int(both(&items, spend(move items)))
+            console.print_int(both(&items, spend(items)))
         Err(code):
             console.print_int(code)

@@ -8,8 +8,8 @@ pub capability ConfigDir from Dir<Read>
 // The only way to get one: checked here.
 pub fn config_dir(root: Dir<Read>) -> Result<ConfigDir, Dir<Read>>:
     if root.exists("config.txt"):
-        return Ok(ConfigDir(move root))
-    return Err(move root)
+        return Ok(ConfigDir(root))
+    return Err(root)
 
 impl ConfigDir:
     // What a holder can do with it: read the configuration, and nothing else in the tree.

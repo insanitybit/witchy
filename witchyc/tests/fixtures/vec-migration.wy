@@ -2,19 +2,19 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 1)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
     let item = boxed(&allocator, 73)
     let address = memory.ptr_address(memory.as_ptr(&item))
-    let Ok(full) = empty.push_spare(move item) else Err(failed):
-        let VecPushError(rest, rejected) = move failed
-        let _ = memory.unbox(move rejected)
+    let Ok(full) = empty.push_spare(item) else Err(failed):
+        let VecPushError(rest, rejected) = failed
+        let _ = memory.unbox(rejected)
         rest.release_empty()
         unreachable
     let Ok(grown) = full.reserve(&allocator, 8) else Err(kept):
@@ -24,10 +24,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(taken) = grown.take_last() else Err(kept):
         kept.release_empty()
         unreachable
-    let VecTaken(rest, recovered) = move taken
+    let VecTaken(rest, recovered) = taken
     if memory.ptr_address(memory.as_ptr(&recovered)) == address:
         console.print_int(1)
     else:
         console.print_int(0)
-    console.print_int(memory.unbox(move recovered))
+    console.print_int(memory.unbox(recovered))
     rest.release_empty()

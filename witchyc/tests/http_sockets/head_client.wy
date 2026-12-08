@@ -10,7 +10,7 @@ fn main(output: Console<Write>, network: Net, allocator: Allocator):
         return
     let encoded = http.request_head_str(&allocator, HeadRequest, "TEST_ADDRESS", "/sample", &fields)
     fields.close()
-    let Ok(request): String = move encoded else Err(reason):
+    let Ok(request): String = encoded else Err(reason):
         output.line("encoding failed")
         return
     let Ok(socket): Socket = network.connect("TEST_ADDRESS") else Err(reason):
@@ -23,8 +23,8 @@ fn main(output: Console<Write>, network: Net, allocator: Allocator):
         socket.close()
         output.line("write failed")
         return
-    var head: [U8; 256] = [0; 256]
-    var input: [U8; 7] = [0; 7]
+    let mut head: [U8; 256] = [0; 256]
+    let mut input: [U8; 7] = [0; 7]
     let result = http_framing.read_head_response(&socket, head.slice_mut(), input.slice_mut())
     socket.close()
     match result:

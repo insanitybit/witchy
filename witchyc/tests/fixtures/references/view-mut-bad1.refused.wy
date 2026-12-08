@@ -9,4 +9,4 @@ fn swap_in(s: &mut Seen, other: &Point):
     (*s).point = other
 fn main():
     let p = Point(1)
-    var s = Seen(&p, 1)
+    let mut s = Seen(&p, 1)

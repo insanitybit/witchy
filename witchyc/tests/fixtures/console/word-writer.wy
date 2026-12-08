@@ -3,7 +3,7 @@
 import console
 
 fn main(console: Console<Write>):
-    var out = WordWriter.new()
+    let mut out = WordWriter.new()
     for n in 0..18:
         for k in 0..n:
             out.put(&console, U8.truncate(97 + k))

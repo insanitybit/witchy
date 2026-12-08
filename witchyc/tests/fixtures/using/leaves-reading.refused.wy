@@ -6,7 +6,7 @@ import "../../../library/wasm-string.wy"
 fn work(allocator: &Allocator, flag: Bool) -> U64:
     let length = match String.new(allocator):
         Ok(made):
-            using text = move made:
+            using text = made:
                 if flag:
                     text.byte_len()
                 else:

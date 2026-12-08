@@ -7,7 +7,7 @@ fn trade<T: Any>(held: &mut Held<T>, count: U64):
     ensures memory.same_allocation(held.data, old(held.data))
     proof:
         auto
-    var other = count
+    let mut other = count
     memory.exchange(&mut (*held).length, &mut other)
 
 fn main(console: Console<Write>):

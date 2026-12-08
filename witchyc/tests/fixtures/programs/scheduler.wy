@@ -11,17 +11,17 @@ fn worker(steps: U64) suspends:
 fn spawn_all(allocator: &Allocator, lengths: [U64; 3], stack: U64 = 1024) -> Result<Vec<Task>, U64>:
     let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 3) else Err(code):
         return Err(code)
-    var tasks = move made
+    let mut tasks = made
     for n in lengths:
         let Ok(task): Task = Task.spawn(allocator, stack, worker, *n) else Err(given):
             tasks.close_all()
             return Err(1)
-        match tasks.push_mut(allocator, move task):
+        match tasks.push_mut(allocator, task):
             Ok:
                 ()
             Err(back):
                 back.close()
-    Ok(move tasks)
+    Ok(tasks)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Task> = spawn_all(&allocator, [
@@ -30,8 +30,8 @@ fn main(console: Console<Write>, allocator: Allocator):
         3,
     ]) else Err(code):
         return
-    var tasks = move made
-    var (rounds, done): (U64, U64) = (0, 0)
+    let mut tasks = made
+    let mut (rounds, done): (U64, U64) = (0, 0)
     while done < tasks.len():
         done = 0
         rounds += 1

@@ -23,9 +23,9 @@ impl Index:
             auto
         let bytes: Vec<U8> = Vec.with_capacity(allocator, 0)?
         let made: Result<Vec<Span>, U64> = Vec.with_capacity(allocator, 0)
-        match move made:
+        match made:
             Ok(spans):
-                return Ok(Index(move bytes, move spans))
+                return Ok(Index(bytes, spans))
             Err(code):
                 bytes.release_empty()
                 return Err(code)
@@ -138,7 +138,7 @@ impl Index:
         ensures true
         proof:
             auto
-        var sum = 0
+        let mut sum = 0
         let text = index.bytes.as_slice()
         let spans = index.spans.as_slice()
         for i in 0..spans.len():
@@ -157,7 +157,7 @@ impl Index:
         return span.start + span.len
 
     pub fn close(index: Index):
-        let Index(bytes, spans) = move index
+        let Index(bytes, spans) = index
         bytes.close()
         spans.close()
 
@@ -169,7 +169,7 @@ fn flag(yes: Bool) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     match Index.new(&allocator):
         Ok(made):
-            var index = move made
+            let mut index = made
             for byte in [104, 101, 108, 108, 111, 33]:
                 let added = index.append(&allocator, U8.truncate(*byte))
             let a = index.mark(&allocator, 0, 5)

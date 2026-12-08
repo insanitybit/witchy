@@ -8,9 +8,9 @@ type InitPair:
 // The vector owns a fully initialized sequence, with vacancy represented by each entry.
 fn seed<T>(allocator: &Allocator, item: T) -> Result<Vec<Option<T>>, U64>:
     let made: Result<Vec<Option<T>>, U64> = Vec.with_capacity(allocator, 3)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         return Err(code)
-    var entries = move empty
+    let mut entries = empty
     let vacant: Option<T> = None
     let occupied: Option<T> = Some(item)
     let Ok(_) = entries.push_spare_mut(vacant) else Err(_):
@@ -19,7 +19,7 @@ fn seed<T>(allocator: &Allocator, item: T) -> Result<Vec<Option<T>>, U64>:
         unreachable
     let Ok(_) = entries.push_spare_mut(vacant) else Err(_):
         unreachable
-    return Ok(move entries)
+    return Ok(entries)
 
 fn init_if_empty<T>(entries: &mut Vec<Option<T>>, index: U64, item: T) -> Result<T, U64>:
     let Ok(entry) = entries.get(index) else Err(code):
@@ -35,9 +35,9 @@ fn init_if_empty<T>(entries: &mut Vec<Option<T>>, index: U64, item: T) -> Result
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 10)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var bytes = move empty
+    let mut bytes = empty
     let seven: U8 = 7
     for index in 0..10:
         let Ok(_) = bytes.push_spare_mut(seven) else Err(_):
@@ -58,9 +58,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     retained.close()
 
     let made_entries = seed(&allocator, InitPair(seven, 4294967296))
-    let Ok(ready) = move made_entries else Err(_):
+    let Ok(ready) = made_entries else Err(_):
         unreachable
-    var entries = move ready
+    let mut entries = ready
     let nine: U8 = 9
     let first = InitPair(nine, 18446744073709551615)
     let Ok(added) = init_if_empty(&mut entries, 0, first) else Err(_):
@@ -84,7 +84,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     entries.close()
 
     let impossible: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 18446744073709551615)
-    let Err(_) = move impossible else Ok(unexpected):
+    let Err(_) = impossible else Ok(unexpected):
         unexpected.close()
         unreachable
     console.print_int(30)

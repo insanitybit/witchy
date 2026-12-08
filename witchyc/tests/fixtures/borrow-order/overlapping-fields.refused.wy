@@ -8,7 +8,7 @@ type Pair:
     inner: Inner
 
 fn main():
-    var p = Pair(1, Inner(3, 4))
+    let mut p = Pair(1, Inner(3, 4))
     let whole = &p.inner
     let part = &mut p.inner.a
     *part += 1

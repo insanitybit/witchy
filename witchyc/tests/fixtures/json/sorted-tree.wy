@@ -9,10 +9,10 @@ fn check(output: &Console<Write>, allocator: &Allocator, source: &str):
         return
     let parsed = json_sorted_tree(&input, allocator)
     input.close()
-    match move parsed:
+    match parsed:
         Ok(document):
             if let Ok(empty) = String.new(allocator):
-                match document.show(move empty, allocator):
+                match document.show(empty, allocator):
                     Ok(text):
                         output.write_string(&text)
                         output.print_byte(10)

@@ -4,8 +4,8 @@
 import console
 
 fn reverse(s: &mut [U64], count: U64):
-    var left: U64 = 0
-    var right = count - 1
+    let mut left: U64 = 0
+    let mut right = count - 1
     while left < right:
         let t = s[left]
         s[left] = s[right]
@@ -14,7 +14,7 @@ fn reverse(s: &mut [U64], count: U64):
         right -= 1
 
 fn main(console: Console<Write>):
-    var data: [U64; 5] = [1, 2, 3, 4, 5]
+    let mut data: [U64; 5] = [1, 2, 3, 4, 5]
     let s = data.slice_mut()
     s[0] = s[4] + s[3]
     s[1] += s[2]

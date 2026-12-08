@@ -17,7 +17,7 @@ fn main(snapshot: File<Read>, input: Console<Read>, out: Console<Write>, allocat
     let Ok(contents) = snapshot.read_text_bounded(&allocator, 525000) else Err(reason):
         out.print_byte(2)
         return Err(2)
-    using boot: String = move contents:
+    using boot: String = contents:
         if let Err(code) = receive(boot.span(), &input, &out, &allocator):
             out.print_byte(U8.truncate(code))
             return Err(code)
@@ -30,7 +30,7 @@ fn receive(boot: Span, input: &Console<Read>, out: &Console<Write>, allocator: &
         return Err(1)
     if size == 0 || size > 1064960:
         return Err(1)
-    using var raw: Vec<U8> = Vec.filled(allocator, size, 0)?:
+    using mut raw: Vec<U8> = Vec.filled(allocator, size, 0)?:
         if let Err(reason) = input.read_exact_to_end(raw.as_mut_slice()):
             return Err(1)
         return prepare_request(boot, raw.as_slice(), out, allocator)
@@ -124,7 +124,7 @@ fn frame(settings: &Json, keys: &String, request: Request, out: &Console<Write>,
     let origin = string_field(settings, "origin")?
     let registry = string_field(settings, "registry")?
     using enrollment: String = release_json(packages, allocator)?:
-        using var header: String = String.with_capacity(allocator, 16384 + enrollment.byte_len() + keys.byte_len())?:
+        using mut header: String = String.with_capacity(allocator, 16384 + enrollment.byte_len() + keys.byte_len())?:
             header.push_text(allocator, "{\"body_size\":")?
             header.push_u64(allocator, request.body.len())?
             append_field(&mut header, allocator, ",\"digest\":", request.digest)?

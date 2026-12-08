@@ -3,11 +3,11 @@
 import console
 
 fn main(console: Console<Write>):
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for i in 1..=10:
         sum += i
     console.print_int(sum)
-    var empty: U64 = 0
+    let mut empty: U64 = 0
     for i in 5..=3:
         empty += 1
     console.print_int(empty)
@@ -15,7 +15,7 @@ fn main(console: Console<Write>):
         console.print_int(i)
     for i in 18446744073709551613..=18446744073709551615:
         console.print_int(i)
-    var odd: U64 = 0
+    let mut odd: U64 = 0
     for i in 0..=20:
         if i % 2 == 0:
             continue

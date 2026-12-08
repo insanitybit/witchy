@@ -4,28 +4,28 @@ import console
 import vec
 
 fn encode(allocator: &Allocator, input: &[U8]) -> Result<Vec<U8>, U64>:
-    var out: Vec<U8> = Vec.with_capacity(allocator, 16)?
-    var at: U64 = 0
+    let mut out: Vec<U8> = Vec.with_capacity(allocator, 16)?
+    let mut at: U64 = 0
     while at < input.len():
         let byte = input[at]
-        var run: U64 = 1
+        let mut run: U64 = 1
         while at + run < input.len() && input[at + run] == byte && run < 255:
             run += 1
         let a = out.push_mut(allocator, U8.truncate(run))
         let b = out.push_mut(allocator, byte)
         at += run
-    return Ok(move out)
+    return Ok(out)
 
 fn decode(allocator: &Allocator, packed: &[U8]) -> Result<Vec<U8>, U64>:
-    var out: Vec<U8> = Vec.with_capacity(allocator, 16)?
-    var at: U64 = 0
+    let mut out: Vec<U8> = Vec.with_capacity(allocator, 16)?
+    let mut at: U64 = 0
     while at + 1 < packed.len():
         let count = U8.to_u64(packed[at])
         let byte = packed[at + 1]
         for k in 0..count:
             let pushed = out.push_mut(allocator, byte)
         at += 2
-    return Ok(move out)
+    return Ok(out)
 
 fn same(a: &[U8], b: &[U8]) -> Bool:
     if a.len() != b.len():
@@ -52,7 +52,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     check(&console, &allocator, mixed.slice())
     let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 600) else Err(c):
         return
-    var long = move made
+    let mut long = made
     for i in 0..600:
         let pushed = long.push_mut(&allocator, 7)
     check(&console, &allocator, long.as_slice())

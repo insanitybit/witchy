@@ -14,7 +14,7 @@ fn tags_build_values_of_the_expected_sum_and_a_match_takes_them_apart(){
     checked("fn make() -> Result<U64, Small>:\n    return Err(.TooBig(3))\n").unwrap();
     checked("fn same(e: .[TooBig(U64) | Empty]) -> Small:\n    return e\n").unwrap();
     checked("fn pair<T>(value: T) -> .[One(T) | Two(T)]:\n    return .Two(value)\n\nfn use_it() -> .[One(U64) | Two(U64)]:\n    return pair(4)\n").unwrap();
-    checked("fn hold(data: Box<U8>) -> Held:\n    return .Some(move data)\n").unwrap();
+    checked("fn hold(data: Box<U8>) -> Held:\n    return .Some(data)\n").unwrap();
 }
 #[test]
 fn a_smaller_sum_widens_at_arguments_returns_bindings_and_the_question_mark(){
@@ -42,7 +42,7 @@ fn a_tag_needs_an_expected_sum_that_has_it(){
 fn a_match_on_an_anonymous_sum_names_every_tag_with_its_dot(){
     assert!(refused(&CODE.replace("        .Missing:\n            return 2\n","")).contains("missing: .Missing"));
     assert!(refused(&CODE.replace(".Missing:","Missing:")).contains("does not have"));
-    assert!(refused("fn drop(h: Held) -> U64:\n    match move h:\n        .None:\n            return 0\n        _:\n            return 1\n").contains("would lose the owner"));
+    assert!(refused("fn drop(h: Held) -> U64:\n    match h:\n        .None:\n            return 0\n        _:\n            return 1\n").contains("would lose the owner"));
 }
 #[test]
 fn a_proof_over_numbers_passes_anonymous_sums_by_and_a_memory_proof_refuses_them(){

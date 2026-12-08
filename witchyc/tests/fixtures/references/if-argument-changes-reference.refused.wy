@@ -12,6 +12,6 @@ fn f(x: &mut U64):
     add(x, if bump(x): 1 else: 2)
 
 fn main(console: Console<Write>):
-    var n: U64 = 0
+    let mut n: U64 = 0
     f(&mut n)
     console.print_int(n)

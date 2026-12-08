@@ -7,7 +7,7 @@ import text
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var out = move made
+    let mut out = made
     let _ = out.push_u64(&allocator, 0)
     let _ = out.push_text(&allocator, " ")
     let _ = out.push_u64(&allocator, 7)

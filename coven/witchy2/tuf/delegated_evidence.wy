@@ -23,11 +23,11 @@ fn verify_target(source: &Dir<Read>, coordinate: &String, offer: &Json, trust: &
     let Ok(reference): ContentReference = parse_reference(offer, allocator, 2097152) else Err(error):
         return Err(4)
     let empty = String.with_capacity(allocator, 103)?
-    var path = move empty
+    let mut path = empty
     let prepared = target_name(&mut path, &reference, allocator)
     let read = read_evidence(prepared, source, &path, reference.length(), allocator)
     path.close()
-    let Ok(wire): String = move read else Err(code):
+    let Ok(wire): String = read else Err(code):
         return Err(code)
     let checked = verify_evidence(&wire, coordinate, &reference, trust, now, allocator)
     wire.close()
@@ -41,7 +41,7 @@ fn read_evidence(prepared: Result<(), U64>, source: &Dir<Read>, path: &String, l
     prepared?
     let Ok(wire): String = read_text_object(source, path, limit, allocator) else Err(error):
         return Err(4)
-    return Ok(move wire)
+    return Ok(wire)
 
 fn verify_evidence(wire: &String, coordinate: &String, reference: &ContentReference, trust: &ReleaseTrust, now: U64, allocator: &Allocator) -> Result<(), U64>:
     if let Err(error) = reference.verify(wire.as_bytes()):

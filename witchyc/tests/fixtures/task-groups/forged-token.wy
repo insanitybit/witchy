@@ -12,7 +12,7 @@ fn forge(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 4096, 4, fn() -> (): forge(move own)):
+    match run_local(&allocator, 4096, 4, fn() -> (): forge(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

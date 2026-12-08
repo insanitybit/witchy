@@ -27,7 +27,7 @@ fn answer(counts: &mut Counts, allocator: &Allocator, socket: &Socket, request: 
             let _ = out.push_text(allocator, "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n").is_ok()
         return status
     let target = head.target
-    var count: U64 = 1
+    let mut count: U64 = 1
     match counts.hits.get_or_insert(allocator, &target, 0):
         Ok(seen):
             *seen += 1
@@ -36,8 +36,8 @@ fn answer(counts: &mut Counts, allocator: &Allocator, socket: &Socket, request: 
             // No room for another path: the request is still answered.
             missed.discard()
     counts.served += 1
-    var body_length = target.len() + 3
-    var digits = count
+    let mut body_length = target.len() + 3
+    let mut digits = count
     while digits > 9:
         digits = digits / 10
         body_length += 1
@@ -54,15 +54,15 @@ fn answer(counts: &mut Counts, allocator: &Allocator, socket: &Socket, request: 
 // `buffer` is `main`'s too: made once, used for every request.
 fn serve(counts: &mut Counts, allocator: &Allocator, socket: &Socket, buffer: &mut Vec<U8>) -> Result<U64, NetError>:
     let size = buffer.len()
-    var length: U64 = 0
-    var whole = false
+    let mut length: U64 = 0
+    let mut whole = false
     while !whole && length < size:
         let got = socket.read_some(buffer.as_mut_slice().part(length, size))?
         if got == 0:
             return Ok(0)
         length += got
         whole = http.has_head(Span.of(buffer.as_slice().part(0, length)))
-    var out = String.new(allocator)?
+    let mut out = String.new(allocator)?
     let status = answer(counts, allocator, socket, Span.of(buffer.as_slice().part(0, length)), &mut out)
     let sent = socket.write_all(out.as_bytes())
     out.close()
@@ -73,14 +73,14 @@ fn serve(counts: &mut Counts, allocator: &Allocator, socket: &Socket, buffer: &m
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
     let Ok(made): HashMap<String, U64> = HashMap.new(&allocator, 16) else Err(code):
         return
-    var counts = Counts(move made, 0)
+    let mut counts = Counts(made, 0)
     let zero: U8 = 0
     let Ok(room): Vec<U8> = Vec.filled(&allocator, 2048, zero) else Err(code):
-        let Counts(unused, none) = move counts
+        let Counts(unused, none) = counts
         unused.discard()
         return
-    var buffer = move room
-    var serving = true
+    let mut buffer = room
+    let mut serving = true
     while serving:
         match listener.accept():
             Ok(socket):
@@ -92,5 +92,5 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
                 serving = false
     console.print("served ${counts.served} requests")
     buffer.close()
-    let Counts(hits, served) = move counts
+    let Counts(hits, served) = counts
     hits.discard()

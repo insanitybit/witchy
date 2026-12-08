@@ -50,8 +50,8 @@ fn down_loop(n: I64) -> I64:
     ensures result == 0 - n
     proof:
         auto
-    var left = n
-    var total: I64 = 0
+    let mut left = n
+    let mut total: I64 = 0
     while left > 0:
         invariant left >= 0
         invariant left <= n
@@ -107,7 +107,7 @@ fn shift_field(point: &mut PointField, by: I64):
     point.x += by
 
 fn run_field() -> U64:
-    var point = PointField(3, -4)
+    let mut point = PointField(3, -4)
     shift_field(&mut point, -5)
     return I64.bits(point.x + 2)
 
@@ -116,7 +116,7 @@ fn f_pluseq(x: I64) -> I64:
     ensures result == x + 1
     proof:
         auto
-    var y = x
+    let mut y = x
     y += 1
     return y
 
@@ -142,8 +142,8 @@ fn sum_sum(n: U64) -> I64:
     ensures result >= -1000
     proof:
         auto
-    var total: I64 = 0
-    var index: U64 = 0
+    let mut total: I64 = 0
+    let mut index: U64 = 0
     while index < n:
         invariant index <= n
         invariant total <= 0

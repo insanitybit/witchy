@@ -27,7 +27,7 @@ fn lookup(request: &Json, db: &Sqlite, output: &Console<Write>, allocator: &Allo
         output.line("expected a staged SHA-384 digest")
         return Ok(())
     let empty = String.with_capacity(allocator, 128)?
-    var bindings = move empty
+    let mut bindings = empty
     let bound = text_binding(&mut bindings, "digest", digest, allocator)
     let checked = fetch(db, &bindings, digest, output, bound, allocator)
     bindings.close()
@@ -36,7 +36,7 @@ fn lookup(request: &Json, db: &Sqlite, output: &Console<Write>, allocator: &Allo
 fn fetch(db: &Sqlite, bindings: &String, digest: &String, output: &Console<Write>, bound: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     bound?
     let empty = String.with_capacity(allocator, 1024)?
-    var plan = move empty
+    let mut plan = empty
     let written = statements(&mut plan, allocator)
     let checked = query(db, &plan, bindings, digest, output, written, allocator)
     plan.close()
@@ -51,7 +51,7 @@ fn query(db: &Sqlite, plan: &String, bindings: &String, digest: &String, output:
     written?
     // Covers the bounded candidate, receipt, coordinates, delimiters and status.
     let empty: Vec<U8> = Vec.filled(allocator, 1310976, 0)?
-    var reply = move empty
+    let mut reply = empty
     let bytes = bindings.as_bytes()
     let size = db.transact(plan.as_bytes(), bytes, bytes.part(0, 0), reply.as_mut_slice())
     let checked = print_receipt(size, reply.as_slice(), digest, output, allocator)

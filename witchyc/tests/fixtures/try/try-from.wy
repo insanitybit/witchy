@@ -12,7 +12,7 @@ impl AppError:
         return NoRoom(code)
 
 fn greet(allocator: &Allocator, name: Text) -> Result<U64, AppError>:
-    using var text: String = String.new(allocator)?:
+    using mut text: String = String.new(allocator)?:
         if let Err(_) = text.push_text(allocator, name):
             return Err(Empty)
         return Ok(text.byte_len())

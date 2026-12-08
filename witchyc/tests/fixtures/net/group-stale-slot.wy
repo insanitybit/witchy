@@ -13,14 +13,14 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         near.close()
         return
     let group = listener.group()
-    let slot = group.add(move far)
+    let slot = group.add(far)
     let back = group.take(slot)
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 1, wait_entry(slot, true, false)) else Err(code):
         back.close()
         near.close()
         group.close()
         return
-    var entries = move made
+    let mut entries = made
     console.print_int(group.wait(entries.as_mut_slice()))
     if entry_closed(entries[0]):
         console.line("the empty slot reads as closed")

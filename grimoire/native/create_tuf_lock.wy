@@ -18,27 +18,27 @@ type CapturedLock:
 
 impl CapturedLock:
     fn discard(self: CapturedLock):
-        let CapturedLock(wire, exists) = move self
+        let CapturedLock(wire, exists) = self
         wire.close()
 
 fn capture_lock(project_dir: &Dir<Read>, allocator: &Allocator) -> Result<CapturedLock, U64>:
     let opened = project_dir.open_snapshot("witchy.lock")
-    match move opened:
+    match opened:
         Ok(file):
             let Ok(wire): String = file.read_text_bounded(allocator, 33554432) else Err(_):
                 return Err(1)
-            return Ok(CapturedLock(move wire, true))
+            return Ok(CapturedLock(wire, true))
         Err(NotFound):
             let empty = String.new(allocator)?
-            return Ok(CapturedLock(move empty, false))
+            return Ok(CapturedLock(empty, false))
         Err(_):
             return Err(1)
 
 fn parse(text: &String, allocator: &Allocator) -> Result<Toml, U64>:
     let copy = String.from_str(allocator, text.as_str())?
-    let Ok(parsed): Toml = Toml.parse_1_0(allocator, move copy) else Err(_):
+    let Ok(parsed): Toml = Toml.parse_1_0(allocator, copy) else Err(_):
         return Err(1)
-    return Ok(move parsed)
+    return Ok(parsed)
 
 fn validate<P: Brand>(project_doc: &Doc<P>, wire: &String, allocator: &Allocator) -> Result<(), U64>:
     if wire.byte_len() > 33554432:
@@ -56,20 +56,20 @@ fn resolve<P: Brand, L: Brand>(project_doc: &Doc<P>, lock_doc: &Doc<L>, exists: 
     if let Some(_) = lock_doc.get(lock_doc.root(), "toolchain"):
         return Err(8)
     let previous = if exists: lock_pins(project_doc, lock_doc, true, allocator) else: empty_pins(lock_doc, allocator)
-    let Ok(found): FrozenLock<L> = move previous else Err(code):
+    let Ok(found): FrozenLock<L> = previous else Err(code):
         return Err(code)
-    using prior: FrozenLock<L> = move found:
+    using prior: FrozenLock<L> = found:
         using wire: String = lock_graph(project_doc, lock_doc, &prior, base, stage, tools, state, clock, allocator)?:
             validate(project_doc, &wire, allocator)?
-            return Ok(move wire)
+            return Ok(wire)
 
 fn generate(manifest: &Toml, lock: &Toml, exists: Bool, args: &Args, stage: &Dir<Write>, tools: &Exec, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
     let Ok(base): String = args.get(allocator, 0) else Err(_):
         return Err(2)
-    using project_path: String = move base:
+    using project_path: String = base:
         let Ok(state): String = args.get(allocator, 1) else Err(_):
             return Err(2)
-        using state_path: String = move state:
+        using state_path: String = state:
             if !project_path.span().starts_with_text("/") || !state_path.span().starts_with_text("/"):
                 return Err(2)
             brand manifest.doc() as project_doc:
@@ -79,27 +79,27 @@ fn generate(manifest: &Toml, lock: &Toml, exists: Bool, args: &Args, stage: &Dir
 fn candidate(project_text: &String, prior: &CapturedLock, args: &Args, stage: &Dir<Write>, tools: &Exec, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
     let manifest = parse(project_text, allocator)?
     let parsed = parse(&(*prior).wire, allocator)
-    let Ok(previous): Toml = move parsed else Err(code):
+    let Ok(previous): Toml = parsed else Err(code):
         manifest.close()
         return Err(code)
     let result = generate(&manifest, &previous, (*prior).exists, args, stage, tools, clock, allocator)
     previous.close()
     manifest.close()
-    return move result
+    return result
 
 fn create_lock(project_dir: &Dir<Read>, stage: &Dir<Write>, tools: &Exec, args: &Args, clock: &Clock, allocator: &Allocator) -> Result<String, U64>:
     if args.count() != 2:
         return Err(2)
     let Ok(text): String = project.read_control(project_dir, allocator, "witchy.toml") else Err(_):
         return Err(1)
-    using manifest: String = move text:
+    using manifest: String = text:
         using previous: CapturedLock = capture_lock(project_dir, allocator)?:
             using wire: String = candidate(&manifest, &previous, args, stage, tools, clock, allocator)?:
                 write_binding(stage, &manifest, &previous, allocator)?
-                return Ok(move wire)
+                return Ok(wire)
 
 fn write_binding(stage: &Dir<Write>, manifest: &String, previous: &CapturedLock, allocator: &Allocator) -> Result<(), U64>:
-    using var binding: String = digest.sha384_pin(manifest.as_bytes(), allocator)?:
+    using mut binding: String = digest.sha384_pin(manifest.as_bytes(), allocator)?:
         binding.push_text(allocator, "\n")?
         if (*previous).exists:
             using pin: String = digest.sha384_pin((*previous).wire.as_bytes(), allocator)?:
@@ -115,7 +115,7 @@ fn main(project_dir: Dir<Read>, stage: Dir<Write>, tools: Exec, args: Args, cloc
     let result = create_lock(&project_dir, &stage, &tools, &args, &clock, &allocator)
     project_dir.close()
     stage.close()
-    let Ok(wire): String = move result else Err(code):
+    let Ok(wire): String = result else Err(code):
         if code == 3:
             err.line("dependency versions conflict or do not form a reachable acyclic graph")
         else if code == 5:

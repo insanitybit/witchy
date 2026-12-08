@@ -8,15 +8,15 @@ pub sealed type Integrity:
 pub fn asset_integrity(bytes: &[U8], allocator: &Allocator) -> Result<Integrity, U64>:
     if bytes.len() == 0:
         return Err(1)
-    var hash: [U8; 48] = [0; 48]
+    let mut hash: [U8; 48] = [0; 48]
     if let Err(reason) = crypto.sha384(bytes, hash.slice_mut()):
         return Err(1)
     let empty = String.with_capacity(allocator, 71)?
-    var output = move empty
+    let mut output = empty
     if let Err(code) = encode(&mut output, hash.slice(), allocator):
         output.close()
         return Err(code)
-    return Ok(Integrity(move output))
+    return Ok(Integrity(output))
 
 impl Integrity:
     pub fn append(self: &Integrity, out: &mut String, allocator: &Allocator) -> Result<(), U64>:
@@ -24,7 +24,7 @@ impl Integrity:
         return out.push_part(allocator, value, 0, value.byte_len())
 
     pub fn close(self: Integrity):
-        let Integrity(value) = move self
+        let Integrity(value) = self
         value.close()
 
 // SHA-384 is exactly sixteen Base64 quanta, with no padding.

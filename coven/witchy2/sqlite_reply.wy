@@ -6,7 +6,7 @@ import vec
 
 pub fn emit_transaction(db: &Sqlite, plan: &String, bindings: &String, blob: &[U8], output: &Console<Write>, capacity: U64, allocator: &Allocator) -> Result<(), U64>:
     let empty: Vec<U8> = Vec.filled(allocator, capacity, 0)?
-    var reply = move empty
+    let mut reply = empty
     let wrote = db.transact(plan.as_bytes(), bindings.as_bytes(), blob, reply.as_mut_slice())
     let checked = emit(wrote, reply.as_slice(), output, allocator)
     reply.close()

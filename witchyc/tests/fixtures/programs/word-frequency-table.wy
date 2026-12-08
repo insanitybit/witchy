@@ -23,11 +23,11 @@ impl Before for Row:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
+    let mut line = made
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 64) else Err(e):
         line.close()
         return
-    var counts = move m
+    let mut counts = m
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -39,7 +39,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                         Err(e):
                             let Ok(key): String = word.to_string(&allocator) else Err(e2):
                                 continue
-                            match counts.put(&allocator, move key, 1):
+                            match counts.put(&allocator, key, 1):
                                 Ok:
                                     ()
                                 Err(entry):
@@ -54,13 +54,13 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         counts.discard()
         line.close()
         return
-    var rows = move r
-    var cursor: U64 = 0
+    let mut rows = r
+    let mut cursor: U64 = 0
     while true:
         match counts.take_next(&mut cursor):
             Ok(entry):
-                let Entry(key, value) = move entry
-                match rows.push_mut(&allocator, Row(value, move key)):
+                let Entry(key, value) = entry
+                match rows.push_mut(&allocator, Row(value, key)):
                     Ok:
                         ()
                     Err(row):
@@ -68,7 +68,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             Err(done):
                 break
     sort(&mut rows)
-    var widest: U64 = 4
+    let mut widest: U64 = 4
     for row in &rows:
         widest = widest.max(row.word.scalar_count())
     for row in &rows:

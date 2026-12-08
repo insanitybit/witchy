@@ -19,7 +19,7 @@ fn twice(c: &mut Counter):
     c.bump()
 
 fn main(console: Console<Write>):
-    var c = Counter(7, 0, 5)
+    let mut c = Counter(7, 0, 5)
     let name = &c.name
     c.bump()
     c.bump()

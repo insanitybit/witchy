@@ -29,7 +29,7 @@ impl Checker<'_> {
                     .filter(|arms| arms[0] == held && arms[1] != error).map(|arms| arms[1])
                     // A generic constructor (`Vec.with_capacity(...)`) is typed only by what is
                     // expected of it; its error, when no type parameter is in it, is
-                    // read from its signature (review: `using var v: Vec<U64> =
+                    // read from its signature (review: `using mut v: Vec<U64> =
                     // Vec.with_capacity(...)?:` did not convert).
                     .or_else(|| {
                         let a::Expression::Call(callee, _) = &value.kind else { return None };

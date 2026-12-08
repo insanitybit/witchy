@@ -119,14 +119,14 @@ fn main(tests: Tests, grants: TestGrants):
 pub fn total(allocator: &Allocator, count: U64) -> U64:
     let Ok(made): Vec<U64> = Vec.filled(allocator, count, 2) else Err(code):
         return 0
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for item in &made:
         sum += *item
     made.close()
     return sum
 """)
         (self.project / "tests/fixtures.wy").write_text(
-            "type Heap:\n    allocator: Allocator\n\nfn owned(allocator: Allocator) -> Heap:\n    return Heap(move allocator)\n")
+            "type Heap:\n    allocator: Allocator\n\nfn owned(allocator: Allocator) -> Heap:\n    return Heap(allocator)\n")
         entry = self.project / "test.wy"
         entry.write_text("""import "values.wy"
 import "tests/fixtures.wy"

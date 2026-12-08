@@ -64,7 +64,7 @@ fn check_assignments(root: &TrustedRoot, assigned: &Vec<Json>, keys: &Json, refs
                 return Err(InvalidDelegation)
             let Ok(empty): Vec<U8> = Vec.filled(allocator, reserved.len() + (size + members.len()) * 48, 0) else Err(code):
                 return Err(InvalidDelegation)
-            var fingerprints = move empty
+            let mut fingerprints = empty
             fingerprints.as_mut_slice().part(0, reserved.len()).copy_from(reserved)
             let checked = check_initialized(root, assigned, keys, refs, fingerprints.as_mut_slice(), reserved.len(), allocator)
             fingerprints.close()
@@ -73,13 +73,13 @@ fn check_assignments(root: &TrustedRoot, assigned: &Vec<Json>, keys: &Json, refs
             return Err(InvalidDelegation)
 
 fn check_initialized(root: &TrustedRoot, assigned: &Vec<Json>, keys: &Json, refs: &Vec<Member>, seen: &mut [U8], reserved_bytes: U64, allocator: &Allocator) -> Result<(), DelegationError>:
-    var used = reserved_bytes
+    let mut used = reserved_bytes
     if let Err(error) = root.record_authority_keys(seen, &mut used, allocator):
         return Err(InvalidDelegation)
     let Ok(positions): Vec<U8> = Vec.filled(allocator, refs.len(), 0) else Err(code):
         return Err(InvalidDelegation)
-    var positions_seen = move positions
-    var namespaces: Vec<String> = Vec.new()
+    let mut positions_seen = positions
+    let mut namespaces: Vec<String> = Vec.new()
     let checked = check_roles(assigned, keys, refs, positions_seen.as_mut_slice(), seen, &mut used, &mut namespaces, allocator)
     positions_seen.close()
     namespaces.discard()
@@ -131,7 +131,7 @@ fn collect_scopes(role: &Json, namespaces: &mut Vec<String>, allocator: &Allocat
                     return Err(InvalidDelegation)
                 let Ok(copy): String = String.from_utf8_bytes(allocator, parts.head.as_bytes()) else Err(code):
                     return Err(InvalidDelegation)
-                if let Err(unused) = namespaces.push_mut(allocator, move copy):
+                if let Err(unused) = namespaces.push_mut(allocator, copy):
                     unused.close()
                     return Err(InvalidDelegation)
             return Ok(())
@@ -221,7 +221,7 @@ pub fn authenticate_role(snapshot: &Metadata, parent: &Metadata, name: &String, 
     if let Err(error) = checked:
         document.close()
         return Err(error)
-    return Ok(move document)
+    return Ok(document)
 
 fn check_role(parent: &Metadata, role: &Json, document: &Metadata, when: U64, allocator: &Allocator) -> Result<(), DelegationError>:
     let Ok(top): &Json = parent.signed() else Err(code):

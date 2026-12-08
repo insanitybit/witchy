@@ -38,7 +38,7 @@ type Named:
     Neither
 
 fn length(named: Named) -> U64:
-    match move named:
+    match named:
         First(text) | Second(text):
             let count = text.byte_len()
             text.close()
@@ -61,7 +61,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(code(.High(5)))
     let text = match String.new(&allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             return
-    console.print_int(length(Second(move text)))
+    console.print_int(length(Second(text)))

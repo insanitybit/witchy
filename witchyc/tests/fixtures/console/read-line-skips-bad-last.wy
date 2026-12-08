@@ -11,14 +11,14 @@ import text
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
+    let mut line = made
     while true:
         line.clear()
         if let Err(_) = line.push_text(&allocator, "kept"):
             break
         match input.read_line(&allocator, &mut line):
             .Line:
-                var last: U64 = 0
+                let mut last: U64 = 0
                 match line.byte_at(line.byte_len() - 1):
                     Ok(byte):
                         last = U8.to_u64(byte)

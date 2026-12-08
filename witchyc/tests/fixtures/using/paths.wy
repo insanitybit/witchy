@@ -8,7 +8,7 @@ import "../../../library/wasm-string.wy"
 
 // The number of digits, by writing the number out.
 fn digits(allocator: &Allocator, number: U64) -> Result<U64, U64>:
-    using var text = String.new(allocator)?:
+    using mut text = String.new(allocator)?:
         if let Err(_) = text.push_u64(allocator, number):
             return Err(1)
         if text.byte_len() > 18:
@@ -17,22 +17,22 @@ fn digits(allocator: &Allocator, number: U64) -> Result<U64, U64>:
 
 // The number written out, handed to the caller.
 fn written(allocator: &Allocator, number: U64) -> Result<String, U64>:
-    using var text = String.new(allocator)?:
+    using mut text = String.new(allocator)?:
         if let Err(_) = text.push_u64(allocator, number):
             return Err(1)
-        return Ok(move text)
+        return Ok(text)
 
 // The first number at or after `from` whose written form has `count` digits.
 fn first_with(allocator: &Allocator, from: U64, count: U64) -> U64:
-    var found: U64 = 0
+    let mut found: U64 = 0
     for number in from..from + 1000:
         let made = String.new(allocator)
-        let fresh = match move made:
+        let fresh = match made:
             Ok(text):
-                move text
+                text
             Err(code):
                 return 0
-        using var text = move fresh:
+        using mut text = fresh:
             if let Err(_) = text.push_u64(allocator, number):
                 return 0
             if text.byte_len() == count:
@@ -41,7 +41,7 @@ fn first_with(allocator: &Allocator, from: U64, count: U64) -> U64:
     return found
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for n in 0..200:
         match digits(&allocator, n * 37):
             Ok(count):

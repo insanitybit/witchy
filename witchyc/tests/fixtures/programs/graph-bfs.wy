@@ -16,14 +16,14 @@ fn connect(graph: &mut HashMap<U64, Vec<U64>>, allocator: &Allocator, from: U64,
         Err(missing):
             let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 4) else Err(code):
                 return false
-            var list = move made
+            let mut list = made
             match list.push_mut(allocator, to):
                 Ok:
                     ()
                 Err(back):
                     list.close()
                     return false
-            match graph.put(allocator, from, move list):
+            match graph.put(allocator, from, list):
                 Ok:
                     return true
                 Err(entry):
@@ -31,13 +31,13 @@ fn connect(graph: &mut HashMap<U64, Vec<U64>>, allocator: &Allocator, from: U64,
                     return false
 
 fn distances(graph: &HashMap<U64, Vec<U64>>, allocator: &Allocator, start: U64, nodes: U64, keep: fn(U64, U64) -> Bool) -> Result<Vec<U64>, U64>:
-    var seen: Vec<U64> = Vec.with_capacity(allocator, nodes)?
+    let mut seen: Vec<U64> = Vec.with_capacity(allocator, nodes)?
     for i in 0..nodes:
         let pushed = seen.push_mut(allocator, 1000)
     let Ok(made): Deque<U64> = Deque.new(allocator, 8) else Err(code):
         seen.close()
         return Err(code)
-    var queue = move made
+    let mut queue = made
     seen[start] = 0
     let first = queue.push_back(allocator, start)
     while true:
@@ -53,14 +53,14 @@ fn distances(graph: &HashMap<U64, Vec<U64>>, allocator: &Allocator, start: U64, 
             Err(missing):
                 continue
     queue.close()
-    return Ok(move seen)
+    return Ok(seen)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<U64, Vec<U64>> = HashMap.new(&allocator, 16) else Err(code):
         return
-    var graph = move made
+    let mut graph = made
     let edges: [U64; 20] = [0, 2, 2, 4, 4, 6, 0, 1, 1, 3, 3, 5, 0, 4, 6, 8, 5, 7, 2, 3]
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i + 1 < 20:
         let a = connect(&mut graph, &allocator, edges[i], edges[i + 1])
         let b = connect(&mut graph, &allocator, edges[i + 1], edges[i])

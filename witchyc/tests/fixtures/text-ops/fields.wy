@@ -4,14 +4,14 @@ import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
 
 fn show(console: &Console<Write>, allocator: &Allocator, text: Text, separator: U8):
-    var line = match String.new(allocator):
+    let mut line = match String.new(allocator):
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             return
     let _ = line.push_text(allocator, text)
-    var cursor: U64 = 0
-    var count: U64 = 0
+    let mut cursor: U64 = 0
+    let mut count: U64 = 0
     while true:
         match line.field(allocator, separator, &mut cursor):
             Ok(part):

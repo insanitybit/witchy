@@ -121,18 +121,18 @@ impl Machine:
 fn run(console: &Console<Write>, allocator: &Allocator, program: &Vec<Op>) -> Result<U64, Fault>:
     let stack: Vec<I64> = match Vec.with_capacity(allocator, 8):
         Ok(made):
-            move made
+            made
         Err(code):
             return Err(.NoRoom)
-    var machine = Machine(move stack, 0, 0)
-    var running = true
+    let mut machine = Machine(stack, 0, 0)
+    let mut running = true
     while running:
         match machine.step(console, allocator, program):
             Ok(more):
                 running = more
             Err(fault):
                 machine.stack.close()
-                return Err(move fault)
+                return Err(fault)
     let steps = machine.steps
     machine.stack.close()
     return Ok(steps)
@@ -181,14 +181,14 @@ fn broken(program: &mut Vec<Op>, allocator: &Allocator, which: U64) -> Result<()
     return add(program, allocator, Jump(0))
 
 fn load(allocator: &Allocator, which: U64) -> Result<Vec<Op>, U64>:
-    var program: Vec<Op> = Vec.with_capacity(allocator, 16)?
+    let mut program: Vec<Op> = Vec.with_capacity(allocator, 16)?
     let made = if which == 4:
         factorial(&mut program, allocator)
     else:
         broken(&mut program, allocator, which)
     match made:
         Ok(done):
-            return Ok(move program)
+            return Ok(program)
         Err(code):
             program.close()
             return Err(code)
@@ -197,7 +197,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     for which in 0..5:
         let program = match load(&allocator, which):
             Ok(program):
-                move program
+                program
             Err(code):
                 return
         match run(&console, &allocator, &program):

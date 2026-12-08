@@ -23,7 +23,7 @@ fn stage(db: &Sqlite, input: &Console<Read>, output: &Console<Write>, allocator:
     if length == 0 || length > 1048576:
         return Err(1)
     let empty: Vec<U8> = Vec.filled(allocator, length, 0)?
-    var body = move empty
+    let mut body = empty
     if let Err(reason) = input.read_exact_to_end(body.as_mut_slice()):
         body.close()
         return Err(1)
@@ -40,7 +40,7 @@ fn write_candidate(db: &Sqlite, body: &[U8], output: &Console<Write>, allocator:
     let digest = digest_text(body, allocator)?
     let prepared = prepare_bindings(header, digest.span(), allocator)
     digest.close()
-    let Ok(bindings): String = move prepared else Err(code):
+    let Ok(bindings): String = prepared else Err(code):
         return Err(code)
     let checked = commit(db, &bindings, body, output, allocator)
     bindings.close()
@@ -48,11 +48,11 @@ fn write_candidate(db: &Sqlite, body: &[U8], output: &Console<Write>, allocator:
 
 fn prepare_bindings(header: PackageHeader, digest: Span, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 256)?
-    var bindings = move empty
+    let mut bindings = empty
     if let Err(code) = write_bindings(header, digest, &mut bindings, allocator):
         bindings.close()
         return Err(code)
-    return Ok(move bindings)
+    return Ok(bindings)
 
 fn write_bindings(header: PackageHeader, digest: Span, bindings: &mut String, allocator: &Allocator) -> Result<(), U64>:
     bindings.push_text(allocator, "name\ttext\t")?
@@ -65,7 +65,7 @@ fn write_bindings(header: PackageHeader, digest: Span, bindings: &mut String, al
 
 fn commit(db: &Sqlite, bindings: &String, body: &[U8], output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 1024)?
-    var plan = move empty
+    let mut plan = empty
     let checked = run_plan(db, &mut plan, bindings, body, output, allocator)
     plan.close()
     return checked

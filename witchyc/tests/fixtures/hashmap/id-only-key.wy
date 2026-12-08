@@ -21,7 +21,7 @@ impl Hash for User:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<User, U64> = HashMap.new(&allocator, 16) else Err(code):
         return
-    var map = move made
+    let mut map = made
     for id in 0..10:
         match map.insert(User(id: id, visits: 0, level: 1), id * 100):
             Ok:
@@ -29,8 +29,8 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(entry):
                 discard(entry)
     // The same ids with every other field changed.
-    var found: U64 = 0
-    var total: U64 = 0
+    let mut found: U64 = 0
+    let mut total: U64 = 0
     for id in 0..12:
         match map.get(&User(id: id, visits: 999, level: 7)):
             Ok(n):

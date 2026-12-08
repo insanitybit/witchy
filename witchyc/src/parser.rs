@@ -491,7 +491,7 @@ struct Parser {
     closure_shapes: std::collections::BTreeMap<String, Vec<Type>>,
     call_arities: std::collections::BTreeSet<usize>,
     /// Each record without type parameters parsed so far, with its fields' types: names bound by
-    /// taking one apart (`let Reader(socket, buffer) = move reader`) have those types, so a
+    /// taking one apart (`let Reader(socket, buffer) = reader`) have those types, so a
     /// closure may capture them.
     record_fields: std::collections::BTreeMap<String, Vec<Type>>,
     /// The derive recipes the bundled files declare, by (file, name) (parser/recipe.rs).
@@ -603,6 +603,15 @@ impl Parser {
             };
             Err(self.error(wanted))
         }
+    }
+    /// A name a pattern binds: `mut name` makes it a variable (`Ok(mut items)`), which is
+    /// written out as a `let mut` of what the pattern held (compiler/using.rs).
+    fn binder(&mut self) -> Result<String, Diagnostic> {
+        if matches!(&self.token().kind, Kind::Name(word) if word == "mut") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
+            self.take();
+            return Ok(format!("mut {}", self.name()?));
+        }
+        self.name()
     }
     fn name(&mut self) -> Result<String, Diagnostic> {
         if let Kind::Name(name) = &self.token().kind {
@@ -1641,11 +1650,11 @@ impl Parser {
                 || matches!(&self.token().kind, Kind::Name(name) if name.starts_with(|c: char| c.is_ascii_uppercase()))
                 || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("(")));
             if inner { nested = Some(Box::new(self.nested(|p| p.pattern())?)); } else {
-                let first = self.name()?;
+                let first = self.binder()?;
                 // `Variant(a, b)`: one name for each value the variant holds.
                 if self.at(&Kind::Symbol(",")) {
                     open.push(first);
-                    while self.symbol(",") { open.push(self.name()?); }
+                    while self.symbol(",") { open.push(self.binder()?); }
                 } else { binding = Some(first); }
             }
             self.expect(Kind::Symbol(")"))?;
@@ -1935,7 +1944,7 @@ impl Parser {
             return Ok(Statement::Block(body));
         }
         if self.keyword("using") {
-            let mutable = self.keyword("var");
+            let mutable = self.keyword("mut");
             let name = self.name()?;
             let ty = if self.symbol(":") { Some(self.ty()?) } else { None };
             self.expect(Kind::Symbol("="))?;
@@ -2012,12 +2021,14 @@ impl Parser {
             };
             return Ok(Statement::If { condition, yes, no });
         }
-        // `var (a, b) = pair`: the same, each name a variable.
-        if matches!(&self.token().kind, Kind::Name(n) if n == "var") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
-            self.take();
-            return self.tuple_binding(true);
-        }
         let statement = if self.keyword("let") {
+            // `let mut name = value`: a variable. `let mut (a, b) = pair`: each name one.
+            let mutable = matches!(&self.token().kind, Kind::Name(word) if word == "mut")
+                && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("=" | ":")));
+            if mutable {
+                self.take();
+                if self.at(&Kind::Symbol("(")) { return self.tuple_binding(true); }
+            }
             if self.symbol(".") {
                 self.expect(Kind::Symbol("{"))?;
                 let fields = self.parameters("}", |parser| {
@@ -2035,7 +2046,7 @@ impl Parser {
             if self.peek_token(self.cursor + 1).is_some_and(|token| token.kind == Kind::Symbol("(")) {
                 let variant = self.name()?;
                 self.expect(Kind::Symbol("("))?;
-                let mut names = self.parameters(")", Self::name)?;
+                let mut names = self.parameters(")", Self::binder)?;
                 let ty = if self.symbol(":") { Some(self.ty()?) } else { None };
                 self.expect(Kind::Symbol("="))?;
                 let value = self.expression(0)?;
@@ -2046,7 +2057,8 @@ impl Parser {
                     // captures one without is refused (it was not seen as a capture at all).
                     let types = self.record_fields.get(&variant).filter(|types| types.len() == names.len()).cloned();
                     for (index, name) in names.iter().enumerate() {
-                        self.scope_types.push((name.clone(), types.as_ref().map(|types| types[index].clone()), self.indent));
+                        let name = name.strip_prefix("mut ").unwrap_or(name);
+                        self.scope_types.push((name.to_string(), types.as_ref().map(|types| types[index].clone()), self.indent));
                     }
                     return Ok(Statement::Open { record: variant, names, value });
                 }
@@ -2058,13 +2070,12 @@ impl Parser {
                 } else { None };
                 let failure = MatchArm { variant: variant_failure, binding: payload, body: self.block()?, nested: None, open: vec![] };
                 // What it binds is in scope after the `else` block; with its type, a closure may capture it.
-                self.scope_types.push((binding.clone(), ty.clone(), self.indent));
-                self.fn_locals.retain(|(n, _)| *n != binding);
+                let bound = binding.strip_prefix("mut ").unwrap_or(&binding).to_string();
+                self.scope_types.push((bound.clone(), ty.clone(), self.indent));
+                self.fn_locals.retain(|(n, _)| *n != bound);
                 return Ok(Statement::Guard { value, variant, binding, ty, failure });
             }
-            self.binding(false)?
-        } else if self.keyword("var") {
-            self.binding(true)?
+            self.binding(mutable)?
         } else if self.keyword("return") {
             // `return match ...:` returns the value that ends whichever path runs.
             if self.chooses() { return self.chosen(&|value| Statement::Return(Some(value))); }

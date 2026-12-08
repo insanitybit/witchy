@@ -4,20 +4,20 @@ import console
 import vec
 
 fn mapped<F: WitchyFn1<U64, U64>>(allocator: &Allocator, items: &Vec<U64>, f: F) -> Result<Vec<U64>, U64>:
-    var out: Vec<U64> = Vec.with_capacity(allocator, items.len())?
+    let mut out: Vec<U64> = Vec.with_capacity(allocator, items.len())?
     for x in items:
         let pushed = out.push_mut(allocator, f(*x))
-    return Ok(move out)
+    return Ok(out)
 
 fn count_if<P: WitchyFn1<U64, Bool>>(items: &Vec<U64>, keep: P) -> U64:
-    var n: U64 = 0
+    let mut n: U64 = 0
     for x in items:
         if keep(*x):
             n += 1
     return n
 
 fn fold<F: WitchyFn2<U64, U64, U64>>(items: &Vec<U64>, start: U64, f: F) -> U64:
-    var acc = start
+    let mut acc = start
     for x in items:
         acc = f(acc, *x)
     return acc
@@ -25,7 +25,7 @@ fn fold<F: WitchyFn2<U64, U64, U64>>(items: &Vec<U64>, start: U64, f: F) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 8) else Err(c):
         return
-    var v = move made
+    let mut v = made
     for i in 1..9:
         let pushed = v.push_mut(&allocator, i)
     let offset: U64 = 10

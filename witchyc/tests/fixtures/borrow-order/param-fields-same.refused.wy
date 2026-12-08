@@ -10,5 +10,5 @@ fn swap_in(p: &mut Pair):
     add(&mut p.left, &p.left)
 
 fn main():
-    var p = Pair(1, 2)
+    let mut p = Pair(1, 2)
     swap_in(&mut p)

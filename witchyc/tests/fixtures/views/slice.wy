@@ -18,8 +18,8 @@ fn rest<T>(slice: Slice<T>) -> Slice<T>:
     return Slice(slice.items, slice.from + 1, slice.to)
 
 fn total(slice: Slice<U64>) -> U64:
-    var left = slice
-    var sum: U64 = 0
+    let mut left = slice
+    let mut sum: U64 = 0
     while left.from < left.to:
         match first(left):
             Ok(item):
@@ -35,9 +35,9 @@ fn halves<T>(slice: Slice<T>) -> .{high: Slice<T>, low: Slice<T>}:
     return .{high: Slice(slice.items, middle, slice.to), low: Slice(slice.items, slice.from, middle)}
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var items: Vec<U64> = match Vec.with_capacity(&allocator, 0):
+    let mut items: Vec<U64> = match Vec.with_capacity(&allocator, 0):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
     for index in 0..10:

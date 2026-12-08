@@ -4,7 +4,7 @@ fn noisy(console: &Console<Write>, n: U64) -> U64:
     return n
 
 fn main(console: Console<Write>):
-    var a = [0, 0, 0, 0, 0]
+    let mut a = [0, 0, 0, 0, 0]
     a[noisy(&console, 1)] = noisy(&console, 2)
     console.print_int(100)
     a[noisy(&console, 3)] = if noisy(&console, 4) > 0: 5 else: 6

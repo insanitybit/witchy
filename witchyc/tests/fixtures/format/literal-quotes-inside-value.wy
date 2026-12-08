@@ -9,7 +9,7 @@ fn label(name: Text) -> Text:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "pen")
     console.print("${s == "pen"} ${s == \"pen\"} ${s != "pad"}")
     console.print("[${label("a b")}] [${label("x\ty")}] [${label("$5")}]")

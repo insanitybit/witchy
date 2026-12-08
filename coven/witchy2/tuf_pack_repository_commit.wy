@@ -18,10 +18,10 @@ fn main(spool: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator)
 fn pack(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(pin) = args.get(allocator, 0) else Err(_):
         return Err(1)
-    using baseline: String = move pin:
+    using baseline: String = pin:
         if !valid_baseline(baseline.span()):
             return Err(1)
-        using var paths: Vec<String> = Vec.with_capacity(allocator, 8)?:
+        using mut paths: Vec<String> = Vec.with_capacity(allocator, 8)?:
             collect_spool(spool, &mut paths, allocator)?
             if paths.len() == 0 || paths.len() > 65535:
                 return Err(1)
@@ -34,7 +34,7 @@ fn pack(spool: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Alloca
             for item in &paths:
                 using name: String = item.span().part(17, item.byte_len()).to_string(allocator)?:
                     frame(spool, &name, false, out, allocator)?
-            using var timestamp: String = String.with_capacity(allocator, 23)?:
+            using mut timestamp: String = String.with_capacity(allocator, 23)?:
                 timestamp.push_text(allocator, "metadata/timestamp.json")?
                 return frame(spool, &timestamp, true, out, allocator)
 
@@ -44,7 +44,7 @@ fn valid_baseline(value: Span) -> Bool:
 fn collect_spool(spool: &Dir<Read>, output: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(value) = spool.list(allocator) else Err(_):
         return Err(1)
-    using top: String = move value:
+    using top: String = value:
         for entry in top.span().lines():
             if !entry.equals_text("metadata/") && !entry.equals_text("targets/") && !entry.equals_text(".witchy-staging/"):
                 return Err(1)
@@ -63,7 +63,7 @@ fn collect_spool(spool: &Dir<Read>, output: &mut Vec<String>, allocator: &Alloca
 fn collect_packages(targets: &Dir<Read>, output: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(value) = targets.list(allocator) else Err(_):
         return Err(1)
-    using names: String = move value:
+    using names: String = value:
         for entry in names.span().lines():
             if !entry.ends_with_text("/") || !package_name(entry.part(0, entry.len() - 1)):
                 return Err(1)
@@ -78,31 +78,31 @@ fn collect_packages(targets: &Dir<Read>, output: &mut Vec<String>, allocator: &A
 fn collect_files(directory: &Dir<Read>, prefix: Text, package: Span, output: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(value) = directory.list(allocator) else Err(_):
         return Err(1)
-    using names: String = move value:
+    using names: String = value:
         for entry in names.span().lines():
             if package.is_empty() && entry.equals_text("timestamp.json"):
                 continue
-            using var path: String = String.with_capacity(allocator, 256)?:
+            using mut path: String = String.with_capacity(allocator, 256)?:
                 path.push_text(allocator, prefix)?
                 path.push_utf8_slice(allocator, package.as_bytes())?
                 path.push_utf8_slice(allocator, entry.as_bytes())?
                 let order = object_order(path.span())?
                 let key = sorted_name(&path, order, allocator)?
-                if let Err(unused) = output.push_mut(allocator, move key):
+                if let Err(unused) = output.push_mut(allocator, key):
                     unused.close()
                     return Err(1)
         return Ok(())
 
 fn sorted_name(path: &String, order: PublicationOrder, allocator: &Allocator) -> Result<String, U64>:
-    using var version: String = String.with_capacity(allocator, 16)?:
+    using mut version: String = String.with_capacity(allocator, 16)?:
         version.push_u64(allocator, order.root)?
-        using var key: String = String.with_capacity(allocator, 17 + path.byte_len())?:
+        using mut key: String = String.with_capacity(allocator, 17 + path.byte_len())?:
             key.push_u64(allocator, order.group)?
             for _ in version.byte_len()..16:
                 key.push_text(allocator, "0")?
             key.push_string(allocator, &version)?
             key.push_string(allocator, path)?
-            return Ok(move key)
+            return Ok(key)
 
 fn frame(spool: &Dir<Read>, name: &String, final: Bool, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(file) = spool.open_path(name) else Err(_):
@@ -110,7 +110,7 @@ fn frame(spool: &Dir<Read>, name: &String, final: Bool, out: &Console<Write>, al
     let maximum = if final: metadata_limit(Timestamp) else: 2097152
     let Ok(value) = file.read_text_bounded(allocator, maximum) else Err(_):
         return Err(1)
-    using body: String = move value:
+    using body: String = value:
         if body.byte_len() == 0:
             return Err(1)
         if !final:

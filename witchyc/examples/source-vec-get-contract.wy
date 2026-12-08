@@ -13,9 +13,9 @@ fn observed_get(input: &Vec<U64>, index: U64) -> Result<U64, U64>:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let created: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(empty) = move created else Err(_):
+    let Ok(empty) = created else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     let Ok(_) = vector.push_spare_mut(73) else Err(_):
         unreachable
     let Ok(_) = vector.push_spare_mut(74) else Err(_):

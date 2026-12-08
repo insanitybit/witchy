@@ -19,9 +19,9 @@ fn show(refused: NotStarted<U64>) -> U64:
 fn try_group(own: Allocator) suspends:
     let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 2, 2048) else Err(code):
         return
-    using var group = move made:
+    using mut group = made:
         let a = own.share()
-        match group.spawn(fn() -> U64: give(move a, 1)):
+        match group.spawn(fn() -> U64: give(a, 1)):
             Ok(handle):
                 report(1)
             Err(refused):
@@ -31,11 +31,11 @@ fn try_group(own: Allocator) suspends:
                     _:
                         report(900)
         let b = own.share()
-        match group.spawn(fn() -> U64: give(move b, 1)):
+        match group.spawn(fn() -> U64: give(b, 1)):
             Ok(handle):
                 report(1)
             Err(refused):
-                let NotStarted(reason, work) = move refused
+                let NotStarted(reason, work) = refused
                 match reason:
                     NoScheduler:
                         report(20)
@@ -44,7 +44,7 @@ fn try_group(own: Allocator) suspends:
                         // The first finishes and frees its place with the scheduler.
                         match group.next():
                             Ok(pair):
-                                match group.spawn(move work):
+                                match group.spawn(work):
                                     Ok(handle):
                                         report(1)
                                     Err(again):
@@ -63,14 +63,14 @@ fn try_group(own: Allocator) suspends:
 fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
     // No scheduler: `run_task` steps its task with a `Waiting`.
     let first = allocator.share()
-    match run_task(&allocator, &listener, 8192, fn() -> (): try_group(move first)):
+    match run_task(&allocator, &listener, 8192, fn() -> (): try_group(first)):
         Ok(reported):
             console.print_int(reported)
         Err(code):
             console.line("failed")
     // A scheduler with room for two.
     let second = allocator.share()
-    match run_local(&allocator, 8192, 2, fn() -> (): try_group(move second)):
+    match run_local(&allocator, 8192, 2, fn() -> (): try_group(second)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

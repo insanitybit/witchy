@@ -3,18 +3,18 @@ import vec
 fn append(input: Vec<U64>, allocator: &Allocator, item: U64) -> Vec<U64>:
     match input.push(allocator, item):
         Ok(grown):
-            return move grown
+            return grown
         Err(failed):
-            return move failed.vector
+            return failed.vector
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         console.print_int(0)
         return
-    var vector = move empty
+    let mut vector = empty
     for i in 0..100:
-        vector = append(move vector, &allocator, i)
+        vector = append(vector, &allocator, i)
     console.print_int(vector.len())
     match vector.get(17):
         Ok(value):
@@ -26,7 +26,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(value)
         Err(_):
             console.print_int(999)
-    var total: U64 = 0
+    let mut total: U64 = 0
     while vector.len() > 0:
         let Ok(value) = vector.take_last_mut() else Err(_):
             unreachable

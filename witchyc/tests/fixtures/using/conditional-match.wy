@@ -15,13 +15,13 @@ fn keep(text: String) -> U64:
     return count
 
 fn work(allocator: &Allocator, choice: Choice) -> Result<U64, U64>:
-    using var text = String.with_capacity(allocator, 512)?:
+    using mut text = String.with_capacity(allocator, 512)?:
         if let Err(_) = text.push_u64(allocator, 4096):
             return Err(1)
-        var count: U64 = 0
+        let mut count: U64 = 0
         match choice:
             Keep:
-                count = keep(move text)
+                count = keep(text)
             Leave:
                 count = 10
             Stop:
@@ -36,7 +36,7 @@ fn pick(round: U64) -> Choice:
     return Stop
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for round in 0..9000:
         match work(&allocator, pick(round)):
             Ok(value):

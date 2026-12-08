@@ -8,7 +8,7 @@ fn word(allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
         Ok(one):
             match one.push_scalar(allocator, second):
                 Ok(two):
-                    return Ok(move two)
+                    return Ok(two)
                 Err(back):
                     back.close()
                     return Err(902)
@@ -19,13 +19,13 @@ fn word(allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
 fn put(console: &Console<Write>, allocator: &Allocator, map: &mut HashMap<String, U64>, first: U64, second: U64, value: U64):
     match word(allocator, first, second):
         Ok(key):
-            match map.insert(move key, value):
+            match map.insert(key, value):
                 Ok:
                     return
                 Err(back):
                     // Already present: the key comes back and is closed here.
                     console.print_int(900)
-                    let Entry(text, number) = move back
+                    let Entry(text, number) = back
                     text.close()
         Err(code):
             console.print_int(code)
@@ -46,16 +46,16 @@ fn empty(map: &mut HashMap<String, U64>):
     while map.len() > 0:
         match map.take_any():
             Ok(entry):
-                let Entry(key, value) = move entry
+                let Entry(key, value) = entry
                 key.close()
             Err(code):
                 return
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<HashMap<String, U64>, U64> = HashMap.new(&allocator, 4)
-    match move made:
+    match made:
         Ok(start):
-            var map = move start
+            let mut map = start
             put(&console, &allocator, &mut map, 104, 105, 1)
             put(&console, &allocator, &mut map, 233, 10003, 2)
             put(&console, &allocator, &mut map, 104, 105, 3)
@@ -67,7 +67,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             show(&console, &allocator, &map, 65, 66)
             match map.resize(&allocator, 16):
                 Ok(grown):
-                    var large = move grown
+                    let mut large = grown
                     console.print_int(large.capacity())
                     show(&console, &allocator, &large, 233, 10003)
                     show(&console, &allocator, &large, 105, 104)
@@ -76,7 +76,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                     large.release()
                     console.print_int(1)
                 Err(back):
-                    var same = move back
+                    let mut same = back
                     console.print_int(903)
                     empty(&mut same)
                     same.release()

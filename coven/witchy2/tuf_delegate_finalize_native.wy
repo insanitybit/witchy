@@ -7,7 +7,7 @@ import text
 fn main(source: Dir<Read>, destination: File<Write>, clock: Clock, err: Stderr, allocator: Allocator) -> Result<(), U64>:
     let metadata = finalize(&source, clock.now_ms(), &allocator)
     source.close()
-    let Ok(envelope) = move metadata else Err(code):
+    let Ok(envelope) = metadata else Err(code):
         destination.abandon()
         if code == 2:
             report(&err, "coven: delegated TUF signature threshold not met\n")

@@ -9,7 +9,7 @@ fn keep<T>(x: T) -> T:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Graph = Graph.new(&allocator, 4) else Err(code):
         return
-    var roads = move made
+    let mut roads = made
     brand roads.nodes() as n0:
         let picked = keep(n0.first())
         if let Some(home) = picked:

@@ -10,8 +10,8 @@ type Reader:
     buffer: Vec<U8>
 
 fn listen(reader: Reader) suspends:
-    let Reader(socket, made) = move reader
-    var buffer = move made
+    let Reader(socket, made) = reader
+    let mut buffer = made
     match socket.read_exact_async(buffer.as_mut_slice()):
         Ok:
             report(100)
@@ -39,7 +39,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         return
     // A successful write can precede delivery. Wait for the one-byte prefix
     // before stepping the task so the cancellation always has progress to report.
-    var entries = [wait_entry(far.raw_handle(), true, false)]
+    let mut entries = [wait_entry(far.raw_handle(), true, false)]
     if listener.poll(entries.slice_mut()) != 1 || !entry_readable(entries[0]):
         console.line("prefix was not readable")
         near.close()
@@ -50,13 +50,13 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         near.close()
         far.close()
         return
-    let Ok(made): Task = Task.spawn(&allocator, 2048, listen, Reader(move far, move buffer)) else Err(back):
-        let Reader(socket, bytes) = move back
+    let Ok(made): Task = Task.spawn(&allocator, 2048, listen, Reader(far, buffer)) else Err(back):
+        let Reader(socket, bytes) = back
         socket.close()
         bytes.close()
         near.close()
         return
-    var task = move made
+    let mut task = made
     // The task waits for the rest of the slice.
     match task.step():
         Ok:

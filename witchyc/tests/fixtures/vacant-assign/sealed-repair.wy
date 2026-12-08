@@ -15,7 +15,7 @@ sealed type Shelf<T>:
 impl<T: Any> Shelf<T>:
     fn stocked(item: T) -> Shelf<T>:
         ensures result.count == 1
-        return Shelf(1, Full(move item))
+        return Shelf(1, Full(item))
 
     // Relies on the invariant: on a vacant shelf a count other than 0 cannot be.
     nopanic fn audit(shelf: &Shelf<T>) -> U64:
@@ -28,26 +28,26 @@ impl<T: Any> Shelf<T>:
                 return (*shelf).count
 
     nopanic fn swap_in(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
-        var held: Slot<T> = Vacant
+        let mut held: Slot<T> = Vacant
         memory.exchange(&mut (*shelf).slot, &mut held)
         (*shelf).count = 1
-        (*shelf).slot = Full(move item)
-        return move held
+        (*shelf).slot = Full(item)
+        return held
 
     fn take(shelf: Shelf<T>) -> Slot<T>:
         ensures true
-        let Shelf(count, slot) = move shelf
-        return move slot
+        let Shelf(count, slot) = shelf
+        return slot
 
 fn show(out: &Console<Write>, slot: Slot<U64>):
-    match move slot:
+    match slot:
         Vacant:
             out.print_int(0)
         Full(n):
             out.print_int(n)
 
 fn main(out: Console<Write>):
-    var shelf: Shelf<U64> = Shelf.stocked(7)
+    let mut shelf: Shelf<U64> = Shelf.stocked(7)
     show(&out, shelf.swap_in(9))
     out.print_int(shelf.audit())
     show(&out, shelf.take())

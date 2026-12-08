@@ -33,15 +33,15 @@ impl<T: Any> Deque<T>:
         let capacity = (*deque).capacity
         if length < capacity:
             let room = capacity - (*deque).head
-            var at: U64 = 0
+            let mut at: U64 = 0
             if length < room:
                 at = (*deque).head + length
             else:
                 at = length - room
-            memory.init_unchecked(&mut (*deque).data, at, move item)
+            memory.init_unchecked(&mut (*deque).data, at, item)
             (*deque).length = length + 1
             return Ok(())
-        return Err(move item)
+        return Err(item)
 
     fn push_front_mut(deque: &mut Deque<T>, item: T) -> Result<(), T>:
         ensures memory.same_allocation(deque.data, old(deque.data))
@@ -57,16 +57,16 @@ impl<T: Any> Deque<T>:
         let length = (*deque).length
         let capacity = (*deque).capacity
         if length < capacity:
-            var at: U64 = 0
+            let mut at: U64 = 0
             if (*deque).head == 0:
                 at = capacity - 1
             else:
                 at = (*deque).head - 1
-            memory.init_unchecked(&mut (*deque).data, at, move item)
+            memory.init_unchecked(&mut (*deque).data, at, item)
             (*deque).head = at
             (*deque).length = length + 1
             return Ok(())
-        return Err(move item)
+        return Err(item)
 
     // Err(2): the deque is empty.
     fn pop_front_mut(deque: &mut Deque<T>) -> Result<T, U64>:
@@ -86,7 +86,7 @@ impl<T: Any> Deque<T>:
         let at = (*deque).head
         let item = memory.take_unchecked(&mut (*deque).data, at)
         (*deque).length = length - 1
-        return Ok(move item)
+        return Ok(item)
 
     // Err(2): the deque is empty.
     fn pop_back_mut(deque: &mut Deque<T>) -> Result<T, U64>:
@@ -105,14 +105,14 @@ impl<T: Any> Deque<T>:
             return Err(2)
         let last = length - 1
         let room = (*deque).capacity - (*deque).head
-        var at: U64 = 0
+        let mut at: U64 = 0
         if last < room:
             at = (*deque).head + last
         else:
             at = last - room
         let item = memory.take_unchecked(&mut (*deque).data, at)
         (*deque).length = last
-        return Ok(move item)
+        return Ok(item)
 
 impl<T> Deque<T>:
     // Err(1): there is no element at `index`, counted from the front.
@@ -128,7 +128,7 @@ impl<T> Deque<T>:
             auto
         if index < (*deque).length:
             let room = (*deque).capacity - (*deque).head
-            var at: U64 = 0
+            let mut at: U64 = 0
             if index < room:
                 at = (*deque).head + index
             else:

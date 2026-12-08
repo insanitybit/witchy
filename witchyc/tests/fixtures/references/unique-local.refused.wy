@@ -7,7 +7,7 @@ fn first(pair: &mut Pair) -> &mut U64:
     return &mut (*pair).a
 
 fn make() -> &mut U64:
-    var x: U64 = 1
+    let mut x: U64 = 1
     return &mut x
 
 fn main(console: Console<Write>):

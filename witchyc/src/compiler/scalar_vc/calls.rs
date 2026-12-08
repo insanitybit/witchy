@@ -52,7 +52,7 @@ impl Context<'_> {
                     if moved { let known = self.known_under(place); carried.insert(index as u32, known); }
                     arguments.push(match fields(place) { Some(path) => Argument::Place { root: place.root, path, changed }, None if changed => Argument::Place { root: place.root, path: prefix(place), changed }, None => Argument::Other });
                 }
-                // A value built in the call (`replace(slot, Full(move item))`): evaluated as a
+                // A value built in the call (`replace(slot, Full(item))`): evaluated as a
                 // `let` evaluates it, which also says what its parts are.
                 _ if moved => {
                     let (mut writes, mut waiting) = (Vec::new(), None);

@@ -4,9 +4,9 @@ import "../../../library/wasm-hashmap.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<HashMap<U64, U64>, U64> = HashMap.new(&allocator, 8)
-    var map = match move made:
+    let mut map = match made:
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             return
     for number in 1..6:

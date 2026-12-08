@@ -16,7 +16,7 @@ fn insert(nodes: &mut Vec<Node>, allocator: &Allocator, key: U64) -> Bool:
                 return true
             Err(back):
                 return false
-    var at: U64 = 0
+    let mut at: U64 = 0
     while true:
         let Ok(node): &Node = nodes.at(at) else Err(c):
             return false
@@ -41,7 +41,7 @@ fn insert(nodes: &mut Vec<Node>, allocator: &Allocator, key: U64) -> Bool:
     return false
 
 fn contains(nodes: &Vec<Node>, key: U64) -> Bool:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at != none():
         let Ok(node): &Node = nodes.at(at) else Err(c):
             return false
@@ -71,9 +71,9 @@ fn height(nodes: &Vec<Node>, at: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Node> = Vec.with_capacity(&allocator, 0) else Err(c):
         return
-    var nodes = move made
-    var seed: U64 = 7
-    var added: U64 = 0
+    let mut nodes = made
+    let mut seed: U64 = 7
+    let mut added: U64 = 0
     for i in 0..20:
         seed = (seed * 37 + 11) % 101
         if insert(&mut nodes, &allocator, seed):
@@ -82,7 +82,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(listed): String = String.new(&allocator) else Err(c):
         nodes.close()
         return
-    var out = move listed
+    let mut out = listed
     walk(&mut out, &allocator, &nodes, 0)
     console.write_string(&out)
     console.line("")

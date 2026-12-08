@@ -4,7 +4,7 @@ import graph
 
 fn report(roads: &Graph, allocator: &Allocator, console: &Console<Write>) -> Result<(), U64>:
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, 7)?
+        let mut distance = nodes.distances(allocator, 7)?
         match nodes.first():
             Some(home):
                 console.print_int(distance.get(home))
@@ -21,7 +21,7 @@ fn report(roads: &Graph, allocator: &Allocator, console: &Console<Write>) -> Res
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Graph = Graph.new(&allocator, 0) else Err(code):
         return
-    var empty = move made
+    let mut empty = made
     match report(&empty, &allocator, &console):
         Ok:
             ()

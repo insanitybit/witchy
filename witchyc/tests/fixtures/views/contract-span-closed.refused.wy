@@ -10,7 +10,7 @@ fn length(text: Span) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "hello")
     let view = s.span()
     s.close()

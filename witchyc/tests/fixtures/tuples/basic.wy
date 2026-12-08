@@ -17,7 +17,7 @@ fn main(console: Console<Write>):
     let s = swap((7, true))
     if s.0:
         console.print_int(s.1)
-    var pairs: [(U64, U64); 2] = [(1, 2), (3, 4)]
+    let mut pairs: [(U64, U64); 2] = [(1, 2), (3, 4)]
     pairs[1] = (5, 6)
     let (a, _) = pairs[1]
     console.print_int(a)

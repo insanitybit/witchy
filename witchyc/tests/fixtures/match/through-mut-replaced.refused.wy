@@ -18,7 +18,7 @@ fn step(light: &mut Light):
             *left = 5
 
 fn main(console: Console<Write>):
-    var light = Green(3)
+    let mut light = Green(3)
     step(&mut light)
     match light:
         Red:

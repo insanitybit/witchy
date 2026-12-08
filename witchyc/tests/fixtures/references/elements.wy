@@ -8,7 +8,7 @@ fn text(allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
         Ok(one):
             match one.push_scalar(allocator, second):
                 Ok(two):
-                    return Ok(move two)
+                    return Ok(two)
                 Err(back):
                     back.close()
                     return Err(902)
@@ -19,17 +19,17 @@ fn text(allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
 fn add(console: &Console<Write>, allocator: &Allocator, names: Vec<String>, first: U64, second: U64) -> Vec<String>:
     match text(allocator, first, second):
         Ok(name):
-            match names.push(allocator, move name):
+            match names.push(allocator, name):
                 Ok(grown):
-                    return move grown
+                    return grown
                 Err(back):
                     console.print_int(903)
-                    let VecPushError(vector, item) = move back
+                    let VecPushError(vector, item) = back
                     item.close()
-                    return move vector
+                    return vector
         Err(code):
             console.print_int(code)
-            return move names
+            return names
 
 // Print each name's length and first byte, leaving the names where they are.
 fn show(console: &Console<Write>, names: &Vec<String>):
@@ -55,22 +55,22 @@ fn drain(names: &mut Vec<String>):
                 return
 
 fn finish(console: &Console<Write>, names: Vec<String>):
-    var rest = move names
+    let mut rest = names
     drain(&mut rest)
     match rest.try_release():
         Ok:
             console.print_int(1)
         Err(stuck):
             console.print_int(907)
-            finish(console, move stuck)
+            finish(console, stuck)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<String>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(empty):
-            var names = add(&console, &allocator, move empty, 104, 105)
-            names = add(&console, &allocator, move names, 233, 10003)
-            names = add(&console, &allocator, move names, 65, 66)
+            let mut names = add(&console, &allocator, empty, 104, 105)
+            names = add(&console, &allocator, names, 233, 10003)
+            names = add(&console, &allocator, names, 65, 66)
             show(&console, &names)
             // Out of range is an ordinary error.
             match names.at(3):
@@ -90,12 +90,12 @@ fn main(console: Console<Write>, allocator: Allocator):
                     console.print_int(name.byte_len())
                 Err(code):
                     console.print_int(909)
-            names = add(&console, &allocator, move names, 67, 68)
+            names = add(&console, &allocator, names, 67, 68)
             show(&console, &names)
-            var total: U64 = 0
+            let mut total: U64 = 0
             for name in &names:
                 total += name.byte_len()
             console.print_int(total)
-            finish(&console, move names)
+            finish(&console, names)
         Err(code):
             console.print_int(code)

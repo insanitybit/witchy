@@ -27,7 +27,7 @@ type StagedRequest:
 
 impl StagedRequest:
     fn discard(self: StagedRequest):
-        let StagedRequest(version, catalog, rotation, refresh, root_size, header, body) = move self
+        let StagedRequest(version, catalog, rotation, refresh, root_size, header, body) = self
         header.close()
         body.close()
 
@@ -38,10 +38,10 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
         cursor.close()
         out.line("refused")
         return
-    using request: StagedRequest = move parsed:
+    using request: StagedRequest = parsed:
         if request.rotation:
-            let result = rotate(&tools, &args, move cache, move checkpoint, move cursor, &request, &allocator)
-            match move result:
+            let result = rotate(&tools, &args, cache, checkpoint, cursor, &request, &allocator)
+            match result:
                 Ok(receipt):
                     out.write_string(&receipt)
                     receipt.close()
@@ -66,28 +66,28 @@ fn main(cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, tools: Exe
             cursor.close()
             out.line("refused")
             return
-        let Ok(pinned): String = durable_root(&cache, move cursor, request.version, &allocator) else Err(code):
+        let Ok(pinned): String = durable_root(&cache, cursor, request.version, &allocator) else Err(code):
             cache.close()
             checkpoint.close()
             refuse(&out, code)
             return
-        using root_pin: String = move pinned:
+        using root_pin: String = pinned:
             if request.refresh:
-                refresh(&tools, &args, move cache, move checkpoint, &request, &root_pin, &out, &allocator)
+                refresh(&tools, &args, cache, checkpoint, &request, &root_pin, &out, &allocator)
                 return
-            let result = select(&tools, move cache, &request, &allocator)
-            let Ok(receipt): String = move result else Err(code):
+            let result = select(&tools, cache, &request, &allocator)
+            let Ok(receipt): String = result else Err(code):
                 checkpoint.close()
                 out.line("refused")
                 return
-            using answer: String = move receipt:
-                finish(&tools, move checkpoint, request.version, &answer, &root_pin, &out, &allocator)
+            using answer: String = receipt:
+                finish(&tools, checkpoint, request.version, &answer, &root_pin, &out, &allocator)
 
 // The cursor is read without following the link, under the launcher's cache lock.
 fn durable_root(cache: &Dir<Read>, cursor: File<Read>, version: U64, allocator: &Allocator) -> Result<String, U64>:
     let Ok(target): String = cursor.read_text_bounded(allocator, 39) else Err(error):
         return Err(1)
-    using link: String = move target:
+    using link: String = target:
         if link.byte_len() == 0:
             return String.new(allocator)
         let recorded = cursor_revision(link.span())?
@@ -105,12 +105,12 @@ fn read_root_file(cache: &Dir<Read>, path: &String, allocator: &Allocator) -> Re
         return Err(1)
     let Ok(root): String = file.read_text_bounded(allocator, 512000) else Err(error):
         return Err(1)
-    return Ok(move root)
+    return Ok(root)
 
 fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<StagedRequest, U64>:
     let Ok(line): String = input.read_text_frame(allocator, 1024) else Err(reason):
         return Err(1)
-    using header: String = move line:
+    using header: String = line:
         using request: Json = parse_release_json(&header, allocator)?:
             let version = declared_integer(&request, "root_version")?
             let root_size = declared_integer(&request, "root_size")?
@@ -125,7 +125,7 @@ fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<StagedRe
             let coordinate = request.field("coordinate")?
             let catalog: Bool = if let Null = coordinate: true else: false
             let body = read_signing_bytes(root_size + trust_size, input, allocator)?
-            return Ok(StagedRequest(version, catalog, rotation, refresh, root_size, move header, move body))
+            return Ok(StagedRequest(version, catalog, rotation, refresh, root_size, header, body))
 
 fn select(tools: &Exec, cache: Dir<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
     let catalog = (*request).catalog
@@ -138,22 +138,22 @@ fn select(tools: &Exec, cache: Dir<Read>, request: &StagedRequest, allocator: &A
     let Ok(budget): String = String.with_capacity(allocator, 16) else Err(code):
         cache.close()
         return Err(code)
-    using var bytes: String = move budget:
+    using mut bytes: String = budget:
         if let Err(code) = bytes.push_u64(allocator, cache_budget):
             cache.close()
             return Err(code)
-        let command = tools.command("tuf_fetch_staged_selector").cwd(move cache).arg("--cache-budget").arg_string(&bytes).arg("--receipt-budget").arg(receipt_budget).deadline_ms(22000)
+        let command = tools.command("tuf_fetch_staged_selector").cwd(cache).arg("--cache-budget").arg_string(&bytes).arg("--receipt-budget").arg(receipt_budget).deadline_ms(22000)
         let result = command.input_text((*request).header.as_str()).input_text("\n").input((*request).body.as_slice()).run()
-        return captured(move result, allocator)
+        return captured(result, allocator)
 
 fn captured(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
-    let Ok(run): Run = move result else Err(reason):
+    let Ok(run): Run = result else Err(reason):
         return Err(1)
     if run.code() != 0 || run.raw_err_byte() != 256:
         return Err(1)
     let Ok(text): String = run.read_text(allocator) else Err(reason):
         return Err(1)
-    return Ok(move text)
+    return Ok(text)
 
 fn refuse(out: &Console<Write>, code: U64):
     if code == 2:
@@ -172,16 +172,16 @@ fn refresh(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, 
         checkpoint.close()
         refuse(out, code)
         return
-    using timestamp: String = move staged:
-        let Ok(answer): String = select(tools, move cache, request, allocator) else Err(code):
+    using timestamp: String = staged:
+        let Ok(answer): String = select(tools, cache, request, allocator) else Err(code):
             checkpoint.close()
             refuse(out, code)
             return
-        using receipt: String = move answer:
+        using receipt: String = answer:
             let version = (*request).version
             if args.count() == 7 && receipt.span().starts_with_text("verified\n"):
-                let package = finish_package(tools, args, move checkpoint, request, &receipt, root, allocator)
-                match move package:
+                let package = finish_package(tools, args, checkpoint, request, &receipt, root, allocator)
+                match package:
                     Ok(result):
                         out.write_string(&result)
                         result.close()
@@ -189,14 +189,14 @@ fn refresh(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, 
                         refuse(out, code)
                 return
             if is_selection(receipt.span()) || receipt.equals_text("refused rollback\n"):
-                finish(tools, move checkpoint, version, &receipt, root, out, allocator)
+                finish(tools, checkpoint, version, &receipt, root, out, allocator)
                 return
             let plan = metadata_request(receipt.span(), root.span())
             let Ok(download): MetadataRequest = plan else Err(code):
                 checkpoint.close()
                 refuse(out, code)
                 return
-            let result = fetch_metadata(tools, args, move checkpoint, version, &receipt, &timestamp, download, allocator)
+            let result = fetch_metadata(tools, args, checkpoint, version, &receipt, &timestamp, download, allocator)
             if let Err(code) = result:
                 refuse(out, code)
             else:
@@ -215,26 +215,26 @@ fn finish_package(tools: &Exec, args: &Args, cache: Dir<Write>, request: &Staged
     let Ok(destination): PackageOutput = package_output(args, allocator) else Err(code):
         cache.close()
         return Err(code)
-    using output: PackageOutput = move destination:
+    using output: PackageOutput = destination:
         if !target_pins_match(selected, &output):
-            persist(tools, move cache, (*request).version, receipt, allocator)?
+            persist(tools, cache, (*request).version, receipt, allocator)?
             return Err(1)
         let Ok(stage): TargetStage = target_stage(&cache) else Err(code):
             cache.close()
             return Err(code)
-        if let Err(code) = persist(tools, move cache, (*request).version, receipt, allocator):
+        if let Err(code) = persist(tools, cache, (*request).version, receipt, allocator):
             stage.discard()
             return Err(code)
         let body = (*request).body.as_slice()
-        return fetch_target(tools, args, move stage, selected, &output, &(*request).header, body.part((*request).root_size, body.len()), allocator)
+        return fetch_target(tools, args, stage, selected, &output, &(*request).header, body.part((*request).root_size, body.len()), allocator)
 
 fn read_timestamp(cache: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
     let opened = cache.open("fetch-stage/timestamp.json")
-    match move opened:
+    match opened:
         Ok(file):
             let Ok(text): String = file.read_text_bounded(allocator, 16384) else Err(error):
                 return Err(1)
-            return Ok(move text)
+            return Ok(text)
         Err(NotFound):
             return String.new(allocator)
         Err(_):
@@ -252,21 +252,21 @@ fn fetch_metadata(tools: &Exec, args: &Args, checkpoint: Dir<Write>, version: U6
         RequestTimestamp:
             checkpoint.close()
             let reference = RequestedObject(Span.of("timestamp".as_bytes()), 0, 16384)
-            return stage_object(tools, args, move stage, reference, allocator)
+            return stage_object(tools, args, stage, reference, allocator)
         RequestSnapshot(reference, pin):
-            let persisted = persist_timestamp(tools, move checkpoint, version, pin, timestamp, allocator)
+            let persisted = persist_timestamp(tools, checkpoint, version, pin, timestamp, allocator)
             if let Err(code) = persisted:
                 stage.close()
                 return Err(code)
-            return stage_object(tools, args, move stage, reference, allocator)
+            return stage_object(tools, args, stage, reference, allocator)
         RequestTargets(reference):
-            if let Err(code) = persist(tools, move checkpoint, version, receipt, allocator):
+            if let Err(code) = persist(tools, checkpoint, version, receipt, allocator):
                 stage.close()
                 return Err(code)
-            return stage_object(tools, args, move stage, reference, allocator)
+            return stage_object(tools, args, stage, reference, allocator)
         RequestRole(reference):
             checkpoint.close()
-            return stage_object(tools, args, move stage, reference, allocator)
+            return stage_object(tools, args, stage, reference, allocator)
         RequestRoles(roles):
             checkpoint.close()
             stage.close()
@@ -276,12 +276,12 @@ fn persist_timestamp(tools: &Exec, cache: Dir<Write>, version: U64, pin: Span, t
     let Ok(prefix): String = timestamp_header(version, pin, timestamp.byte_len(), allocator) else Err(code):
         cache.close()
         return Err(code)
-    using header: String = move prefix:
-        let command = tools.command("tuf_checkpoint_timestamp").cwd_writable(move cache).input(header.as_bytes())
+    using header: String = prefix:
+        let command = tools.command("tuf_checkpoint_timestamp").cwd_writable(cache).input(header.as_bytes())
         return checkpoint_saved(command.input(timestamp.as_bytes()).deadline_ms(22000).run(), allocator)
 
 fn timestamp_header(version: U64, pin: Span, length: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var header: String = String.with_capacity(allocator, 180)?:
+    using mut header: String = String.with_capacity(allocator, 180)?:
         header.push_text(allocator, "{\"root_version\":")?
         header.push_u64(allocator, version)?
         header.push_text(allocator, ",\"timestamp\":\"")?
@@ -289,12 +289,12 @@ fn timestamp_header(version: U64, pin: Span, length: U64, allocator: &Allocator)
         header.push_text(allocator, "\",\"timestamp_size\":")?
         header.push_u64(allocator, length)?
         header.push_text(allocator, "}\n")?
-        return Ok(move header)
+        return Ok(header)
 
 fn rotate(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
     let version = (*request).version
     let live = args.count() != 0
-    let checked = validate_rotation_base(&cache, move cursor, request, allocator)
+    let checked = validate_rotation_base(&cache, cursor, request, allocator)
     let Ok(ready): Bool = prepare_rotation(checked, tools, args, &checkpoint, version, allocator) else Err(code):
         cache.close()
         checkpoint.close()
@@ -303,8 +303,8 @@ fn rotate(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, c
         cache.close()
         checkpoint.close()
         return Span.of("root end\n".as_bytes()).to_string(allocator)
-    let result = verify_and_store_root(tools, move cache, &checkpoint, request, allocator)
-    let Ok(receipt): String = move result else Err(code):
+    let result = verify_and_store_root(tools, cache, &checkpoint, request, allocator)
+    let Ok(receipt): String = result else Err(code):
         if live && version > 1:
             let cleaned = remove_staged_root(&checkpoint, version, allocator)
             if let Err(error) = cleaned:
@@ -312,9 +312,9 @@ fn rotate(tools: &Exec, args: &Args, cache: Dir<Read>, checkpoint: Dir<Write>, c
                 return Err(error)
         checkpoint.close()
         return Err(code)
-    using answer: String = move receipt:
-        advance_cursor(tools, move checkpoint, version, &answer, allocator)?
-        return Ok(move answer)
+    using answer: String = receipt:
+        advance_cursor(tools, checkpoint, version, &answer, allocator)?
+        return Ok(answer)
 
 fn prepare_rotation(base: Result<(), U64>, tools: &Exec, args: &Args, checkpoint: &Dir<Write>, version: U64, allocator: &Allocator) -> Result<Bool, U64>:
     base?
@@ -331,21 +331,21 @@ fn verify_and_store_root(tools: &Exec, cache: Dir<Read>, checkpoint: &Dir<Write>
         initial.to_string(allocator)
     else:
         read_staged_root(&cache, version, allocator)
-    let Ok(root): String = move candidate else Err(code):
+    let Ok(root): String = candidate else Err(code):
         cache.close()
         return Err(code)
-    using bytes: String = move root:
-        using receipt: String = select(tools, move cache, request, allocator)?:
+    using bytes: String = root:
+        using receipt: String = select(tools, cache, request, allocator)?:
             authorizes_rotation(&bytes, &receipt, allocator)?
             store_root(tools, checkpoint, version, &bytes, allocator)?
-            return Ok(move receipt)
+            return Ok(receipt)
 
 fn validate_rotation_base(cache: &Dir<Read>, cursor: File<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<(), U64>:
     let Ok(target): String = cursor.read_text_bounded(allocator, 39) else Err(error):
         return Err(1)
     let version = (*request).version
     let initial = Span.of((*request).body.as_slice().part(0, (*request).root_size))
-    using link: String = move target:
+    using link: String = target:
         if link.byte_len() == 0:
             if version != 1:
                 return Err(1)
@@ -366,7 +366,7 @@ fn validate_rotation_base(cache: &Dir<Read>, cursor: File<Read>, request: &Stage
         return Ok(())
 
 fn read_staged_root(cache: &Dir<Read>, version: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var path: String = String.with_capacity(allocator, 51)?:
+    using mut path: String = String.with_capacity(allocator, 51)?:
         path.push_text(allocator, "fetch-stage/root_history/")?
         path.push_u64(allocator, version)?
         path.push_text(allocator, ".root.json")?
@@ -388,32 +388,32 @@ fn store_root(tools: &Exec, cache: &Dir<Write>, version: U64, root: &String, all
         ensure_directory(cache, "root_history")?
         let Ok(directory): Dir<Write> = cache.dir("root_history") else Err(error):
             return Err(1)
-        return write_root(tools, move directory, &name, root, allocator)
+        return write_root(tools, directory, &name, root, allocator)
 
 fn write_root(tools: &Exec, directory: Dir<Write>, name: &String, root: &String, allocator: &Allocator) -> Result<(), U64>:
     let Ok(prefix): String = decimal_line(root.byte_len(), allocator) else Err(code):
         directory.close()
         return Err(code)
-    using header: String = move prefix:
-        let command = tools.command("tuf_checkpoint_root_file").cwd_writable(move directory).arg("--destination").arg_string(name)
+    using header: String = prefix:
+        let command = tools.command("tuf_checkpoint_root_file").cwd_writable(directory).arg("--destination").arg_string(name)
         return saved(command.input(header.as_bytes()).input(root.as_bytes()).deadline_ms(4000).run(), allocator)
 
 fn advance_cursor(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, allocator: &Allocator) -> Result<(), U64>:
     let Ok(prefix): String = decimal_line(version, allocator) else Err(code):
         cache.close()
         return Err(code)
-    using revision: String = move prefix:
-        let command = tools.command("tuf_checkpoint_root_cursor").cwd_writable(move cache).input(revision.as_bytes())
+    using revision: String = prefix:
+        let command = tools.command("tuf_checkpoint_root_cursor").cwd_writable(cache).input(revision.as_bytes())
         return saved(command.input(receipt.as_bytes()).deadline_ms(4000).run(), allocator)
 
 fn decimal_line(number: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var prefix: String = String.with_capacity(allocator, 17)?:
+    using mut prefix: String = String.with_capacity(allocator, 17)?:
         prefix.push_u64(allocator, number)?
         prefix.push_text(allocator, "\n")?
-        return Ok(move prefix)
+        return Ok(prefix)
 
 fn saved(run: Result<Run, ExecError>, allocator: &Allocator) -> Result<(), U64>:
-    using response: String = captured(move run, allocator)?:
+    using response: String = captured(run, allocator)?:
         if response.equals_text("saved\n"):
             return Ok(())
         return Err(1)
@@ -437,7 +437,7 @@ fn finish(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, root:
             cache.close()
             out.line("refused rollback")
             return
-    let saved = persist(tools, move cache, version, receipt, allocator)
+    let saved = persist(tools, cache, version, receipt, allocator)
     if let Ok(done) = saved:
         out.write_string(receipt)
     else:
@@ -447,23 +447,23 @@ fn is_selection(view: Span) -> Bool:
     return view.starts_with_text("verified\n") || view.starts_with_text("absent\n") || view.starts_with_text("catalog\n")
 
 fn frame(version: U64, size: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var header: String = String.with_capacity(allocator, 32)?:
+    using mut header: String = String.with_capacity(allocator, 32)?:
         header.push_u64(allocator, version)?
         header.push_text(allocator, "\n")?
         header.push_u64(allocator, size)?
         header.push_text(allocator, "\n")?
-        return Ok(move header)
+        return Ok(header)
 
 fn persist(tools: &Exec, cache: Dir<Write>, version: U64, receipt: &String, allocator: &Allocator) -> Result<(), U64>:
     let Ok(prefix): String = frame(version, receipt.byte_len(), allocator) else Err(code):
         cache.close()
         return Err(code)
-    using header: String = move prefix:
-        let run = tools.command("tuf_checkpoint_selection").cwd_writable(move cache).input(header.as_bytes()).input(receipt.as_bytes()).deadline_ms(22000).run()
-        return checkpoint_saved(move run, allocator)
+    using header: String = prefix:
+        let run = tools.command("tuf_checkpoint_selection").cwd_writable(cache).input(header.as_bytes()).input(receipt.as_bytes()).deadline_ms(22000).run()
+        return checkpoint_saved(run, allocator)
 
 fn checkpoint_saved(run: Result<Run, ExecError>, allocator: &Allocator) -> Result<(), U64>:
-    using response: String = captured(move run, allocator)?:
+    using response: String = captured(run, allocator)?:
         if response.equals_text("saved\n") || response.equals_text("unchanged\n"):
             return Ok(())
         return Err(1)

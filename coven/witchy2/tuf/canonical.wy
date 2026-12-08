@@ -17,11 +17,11 @@ pub fn release_json(value: &Json, allocator: &Allocator) -> Result<String, U64>:
 fn encode(value: &Json, allocator: &Allocator, ascii: Bool) -> Result<String, U64>:
     let Ok(empty): String = String.new(allocator) else Err(code):
         return Err(code)
-    var output = move empty
+    let mut output = empty
     if let Err(code) = emit(value, &mut output, allocator, ascii):
         output.close()
         return Err(code)
-    return Ok(move output)
+    return Ok(output)
 
 fn emit(value: &Json, output: &mut String, allocator: &Allocator, ascii: Bool) -> Result<(), U64>:
     match value:
@@ -39,7 +39,7 @@ fn emit(value: &Json, output: &mut String, allocator: &Allocator, ascii: Bool) -
             return emit_string(text, output, allocator, ascii)
         Array(items):
             output.push_text(allocator, "[")?
-            var first = true
+            let mut first = true
             for item in items:
                 if !first:
                     output.push_text(allocator, ",")?
@@ -53,7 +53,7 @@ fn emit_integer(number: &String, output: &mut String, allocator: &Allocator) -> 
     let bytes = number.as_bytes()
     if bytes.len() == 0:
         return Err(10)
-    var start: U64 = 0
+    let mut start: U64 = 0
     if bytes[0] == '-':
         start = 1
     for i in start..bytes.len():
@@ -72,8 +72,8 @@ fn emit_string(text: &String, output: &mut String, allocator: &Allocator, ascii:
 fn emit_tuf_string(text: &String, output: &mut String, allocator: &Allocator) -> Result<(), U64>:
     output.push_text(allocator, "\"")?
     let bytes = text.as_bytes()
-    var start: U64 = 0
-    var i: U64 = 0
+    let mut start: U64 = 0
+    let mut i: U64 = 0
     while i < bytes.len():
         let byte = bytes[i]
         if byte == 34 || byte == 92:
@@ -88,7 +88,7 @@ fn emit_tuf_string(text: &String, output: &mut String, allocator: &Allocator) ->
 
 fn emit_object(members: &Vec<Member>, output: &mut String, allocator: &Allocator, ascii: Bool) -> Result<(), U64>:
     output.push_text(allocator, "{")?
-    var first = true
+    let mut first = true
     for member in members:
         if !first:
             output.push_text(allocator, ",")?

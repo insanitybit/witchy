@@ -8,9 +8,9 @@ import string
 fn name(allocator: &Allocator, text: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var out = move made
+    let mut out = made
     let _ = out.push_text(allocator, text)
-    return move out
+    return out
 
 fn show(console: &Console<Write>, found: Bool):
     if found:

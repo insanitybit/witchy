@@ -6,11 +6,11 @@ fn append(list: &mut DoublyLinkedList<String>, allocator: &Allocator, label: Tex
         Err(code):
             return false
         Ok(empty):
-            var text = move empty
+            let mut text = empty
             if let Err(_) = text.push_text(allocator, label):
                 text.close()
                 return false
-            match list.insert(allocator, move text):
+            match list.insert(allocator, text):
                 Ok:
                     return true
                 Err(original):
@@ -32,9 +32,9 @@ fn demonstrate(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console
         return
     list.move_prev()
     list.move_prev()
-    var replacement = match String.with_capacity(a, 3):
+    let mut replacement = match String.with_capacity(a, 3):
         Ok(text):
-            move text
+            text
         Err(code):
             return
     if let Err(_) = replacement.push_text(a, "new"):
@@ -49,7 +49,7 @@ fn demonstrate(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console
                     out.print_int(right.byte_len())
                 None:
                     unreachable
-            match list.insert(a, move replacement):
+            match list.insert(a, replacement):
                 Ok:
                     list.move_prev()
                     let replacement_position = list.position()
@@ -69,7 +69,7 @@ fn demonstrate(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console
             unreachable
 
 fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<String> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<String> = DoublyLinkedList.new()
     demonstrate(&mut list, &a, &out)
     drain(&mut list)
     match list.close_empty():

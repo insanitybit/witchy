@@ -148,22 +148,22 @@ try:
         definitions = source[:source.index('// Copyable results')]
         wrong_item = definitions.replace('fn stack_pop<T>(input: Stack<T>)',
                     'fn stack_pop<T>(input: Stack<T>, fallback: T)')
-        wrong_item = wrong_item.replace('return Ok(StackTaken(move stack, item))',
-                                        'return Ok(StackTaken(move stack, fallback))') + 'fn main():\n    return\n'
+        wrong_item = wrong_item.replace('return Ok(StackTaken(stack, item))',
+                                        'return Ok(StackTaken(stack, fallback))') + 'fn main():\n    return\n'
         unknown_index = changed_function('stack_pop', lambda s: s.replace(
             'memory.take_unchecked(&mut stack.slots, index)', 'memory.take_unchecked(&mut stack.slots, opaque_index(index))'))
         unknown_index += '\nfn opaque_index(index: U64) -> U64:\n    return index\n'
         tests = [
             ('false-push-length', changed_function('stack_push', lambda s: s.replace('out.used == old(input.used) + 1', 'out.used == old(input.used) + 2')), 'W0402'),
             ('raw-out-of-bounds', changed_function('stack_push', lambda s: s.replace('memory.init_unchecked(&mut stack.slots, index, item)', 'memory.init_unchecked(&mut stack.slots, stack.limit, item)')), 'W0402'),
-            ('wrong-initial-prefix', changed_function('stack_new', lambda s: s.replace('Stack(move slots, 0, limit)', 'Stack(move slots, 1, limit)')), 'W0402'),
+            ('wrong-initial-prefix', changed_function('stack_new', lambda s: s.replace('Stack(slots, 0, limit)', 'Stack(slots, 1, limit)')), 'W0402'),
             ('pop-underflow', changed_function('stack_pop', lambda s: s.replace('if stack.used > 0:', 'if true:')), 'W0402'),
             ('pop-wrong-index', changed_function('stack_pop', lambda s: s.replace('memory.take_unchecked(&mut stack.slots, index)', 'memory.take_unchecked(&mut stack.slots, 0)')), 'W0402'),
             ('pop-wrong-item-unused', wrong_item, 'W0402'),
             ('pop-false-cell', changed_function('stack_pop', lambda s: s.replace('memory.empty(out.stack.slots, out.stack.used)', 'memory.cell(out.stack.slots, out.stack.used, out.item)')), 'W0402'),
-            ('pop-changed-failure', changed_function('stack_pop', lambda s: s.replace('    return Err(move stack)', '    stack.limit = 0\n    return Err(move stack)', 1)), 'W0402'),
+            ('pop-changed-failure', changed_function('stack_pop', lambda s: s.replace('    return Err(stack)', '    stack.limit = 0\n    return Err(stack)', 1)), 'W0402'),
             ('unverified-index-call', unknown_index, 'W0402'),
-            ('duplicate-owner', source + '\nfn duplicate<T>(input: Stack<T>):\n    stack_close(move input)\n    stack_close(move input)\n', 'W0401'),
+            ('duplicate-owner', source + '\nfn duplicate<T>(input: Stack<T>):\n    stack_close(input)\n    stack_close(input)\n', 'W0401'),
             ('shared-write', source + '\nfn shared_write<T>(slots: &Allocation<T>, item: T):\n    memory.init_unchecked(slots, 0, item)\n', 'W0401'),
             ('take-false-bounds-code', outcomes_source.replace('back.code == 1', 'back.code == 2', 1), 'W0402'),
             ('take-false-empty-code', outcomes_source.replace('back.code == 2', 'back.code == 1', 1), 'W0402'),

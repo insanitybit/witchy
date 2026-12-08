@@ -12,7 +12,7 @@ impl<T: Any> Root<T>:
         proof:
             auto
         let edge = owner.pointer()
-        return Root(move owner, edge)
+        return Root(owner, edge)
 
     nopanic fn peek(root: &Root<T>) -> &T:
         ensures true
@@ -24,14 +24,14 @@ impl<T: Any> Root<T>:
         ensures true
         proof:
             auto
-        let Root(owner, edge) = move root
+        let Root(owner, edge) = root
         let TakenCell(vacant, value) = owner.extract()
         vacant.close()
-        return move value
+        return value
 
 nopanic fn main(a: Allocator, out: Console<Write>):
     let storage: Result<VacantCell<U64>, U64> = VacantCell.new(&a)
-    match move storage:
+    match storage:
         Err(code):
             return
         Ok(vacant):

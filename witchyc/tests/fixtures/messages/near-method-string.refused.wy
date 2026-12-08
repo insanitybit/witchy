@@ -5,5 +5,5 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    let m = move made
+    let m = made
     let x = m.size()

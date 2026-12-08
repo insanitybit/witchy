@@ -12,7 +12,7 @@ pub derive Key:
 
     impl Hash for Self:
         fn hash(self: &Self) -> U64:
-            var total: U64 = 0
+            let mut total: U64 = 0
             static for f in fields:
                 total = (total % 1000000) + ((*self).f.hash() % 1000000)
             return total

@@ -4,7 +4,7 @@ type Window:
     start: U64
 
 fn main():
-    var numbers: [U64; 3] = [1, 2, 3]
+    let mut numbers: [U64; 3] = [1, 2, 3]
     let w = Window(numbers.slice(), 0)
     numbers[0] = 5
     let n = w.start

@@ -1,9 +1,9 @@
 // An ordinary source algorithm over copied fixed arrays, not a compiler builtin.
 fn sorted(input: [U64; 4]) -> [U64; 4]:
-    var values = input
-    var pass = 0
+    let mut values = input
+    let mut pass = 0
     while pass < 4:
-        var index = 0
+        let mut index = 0
         while index + 1 < 4:
             if values[index] > values[index + 1]:
                 let temporary = values[index]
@@ -16,7 +16,7 @@ fn sorted(input: [U64; 4]) -> [U64; 4]:
 fn main(console: Console<Write>):
     let original = [9, 3, 7, 1]
     let result = sorted(original)
-    var index = 0
+    let mut index = 0
     while index < 4:
         console.print_int(result[index])
         index += 1

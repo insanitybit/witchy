@@ -24,7 +24,7 @@ fn lookup(request: &Json, db: &Sqlite, output: &Console<Write>, allocator: &Allo
     if !count_fields(request, 1) || !valid_digest(digest):
         return Err(1)
     let empty = String.with_capacity(allocator, 128)?
-    var bindings = move empty
+    let mut bindings = empty
     let bound = text_binding(&mut bindings, "digest", digest, allocator)
     let checked = fetch(db, &bindings, output, bound, allocator)
     bindings.close()
@@ -33,7 +33,7 @@ fn lookup(request: &Json, db: &Sqlite, output: &Console<Write>, allocator: &Allo
 fn fetch(db: &Sqlite, bindings: &String, output: &Console<Write>, bound: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     bound?
     let empty = String.with_capacity(allocator, 2048)?
-    var plan = move empty
+    let mut plan = empty
     let written = statements(&mut plan, allocator)
     let checked = query(db, &plan, bindings, output, written, allocator)
     plan.close()
@@ -51,7 +51,7 @@ fn query(db: &Sqlite, plan: &String, bindings: &String, output: &Console<Write>,
     written?
     // One full package, two documents, and the record header.
     let empty: Vec<U8> = Vec.filled(allocator, 1573120, 0)?
-    var reply = move empty
+    let mut reply = empty
     let bytes = bindings.as_bytes()
     let size = db.transact(plan.as_bytes(), bytes, bytes.part(0, 0), reply.as_mut_slice())
     let checked = emit(size, reply.as_slice(), output)
@@ -66,7 +66,7 @@ fn emit(size: Result<U64, U64>, reply: &[U8], output: &Console<Write>) -> Result
         output.line("refused")
     else:
         output.line("snapshot")
-    var writer = WordWriter.new()
+    let mut writer = WordWriter.new()
     for byte in reply.part(1, length):
         writer.put(output, *byte)
     writer.flush(output)

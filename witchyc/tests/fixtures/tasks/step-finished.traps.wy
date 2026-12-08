@@ -7,7 +7,7 @@ fn once(n: U64) suspends:
 fn main(allocator: Allocator):
     let Ok(made): Task = Task.spawn(&allocator, 1024, once, 1) else Err(given):
         return
-    var task = move made
+    let mut task = made
     let first = task.step()
     let second = task.step()
     let third = task.step()

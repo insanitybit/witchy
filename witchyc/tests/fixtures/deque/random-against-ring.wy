@@ -6,12 +6,12 @@ import deque
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Deque<U64> = Deque.new(&allocator, 2) else Err(c):
         return
-    var d = move made
-    var ring: [U64; 256] = [0; 256]
-    var head: U64 = 0
-    var size: U64 = 0
-    var seed: U64 = 5
-    var wrong: U64 = 0
+    let mut d = made
+    let mut ring: [U64; 256] = [0; 256]
+    let mut head: U64 = 0
+    let mut size: U64 = 0
+    let mut seed: U64 = 5
+    let mut wrong: U64 = 0
     for step in 0..30000:
         seed = seed * 48271 % 2147483647
         let op = seed % 4

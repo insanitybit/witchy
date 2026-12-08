@@ -40,7 +40,7 @@ fn sift_up<T: Any>(keys: &mut Vec<U64>, items: &mut Vec<T>, from: U64):
     ensures items.capacity() == old(items.capacity())
     proof:
         auto
-    var at = from
+    let mut at = from
     while at > 0 && at < keys.len():
         invariant keys.len() == old(keys.len())
         invariant items.len() == old(items.len())
@@ -62,7 +62,7 @@ fn sift_down<T: Any>(keys: &mut Vec<U64>, items: &mut Vec<T>, count: U64):
     ensures items.capacity() == old(items.capacity())
     proof:
         auto
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < count:
         invariant keys.len() == old(keys.len())
         invariant items.len() == old(items.len())
@@ -71,7 +71,7 @@ fn sift_down<T: Any>(keys: &mut Vec<U64>, items: &mut Vec<T>, count: U64):
         let left = at * 2 + 1
         if left >= count:
             break
-        var least = left
+        let mut least = left
         if left + 1 < count && keys[left + 1] < keys[left]:
             least = left + 1
         if keys[at] <= keys[least]:
@@ -93,13 +93,13 @@ impl<T: Any + Discard> Queue<T>:
         if capacity == 0 || capacity > 65536:
             return Err(1)
         let made_keys: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, capacity)
-        let Ok(keys): Vec<U64> = move made_keys else Err(_):
+        let Ok(keys): Vec<U64> = made_keys else Err(_):
             return Err(2)
         let made_items: Result<Vec<T>, U64> = Vec.with_capacity(allocator, capacity)
-        let Ok(items): Vec<T> = move made_items else Err(_):
+        let Ok(items): Vec<T> = made_items else Err(_):
             keys.close()
             return Err(2)
-        return Ok(Queue(move keys, move items, 0, capacity))
+        return Ok(Queue(keys, items, 0, capacity))
 
     pub fn len(queue: &Queue<T>) -> U64:
         ensures result == queue.count
@@ -140,16 +140,16 @@ impl<T: Any + Discard> Queue<T>:
             auto
         let last = (*queue).count
         if last == (*queue).capacity:
-            return Err(move item)
-        let pushed: Result<(), T> = (*queue).items.push_spare_mut(move item)
-        match move pushed:
+            return Err(item)
+        let pushed: Result<(), T> = (*queue).items.push_spare_mut(item)
+        match pushed:
             Ok:
                 ()
             Err(back):
                 // Room for one more: `items.len() == count < capacity == items.capacity()`.
                 unreachable
         let keyed: Result<(), U64> = (*queue).keys.push_spare_mut(key)
-        match move keyed:
+        match keyed:
             Ok:
                 ()
             Err(back):
@@ -177,38 +177,38 @@ impl<T: Any + Discard> Queue<T>:
         let _ = (*queue).keys.swap(0, last)
         let _ = (*queue).items.exchange(0, last)
         let key_taken: Result<U64, U64> = (*queue).keys.take_last_mut()
-        let Ok(key): U64 = move key_taken else Err(_):
+        let Ok(key): U64 = key_taken else Err(_):
             // The keys are as many as the items: `count` of them, and `count` is not 0.
             unreachable
         let item_taken: Result<T, U64> = (*queue).items.take_last_mut()
-        let Ok(item): T = move item_taken else Err(_):
+        let Ok(item): T = item_taken else Err(_):
             unreachable
         (*queue).count = last
         sift_down(&mut (*queue).keys, &mut (*queue).items, last)
-        return Ok(Least(key, move item))
+        return Ok(Least(key, item))
 
     pub fn close(queue: Queue<T>):
-        let Queue(keys, items, count, capacity) = move queue
+        let Queue(keys, items, count, capacity) = queue
         keys.close()
         items.discard()
 
 fn word(allocator: &Allocator, number: U64) -> Result<String, U64>:
-    var text = String.new(allocator)?
+    let mut text = String.new(allocator)?
     if let Err(code) = text.push_u64(allocator, number):
         text.close()
         return Err(code)
-    Ok(move text)
+    Ok(text)
 
 fn main(console: Console<Write>, allocator: Allocator):
     // Keys out of order come out in order, each with the String pushed under it; a full queue
     // hands the item back.
     match Queue.new(&allocator, 6):
         Ok(made):
-            var queue: Queue<String> = move made
+            let mut queue: Queue<String> = made
             for key in [50, 10, 40, 10, 70, 20, 30]:
                 match word(&allocator, *key):
                     Ok(text):
-                        match queue.push(*key, move text):
+                        match queue.push(*key, text):
                             Ok:
                                 ()
                             Err(back):
@@ -219,7 +219,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         console.print_int(code)
             console.print_int(queue.len())
             while let Ok(least) = queue.pop():
-                let Least(key, item) = move least
+                let Least(key, item) = least
                 console.write_string(&item)
                 console.line("")
                 item.close()
@@ -229,22 +229,22 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(code)
     match Queue.new(&allocator, 0):
         Ok(made):
-            let queue: Queue<U64> = move made
+            let queue: Queue<U64> = made
             queue.close()
         Err(code):
             console.print_int(code)
     // 128 numbers through a queue of 64, checked against the order.
     match Queue.new(&allocator, 64):
         Ok(made):
-            var queue: Queue<U64> = move made
-            var seed: U64 = 12345
-            var good = true
+            let mut queue: Queue<U64> = made
+            let mut seed: U64 = 12345
+            let mut good = true
             for round in 0..2:
                 for index in 0..64:
                     seed = (seed * 1103515245 + 12345) % 2147483648
                     if let Err(_) = queue.push(seed % 1000, seed):
                         good = false
-                var last: U64 = 0
+                let mut last: U64 = 0
                 for index in 0..64:
                     match queue.pop():
                         Ok(least):

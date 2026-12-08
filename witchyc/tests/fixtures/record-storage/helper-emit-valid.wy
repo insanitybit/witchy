@@ -12,9 +12,9 @@ fn allocate_empty<T>(allocator: &Allocator, limit: U64) -> Result<Empty<T>, U64>
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, limit)
-    match move made:
+    match made:
         Ok(backing):
-            return Ok(Empty(move backing, limit))
+            return Ok(Empty(backing, limit))
         Err(code):
             return Err(code)
 
@@ -23,14 +23,14 @@ fn release_empty<T>(input: Empty<T>):
     proof:
         auto
     let limit = input.limit
-    memory.release_allocation(move input.backing, limit)
+    memory.release_allocation(input.backing, limit)
 
 fn output(console: Console<Write>, allocator: &Allocator):
     let made: Result<Empty<U8>, U64> = allocate_empty(allocator, 0)
-    let Ok(input) = move made else Err(_):
+    let Ok(input) = made else Err(_):
         unreachable
     console.print_int(42)
-    release_empty(move input)
+    release_empty(input)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    output(move console, &allocator)
+    output(console, &allocator)

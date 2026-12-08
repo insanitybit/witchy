@@ -11,17 +11,17 @@ hole:
 ```
 // Put `next` where `slot` points and hand back what was there.
 fn exchange<T: Any>(slot: &mut T, next: T) -> T:
-    var held = move next
+    let mut held = next
     memory.exchange(slot, &mut held)
-    return move held
+    return held
 ```
 
-Before this there was no way to replace an owner behind `&mut`: `move *slot`
+Before this there was no way to replace an owner behind `&mut`: `*slot`
 is refused, rightly. That is why a growing container had to be passed and
 returned by value.
 
 Each argument is `&mut place` or a `&mut` reference. The checker requires: both
-can change (a `var`, or what a `&mut` points at); both hold a value now; one
+can change (a `let mut`, or what a `&mut` points at); both hold a value now; one
 type; not a type that holds a reference; two different places; no reference
 into either still in use; and the authority an assignment to each place would
 need. That last rule keeps sealing: a whole sealed value may be exchanged
@@ -85,10 +85,10 @@ only.
 
 ```
 nopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
-    var held: Slot<T> = Vacant
+    let mut held: Slot<T> = Vacant
     memory.exchange(&mut (*shelf).slot, &mut held)
-    (*shelf).slot = Full(move item)      // the slot is proved vacant: one store
-    return move held
+    (*shelf).slot = Full(item)      // the slot is proved vacant: one store
+    return held
 ```
 
 `place = value` for an owner in a field, or behind a `&mut`, would lose whatever
@@ -99,9 +99,9 @@ rule: it is assigned once it has been moved away.
 The assignment is checked as what an author wrote by hand before it:
 
 ```
-var held = value
+let mut held = value
 memory.exchange(&mut place, &mut held)
-match move held:
+match held:
     Vacant:                 // each variant that holds no owner: nothing
     Full(owner):            // each variant that holds one
         unreachable
@@ -157,10 +157,10 @@ tail this way in `push_back`, `pop_back` and `pop_penultimate`.
 pub nopanic fn close_empty(list: DoublyLinkedList<T>) -> Result<(), DoublyLinkedList<T>>:
     match &list.tail:
         Some(_):
-            return Err(move list)
+            return Err(list)
         None:
-            let DoublyLinkedList(head, tail) = move list
-            memory.vacant(move tail)         // proved `None`: nothing to close
+            let DoublyLinkedList(head, tail) = list
+            memory.vacant(tail)         // proved `None`: nothing to close
             return Ok(())
 ```
 
@@ -193,7 +193,7 @@ It is the owner assignment's rule without the place, and the rules are the same:
   call where it is made".
 
 **Why a statement, and not the end of the scope.** Every other end of a linear value is
-written (`close`, `discard`, `move`); an implicit end would be the one place an owner's fate
+written (`close`, `discard`, a use by value); an implicit end would be the one place an owner's fate
 depended on what the reader cannot see, and its proof obligation would have no statement to
 point a refusal at, and every function holding such a local would silently need a proof.
 
@@ -214,12 +214,12 @@ match: its `close_empty` is not proved, and tests `is_some()`, which the proof d
 ```
 // library/wasm-option.wy
 pub nopanic fn take(slot: &mut Option<T>) -> Option<T>:
-    var previous: Option<T> = None
+    let mut previous: Option<T> = None
     memory.exchange(&mut *slot, &mut previous)
-    return move previous
+    return previous
 
 // the list, before                                   // and after
-var tail: Option<OwnedNode<T>> = None                 let tail = (*list).tail.take()
+let mut tail: Option<OwnedNode<T>> = None                 let tail = (*list).tail.take()
 memory.exchange(&mut (*list).tail, &mut tail)
 ```
 
@@ -324,7 +324,7 @@ proof failed: function `refill`
 shelf.wy:16:5: W0402: this function's proof did not go through: what was not proved is listed
 above; `(*shelf).right` may still hold an owner when this assigns over it, and that owner
 would be lost (not proved either: shelf.wy:17)
-      (*shelf).right = Full(move b)
+      (*shelf).right = Full(b)
 ```
 
 An owner assignment and a `memory.vacant` are pointed at and their place named; an

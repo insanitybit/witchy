@@ -13,7 +13,7 @@ import text
 fn main(cache: Dir<Read>, input: Console<Read>, output: Console<Write>, cursor: File<Write>, allocator: Allocator):
     let staged = stage_cursor(&cache, &input, &cursor, &allocator)
     cache.close()
-    finish_checkpoint(move cursor, &output, staged)
+    finish_checkpoint(cursor, &output, staged)
 
 fn stage_cursor(cache: &Dir<Read>, input: &Console<Read>, cursor: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
     let Ok(version_line): String = input.read_text_frame(allocator, 16) else Err(error):
@@ -29,10 +29,10 @@ fn stage_cursor(cache: &Dir<Read>, input: &Console<Read>, cursor: &File<Write>, 
         return Err(1)
     let Ok(pin): String = input.read_text_frame(allocator, 103) else Err(error):
         return Err(1)
-    using expected: String = move pin:
+    using expected: String = pin:
         if expected.byte_len() != 103 || input.next_byte() <= 255:
             return Err(1)
-        using var path: String = String.with_capacity(allocator, 39)?:
+        using mut path: String = String.with_capacity(allocator, 39)?:
             path.push_text(allocator, "root_history/")?
             path.push_u64(allocator, version)?
             path.push_text(allocator, ".root.json")?
@@ -46,7 +46,7 @@ fn check_root(cache: &Dir<Read>, path: &String, version: U64, expected: &String,
         return Err(1)
     let Ok(wire): String = file.read_text_bounded(allocator, 512000) else Err(error):
         return Err(1)
-    using root: String = move wire:
+    using root: String = wire:
         using pin: String = digest_text(root.as_bytes(), allocator)?:
             if !pin.span().same(expected.span()):
                 return Err(1)

@@ -2,15 +2,15 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let held: Result<Box<U64>, U64> = memory.try_box(&allocator, 37)
-    let Ok(other) = move held else Err(_):
+    let Ok(other) = held else Err(_):
         unreachable
     let made: Result<Vec<Bool>, U64> = Vec.with_capacity(&allocator, 1)
-    let Ok(initial) = move made else Err(_):
+    let Ok(initial) = made else Err(_):
         unreachable
-    var vector = move initial
+    let mut vector = initial
     if let Err(_) = vector.push_spare_mut(true):
         unreachable
     let Ok(first) = vector.replace_mut(0, false) else Err(_):
@@ -30,5 +30,5 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(75)
     vector.release_empty()
     console.print_int(76)
-    console.print_int(memory.unbox(move other))
-    console.print_int(memory.unbox(move owner))
+    console.print_int(memory.unbox(other))
+    console.print_int(memory.unbox(owner))

@@ -6,7 +6,7 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.for_entries(&allocator, 300) else Err(c):
         return
-    var map = move m
+    let mut map = m
     let before = map.capacity()
     for k in 0..300:
         let r = map.put(&allocator, k * 7, k)
@@ -18,7 +18,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     n.discard()
     match HashMap.for_entries(&allocator, 18446744073709551615):
         Ok(huge):
-            let h: HashMap<U64, U64> = move huge
+            let h: HashMap<U64, U64> = huge
             h.discard()
         Err(code):
             console.print("too many ${code}")

@@ -7,15 +7,15 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var target = move made
+    let mut target = made
     let Ok(made_piece): String = String.new(&allocator) else Err(code):
         target.close()
         return
-    var piece = move made_piece
+    let mut piece = made_piece
     if let Err(_) = piece.push_text(&allocator, "0123456789abcdef"):
         console.line("no piece")
-    var appended: U64 = 0
-    var refused = false
+    let mut appended: U64 = 0
+    let mut refused = false
     while !refused && appended < 100000:
         let before = target.byte_len()
         if let Ok(_) = target.push_string(&allocator, &piece):

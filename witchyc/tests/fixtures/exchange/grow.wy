@@ -13,9 +13,9 @@ fn fill(items: &mut Vec<U64>, allocator: &Allocator, count: U64) -> Bool:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(empty):
-            var items = move empty
+            let mut items = empty
             if fill(&mut items, &allocator, 100):
                 console.print_int(items.len())
                 console.print_int(items.capacity())
@@ -28,10 +28,10 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.print_int(code)
     let table: Result<HashMap<U64, U64>, U64> = HashMap.new(&allocator, 0)
-    match move table:
+    match table:
         Ok(empty):
-            var map = move empty
-            var stored: U64 = 0
+            let mut map = empty
+            let mut stored: U64 = 0
             for key in 0..50:
                 match map.put(&allocator, key * 7, key):
                     Ok:

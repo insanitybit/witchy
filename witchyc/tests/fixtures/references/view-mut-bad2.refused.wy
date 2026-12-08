@@ -9,4 +9,4 @@ fn replace(s: &mut Seen, other: Seen):
     *s = other
 fn main():
     let p = Point(1)
-    var s = Seen(&p, 1)
+    let mut s = Seen(&p, 1)

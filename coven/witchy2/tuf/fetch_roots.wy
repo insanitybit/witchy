@@ -16,9 +16,9 @@ pub fn fetch_root(source: &Dir<Read>, prefix: Text, wire: Span, pin: &String, la
     let recorded = check_root_pin(&initial, 1, latest, floor, selected, allocator)
     let bootstrapped = with_initial(recorded, &initial, pin, allocator)
     initial.close()
-    let Ok(root): TrustedRoot = move bootstrapped else Err(code):
+    let Ok(root): TrustedRoot = bootstrapped else Err(code):
         return Err(code)
-    return advance(source, prefix, move root, latest, floor, reserved, selected, retired_at, allocator)
+    return advance(source, prefix, root, latest, floor, reserved, selected, retired_at, allocator)
 
 fn with_initial(recorded: Result<(), U64>, initial: &String, pin: &String, allocator: &Allocator) -> Result<TrustedRoot, U64>:
     recorded?
@@ -26,26 +26,26 @@ fn with_initial(recorded: Result<(), U64>, initial: &String, pin: &String, alloc
 
 fn check_initial(initial: &String, pin: &String, allocator: &Allocator) -> Result<TrustedRoot, U64>:
     let decoded = decode_hex(allocator, pin.as_bytes().part(7, 103))?
-    var expected: [U8; 48] = [0; 48]
+    let mut expected: [U8; 48] = [0; 48]
     expected.slice_mut().copy_from(decoded.as_slice())
     decoded.close()
     let Ok(root): TrustedRoot = bootstrap_root(initial, &expected, allocator) else Err(error):
         return Err(1)
-    return Ok(move root)
+    return Ok(root)
 
 fn advance(source: &Dir<Read>, prefix: Text, initial: TrustedRoot, latest: U64, floor: RootFloor, reserved: &[U8], selected: &mut String, retired_at: &mut U64, allocator: &Allocator) -> Result<TrustedRoot, U64>:
-    var current = move initial
+    let mut current = initial
     if let Err(error) = current.check_reserved(reserved, allocator):
         current.close()
         return Err(1)
     for version in 2..latest + 1:
         let next = read_next(source, prefix, &current, version, latest, floor, selected, allocator)
-        let Ok(root): TrustedRoot = move next else Err(code):
+        let Ok(root): TrustedRoot = next else Err(code):
             current.close()
             return Err(code)
         let retired = current.retires_metadata_authority(&root, allocator)
         current.close()
-        current = move root
+        current = root
         if let Err(error) = current.check_reserved(reserved, allocator):
             current.close()
             return Err(1)
@@ -54,27 +54,27 @@ fn advance(source: &Dir<Read>, prefix: Text, initial: TrustedRoot, latest: U64, 
             return Err(1)
         if changed:
             *retired_at = version
-    return Ok(move current)
+    return Ok(current)
 
 fn read_next(source: &Dir<Read>, prefix: Text, current: &TrustedRoot, version: U64, latest: U64, floor: RootFloor, selected: &mut String, allocator: &Allocator) -> Result<TrustedRoot, U64>:
     let empty = String.with_capacity(allocator, 64)?
-    var path = move empty
+    let mut path = empty
     let written = root_path(&mut path, prefix, version, allocator)
     let read = read_root(written, source, &path, allocator)
     path.close()
-    let Ok(wire): String = move read else Err(code):
+    let Ok(wire): String = read else Err(code):
         return Err(1)
     let recorded = check_root_pin(&wire, version, latest, floor, selected, allocator)
     let next = advance_with_pin(recorded, current, &wire, allocator)
     wire.close()
-    return move next
+    return next
 
 fn advance_with_pin(recorded: Result<(), U64>, current: &TrustedRoot, wire: &String, allocator: &Allocator) -> Result<TrustedRoot, U64>:
     recorded?
     let next = current.advance(wire, allocator)
-    let Ok(root): TrustedRoot = move next else Err(error):
+    let Ok(root): TrustedRoot = next else Err(error):
         return Err(1)
-    return Ok(move root)
+    return Ok(root)
 
 fn check_root_pin(wire: &String, version: U64, latest: U64, floor: RootFloor, selected: &mut String, allocator: &Allocator) -> Result<(), U64>:
     let anchored = version == floor.version && !floor.pin.is_empty()
@@ -100,4 +100,4 @@ fn read_root(written: Result<(), U64>, source: &Dir<Read>, path: &String, alloca
     written?
     let Ok(wire): String = read_text_object(source, path, 512000, allocator) else Err(error):
         return Err(1)
-    return Ok(move wire)
+    return Ok(wire)

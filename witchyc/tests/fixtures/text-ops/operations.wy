@@ -5,11 +5,11 @@ import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
 
 fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
-    var made = String.new(allocator)?
+    let mut made = String.new(allocator)?
     if let Err(_) = made.push_text(allocator, value):
         made.close()
         return Err(1)
-    return Ok(move made)
+    return Ok(made)
 
 fn yes(console: &Console<Write>, label: Text, value: Bool):
     console.write(label)
@@ -19,7 +19,7 @@ fn yes(console: &Console<Write>, label: Text, value: Bool):
         console.line(": no")
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var words = text(allocator, "key=värde 42")?
+    let mut words = text(allocator, "key=värde 42")?
     yes(console, "equals", words.equals_text("key=värde 42"))
     yes(console, "equals shorter", words.equals_text("key=värde 4"))
     yes(console, "starts", words.starts_with_text("key="))
@@ -44,9 +44,9 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
             console.print_int(at)
         Err(code):
             console.line("no !")
-    var value = match words.slice(allocator, equals + 1, space):
+    let mut value = match words.slice(allocator, equals + 1, space):
         Ok(part):
-            move part
+            part
         Err(code):
             words.close()
             return Err(code)
@@ -65,9 +65,9 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
             console.line("a slice ended past the text")
         Err(code):
             console.print_int(code)
-    var number = match words.slice(allocator, space + 1, words.byte_len()):
+    let mut number = match words.slice(allocator, space + 1, words.byte_len()):
         Ok(part):
-            move part
+            part
         Err(code):
             words.close()
             value.close()

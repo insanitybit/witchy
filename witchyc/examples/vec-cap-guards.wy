@@ -2,7 +2,7 @@ import vec
 
 fn main(token: Console<Write>, allocator: Allocator):
     let allocation: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move allocation else Err(_):
+    let Ok(empty) = allocation else Err(_):
         return
     let Ok(vector) = empty.push(&allocator, 73) else Err(failed):
         failed.vector.close()
@@ -13,8 +13,8 @@ fn main(token: Console<Write>, allocator: Allocator):
     let Ok(popped) = grown.take_last() else Err(kept):
         kept.release_empty()
         return
-    let VecTaken(rest, value) = move popped
-    let restored = move token
+    let VecTaken(rest, value) = popped
+    let restored = token
     restored.print_int(value)
     rest.release_empty()
     restored.print_int(74)

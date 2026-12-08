@@ -39,7 +39,7 @@ fn maybe(pair: &mut Pair, yes: Bool) -> Option<&mut U64>:
     return None
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var pair = Pair(1, 2)
+    let mut pair = Pair(1, 2)
     let r = first(&mut pair)
     *r = 5
     bump(r)
@@ -49,7 +49,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let s = again(&mut pair)
     *s += 10
     console.print_int(pair.a)
-    var x: U64 = 1
+    let mut x: U64 = 1
     let local = &mut x
     *local = 4
     let passed = local
@@ -78,9 +78,9 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(0)
     console.print_int(pair.b)
     let made: Result<HashMap<U64, U64>, U64> = HashMap.new(&allocator, 0)
-    var map = match move made:
+    let mut map = match made:
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
     match map.put(&allocator, 7, 1):

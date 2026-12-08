@@ -3,7 +3,7 @@
 import console
 
 gen fn squares(limit: U64) -> U64:
-    var n: U64 = 1
+    let mut n: U64 = 1
     while n <= limit:
         yield n * n
         n += 1
@@ -11,8 +11,8 @@ gen fn squares(limit: U64) -> U64:
 // Several yields, a loop left early, and a value kept between steps.
 gen fn steps(start: U64) -> U64:
     yield start
-    var total: U64 = start
-    var count: U64 = 0
+    let mut total: U64 = start
+    let mut count: U64 = 0
     while true:
         count += 1
         if count > 3:
@@ -25,8 +25,8 @@ gen fn steps(start: U64) -> U64:
 
 // Fibonacci numbers up to a bound, stopping with `return`.
 gen fn fibonacci(bound: U64) -> U64:
-    var a: U64 = 0
-    var b: U64 = 1
+    let mut a: U64 = 0
+    let mut b: U64 = 1
     while true:
         if a > bound:
             return
@@ -40,13 +40,13 @@ fn main(console: Console<Write>):
         console.print_int(square)
     for value in steps(5):
         console.print_int(value)
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for f in fibonacci(30):
         sum += f
     console.print_int(sum)
     // Held in a variable and stepped by hand.
-    var by_hand = squares(2)
-    var cursor: U64 = 0
+    let mut by_hand = squares(2)
+    let mut cursor: U64 = 0
     match by_hand.next_mut(&mut cursor):
         Ok(first):
             console.print_int(first)

@@ -15,5 +15,5 @@ impl Tick for Slow:
         return wait_for_data((*self).at)
 
 fn main(console: Console<Write>):
-    var slow = Slow(0)
+    let mut slow = Slow(0)
     console.print_int(slow.tick())

@@ -12,7 +12,7 @@ fn take(t: &mut [U64]) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
         return
-    var v = move made
+    let mut v = made
     put(v.as_mut_slice().cell(0), take(v.as_mut_slice()))
     console.print_int(v[0])
     v.close()

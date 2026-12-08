@@ -23,7 +23,7 @@ fn word(allocator: &Allocator, input: String, first: U64, second: U64, third: U6
     let one = input.push_scalar(allocator, first)?
     let two = one.push_scalar(allocator, second)?
     let three = two.push_scalar(allocator, third)?
-    return Ok(move three)
+    return Ok(three)
 
 // Proved: two pushes that both succeed leave two more elements.
 fn push_pair<T>(allocator: &Allocator, input: Vec<T>, first: T, second: T) -> Result<Vec<T>, VecPushError<T>>:
@@ -36,10 +36,10 @@ fn push_pair<T>(allocator: &Allocator, input: Vec<T>, first: T, second: T) -> Re
         auto
     let one = input.push(allocator, first)?
     let two = one.push(allocator, second)?
-    return Ok(move two)
+    return Ok(two)
 
 fn show(console: &Console<Write>, made: Result<String, String>):
-    match move made:
+    match made:
         Ok(text):
             console.print_int(text.byte_len())
             text.close()
@@ -52,28 +52,28 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(quarter_or(6, 1000))
     console.print_int(quarter_or(7, 1000))
     let made: Result<String, U64> = String.new(&allocator)
-    match move made:
+    match made:
         Ok(empty):
-            show(&console, word(&allocator, move empty, 104, 233, 128512))
+            show(&console, word(&allocator, empty, 104, 233, 128512))
         Err(code):
             console.print_int(code)
     let numbers: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move numbers:
+    match numbers:
         Ok(empty):
-            match push_pair(&allocator, move empty, 11, 12):
+            match push_pair(&allocator, empty, 11, 12):
                 Ok(pair):
                     console.print_int(pair.len())
                     pair.close()
                 Err(failure):
-                    let VecPushError(vector, item) = move failure
+                    let VecPushError(vector, item) = failure
                     console.print_int(902)
                     vector.close()
         Err(code):
             console.print_int(code)
     let again: Result<String, U64> = String.new(&allocator)
-    match move again:
+    match again:
         Ok(empty):
             // 55296 is a surrogate: the second push fails and the one-byte String comes back.
-            show(&console, word(&allocator, move empty, 104, 55296, 33))
+            show(&console, word(&allocator, empty, 104, 55296, 33))
         Err(code):
             console.print_int(code)

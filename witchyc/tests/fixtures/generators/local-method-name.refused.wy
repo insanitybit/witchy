@@ -13,7 +13,7 @@ fn id<T>(x: T) -> T:
     x
 
 gen fn gg() -> U8:
-    var y = id(200) + 50
+    let mut y = id(200) + 50
     yield y
 
 fn main(console: Console<Write>):

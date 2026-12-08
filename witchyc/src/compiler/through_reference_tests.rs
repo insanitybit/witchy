@@ -2,7 +2,7 @@
 //! `r[i]`. What must hold: it is the program written with `(*r)`, nothing more. Each case is
 //! compiled both ways; accepted, the two modules are the same bytes; refused, the same refusal.
 const TYPES: &str = "type Pair:\n    left: U64\n    right: U64\n\ntype Wide:\n    pair: Pair\n    cells: [U64; 3]\n\nfn sum(pair: &Pair) -> U64:\n    return (*pair).left + (*pair).right\n\nfn bump(value: &mut U64):\n    *value += 1\n\n";
-const MAIN: &str = "\nfn main(console: Console<Write>):\n    var wide = Wide(Pair(1, 2), [3, 4, 5])\n    console.print_int(run(&mut wide))\n";
+const MAIN: &str = "\nfn main(console: Console<Write>):\n    let mut wide = Wide(Pair(1, 2), [3, 4, 5])\n    console.print_int(run(&mut wide))\n";
 /// The short form of a case, and the same text with every `@` name dereferenced.
 fn both(case: &str) -> (Result<Vec<u8>, String>, Result<Vec<u8>, String>) {
     let build = |text: String| super::compile(&format!("{TYPES}{text}{MAIN}")).map_err(|refusal| refusal.message.to_string());
@@ -34,7 +34,7 @@ fn reading_and_writing_through_a_name_is_the_dereference_written_out() {
     same("fn run(wide: &mut Wide) -> U64:\n    let index: U64 = 2\n    let pair = &@wide.pair\n    return @pair.left + @wide.cells[index]\n");
     same("fn run(wide: &mut Wide) -> U64:\n    let pair = &mut @wide.pair\n    @pair.left = 9\n    @pair.right += @pair.left\n    return @wide.pair.right\n");
     same("fn inner(pair: &Pair) -> U64:\n    return @pair.left * 10 + @pair.right\n\nfn run(wide: &mut Wide) -> U64:\n    return inner(&@wide.pair)\n");
-    same("fn total(cells: &[U64; 3]) -> U64:\n    var all: U64 = 0\n    for index in 0..3:\n        all += @cells[index]\n    return all\n\nfn run(wide: &mut Wide) -> U64:\n    return total(&@wide.cells)\n");
+    same("fn total(cells: &[U64; 3]) -> U64:\n    let mut all: U64 = 0\n    for index in 0..3:\n        all += @cells[index]\n    return all\n\nfn run(wide: &mut Wide) -> U64:\n    return total(&@wide.cells)\n");
     same("impl Pair:\n    fn larger(self: &Pair) -> U64:\n        if @self.left > @self.right:\n            return @self.left\n        return @self.right\n\nfn run(wide: &mut Wide) -> U64:\n    return @wide.pair.larger()\n");
 }
 #[test]

@@ -77,7 +77,7 @@ def derived_program(r):
         lines += [f'    if i / {place} % {b} != j / {place} % {b}:', '        return false']
     lines += ['    return true', '',
               'fn main(console: Console<Write>, allocator: Allocator):',
-              '    var bad: U64 = 0',
+              '    let mut bad: U64 = 0',
               f'    let seed: U64 = {r.randrange(1 << 40)}',
               f'    for i in 0..{values}:',
               f'        for j in 0..{values}:',
@@ -89,18 +89,18 @@ def derived_program(r):
               '                if hash_key(&a, Fast(seed)) != hash_key(&b, Fast(seed)):', '                    bad += 1',
               '                if hash_key(&a, Constant) != hash_key(&b, Constant):', '                    bad += 1',
               f'    let Ok(made): KeyMap<K, U64> = KeyMap.new(&allocator, {r.choice([0, 1, 4, 16])}, {r.choice(["Reference(seed)", "Fast(seed)", "Constant"])}) else Err(e):',
-              '        return', '    var map = move made',
+              '        return', '    let mut map = made',
               f'    for i in 0..{values}:',
-              '        var first = true', '        for j in 0..i:', '            if same(i, j):', '                first = false',
+              '        let mut first = true', '        for j in 0..i:', '            if same(i, j):', '                first = false',
               '        match map.put(&allocator, make(i), i):',
               '            Ok:', '                if !first:', '                    bad += 1',
               '            Err(back):', '                if first:', '                    bad += 1',
               f'    for i in 0..{values}:',
-              '        var owner = i', '        var j: U64 = 0', '        while j < i:', '            if same(i, j):', '                owner = j', '                j = i', '            j += 1',
+              '        let mut owner = i', '        let mut j: U64 = 0', '        while j < i:', '            if same(i, j):', '                owner = j', '                j = i', '            j += 1',
               '        match map.get(&make(i)):', '            Ok(found):', '                if *found != owner:', '                    bad += 1',
               '            Err(code):', '                bad += 1',
               '    console.print_int(bad)', '    console.print_int(map.len())',
-              '    var cursor: U64 = 0', '    var going = true',
+              '    let mut cursor: U64 = 0', '    let mut going = true',
               '    while going:', '        match map.take_next(&mut cursor):', '            Ok(entry):', '                ()', '            Err(code):', '                going = false',
               '    map.release()']
     return '\n'.join(lines) + '\n'
@@ -131,11 +131,11 @@ def maps_program(r, upsert=True):
              'fn main(console: Console<Write>, allocator: Allocator):',
              f'    let Ok(made): HashMap<Key, U64> = HashMap.new(&allocator, {r.choice([0, 1, 2, 3, 5, 8, 13, 64])}) else Err(e):',
              '        return',
-             '    var map = move made',
+             '    let mut map = made',
              f'    let Ok(kept): Vec<U64> = Vec.filled(&allocator, {keys}, 0) else Err(e):',
              '        map.release()', '        return',
-             '    var shadow = move kept',
-             '    var bad: U64 = 0']
+             '    let mut shadow = kept',
+             '    let mut bad: U64 = 0']
     for step in range(r.randint(10, 60)):
         k = r.randrange(keys); v = r.randrange(1000)
         op = r.choice(['put', 'put', 'remove', 'get', 'get_mut', 'contains'] + (['get_or_insert'] if upsert else []))
@@ -164,10 +164,10 @@ def maps_program(r, upsert=True):
                       '        Err(missed):', '            missed.discard()', '            bad += 1']
         else:
             lines += [f'    if map.contains(&Key(id: {k})) != (shadow[{k}] != 0):', '        bad += 1']
-    lines += ['    var expected: U64 = 0',
+    lines += ['    let mut expected: U64 = 0',
               f'    for k in 0..{keys}:', '        if shadow[k] != 0:', '            expected += 1',
               '    if map.len() != expected:', '        bad += 1',
-              '    var cursor: U64 = 0', '    var drained: U64 = 0', '    var sum: U64 = 0', '    var going = true',
+              '    let mut cursor: U64 = 0', '    let mut drained: U64 = 0', '    let mut sum: U64 = 0', '    let mut going = true',
               '    while going:', '        match map.take_next(&mut cursor):',
               '            Ok(entry):', '                drained += 1', '                sum = (sum + entry.key.id * 1000 + entry.value) % 1000000007',  # in any order: a layout change is no difference
               '            Err(code):', '                going = false',
@@ -191,7 +191,7 @@ fn shadow_insert(s: &mut Vec<U64>, allocator: &Allocator, at: U64, x: U64):
             ()
         Err(back):
             return
-    var j = s.len() - 1
+    let mut j = s.len() - 1
     while j > at:
         s[j] = s[j - 1]
         j -= 1
@@ -203,8 +203,8 @@ fn shadow_remove(s: &mut Vec<U64>, at: U64):
     s.truncate_mut(s.len() - 1)
 
 fn shadow_reverse(s: &mut Vec<U64>):
-    var low: U64 = 0
-    var high = s.len()
+    let mut low: U64 = 0
+    let mut high = s.len()
     while low + 1 < high:
         let t = s[low]
         s[low] = s[high - 1]
@@ -221,9 +221,9 @@ def vecs_program(r):
     made = []
     for name in ('v', 's', 'o'):
         lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.with_capacity(&allocator, {r.choice([0, 1, 2, 4, 9])}) else Err(e):']
-        lines += [f'        {m}.close()' for m in made] + ['        return', f'    var {name} = move made_{name}']
+        lines += [f'        {m}.close()' for m in made] + ['        return', f'    var {name} = made_{name}']
         made.append(name)
-    lines += ['    var bad: U64 = 0']
+    lines += ['    let mut bad: U64 = 0']
     for step in range(r.randint(5, 40)):
         x = r.randrange(1000); at = r.randrange(50)
         op = r.choice(['push', 'push', 'grow', 'extend', 'push_all', 'insert', 'remove', 'reverse', 'truncate', 'swap', 'clear_other'])
@@ -254,7 +254,7 @@ def vecs_program(r):
                       '        else:', '            bad += 1']
         else:
             lines += ['    o.clear_mut()']
-    lines += ['    if v.len() != s.len():', '        bad += 1', '    var sum: U64 = 0',
+    lines += ['    if v.len() != s.len():', '        bad += 1', '    let mut sum: U64 = 0',
               '    for i in 0..v.len():', '        if i < s.len() && v[i] != s[i]:', '            bad += 1', '        sum = (sum * 31 + v[i]) % 1000000007',
               '    console.print_int(bad)', '    console.print_int(v.len())', '    console.print_int(sum)',
               '    v.close()', '    s.close()', '    o.close()']
@@ -279,10 +279,10 @@ def strings_program(r):
     `push`, `cut`, `clear`) against a Vec of byte values changed a byte at a time."""
     lines = ['import console', 'import string', 'import vec', STRING_SHADOW,
              'fn main(console: Console<Write>, allocator: Allocator):',
-             f'    let Ok(made_a): String = String.with_capacity(&allocator, {r.choice([0, 1, 3, 8, 40])}) else Err(e):', '        return', '    var a = move made_a',
-             '    let Ok(made_b): String = String.new(&allocator) else Err(e):', '        a.close()', '        return', '    var b = move made_b',
-             '    let Ok(made_s): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):', '        a.close()', '        b.close()', '        return', '    var s = move made_s',
-             '    var bad: U64 = 0']
+             f'    let Ok(made_a): String = String.with_capacity(&allocator, {r.choice([0, 1, 3, 8, 40])}) else Err(e):', '        return', '    let mut a = made_a',
+             '    let Ok(made_b): String = String.new(&allocator) else Err(e):', '        a.close()', '        return', '    let mut b = made_b',
+             '    let Ok(made_s): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):', '        a.close()', '        b.close()', '        return', '    let mut s = made_s',
+             '    let mut bad: U64 = 0']
     pieces = ['', 'a', 'xyz', 'hello world', 'abcdefghijklmnopq', '0123456789abcdef!']
     for step in range(r.randint(5, 40)):
         op = r.choice(['text', 'text', 'push', 'grow', 'string', 'part', 'cut', 'clear_b'])
@@ -305,7 +305,7 @@ def strings_program(r):
             lines += [f'    let keep{step} = {r.randrange(60)} % (a.byte_len() + 2)', f'    a.cut(keep{step})', f'    if keep{step} < s.len():', f'        s.truncate_mut(keep{step})']
         else:
             lines += ['    b.clear()']
-    lines += ['    if a.byte_len() != s.len():', '        bad += 1', '    var sum: U64 = 0',
+    lines += ['    if a.byte_len() != s.len():', '        bad += 1', '    let mut sum: U64 = 0',
               '    for i in 0..s.len():', '        match a.byte_at(i):', '            Ok(byte):', '                if U8.to_u64(byte) != s[i]:', '                    bad += 1',
               '                sum = (sum * 31 + U8.to_u64(byte)) % 1000000007', '            Err(code):', '                bad += 1',
               '    console.print_int(bad)', '    console.print_int(a.byte_len())', '    console.print_int(sum)',
@@ -316,15 +316,15 @@ def containers_program(r):
     """Random Deque and Heap operations against Vec shadows, and a sort checked for order and
     for keeping the same elements."""
     lines = ['import console', 'import vec', 'import deque', 'import heap', 'import sort', SHADOW,
-             'fn least_at(s: &Vec<U64>) -> U64:', '    var at: U64 = 0', '    for i in 1..s.len():', '        if s[i] < s[at]:', '            at = i', '    return at', '',
+             'fn least_at(s: &Vec<U64>) -> U64:', '    let mut at: U64 = 0', '    for i in 1..s.len():', '        if s[i] < s[at]:', '            at = i', '    return at', '',
              'fn main(console: Console<Write>, allocator: Allocator):',
-             f'    let Ok(made_d): Deque<U64> = Deque.new(&allocator, {r.choice([0, 1, 2, 5])}) else Err(e):', '        return', '    var d = move made_d',
-             '    let Ok(made_h): Heap<U64> = Heap.new(&allocator) else Err(e):', '        d.close()', '        return', '    var h = move made_h']
+             f'    let Ok(made_d): Deque<U64> = Deque.new(&allocator, {r.choice([0, 1, 2, 5])}) else Err(e):', '        return', '    let mut d = made_d',
+             '    let Ok(made_h): Heap<U64> = Heap.new(&allocator) else Err(e):', '        d.close()', '        return', '    let mut h = made_h']
     made = ['d']
     for name in ('ds', 'hs', 'v', 'vs'):
-        lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):'] + [f'        {m}.close()' for m in made] + ['        h.discard()', '        return', f'    var {name} = move made_{name}']
+        lines += [f'    let Ok(made_{name}): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(e):'] + [f'        {m}.close()' for m in made] + ['        h.discard()', '        return', f'    var {name} = made_{name}']
         made.append(name)
-    lines += ['    var bad: U64 = 0']
+    lines += ['    let mut bad: U64 = 0']
     for step in range(r.randint(10, 45)):
         x = r.randrange(r.choice([5, 100, 1 << 40])); at = r.randrange(40)
         op = r.choice(['back', 'front', 'pop_front', 'pop_back', 'get', 'hpush', 'hpush', 'hpop', 'first', 'vpush'])
@@ -357,10 +357,10 @@ def containers_program(r):
               '    if !is_sorted(&v) || v.len() != vs.len():', '        bad += 1',
               '    for i in 1..v.len():', '        if v[i] < v[i - 1]:', '            bad += 1',
               # The same elements: each shadow element is found as often in the sorted vector.
-              '    for i in 0..vs.len():', '        var want: U64 = 0', '        var have: U64 = 0',
+              '    for i in 0..vs.len():', '        let mut want: U64 = 0', '        let mut have: U64 = 0',
               '        for j in 0..vs.len():', '            if vs[j] == vs[i]:', '                want += 1', '            if v[j] == vs[i]:', '                have += 1',
               '        if want != have:', '            bad += 1',
-              '    var sum: U64 = 0', '    for i in 0..v.len():', '        sum = (sum * 31 + v[i]) % 1000000007',
+              '    let mut sum: U64 = 0', '    for i in 0..v.len():', '        sum = (sum * 31 + v[i]) % 1000000007',
               '    console.print_int(bad)', '    console.print_int(sum)',
               '    d.close()', '    h.discard()', '    ds.close()', '    hs.close()', '    v.close()', '    vs.close()']
     return '\n'.join(lines) + '\n'
@@ -390,10 +390,10 @@ def generators_program(r):
         return out
     gen = ['gen fn g(a: U64, b: U64) -> U64:'] + ['    ' + l for l in body(0, ['a', 'b'])]
     calls = [(r.randrange(50), r.randrange(50)) for _ in range(r.randint(1, 4))]
-    lines = ['import console', '', *gen, '', 'fn main(console: Console<Write>):', '    var bad: U64 = 0', '    var total: U64 = 0']
+    lines = ['import console', '', *gen, '', 'fn main(console: Console<Write>):', '    let mut bad: U64 = 0', '    let mut total: U64 = 0']
     for n, (x, y) in enumerate(calls):
-        lines += [f'    var in_place{n}: U64 = 0', f'    var count{n}: U64 = 0', f'    for v in g({x}, {y}):', f'        in_place{n} = (in_place{n} * 31 + v) % 1000000007', f'        count{n} += 1',
-                  f'    var stepped{n}: U64 = 0', f'    var steps{n}: U64 = 0', f'    var s{n} = g({x}, {y})', f'    for v in s{n}:', f'        stepped{n} = (stepped{n} * 31 + v) % 1000000007', f'        steps{n} += 1',
+        lines += [f'    let mut in_place{n}: U64 = 0', f'    let mut count{n}: U64 = 0', f'    for v in g({x}, {y}):', f'        in_place{n} = (in_place{n} * 31 + v) % 1000000007', f'        count{n} += 1',
+                  f'    let mut stepped{n}: U64 = 0', f'    let mut steps{n}: U64 = 0', f'    let mut s{n} = g({x}, {y})', f'    for v in s{n}:', f'        stepped{n} = (stepped{n} * 31 + v) % 1000000007', f'        steps{n} += 1',
                   f'    if in_place{n} != stepped{n} || count{n} != steps{n}:', '        bad += 1', f'    total = (total * 1000003 + in_place{n} + count{n}) % 1000000007']
     lines += ['    console.print_int(bad)', '    console.print_int(total)']
     return '\n'.join(lines) + '\n'
@@ -431,18 +431,18 @@ def crossgen_program(r, k):
     mod = [f'import "u{tag}a/util.wy"', '',
            'pub fn helper(x: U64) -> U64:', '    return (x * 3 + 1) % 1000003', '',
            'fn secret(x: U64) -> U64:', '    return (x + 7) % 1000003', '', *gen, '',
-           'pub fn own(a: U64, b: U64) -> U64:', '    var sum: U64 = 0', '    var count: U64 = 0',
+           'pub fn own(a: U64, b: U64) -> U64:', '    let mut sum: U64 = 0', '    let mut count: U64 = 0',
            '    for v in walk(a, b):', '        sum = (sum * 31 + v) % 1000000007', '        count += 1', '    return (sum * 1000 + count) % 1000000007']
     open(os.path.join(out, f'{module}.wy'), 'w').write('\n'.join(mod) + '\n')
     calls = [(r.randrange(40), r.randrange(40)) for _ in range(r.randint(1, 3))]
     lines = ['import console', f'import "{module}.wy"', f'import "u{tag}b/util.wy"', '',
              'fn helper(x: U64) -> U64:', '    return (x + 500) % 1000003', '',
              'fn secret(x: U64) -> U64:', '    return (x + 900) % 1000003', '',
-             'fn main(console: Console<Write>):', '    var bad: U64 = 0', '    var total: U64 = 0',
+             'fn main(console: Console<Write>):', '    let mut bad: U64 = 0', '    let mut total: U64 = 0',
              '    total = (total + helper(1) + secret(1) + util.pick(1)) % 1000000007']
     for n, (x, y) in enumerate(calls):
-        lines += [f'    var a{n}: U64 = 0', f'    var c{n}: U64 = 0', f'    for v in walk({x}, {y}):', f'        a{n} = (a{n} * 31 + v) % 1000000007', f'        c{n} += 1',
-                  f'    var b{n}: U64 = 0', f'    var d{n}: U64 = 0', f'    var s{n} = walk({x}, {y})', f'    for v in s{n}:', f'        b{n} = (b{n} * 31 + v) % 1000000007', f'        d{n} += 1',
+        lines += [f'    let mut a{n}: U64 = 0', f'    let mut c{n}: U64 = 0', f'    for v in walk({x}, {y}):', f'        a{n} = (a{n} * 31 + v) % 1000000007', f'        c{n} += 1',
+                  f'    let mut b{n}: U64 = 0', f'    let mut d{n}: U64 = 0', f'    let mut s{n} = walk({x}, {y})', f'    for v in s{n}:', f'        b{n} = (b{n} * 31 + v) % 1000000007', f'        d{n} += 1',
                   f'    let in_place{n} = (a{n} * 1000 + c{n}) % 1000000007', f'    let stepped{n} = (b{n} * 1000 + d{n}) % 1000000007',
                   f'    if in_place{n} != stepped{n} || in_place{n} != {module}.own({x}, {y}):', '        bad += 1',
                   f'    total = (total * 1000003 + in_place{n}) % 1000000007']
@@ -498,14 +498,14 @@ def program(r, k):
         count = r.randint(0, 40)
         lines += ['    let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, %d) else Err(e):' % r.randint(0, 8),
                   '        return',
-                  '    var items = move made',
+                  '    let mut items = made',
                   '    for k in 0..%d:' % count,
                   '        match items.push_mut(&allocator, (%s) %% 1000003):' % expr(r, names + ['k'], 2),
                   '            Ok:',
                   '                ()',
                   '            Err(back):',
                   '                console.line("full")',
-                  '    var total: U64 = 0',
+                  '    let mut total: U64 = 0',
                   '    for k in 0..items.len():',
                   '        match items.get(k):',
                   '            Ok(item):',
@@ -532,7 +532,7 @@ def program(r, k):
                 '    return Nothing', '']
         at = lines.index('fn main(console: Console<Write>):')
         lines[at:at] = head
-        lines += ['    var total: U64 = 0']
+        lines += ['    let mut total: U64 = 0']
         for k in range(r.randint(1, 6)):
             a1, a2, a3 = expr(r, names, 1), expr(r, names, 1), expr(r, names, 1)
             lines += ['    let p%d = Pair(%s %% 100000, %s %% 100000)' % (k, a1, a2),
@@ -547,7 +547,7 @@ def program(r, k):
         lines[0:0] = ['import string', 'import text']
         lines = [l.replace('fn main(console: Console<Write>):', 'fn main(console: Console<Write>, allocator: Allocator):') for l in lines]
         pieces = ['ab', 'é', 'héllo ', '€', '𝄞', 'xyz', '', 'aa']
-        lines += ['    let Ok(made): String = String.new(&allocator) else Err(e):', '        return', '    var s = move made']
+        lines += ['    let Ok(made): String = String.new(&allocator) else Err(e):', '        return', '    let mut s = made']
         for k in range(r.randint(1, 12)):
             if r.random() < 0.5:
                 lines.append('    if let Err(_) = s.push_text(&allocator, "%s"):' % r.choice(pieces))
@@ -557,7 +557,7 @@ def program(r, k):
         needle, repl = r.choice(pieces[:-2] + ['a']), r.choice(pieces)
         lines += ['    console.print_int(s.byte_len())',
                   '    console.print_int(s.scalar_count())',
-                  '    var check: U64 = 0',
+                  '    let mut check: U64 = 0',
                   '    for c in &s:',
                   '        check = (check * 31 + c) % 1000000007',
                   '    console.print_int(check)',

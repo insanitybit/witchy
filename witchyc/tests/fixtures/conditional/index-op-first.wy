@@ -5,8 +5,8 @@ fn bump(x: &mut U64) -> U64:
     return 100
 
 fn main(console: Console<Write>):
-    var a = [10, 20, 30]
-    var i: U64 = 0
+    let mut a = [10, 20, 30]
+    let mut i: U64 = 0
     let c = true
     a[i] += if c: bump(&mut i) else: 0
     console.print_int(a[0])

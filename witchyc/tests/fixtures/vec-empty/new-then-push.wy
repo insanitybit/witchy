@@ -3,7 +3,7 @@ import console
 import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var numbers: Vec<U64> = Vec.new()
+    let mut numbers: Vec<U64> = Vec.new()
     console.print_int(numbers.len())
     console.print_int(numbers.capacity())
     // No room yet: the element comes back and the vector is unchanged.

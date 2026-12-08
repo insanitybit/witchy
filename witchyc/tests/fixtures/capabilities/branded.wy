@@ -13,7 +13,7 @@ fn show(console: &Console<Write>, allocator: &Allocator, config: &ConfigDir):
             console.line("unreadable")
 
 fn main(console: Console<Write>, allocator: Allocator, root: Dir<Read>):
-    match config.config_dir(move root):
+    match config.config_dir(root):
         Ok(found):
             show(&console, &allocator, &found)
         Err(dir):

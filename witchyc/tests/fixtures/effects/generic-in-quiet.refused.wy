@@ -29,5 +29,5 @@ fn locked<R: Read>(reader: &mut R) -> U64:
         return reader.byte()
 
 fn main(console: Console<Write>):
-    var memory = Memory(0)
+    let mut memory = Memory(0)
     console.print_int(locked(&mut memory))

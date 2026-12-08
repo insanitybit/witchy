@@ -14,7 +14,7 @@ fn main(config: File<Read>, jwks: Console<Read>, args: Args, out: Console<Write>
     let Ok(document) = config.read_text_bounded(&allocator, 262144) else Err(reason):
         out.line("refused configuration")
         return Err(1)
-    using checked_file: String = move document:
+    using checked_file: String = document:
         return report(prepare(&checked_file, &jwks, &args, &out, &allocator), &out)
 
 fn report(result: Result<(), U64>, out: &Console<Write>) -> Result<(), U64>:
@@ -33,7 +33,7 @@ fn report(result: Result<(), U64>, out: &Console<Write>) -> Result<(), U64>:
 fn prepare(config: &String, jwks: &Console<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(selected_pin) = args.get(allocator, 0) else Err(reason):
         return Err(106)
-    using pin: String = move selected_pin:
+    using pin: String = selected_pin:
         using actual: String = digest_text(config.as_bytes(), allocator)?:
             if !pin.eq(&actual):
                 return Err(106)
@@ -45,8 +45,8 @@ fn prepare(config: &String, jwks: &Console<Read>, args: &Args, out: &Console<Wri
             return framed
 
 fn read_keys(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
-    var bytes: Vec<U8> = Vec.with_capacity(allocator, 262144)?
-    var next = input.next_byte()
+    let mut bytes: Vec<U8> = Vec.with_capacity(allocator, 262144)?
+    let mut next = input.next_byte()
     while next != 256:
         if bytes.len() == 262144:
             bytes.close()
@@ -55,9 +55,9 @@ fn read_keys(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64
             bytes.close()
             return Err(1)
         next = input.next_byte()
-    match String.from_utf8(move bytes):
+    match String.from_utf8(bytes):
         Ok(keys):
-            return Ok(move keys)
+            return Ok(keys)
         Err(invalid):
             invalid.close()
             return Err(1)

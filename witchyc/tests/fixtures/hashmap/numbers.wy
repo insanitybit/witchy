@@ -31,9 +31,9 @@ fn show(console: &Console<Write>, map: &HashMap<Key, U64>, key: U64):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<HashMap<Key, U64>, U64> = HashMap.new(&allocator, 8)
-    match move made:
+    match made:
         Ok(empty):
-            var map = move empty
+            let mut map = empty
             put(&console, &mut map, 1, 10)
             put(&console, &mut map, 2, 20)
             put(&console, &mut map, 3, 30)
@@ -55,7 +55,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(map.len())
             match map.resize(&allocator, 32):
                 Ok(grown):
-                    var large = move grown
+                    let mut large = grown
                     console.print_int(large.capacity())
                     show(&console, &large, 2)
                     show(&console, &large, 3)

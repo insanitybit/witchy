@@ -33,9 +33,9 @@ impl<T: Any> VacantCell<T>:
         proof:
             auto
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
-        match move allocation:
+        match allocation:
             Ok(storage):
-                return Ok(VacantCell(move storage))
+                return Ok(VacantCell(storage))
             Err(code):
                 return Err(code)
 
@@ -52,15 +52,15 @@ impl<T: Any> VacantCell<T>:
         ensures memory.cell(result.data, 0, item)
         proof:
             auto
-        var data = move empty.data
-        memory.init_unchecked(&mut data, 0, move item)
-        return OccupiedCell(move data)
+        let mut data = empty.data
+        memory.init_unchecked(&mut data, 0, item)
+        return OccupiedCell(data)
 
     pub fn close(empty: VacantCell<T>):
         ensures memory.released(old(empty.data))
         proof:
             auto
-        memory.release_allocation(move empty.data, 1)
+        memory.release_allocation(empty.data, 1)
 
 impl<T: Any> OccupiedCell<T>:
     pub fn pointer(value: &OccupiedCell<T>) -> *const T:
@@ -76,9 +76,9 @@ impl<T: Any> OccupiedCell<T>:
         ensures memory.cell(old(full.data), 0, result.value)
         proof:
             auto
-        var data = move full.data
+        let mut data = full.data
         let item = memory.take_unchecked(&mut data, 0)
-        return TakenCell(VacantCell(move data), move item)
+        return TakenCell(VacantCell(data), item)
 
     pub fn read(full: &OccupiedCell<T>) -> &T:
         ensures memory.cell(full.data, 0, result)

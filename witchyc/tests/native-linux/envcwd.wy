@@ -13,7 +13,7 @@ fn main(out: Console<Write>, exec: Exec, data: Dir<Read>):
     exec.raw_env_value_byte(U8.truncate(67))
     exec.raw_env_end()
     let r1 = exec.raw_run()
-    var br1 = r1.raw_out_byte()
+    let mut br1 = r1.raw_out_byte()
     while br1 < 256:
         out.print_byte(U8.truncate(br1))
         br1 = r1.raw_out_byte()
@@ -37,9 +37,9 @@ fn main(out: Console<Write>, exec: Exec, data: Dir<Read>):
     exec.raw_name_byte(U8.truncate(101))
     exec.raw_name_byte(U8.truncate(114))
     exec.raw_name_byte(U8.truncate(101))
-    exec.raw_cwd(move data)
+    exec.raw_cwd(data)
     let r3 = exec.raw_run()
-    var br3 = r3.raw_out_byte()
+    let mut br3 = r3.raw_out_byte()
     while br3 < 256:
         out.print_byte(U8.truncate(br3))
         br3 = r3.raw_out_byte()

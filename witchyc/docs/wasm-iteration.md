@@ -199,7 +199,7 @@ about method names, not a trait.
 
 In `for j in a..s.len():`, with `s` a shared slice of Copy elements, each read `s[j]` in the body
 has no test: the counter is below the length, read once before the loop, and a slice's length
-cannot change (no slice is held in a `var`, and the counter is not written in the body).
+cannot change (no slice is held in a `let mut`, and the counter is not written in the body).
 The checker uses the receiver's type at each marked read, including slices inferred
 from earlier local bindings. A range over a user type evaluates its start, calls the written
 `v.len()` once for its end, and uses the type's ordinary `index` method for each `v[j]`,

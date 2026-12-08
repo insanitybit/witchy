@@ -10,7 +10,7 @@ pub capability Table:
 
 pub fn open_table(net: &Net, name: U64) -> Result<Table, NetError>:
     let confined = net.only("db.example:5432")?
-    return Ok(Table(move confined, name))
+    return Ok(Table(confined, name))
 
 impl Table:
     // A query names a table; the handle answers only for its own.

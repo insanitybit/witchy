@@ -31,7 +31,7 @@ type Holder:
     acct: Account
 
 fn main(console: Console<Write>):
-    var a = Account.open(5)
-    var h = Holder(Account.open(1))
+    let mut a = Account.open(5)
+    let mut h = Holder(Account.open(1))
     a.trick(&mut h)
     console.print_int(h.acct.room())

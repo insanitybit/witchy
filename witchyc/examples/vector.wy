@@ -2,16 +2,16 @@ import vec
 
 fn exercise(allocator: &Allocator) -> U64:
     let excessive: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 18446744073709551615)
-    let Err(_) = move excessive else Ok(unexpected):
+    let Err(_) = excessive else Ok(unexpected):
         unexpected.close()
         return 112
     let created: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 0)
-    let Ok(initial) = move created else Err(_):
+    let Ok(initial) = created else Err(_):
         return 101
     if array_total(initial.as_slice()) != 0:
         initial.close()
         return 125
-    var vector = move initial
+    let mut vector = initial
     for i in 0..32:
         let Ok(_) = vector.push_mut(allocator, i) else Err(_):
             vector.close()
@@ -23,7 +23,7 @@ fn exercise(allocator: &Allocator) -> U64:
     if vector.len() != 32 || vector.capacity() != previous_capacity:
         vector.close()
         return 106
-    var checksum: U64 = 0
+    let mut checksum: U64 = 0
     for i in 0..32:
         let Ok(value) = vector.get(i) else Err(_):
             vector.close()
@@ -35,7 +35,7 @@ fn exercise(allocator: &Allocator) -> U64:
     let Err(_) = vector.get(32) else Ok(_):
         vector.close()
         return 113
-    var remaining: U64 = 32
+    let mut remaining: U64 = 32
     while remaining > 0:
         let Ok(value) = vector.take_last_mut() else Err(_):
             vector.close()
@@ -51,7 +51,7 @@ fn exercise(allocator: &Allocator) -> U64:
     return 41
 
 fn array_total(values: &[U64]) -> U64:
-    var total = 0
+    let mut total = 0
     for i in 0..values.len():
         total += values[i]
     return total
@@ -61,9 +61,9 @@ fn array_update(values: &mut [U64]):
     values[2] += 2
 
 fn array_check() -> U64:
-    var values: [U64; 3] = [1, 2, 3]
+    let mut values: [U64; 3] = [1, 2, 3]
     array_update(&mut values)
-    let moved = move values
+    let moved = values
     let repeated = [7; 4]
     if array_total(&repeated) != 28:
         return 126

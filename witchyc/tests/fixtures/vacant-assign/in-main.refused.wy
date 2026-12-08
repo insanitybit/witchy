@@ -14,10 +14,10 @@ fn main(out: Console<Write>, allocator: Allocator):
         Err(code):
             out.print_int(code)
         Ok(text):
-            var shelf: Shelf = Shelf(0, Vacant)
-            shelf.slot = Full(move text)
-            let Shelf(count, slot) = move shelf
-            match move slot:
+            let mut shelf: Shelf = Shelf(0, Vacant)
+            shelf.slot = Full(text)
+            let Shelf(count, slot) = shelf
+            match slot:
                 Vacant:
                     out.print_int(count)
                 Full(kept):

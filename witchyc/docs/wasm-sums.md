@@ -87,7 +87,7 @@ fn total(value: &Json) -> U64:
         Number(n):
             return *n
         Array(items):
-            var sum: U64 = 0
+            let mut sum: U64 = 0
             for item in items:
                 sum += total(item)
             return sum
@@ -177,7 +177,7 @@ match &shape:
 
 `Box(U64, U64)` holds the anonymous record `.{0: U64, 1: U64}`. `Box(3, 4)`
 makes that record; `Box(width, height):` binds it and opens it, by value with
-`let .{0: width, 1: height} = move held` and through a reference with one
+`let .{0: width, 1: height} = held` and through a reference with one
 `&(*held).N` per name. Nothing below the parser and the match rewrite knows
 about it: layout, ownership, storage in a Vec and generics are those of
 anonymous records. The same forms work in anonymous sums

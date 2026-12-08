@@ -15,11 +15,11 @@ gen fn readings(count: U64) -> U64:
     for k in 0..count:
         match reading(k):
             Value(v):
-                var seen: U64 = v
+                let mut seen: U64 = v
                 yield seen
                 yield seen + 1
             Missing:
-                var gap: U64 = k
+                let mut gap: U64 = k
                 yield 900 + gap
     yield 0
 

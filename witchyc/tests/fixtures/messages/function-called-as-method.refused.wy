@@ -7,6 +7,6 @@ import span
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var text = move made
+    let mut text = made
     console.write_span(text.span())
     text.close()

@@ -22,7 +22,7 @@ fn forward(p: &mut U64) -> U64:
     return read(p)
 
 fn main(console: Console<Write>):
-    var x = 41
+    let mut x = 41
     console.print_int(forward(&mut x))
 ```
 

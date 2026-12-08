@@ -13,7 +13,7 @@ pub trait Make<X>:
 pub derive Wr:
     impl Make<For> for Self:
         fn made(self: &Self, base: For) -> For:
-            var t = base
+            let mut t = base
             t.v = (*self).a
             return t
 

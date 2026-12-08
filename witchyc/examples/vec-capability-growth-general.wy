@@ -2,9 +2,9 @@ import vec
 
 fn main(token: Console<Write>, allocator: Allocator):
     let allocation: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move allocation:
+    match allocation:
         Ok(empty):
-            var vector = move empty
+            let mut vector = empty
             match vector.push_mut(&allocator, 73):
                 Ok:
                     match vector.reserve_mut(&allocator, 3):

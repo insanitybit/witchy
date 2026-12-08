@@ -26,7 +26,7 @@ impl<T: Any> Holder<T>:
         let cell = (*holder).held.take()
         let seen = holder.peek()
         (*holder).mark = memory.null_ptr()
-        return move cell
+        return cell
 
 nopanic fn main(a: Allocator, out: Console<Write>):
     out.print_int(1)

@@ -8,17 +8,17 @@ private function cannot call main or manufacture entry authority.
 
 ```text
 fn relay(c: Console<Write>) -> Console<Write>:
-    return move c
+    return c
 
 fn log(c: &Console<Write>, n: U64):
     c.print_int(n)
 
 fn main(console: Console<Write>):
-    var output = relay(move console)
+    let mut output = relay(console)
     log(&output, 1)
-    output = relay(move output)
+    output = relay(output)
     output.print_int(2)
-    discard(move output)
+    discard(output)
 ```
 
 Printing uses any properly typed, available owned Console name or shared Console
@@ -31,10 +31,10 @@ source value can authorize itself or add external rights.
 
 ## Moves, availability and scopes
 
-`move name` transfers a noncopyable binding. A plain name read cannot copy an
+`name` transfers a noncopyable binding. A plain name read cannot copy an
 affine Console or an affine Result. Calls and constructors may produce fresh
 owned rvalues directly. Moving a Copy binding keeps ordinary copy semantics.
-`discard(move value)` consumes discardable authority; the builtin is reserved
+`discard(value)` consumes discardable authority; the builtin is reserved
 against selected declarations and respects local shadows. It does not revoke a
 host grant, close a heap resource or promise a destructor callback.
 
@@ -49,7 +49,7 @@ merge only continuing paths. A returned branch cannot poison a still-live owner
 on the other path. Bindings created by a scope expire/remove their own logical
 slots while outer move effects survive. All selected/unreachable source remains
 checked. Mutable owner replacement checks/evaluates its RHS before marking the
-slot available again, so `slot = relay(move slot)` works; a rejected RHS never
+slot available again, so `slot = relay(slot)` works; a rejected RHS never
 resurrects availability. Replacement is limited to mutable local owner slots,
 not references/projections.
 
@@ -76,12 +76,12 @@ cleanup and flow rules exist.
 `&Console<Write>` parameters, temporary arguments and forwarding are supported;
 mutable Console references are refused. Printing implicitly shares its receiver
 through evaluation of ALL arguments. Thus
-`console.print_int(close(move console))` refuses. An earlier `&console` argument
+`console.print_int(close(console))` refuses. An earlier `&console` argument
 likewise blocks a later/nested move of the same owner. Borrowing moved or maybe
 moved authority refuses.
 
 A borrowed Console cannot be dereferenced, moved or copied into an owned source
-value: `return *p`, `move p` and `move *p` refuse. A private physical frame load
+value: `return *p`, `p` and `*p` refuse. A private physical frame load
 used by the checked print intrinsic is only carrier access under shared
 permission. References still cannot be stored or returned.
 
@@ -99,15 +99,15 @@ A Result is Copy only when both alternatives are Copy. A Console alternative
 makes the whole Result affine; both supported alternatives must be explicitly
 discardable for implicit expiry. Constructors consume only their active owner.
 Inactive machine zeroes are physical ABI padding, never owners or cleanup inputs.
-Noncopyable Result names require `move` when passed, returned or matched:
+Noncopyable Result names are moved when passed, returned or matched:
 
 ```text
 fn unwrap(r: Result<Console<Write>, Console<Write>>) -> Console<Write>:
-    match move r:
+    match r:
         Ok(output):
-            return move output
+            return output
         Err(output):
-            return move output
+            return output
 ```
 
 Match consumes the result and introduces an available owner only inside the

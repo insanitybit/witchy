@@ -11,15 +11,15 @@ type Heap<T>:
 impl<T: Any + Before + Discard> Heap<T>:
     pub fn new(allocator: &Allocator) -> Result<Heap<T>, U64>:
         let items: Vec<T> = Vec.with_capacity(allocator, 8)?
-        return Ok(Heap(move items))
+        return Ok(Heap(items))
 
     pub fn len(heap: &Heap<T>) -> U64:
         return heap.items.len()
 
     // Adds `item`; Err gives it back when there is no room.
     pub fn push(heap: &mut Heap<T>, allocator: &Allocator, item: T) -> Result<(), T>:
-        (*heap).items.push_mut(allocator, move item)?
-        var at = (*heap).items.len() - 1
+        (*heap).items.push_mut(allocator, item)?
+        let mut at = (*heap).items.len() - 1
         while at > 0:
             let parent = (at - 1) / 2
             if !precedes(&(*heap).items, at, parent):
@@ -36,19 +36,19 @@ impl<T: Any + Before + Discard> Heap<T>:
         let _ = (*heap).items.exchange(0, count - 1)
         let first = (*heap).items.take_last_mut()?
         let size = count - 1
-        var at: U64 = 0
+        let mut at: U64 = 0
         while at * 2 + 1 < size:
-            var child = at * 2 + 1
+            let mut child = at * 2 + 1
             if child + 1 < size && precedes(&(*heap).items, child + 1, child):
                 child += 1
             if !precedes(&(*heap).items, child, at):
-                return Ok(move first)
+                return Ok(first)
             let _ = (*heap).items.exchange(at, child)
             at = child
-        return Ok(move first)
+        return Ok(first)
 
     pub fn close(heap: Heap<T>):
-        let Heap(items) = move heap
+        let Heap(items) = heap
         items.discard()
 
 type Step derive(Discard):
@@ -62,9 +62,9 @@ impl Before for Step:
 fn cheapest(allocator: &Allocator, costs: &[U64], width: U64) -> Result<U64, U64>:
     let cells = costs.len()
     let infinity: U64 = 1000000
-    var best: [U64; 25] = [1000000; 25]
+    let mut best: [U64; 25] = [1000000; 25]
     best[0] = 0
-    var heap: Heap<Step> = Heap.new(allocator)?
+    let mut heap: Heap<Step> = Heap.new(allocator)?
     match heap.push(allocator, Step(0, 0)):
         Ok:
             ()
@@ -80,7 +80,7 @@ fn cheapest(allocator: &Allocator, costs: &[U64], width: U64) -> Result<U64, U64
         let row = step.cell / width
         let column = step.cell % width
         for direction in 0..4:
-            var next = cells
+            let mut next = cells
             if direction == 0 && row > 0:
                 next = step.cell - width
             if direction == 1 && row + 1 < cells / width:

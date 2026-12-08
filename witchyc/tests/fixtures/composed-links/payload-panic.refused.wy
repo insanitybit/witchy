@@ -8,7 +8,7 @@ impl Discard for Item:
         unreachable
 
 nopanic fn main(a: Allocator):
-    var list: DoublyLinkedList<Item> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<Item> = DoublyLinkedList.new()
     match list.push_back(&a, Item(1)):
         Some(rejected):
             return list.close()

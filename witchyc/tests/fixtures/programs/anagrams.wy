@@ -8,7 +8,7 @@ import "../../../library/wasm-string.wy"
 
 // The word's letters in order: the same for every anagram of it.
 fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:
-    using var letters: Vec<U64> = Vec.with_capacity(allocator, word.byte_len())?:
+    using mut letters: Vec<U64> = Vec.with_capacity(allocator, word.byte_len())?:
         for index in 0..word.byte_len():
             match letters.push_mut(allocator, word.byte_or_end(index)):
                 Ok(done):
@@ -16,25 +16,25 @@ fn key(allocator: &Allocator, word: &String) -> Result<String, U64>:
                 Err(back):
                     return Err(1)
         sort(&mut letters)
-        using var made = String.new(allocator)?:
+        using mut made = String.new(allocator)?:
             for letter in &letters:
                 if let Err(_) = made.push(allocator, *letter):
                     return Err(1)
-            return Ok(move made)
+            return Ok(made)
 
 // Files the word under its key. False: no room; the word is closed.
 fn file(groups: &mut HashMap<String, Vec<String>>, allocator: &Allocator, word: String) -> Bool:
     let made = key(allocator, &word)
-    let name = match move made:
+    let name = match made:
         Ok(name):
-            move name
+            name
         Err(reason):
             word.close()
             return false
     match groups.get_mut(&name):
         Ok(group):
             name.close()
-            match group.push_mut(allocator, move word):
+            match group.push_mut(allocator, word):
                 Ok(done):
                     return true
                 Err(back):
@@ -42,14 +42,14 @@ fn file(groups: &mut HashMap<String, Vec<String>>, allocator: &Allocator, word: 
                     return false
         Err(missing):
             ()
-    var group: Vec<String> = match Vec.with_capacity(allocator, 2):
+    let mut group: Vec<String> = match Vec.with_capacity(allocator, 2):
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             name.close()
             word.close()
             return false
-    match group.push_mut(allocator, move word):
+    match group.push_mut(allocator, word):
         Ok(done):
             ()
         Err(back):
@@ -57,7 +57,7 @@ fn file(groups: &mut HashMap<String, Vec<String>>, allocator: &Allocator, word: 
             name.close()
             group.discard()
             return false
-    match groups.put(allocator, move name, move group):
+    match groups.put(allocator, name, group):
         Ok(done):
             return true
         Err(entry):
@@ -66,15 +66,15 @@ fn file(groups: &mut HashMap<String, Vec<String>>, allocator: &Allocator, word: 
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let made: Result<HashMap<String, Vec<String>>, U64> = HashMap.new(&allocator, 8)
-    var groups = match move made:
+    let mut groups = match made:
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             return
     while true:
-        var word = match String.new(&allocator):
+        let mut word = match String.new(&allocator):
             Ok(empty):
-                move empty
+                empty
             Err(reason):
                 break
         match input.read_line(&allocator, &mut word):
@@ -82,7 +82,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 if word.byte_len() == 0:
                     word.close()
                     continue
-                if !file(&mut groups, &allocator, move word):
+                if !file(&mut groups, &allocator, word):
                     break
             _:
                 word.close()

@@ -16,13 +16,13 @@ sealed type Bag:
 impl Bag:
     fn set(bag: Bag) -> Bag:
         ensures result.count == 0
-        var mine = move bag
+        let mut mine = bag
         match mine.items.at_mut(0):
             Ok(slot):
                 *slot = 1
             Err(code):
                 ()
-        return move mine
+        return mine
 
 fn main(console: Console<Write>):
     console.print_int(1)

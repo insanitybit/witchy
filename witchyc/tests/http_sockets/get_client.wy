@@ -3,7 +3,7 @@ import http
 
 fn main(output: Console<Write>, network: Net, allocator: Allocator):
     let received = http.get(&network, &allocator, "TEST_ADDRESS", "TEST_ADDRESS", "/sample")
-    match move received:
+    match received:
         Ok(reply):
             output.print_int(reply.status)
             output.write_string(&reply.body)

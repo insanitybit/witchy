@@ -30,7 +30,7 @@ pub fn challenge_envelope(intent: &String, out: &mut String, random: &Rand, allo
     out.push_text(allocator, "{\"intent\":")?
     out.push_part(allocator, intent, 0, intent.byte_len())?
     out.push_text(allocator, ",\"nonce\":\"")?
-    var entropy: [U8; 32] = [0; 32]
+    let mut entropy: [U8; 32] = [0; 32]
     for index in 0..4:
         let word = random.next_u64()
         for offset in 0..8:
@@ -40,7 +40,7 @@ pub fn challenge_envelope(intent: &String, out: &mut String, random: &Rand, allo
 
 pub fn approval_envelope(coordinate: ReviewCoordinate, pin: &String, expiry: U64, out: &mut String, random: &Rand, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 512)?
-    var intent = move empty
+    let mut intent = empty
     let prepared = approval_intent(coordinate, pin, expiry, &mut intent, allocator)
     let checked = finish(prepared, &intent, out, random, allocator)
     intent.close()
@@ -52,7 +52,7 @@ fn finish(prepared: Result<(), U64>, intent: &String, out: &mut String, random: 
 
 pub fn bind_challenge_token(bindings: &mut String, label: Text, envelope: &String, allocator: &Allocator) -> Result<(), U64>:
     let parsed = parse_release_json(envelope, allocator)?
-    var hash: [U8; 48] = [0; 48]
+    let mut hash: [U8; 48] = [0; 48]
     let checked = challenge(&parsed, &mut hash, allocator)
     parsed.discard()
     if let Err(reason) = checked:

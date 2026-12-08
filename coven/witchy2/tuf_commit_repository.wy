@@ -26,7 +26,7 @@ fn main(mirror: Dir, input: Console<Read>, out: Console<Write>, err: Stderr, all
 fn frame(input: &Console<Read>, allocator: &Allocator, limit: U64) -> Result<String, U64>:
     let Ok(value) = input.read_text_frame(allocator, limit) else Err(_):
         return Err(1)
-    return Ok(move value)
+    return Ok(value)
 
 fn commit(mirror: &Dir, input: &Console<Read>, allocator: &Allocator) -> Result<(), U64>:
     using version: String = frame(input, allocator, 32)?:
@@ -47,7 +47,7 @@ fn check_baseline(mirror: &Dir<Read>, expected: Span, allocator: &Allocator) -> 
         Ok(file):
             let Ok(bytes) = file.read_text_bounded(allocator, metadata_limit(Timestamp)) else Err(_):
                 return Err(2)
-            using current: String = move bytes:
+            using current: String = bytes:
                 using actual: String = digest_text(current.as_bytes(), allocator)?:
                     if actual.span().same(expected):
                         return Ok(())
@@ -68,7 +68,7 @@ fn create_directory(mirror: &Dir<Write>, path: &str) -> Result<(), U64>:
             return Err(1)
 
 fn install_objects(mirror: &Dir, input: &Console<Read>, count: U64, allocator: &Allocator) -> Result<(), U64>:
-    var order = PublicationOrder(0, 0)
+    let mut order = PublicationOrder(0, 0)
     for _ in 0..count:
         using header: String = frame(input, allocator, 256)?:
             let Ok(fields) = header.span().split(' ') else Err(_):
@@ -78,18 +78,18 @@ fn install_objects(mirror: &Dir, input: &Console<Read>, count: U64, allocator: &
                 return Err(1)
             order = next
             let length = bounded_length(fields.tail, 2097152)?
-            using var bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
+            using mut bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
                 if let Err(_) = input.read_exact(bytes.as_mut_slice()):
                     return Err(1)
                 install_immutable(mirror, fields.head, bytes.as_slice(), next.group == 0, allocator)?
     using header: String = frame(input, allocator, 5)?:
         let length = bounded_length(header.span(), metadata_limit(Timestamp))?
-        using var bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
+        using mut bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
             if let Err(_) = input.read_exact_to_end(bytes.as_mut_slice()):
                 return Err(1)
             let Ok(timestamp) = mirror.create("metadata/timestamp.json") else Err(_):
                 return Err(1)
-            return finish(move timestamp, bytes.as_slice())
+            return finish(timestamp, bytes.as_slice())
 
 fn bounded_length(value: Span, maximum: U64) -> Result<U64, U64>:
     let length = value.parse_u64()?
@@ -103,7 +103,7 @@ fn install_immutable(mirror: &Dir, path: Span, bytes: &[U8], target: Bool, alloc
     using name: String = path.to_string(allocator)?:
         match mirror.open_path(&name):
             Ok(file):
-                using var previous: Vec<U8> = Vec.filled(allocator, bytes.len(), 0)?:
+                using mut previous: Vec<U8> = Vec.filled(allocator, bytes.len(), 0)?:
                     let read = file.read_to_end_into(previous.as_mut_slice())
                     file.close()
                     let Ok(length) = read else Err(_):
@@ -114,7 +114,7 @@ fn install_immutable(mirror: &Dir, path: Span, bytes: &[U8], target: Bool, alloc
             Err(NotFound):
                 let Ok(file) = mirror.create_new(name.as_str()) else Err(_):
                     return Err(1)
-                return finish(move file, bytes)
+                return finish(file, bytes)
             Err(_):
                 return Err(1)
 
@@ -130,9 +130,9 @@ fn check_target(mirror: &Dir, path: Span, bytes: &[U8], allocator: &Allocator) -
             return Err(1)
         let listed = package.list(allocator)
         package.close()
-        let Ok(names) = move listed else Err(_):
+        let Ok(names) = listed else Err(_):
             return Err(1)
-        using listing: String = move names:
+        using listing: String = names:
             return compare_target_names(listing.span(), parts.tail)
 
 fn compare_target_names(listing: Span, intended: Span) -> Result<(), U64>:

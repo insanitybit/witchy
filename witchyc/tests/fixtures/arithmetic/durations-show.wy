@@ -9,7 +9,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print("")
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     if let Ok(_) = text.push_format(&allocator, "waited ${3s + 400ms}"):
         console.write_string(&text)
         console.print("")

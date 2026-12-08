@@ -1,11 +1,11 @@
 fn main(out: Console<Write>, a: Allocator):
     let n: U64 = 27
     let result: Result<Box<U64>, U64> = memory.try_box(&a, n)
-    match move result:
+    match result:
         Err(original):
             out.print_int(original)
         Ok(owner):
-            var x = move owner
+            let mut x = owner
             let address = memory.ptr_address(memory.as_ptr(&x))
             if address != 0 && address % 8 == 0:
                 out.print_int(1)
@@ -13,4 +13,4 @@ fn main(out: Console<Write>, a: Allocator):
                 out.print_int(0)
             let loan = memory.box_mut(&mut x)
             *loan = 43
-            out.print_int(memory.unbox(move x))
+            out.print_int(memory.unbox(x))

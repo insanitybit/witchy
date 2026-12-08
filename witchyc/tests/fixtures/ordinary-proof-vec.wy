@@ -6,7 +6,7 @@ type Item:
 
 fn three<T>(allocator: &Allocator, first: T, second: T, third: T) -> Result<Vec<T>, U64>:
     let made: Result<Vec<T>, U64> = Vec.with_capacity(allocator, 1)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         return Err(code)
     let Ok(one) = empty.push(allocator, first) else Err(failed):
         failed.vector.close()
@@ -17,7 +17,7 @@ fn three<T>(allocator: &Allocator, first: T, second: T, third: T) -> Result<Vec<
     let Ok(three) = two.push(allocator, third) else Err(failed):
         failed.vector.close()
         return Err(3)
-    return Ok(move three)
+    return Ok(three)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let first = Item(U8.truncate(7), 18446744073709551615)
@@ -31,7 +31,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         unexpected.close()
         unreachable
     console.print_int(U8.to_u64(refused.item.byte))
-    let mut_owner = move refused.vector
+    let mut_owner = refused.vector
     for index in 0..mut_owner.len():
         let Ok(item) = mut_owner.get(index) else Err(_):
             unreachable

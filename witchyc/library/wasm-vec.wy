@@ -24,9 +24,9 @@ impl<T: Any> Vec<T>:
         proof:
             auto
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-        match move allocation:
+        match allocation:
             Ok(buffer):
-                return Ok(Vec(move buffer, 0, Usize.checked(requested)))
+                return Ok(Vec(buffer, 0, Usize.checked(requested)))
             Err(allocation_error):
                 return Err(allocation_error)
 
@@ -38,7 +38,7 @@ impl<T: Any> Vec<T>:
         proof:
             auto
         let buffer: Allocation<T> = memory.empty_allocation()
-        return Vec(move buffer, 0, 0)
+        return Vec(buffer, 0, 0)
 
     // How many elements it holds.
     pub fn len(value: &Vec<T>) -> U64:
@@ -210,7 +210,7 @@ impl Vec<U8>:
         let length = (*vector).length
         if from >= length:
             return 0
-        var take = length - from
+        let mut take = length - from
         if take > count:
             take = count
         if take > 8:
@@ -237,9 +237,9 @@ impl<T> Vec<T>:
             auto
         let length = input.length
         let capacity = input.capacity
-        var buffer = move input.data
+        let mut buffer = input.data
         memory_take_prefix(&mut buffer, length)
-        prefix_release_empty(move buffer, capacity)
+        prefix_release_empty(buffer, capacity)
 
 impl<T: Any> Vec<T>:
     // Release an empty Vec. Err: it is not empty, and comes back.
@@ -254,9 +254,9 @@ impl<T: Any> Vec<T>:
         proof:
             auto
         if input.length != 0:
-            return Err(move input)
+            return Err(input)
         let capacity = input.capacity
-        memory.release_allocation(move input.data, capacity)
+        memory.release_allocation(input.data, capacity)
         return Ok(())
 
     // Append into room already there, by value. Err: no room left; both come back.
@@ -276,13 +276,13 @@ impl<T: Any> Vec<T>:
                 memory.unchanged(back.vector.data, old(input.data))
         proof:
             auto
-        var vector = move input
+        let mut vector = input
         let index = vector.length
         if index < vector.capacity:
-            memory.init_unchecked(&mut vector.data, index, move item)
+            memory.init_unchecked(&mut vector.data, index, item)
             vector.length = index + 1
-            return Ok(move vector)
-        return Err(VecPushError(move vector, move item))
+            return Ok(vector)
+        return Err(VecPushError(vector, item))
 
     // Take the last element out, by value. Err: it is empty, and comes back.
     pub fn take_last(input: Vec<T>) -> Result<VecTaken<T>, Vec<T>>:
@@ -302,12 +302,12 @@ impl<T: Any> Vec<T>:
                 memory.unchanged(back.data, old(input.data))
         proof:
             auto
-        var vector = move input
+        let mut vector = input
         match Vec.take_last_mut(&mut vector):
             Ok(item):
-                return Ok(VecTaken(move vector, move item))
+                return Ok(VecTaken(vector, item))
             Err(code):
-                return Err(move vector)
+                return Err(vector)
 
 // Move the first `count` values of one buffer into the same cells of another.
 // Nothing is copied, so the values may own storage.
@@ -334,7 +334,7 @@ fn prefix_release_empty<T: Any>(input: Allocation<T>, capacity: U64):
     ensures memory.released(old(input))
     proof:
         auto
-    memory.release_allocation(move input, capacity)
+    memory.release_allocation(input, capacity)
     return
 
 impl<T: Any> Vec<T>:
@@ -356,18 +356,18 @@ impl<T: Any> Vec<T>:
             auto
         let logical_length = input.length
         if requested <= input.capacity:
-            return Ok(move input)
+            return Ok(input)
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-        match move allocation:
+        match allocation:
             Ok(fresh):
-                var new_buffer = move fresh
+                let mut new_buffer = fresh
                 let old_capacity = input.capacity
-                var old_buffer = move input.data
+                let mut old_buffer = input.data
                 memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length)
-                prefix_release_empty(move old_buffer, old_capacity)
-                return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested)))
+                prefix_release_empty(old_buffer, old_capacity)
+                return Ok(Vec(new_buffer, logical_length, Usize.checked(requested)))
             Err(allocation_error):
-                return Err(move input)
+                return Err(input)
 
     // Append, growing when full, by value. Err: no room; both come back.
     pub fn push(input: Vec<T>, allocator: &Allocator, item: T) -> Result<Vec<T>, VecPushError<T>>:
@@ -384,16 +384,16 @@ impl<T: Any> Vec<T>:
         let logical_length = input.length
         let actual_capacity: U64 = input.capacity
         if logical_length < actual_capacity:
-            return Vec.push_spare(move input, move item)
+            return Vec.push_spare(input, item)
         // Full: grow to twice the capacity and one more, so an empty vector grows too.
         if actual_capacity > 9223372036854775806:
-            return Err(VecPushError(move input, move item))
+            return Err(VecPushError(input, item))
         let requested = actual_capacity + actual_capacity + 1
-        match Vec.reserve(move input, allocator, requested):
+        match Vec.reserve(input, allocator, requested):
             Ok(grown):
-                return Vec.push_spare(move grown, move item)
+                return Vec.push_spare(grown, item)
             Err(original):
-                return Err(VecPushError(move original, move item))
+                return Err(VecPushError(original, item))
 
     // Append into room already there. Err: no room left, and the item comes back.
     pub fn push_spare_mut(vector: &mut Vec<T>, item: T) -> Result<(), T>:
@@ -412,10 +412,10 @@ impl<T: Any> Vec<T>:
             auto
         let index = (*vector).length
         if index < (*vector).capacity:
-            memory.init_unchecked(&mut (*vector).data, index, move item)
+            memory.init_unchecked(&mut (*vector).data, index, item)
             (*vector).length = index + 1
             return Ok(())
-        return Err(move item)
+        return Err(item)
 
     // Move the last element out. Err(2): the vector is empty.
     pub fn take_last_mut(vector: &mut Vec<T>) -> Result<T, U64>:
@@ -440,7 +440,7 @@ impl<T: Any> Vec<T>:
         let index = length - 1
         let item = memory.take_unchecked(&mut (*vector).data, index)
         (*vector).length = index
-        return Ok(move item)
+        return Ok(item)
 
     // Put `item` where the element at `index` was and hand that element back.
     // Err: there is no such element; the item comes back.
@@ -460,9 +460,9 @@ impl<T: Any> Vec<T>:
         proof:
             auto
         if index < (*vector).length:
-            let before = memory.replace_unchecked(&mut (*vector).data, index, move item)
-            return Ok(move before)
-        return Err(move item)
+            let before = memory.replace_unchecked(&mut (*vector).data, index, item)
+            return Ok(before)
+        return Err(item)
 
 impl<T> Vec<T>:
     // Drop trailing items until at most `length` remain. Returns early, without
@@ -476,8 +476,8 @@ impl<T> Vec<T>:
         proof:
             auto
         if input.length < length:
-            return move input
-        var vector = move input
+            return input
+        let mut vector = input
         while vector.length > length:
             invariant memory.same_allocation(vector.data, old(input.data))
             invariant vector.length <= old(input.length)
@@ -485,12 +485,12 @@ impl<T> Vec<T>:
             invariant memory.equal_prefix(vector.data, old(input.data), vector.length)
             invariant vector.capacity == old(input.capacity)
             invariant memory.prefix(vector.data, vector.length, vector.capacity)
-            match Vec.take_last(move vector):
+            match Vec.take_last(vector):
                 Ok(taken):
-                    vector = move taken.vector
+                    vector = taken.vector
                 Err(back):
-                    return move back
-        return move vector
+                    return back
+        return vector
 
 impl<T> Vec<T>:
     // A vector of `count` copies of `item`. Err(1): no room.
@@ -503,12 +503,12 @@ impl<T> Vec<T>:
         proof:
             auto
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, count)
-        match move allocation:
+        match allocation:
             Ok(data):
                 let size = Usize.checked(count)
-                var buffer = move data
+                let mut buffer = data
                 memory_fill(&mut buffer, count, item)
-                return Ok(Vec(move buffer, size, size))
+                return Ok(Vec(buffer, size, size))
             Err(code):
                 return Err(code)
 
@@ -625,11 +625,11 @@ impl<T: Any> Vec<T>:
 
     // Push into room that is known to be there. Without room this never returns.
     pub fn put_back(vector: &mut Vec<T>, item: T):
-        match vector.push_spare_mut(move item):
+        match vector.push_spare_mut(item):
             Ok(done):
                 return
             Err(back):
-                vector.put_back(move back)
+                vector.put_back(back)
 
     // Exchange the elements at two indexes, owners included. Err(1): one of them is
     // not an element; nothing has changed. The last element is held while the two
@@ -646,19 +646,19 @@ impl<T: Any> Vec<T>:
             return Ok(())
         // Each way ends with its own return: the proof follows the length down each alone.
         let taken: Result<T, U64> = vector.take_last_mut()
-        match move taken:
+        match taken:
             Ok(item):
-                var held = move item
+                let mut held = item
                 if first == count - 1:
                     vector.trade(second, &mut held)
-                    return vector.put_held(move held)
+                    return vector.put_held(held)
                 if second == count - 1:
                     vector.trade(first, &mut held)
-                    return vector.put_held(move held)
+                    return vector.put_held(held)
                 vector.trade(first, &mut held)
                 vector.trade(second, &mut held)
                 vector.trade(first, &mut held)
-                return vector.put_held(move held)
+                return vector.put_held(held)
             Err(code):
                 return Err(1)
 
@@ -670,11 +670,11 @@ impl<T: Any> Vec<T>:
         ensures vector.capacity() == old(vector.capacity())
         proof:
             auto
-        match vector.push_spare_mut(move held):
+        match vector.push_spare_mut(held):
             Ok(done):
                 return Ok(())
             Err(back):
-                vector.put_back(move back)
+                vector.put_back(back)
                 return Ok(())
 
     // Make room for at least `requested` elements. Err(1): the allocator had no
@@ -694,18 +694,18 @@ impl<T: Any> Vec<T>:
             return Ok(())
         // An empty Vec stands where the real one was while `reserve` holds it by value.
         // Making it takes no allocator and cannot fail.
-        var held: Vec<T> = Vec.new()
+        let mut held: Vec<T> = Vec.new()
         memory.exchange(vector, &mut held)
         match held.reserve(allocator, requested):
             Ok(grown):
-                var back = move grown
+                let mut back = grown
                 memory.exchange(vector, &mut back)
-                prefix_release_empty(move back.data, 0)
+                prefix_release_empty(back.data, 0)
                 return Ok(())
             Err(original):
-                var back = move original
+                let mut back = original
                 memory.exchange(vector, &mut back)
-                prefix_release_empty(move back.data, 0)
+                prefix_release_empty(back.data, 0)
                 return Err(1)
 
     // Append, doubling the capacity when the vector is full. Err: the allocator
@@ -725,10 +725,10 @@ impl<T: Any> Vec<T>:
         if vector.len() == capacity:
             // Past this, doubling would leave the range of U64.
             if capacity > 4611686018427387903:
-                return Err(move item)
+                return Err(item)
             if let Err(code) = vector.reserve_mut(allocator, capacity * 2 + 4):
-                return Err(move item)
-        return vector.push_spare_mut(move item)
+                return Err(item)
+        return vector.push_spare_mut(item)
 
 impl<T: Any> Vec<T>:
     // `&v[i]`: a reference to the element at `index`; past the end the run stops, as `v[i]`.
@@ -783,45 +783,45 @@ impl<T: Any> Vec<T>:
     pub fn remove_at(vector: &mut Vec<T>, index: U64) -> Result<T, U64>:
         if index >= vector.len():
             return Err(1)
-        var held = match vector.take_last_mut():
+        let mut held = match vector.take_last_mut():
             Ok(item):
-                move item
+                item
             Err(code):
                 return Err(1)
         // The last element goes in at the end of the run and each one before it moves down.
-        var at = vector.len()
+        let mut at = vector.len()
         while at > index:
             at -= 1
             vector.trade(at, &mut held)
-        return Ok(move held)
+        return Ok(held)
 
     // Put `item` in at `index` (up to the length); those from there move up one. Err: `index`
     // is past the end, or there is no room, and the item comes back.
     pub fn insert_at(vector: &mut Vec<T>, allocator: &Allocator, index: U64, item: T) -> Result<(), T>:
         if index > vector.len():
-            return Err(move item)
+            return Err(item)
         let end = vector.len()
-        vector.push_mut(allocator, move item)?
+        vector.push_mut(allocator, item)?
         if index == end:
             return Ok(())
-        var held = match vector.take_last_mut():
+        let mut held = match vector.take_last_mut():
             Ok(back):
-                move back
+                back
             Err(code):
                 unreachable
         for at in index..end:
             vector.trade(at, &mut held)
         // The last element, back at the end: the room is there, as it was a moment ago.
-        vector.put_back(move held)
+        vector.put_back(held)
         return Ok(())
 
     // The elements in the opposite order.
     pub fn reverse(vector: &mut Vec<T>):
         if vector.len() < 2:
             return
-        var held = match vector.take_last_mut():
+        let mut held = match vector.take_last_mut():
             Ok(item):
-                move item
+                item
             Err(code):
                 return
         let rest = vector.len()
@@ -830,7 +830,7 @@ impl<T: Any> Vec<T>:
         // The one held goes first; the rest move up one, and the last of them is held.
         for at in 0..rest:
             vector.trade(at, &mut held)
-        vector.put_back(move held)
+        vector.put_back(held)
 
 impl<T> Vec<T>:
     // Append a copy of each of `other`'s elements, in order. Room is made once (at least double,
@@ -839,7 +839,7 @@ impl<T> Vec<T>:
         let count = other.len()
         let length = vector.len()
         if count > vector.capacity() - length:
-            var wanted = length + count
+            let mut wanted = length + count
             if wanted < vector.capacity() * 2:
                 wanted = vector.capacity() * 2
             vector.reserve_mut(allocator, wanted)?
@@ -908,12 +908,12 @@ impl Vec<U8>:
         if byte >= 128:
             return Err(2)
         let made: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, count)
-        match move made:
+        match made:
             Ok(empty):
-                let Vec(data, length, capacity) = move empty
-                var buffer = move data
+                let Vec(data, length, capacity) = empty
+                let mut buffer = data
                 fill_ascii_prefix(&mut buffer, count, byte)
-                return Ok(Vec(move buffer, capacity, capacity))
+                return Ok(Vec(buffer, capacity, capacity))
             Err(code):
                 return Err(code)
 
@@ -1003,7 +1003,7 @@ impl Vec<U8>:
 // Each item is discarded, the last first, and the memory given back.
 impl<T: Any + Discard> Discard for Vec<T>:
     fn discard(self: Vec<T>):
-        var rest = self
+        let mut rest = self
         while rest.len() > 0:
             match rest.take_last_mut():
                 Ok(item):

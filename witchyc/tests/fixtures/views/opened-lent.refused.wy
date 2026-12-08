@@ -4,7 +4,7 @@ type Pair:
     right: U64
 
 fn main(console: Console<Write>):
-    var n: U64 = 4
+    let mut n: U64 = 4
     let pair = Pair(&n, 5)
     let Pair(left, right) = pair
     n += 1

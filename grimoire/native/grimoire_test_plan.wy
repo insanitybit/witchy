@@ -16,11 +16,11 @@ type PlanMode:
     selected: Bool
 
 fn read_mode(args: &Args, allocator: &Allocator) -> Result<PlanMode, U64>:
-    var mode = PlanMode(false, false, false)
+    let mut mode = PlanMode(false, false, false)
     for index in 0..args.count():
         let Ok(word): String = args.get(allocator, index) else Err(_):
             return Err(1)
-        using flag: String = move word:
+        using flag: String = word:
             let text = flag.span()
             if index == 0 && text.equals_text("package"):
                 mode.package = true
@@ -70,7 +70,7 @@ fn plan(project_dir: &Dir<Read>, spool: &Dir<Write>, allocator: &Allocator, args
         if let Err(_) = write(spool, "project-manifest-snapshot", source.as_bytes()):
             source.close()
             return Err(8)
-    let Ok(parsed): Toml = Toml.parse_1_0(allocator, move source) else Err(_):
+    let Ok(parsed): Toml = Toml.parse_1_0(allocator, source) else Err(_):
         return Err(1)
     let staged = plan_cases(&parsed, project_dir, spool, allocator, mode)
     parsed.close()
@@ -97,10 +97,10 @@ fn write_cases<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &Dir<Writ
         return Err(2)
     if doc.array_len(cases) == 0:
         return Err(2)
-    using var names: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
-        using var projects: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
-            var cursor = doc.first_element(cases)
-            var number: U64 = 0
+    using mut names: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
+        using mut projects: HashMap<String, U64> = HashMap.for_entries(allocator, doc.array_len(cases))?:
+            let mut cursor = doc.first_element(cases)
+            let mut number: U64 = 0
             while let Some(item) = cursor:
                 let Some(case) = doc.table(item) else None:
                     return Err(2)
@@ -124,7 +124,7 @@ fn package_deadline<G: Brand>(doc: &Doc<G>, spool: &Dir<Write>, allocator: &Allo
         return Err(10)
     if ms < 25 || ms > 4000:
         return Err(10)
-    using var text: String = String.with_capacity(allocator, 4)?:
+    using mut text: String = String.with_capacity(allocator, 4)?:
         text.push_u64(allocator, I64.bits(ms))?
         return write(spool, "case-deadline-ms", text.as_bytes())
 
@@ -143,8 +143,8 @@ fn record_registry_dependencies<G: Brand>(doc: &Doc<G>, spool: &Dir<Write>, allo
         return Err(2)
     if doc.table_len(dependencies) == 0:
         return Ok(())
-    using var roots: String = String.new(allocator)?:
-        var next = doc.first(dependencies)
+    using mut roots: String = String.new(allocator)?:
+        let mut next = doc.first(dependencies)
         while let Some(dependency) = next:
             roots.push_utf8_slice(allocator, doc.key(dependency).as_bytes())?
             roots.push_text(allocator, "\n")?
@@ -163,12 +163,12 @@ fn package_production<G: Brand>(doc: &Doc<G>, project_dir: &Dir<Read>, spool: &D
     if let Some(_) = doc.get(doc.root(), "run"):
         let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
             return Err(6)
-        using source: String = move entry:
+        using source: String = entry:
             production_path(project_dir, spool, "package-executable", &source)?
         let Ok(document): Option<String> = project.grant_document(doc, allocator) else Err(_):
             return Err(6)
-        if let Some(path) = move document:
-            using grants: String = move path:
+        if let Some(path) = document:
+            using grants: String = path:
                 production_path(project_dir, spool, "package-grants", &grants)?
     else if let Some(section) = doc.get(doc.root(), "package"):
         let Some(package) = doc.table(section) else None:
@@ -186,7 +186,7 @@ fn field<G: Brand>(doc: &Doc<G>, case: Table<G>, key: &str) -> Result<Item<G>, U
     return Ok(item)
 
 fn case_shape<G: Brand>(doc: &Doc<G>, case: Table<G>) -> Bool:
-    var cursor = doc.first(case)
+    let mut cursor = doc.first(case)
     while let Some(item) = cursor:
         let key = Span.of(doc.key(item).as_bytes())
         if !key.equals_text("name") && !key.equals_text("project") && !key.equals_text("stdout") && !key.equals_text("stdin") && !key.equals_text("args"):
@@ -195,7 +195,7 @@ fn case_shape<G: Brand>(doc: &Doc<G>, case: Table<G>) -> Bool:
     return true
 
 fn project_path(path: Span) -> Span:
-    var local = path
+    let mut local = path
     while local.starts_with_text("./"):
         local = local.part(2, local.len())
     if local.equals_text("witchy.toml"):
@@ -230,20 +230,20 @@ fn write_case<G: Brand>(doc: &Doc<G>, case: Table<G>, names: &mut HashMap<String
     if name.as_bytes().len() == 0 || contains_nul(name):
         return Err(2)
     if let Err(duplicate) = names.insert(String.from_str(allocator, name)?, number):
-        let Entry(key, _) = move duplicate
+        let Entry(key, _) = duplicate
         key.close()
         return Err(3)
     let path = project_path(Span.of(target.as_bytes()))
     check_project(root, path, allocator)?
     let Ok(found) = projects.get_or_insert(allocator, &path, number) else Err(failure):
-        match move failure:
+        match failure:
             NoRoom(key, _):
                 key.close()
             NoKey(_, _):
                 ()
         return Err(1)
     let key = *found
-    using var slot: String = String.with_capacity(allocator, 24)?:
+    using mut slot: String = String.with_capacity(allocator, 24)?:
         slot.push_u64(allocator, number)?
         if let Err(_) = spool.make_dir(slot.as_str()):
             return Err(1)
@@ -257,7 +257,7 @@ fn write_inputs<G: Brand>(doc: &Doc<G>, case: Table<G>, directory: &Dir<Write>, 
     write(directory, "name", name.as_bytes())?
     write(directory, "project", path.as_bytes())?
     write(directory, "stdout", expected.as_bytes())?
-    using var text: String = String.with_capacity(allocator, 24)?:
+    using mut text: String = String.with_capacity(allocator, 24)?:
         text.push_u64(allocator, key)?
         write(directory, "key", text.as_bytes())?
     if let Some(item) = doc.get(case, "stdin"):
@@ -277,9 +277,9 @@ fn contains_nul(text: &str) -> Bool:
     return false
 
 fn write_arguments<G: Brand>(doc: &Doc<G>, args: Array<G>, directory: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var path: String = String.with_capacity(allocator, 24)?:
-        var index: U64 = 0
-        var cursor = doc.first_element(args)
+    using mut path: String = String.with_capacity(allocator, 24)?:
+        let mut index: U64 = 0
+        let mut cursor = doc.first_element(args)
         while let Some(item) = cursor:
             let Some(word) = doc.str(item) else None:
                 return Err(2)

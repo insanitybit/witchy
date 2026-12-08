@@ -12,7 +12,7 @@ fn keep(text: String) -> U64:
 
 fn work(allocator: &Allocator, flag: Bool) -> Result<U64, U64>:
     using text = String.new(allocator)?:
-        let both = flag && keep(move text) == 0
+        let both = flag && keep(text) == 0
         return Ok(0)
 
 fn main(allocator: Allocator):

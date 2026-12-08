@@ -8,7 +8,7 @@ fn f() -> U64:
     ensures result == 1
     proof:
         auto
-    var xs: [U64; 2] = [1, 2]
+    let mut xs: [U64; 2] = [1, 2]
     let n = total(xs.slice())
     return xs[0]
 

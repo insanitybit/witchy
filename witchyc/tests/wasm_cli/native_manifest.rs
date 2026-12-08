@@ -318,7 +318,7 @@ fn manifest_changes_cannot_replace_the_prior_executable() {
 #[test]
 fn manifest_signer_takes_its_seed_from_a_declared_descriptor() {
     let fixture = Fixture::new();
-    let source = "fn main(out: Console<Write>, targets: Signer):\n    out.print_int(7)\n    var short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n";
+    let source = "fn main(out: Console<Write>, targets: Signer):\n    out.print_int(7)\n    let mut short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n";
     let manifest = "[launch]\nversion = 1\n[flags]\nkey-fd = { type = \"fd\", secret = true }\n[secrets]\ntargets = { use = \"sign/witchy-2/targets\", from = { from = \"arg\", name = \"key-fd\" } }\n";
     let built = build(&fixture, "signer", source, manifest);
     assert!(built.status.success(), "{built:?}");
@@ -453,7 +453,7 @@ fn manifest_descriptor_sources_are_only_inherited_ones() {
 #[test]
 fn manifest_descriptor_numbers_are_copied_once_and_never_shared() {
     let fixture = Fixture::new();
-    let source = "fn main(out: Console<Write>, targets: Signer, input: Console<Read>):\n    out.print_int(7)\n    var short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n    out.print_int(input.next_byte())\n";
+    let source = "fn main(out: Console<Write>, targets: Signer, input: Console<Read>):\n    out.print_int(7)\n    let mut short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n    out.print_int(input.next_byte())\n";
     let manifest = "[launch]\nversion = 1\n[flags]\nkey-fd = { type = \"fd\", secret = true }\nin-fd = { type = \"fd\" }\n[secrets]\ntargets = { use = \"sign/witchy-2/targets\", from = { from = \"arg\", name = \"key-fd\" } }\n[input]\ninput = { from = \"arg\", name = \"in-fd\" }\n";
     let built = build(&fixture, "tool", source, manifest);
     assert!(built.status.success(), "{built:?}");
@@ -564,7 +564,7 @@ fn exec_program(steps: &[(&str, &[&str], bool, Option<u32>)]) -> String {
         if let Some(ms) = deadline_ms {
             source.push_str(&format!("    {receiver}.raw_deadline_ms({ms})\n"));
         }
-        source.push_str(&format!("    let run{index} = {receiver}.raw_run()\n    let status{index} = run{index}.raw_status()\n    if status{index} == 0:\n        var byte{index} = run{index}.raw_out_byte()\n        while byte{index} < 256:\n            out.print_byte(U8.truncate(byte{index}))\n            byte{index} = run{index}.raw_out_byte()\n        out.print_int(run{index}.raw_code())\n    else:\n        out.print_int(100 + status{index})\n"));
+        source.push_str(&format!("    let run{index} = {receiver}.raw_run()\n    let status{index} = run{index}.raw_status()\n    if status{index} == 0:\n        let mut byte{index} = run{index}.raw_out_byte()\n        while byte{index} < 256:\n            out.print_byte(U8.truncate(byte{index}))\n            byte{index} = run{index}.raw_out_byte()\n        out.print_int(run{index}.raw_code())\n    else:\n        out.print_int(100 + status{index})\n"));
     }
     source
 }
@@ -1147,7 +1147,7 @@ fn secrets_beside_writable_directories_by_descriptor() {
     // A racing process moves the key in and out under the decoy's name while the guest appends
     // to and reads that name: whatever each open reached, the key's inode is neither read nor
     // written (a launch that found it in the root is refused).
-    let mut race = String::from("fn main(out: Console<Write>, token: Secret<Reveal>, view: Dir<Read>, data: Dir<Write>):\n    var i: U64 = 0\n    while i < 200:\n");
+    let mut race = String::from("fn main(out: Console<Write>, token: Secret<Reveal>, view: Dir<Read>, data: Dir<Write>):\n    let mut i: U64 = 0\n    while i < 200:\n");
     path(&mut race, "data", "decoy", "        ");
     race.push_str("        let appended = data.raw_open_append()\n        let w = appended.raw_write_byte(U8.truncate(66))\n        let closed = appended.raw_close()\n");
     path(&mut race, "view", "decoy", "        ");

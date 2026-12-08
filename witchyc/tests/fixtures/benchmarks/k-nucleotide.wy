@@ -31,12 +31,12 @@ fn letter(c: U64) -> U8:
 
 // Every run of k letters counted. Err: no memory.
 fn count(allocator: &Allocator, sequence: &Vec<U8>, k: U64) -> Result<HashMap<U64, U64>, U64>:
-    var map: HashMap<U64, U64> = HashMap.new(allocator, 64)?
-    var key: U64 = 0
-    var mask: U64 = 1
+    let mut map: HashMap<U64, U64> = HashMap.new(allocator, 64)?
+    let mut key: U64 = 0
+    let mut mask: U64 = 1
     for step in 0..k:
         mask = mask * 4
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < sequence.len():
         key = (key * 4 + U8.to_u64(sequence[index])) % mask
         index += 1
@@ -51,7 +51,7 @@ fn count(allocator: &Allocator, sequence: &Vec<U8>, k: U64) -> Result<HashMap<U6
                         Err(back):
                             map.discard()
                             return Err(1)
-    return Ok(move map)
+    return Ok(map)
 
 // A run and how often it occurs; most frequent first, then by letters.
 type Count:
@@ -63,7 +63,7 @@ impl Before for Count:
         return self.n > other.n || (self.n == other.n && self.key < other.key)
 
 fn write_key(console: &Console<Write>, key: U64, k: U64):
-    var unit: U64 = 1
+    let mut unit: U64 = 1
     for step in 1..k:
         unit = unit * 4
     while unit > 0:
@@ -76,8 +76,8 @@ fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U
     let Ok(made): Vec<Count> = Vec.with_capacity(allocator, map.len()) else Err(code):
         map.discard()
         return
-    var counts = move made
-    var total: U64 = 0
+    let mut counts = made
+    let mut total: U64 = 0
     for entry in &map:
         total += entry.value
         match counts.push_mut(allocator, Count(entry.key, entry.value)):
@@ -96,7 +96,7 @@ fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U
 
 fn occurrences(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U8>, run: Text):
     let k = run.byte_len()
-    var key: U64 = 0
+    let mut key: U64 = 0
     for index in 0..k:
         match run.byte_at(index):
             Ok(byte):
@@ -117,10 +117,10 @@ fn occurrences(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 4096) else Err(e):
         return
-    var sequence = move made
-    var headers: U64 = 0
-    var in_header = false
-    var going = true
+    let mut sequence = made
+    let mut headers: U64 = 0
+    let mut in_header = false
+    let mut going = true
     while going:
         match input.read_byte():
             Ok(byte):

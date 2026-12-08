@@ -191,23 +191,23 @@ fn adapter(
         for (i, (_, slot)) in case.slots.iter().enumerate() {
             args.push(match slot {
                 Slot::Word => {
-                    writeln!(code,"        var word{i}: U64 = 0\n        for j{i} in 0..8:\n            word{i} = (word{i} << 8) | control.next_byte()").unwrap();
+                    writeln!(code,"        let mut word{i}: U64 = 0\n        for j{i} in 0..8:\n            word{i} = (word{i} << 8) | control.next_byte()").unwrap();
                     format!("word{i}")
                 }
                 Slot::Input => "&control".into(),
-                Slot::OwnedAllocator => { dir += 1; format!("move object{}", dir - 1) }
+                Slot::OwnedAllocator => { dir += 1; format!("object{}", dir - 1) }
                 _ => { dir += 1; format!("&object{}",dir-1) }
             });
         }
         if let Some((_, name)) = &case.provider {
-            code.push_str("        var fixture = ");
+            code.push_str("        let mut fixture = ");
             if case.opening.is_some() {
                 openings.insert(code.len(), index);
             }
             writeln!(code, "factory{}.{name}({})", case.number, args.join(", ")).unwrap();
             for (i, field) in case.fields.iter().enumerate() {
                 if let Some(value) = &field.mutable_local {
-                    writeln!(code, "        var lent{i} = {value}").unwrap();
+                    writeln!(code, "        let mut lent{i} = {value}").unwrap();
                 }
             }
             args = case.fields.iter().map(|f| f.argument.clone()).collect();
@@ -223,7 +223,7 @@ fn adapter(
         origins.push((start..code.len(), index));
     }
     if scheduler.is_some() {
-        code.push_str("    if number == 255:\n        var suite = runner.empty_tests()\n        let count = control.next_byte() + control.next_byte() * 256\n        for ticket in 0..count:\n            let chosen = control.next_byte()\n");
+        code.push_str("    if number == 255:\n        let mut suite = runner.empty_tests()\n        let count = control.next_byte() + control.next_byte() * 256\n        for ticket in 0..count:\n            let chosen = control.next_byte()\n");
         if cases.is_empty() {
             code.push_str("            unreachable\n");
         }
@@ -246,7 +246,7 @@ fn adapter(
         code.push_str("        ");
         callees.insert(code.len(), "#package_schedule".into());
         code.push_str(
-            "invoke(suite, runner.grant_service(move report, move control))\n        return\n",
+            "invoke(suite, runner.grant_service(report, control))\n        return\n",
         );
     }
     code.push_str("    unreachable\n");
@@ -1793,7 +1793,7 @@ mod tests {
         assert!(borrowed.contains("invoke(word0, &object0), &report)"), "{borrowed}");
         let owned = adapter(&cases, &[1], &[Slot::OwnedAllocator], None, Some(2)).source;
         assert!(owned.contains("object0: Allocator):"), "{owned}");
-        assert!(owned.contains("var fixture = factory1.owned(word0, move object0)"), "{owned}");
+        assert!(owned.contains("let mut fixture = factory1.owned(word0, object0)"), "{owned}");
         assert!(owned.contains("invoke(&fixture.allocator), &report)"), "{owned}");
         assert!(EXTERNAL.contains("`&Allocator`") && EXTERNAL.contains("`&Dir<Write>`") && EXTERNAL.contains("`U64`"));
     }

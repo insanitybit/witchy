@@ -4,21 +4,21 @@ fn bad(allocator: &Allocator):
     proof:
         auto
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, 11)
-    match move made:
+    match made:
         Err(original):
             return
         Ok(first):
             let saved: *const U64 = memory.as_ptr(&first)
-            let _ = memory.unbox(move first)
+            let _ = memory.unbox(first)
             let next: Result<Box<U64>, U64> = memory.try_box(allocator, 22)
-            match move next:
+            match next:
                 Err(original):
                     return
                 Ok(second):
                     if memory.ptr_address(saved) == memory.ptr_address(memory.as_ptr(&second)):
                         let view = memory.raw_ref(&second, saved)
                         let _ = *view
-                    let _ = memory.unbox(move second)
+                    let _ = memory.unbox(second)
 
 fn main():
     return

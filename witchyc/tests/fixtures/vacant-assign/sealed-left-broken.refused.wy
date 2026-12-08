@@ -13,15 +13,15 @@ sealed type Shelf<T>:
 
 impl<T: Any> Shelf<T>:
     nopanic fn swap_in(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
-        var held: Slot<T> = Vacant
+        let mut held: Slot<T> = Vacant
         memory.exchange(&mut (*shelf).slot, &mut held)
         (*shelf).count = 1
-        match move held:
+        match held:
             Vacant:
-                return Full(move item)
+                return Full(item)
             Full(old):
-                (*shelf).slot = Full(move item)
-                return Full(move old)
+                (*shelf).slot = Full(item)
+                return Full(old)
 
 fn main(out: Console<Write>):
     out.print_int(1)

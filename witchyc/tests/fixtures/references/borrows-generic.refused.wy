@@ -13,17 +13,17 @@ fn choose<T>(x: &String, y: T) -> Result<&String, T>:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var victim = move made
+    let mut victim = made
     let _ = victim.push_text(&allocator, "victim-text")
     let Ok(other): String = String.new(&allocator) else Err(code):
         victim.close()
         return
-    var input = move other
+    let mut input = other
     let Ok(fresh): String = String.new(&allocator) else Err(code):
         victim.close()
         input.close()
         return
-    var reuse = move fresh
+    let mut reuse = fresh
     match choose(&input, View(&victim)):
         Ok(x):
             victim.close()

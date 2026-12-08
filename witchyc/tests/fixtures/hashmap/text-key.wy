@@ -7,11 +7,11 @@ import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
 
 fn add(map: &mut HashMap<String, U64>, allocator: &Allocator, name: Text, value: U64) -> Result<(), U64>:
-    var key = String.new(allocator)?
+    let mut key = String.new(allocator)?
     if let Err(_) = key.push_text(allocator, name):
         key.close()
         return Err(1)
-    match map.put(allocator, move key, value):
+    match map.put(allocator, key, value):
         Ok:
             return Ok(())
         Err(back):
@@ -26,9 +26,9 @@ fn show(console: &Console<Write>, map: &HashMap<String, U64>, name: Text):
             console.line("none")
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var map: HashMap<String, U64> = match HashMap.new(&allocator, 0):
+    let mut map: HashMap<String, U64> = match HashMap.new(&allocator, 0):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     let added = add(&mut map, &allocator, "apple", 3)

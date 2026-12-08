@@ -28,12 +28,12 @@ fn odd(n: U64) -> Result<U64, U64> suspends:
     return Err(n)
 
 fn work(items: Vec<U64>) suspends:
-    var total: U64 = 0
+    let mut total: U64 = 0
     // Operands before a call that pauses are kept: 100 + twice(3) is 106.
     total = 100 + twice(3)
     bump(&mut total, 1)
     bump(&mut total, 10)
-    var i: U64 = 0
+    let mut i: U64 = 0
     while twice(i) < 4:
         i += 1
     match odd(i):
@@ -42,7 +42,7 @@ fn work(items: Vec<U64>) suspends:
         Err(n):
             total += 1000 * n
     total += deep(3)
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < items.len():
         let item = items[at]
         total += twice(item)
@@ -53,16 +53,16 @@ fn work(items: Vec<U64>) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var items = move made
+    let mut items = made
     let one: U64 = 5
     let two: U64 = 7
     let pushed = items.push_mut(&allocator, one)
     let again = items.push_mut(&allocator, two)
-    let Ok(started): Task = Task.spawn(&allocator, 4096, work, move items) else Err(back):
+    let Ok(started): Task = Task.spawn(&allocator, 4096, work, items) else Err(back):
         back.close()
         return
-    var task = move started
-    var going = true
+    let mut task = started
+    let mut going = true
     while going:
         match task.step():
             Ok:

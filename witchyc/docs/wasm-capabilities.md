@@ -13,7 +13,7 @@ pub sealed type Logger:
     lines: U64
 
 pub fn logger(console: Console<Write>) -> Logger:
-    return Logger(move console, 0)
+    return Logger(console, 0)
 
 impl Logger:
     pub fn log(logger: &mut Logger, value: U64):
@@ -271,7 +271,7 @@ already copied into the destination. `read_exact_async` can suspend while
 waiting on the socket and reports `Cancelled` with the same prefix count.
 
 Many connections at once go in a `Group`, a capability holding the sockets moved into it:
-`listener.group()` (or `net.group()`), `group.add(move socket)` gives a slot, a plain number
+`listener.group()` (or `net.group()`), `group.add(socket)` gives a slot, a plain number
 a `Vec` can hold, and `group.take(slot)` gives the socket back, so code handling one
 connection holds only that socket while it does. `group.wait(&mut entries)` blocks (`poll`)
 until an entry (`wait_entry(slot, read, write)`, or `LISTENER_SLOT` for the listener the

@@ -24,7 +24,7 @@ fn main(console: Console<Write>):
     console.print_int('a')
     console.print_int('\\')
     let token = Token(2, 5)
-    var total: U64 = 0
+    let mut total: U64 = 0
     match token.kind:
         1:
             total = 10

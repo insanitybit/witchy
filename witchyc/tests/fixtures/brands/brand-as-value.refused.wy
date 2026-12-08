@@ -26,7 +26,7 @@ fn z<D: Fresh>(a: &Allocator) -> Result<Vec<D>, U64>:
     return Vec.with_capacity(a, 4)
 fn main(console: Console<Write>, allocator: Allocator):
     brand z(&allocator) as x:
-        match move x:
+        match x:
             Ok(v):
                 console.print_int(v.len())
                 v.close()

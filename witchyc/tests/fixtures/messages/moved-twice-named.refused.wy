@@ -8,6 +8,6 @@ fn eat(s: String):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    let s = move made
-    eat(move s)
-    eat(move s)
+    let s = made
+    eat(s)
+    eat(s)

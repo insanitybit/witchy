@@ -35,7 +35,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(3)
     let Ok(made): HashMap<Account, U64> = HashMap.new(&allocator, 8) else Err(code):
         return
-    var names = move made
+    let mut names = made
     match names.insert(one, 10):
         Ok:
             ()

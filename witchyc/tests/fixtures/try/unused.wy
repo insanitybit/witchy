@@ -9,7 +9,7 @@ fn take(left: &mut U64) -> Result<U64, U64>:
     return Ok(*left)
 
 fn twice(from: U64) -> Result<U64, U64>:
-    var left = from
+    let mut left = from
     take(&mut left)?
     take(&mut left)?
     return Ok(left)

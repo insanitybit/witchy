@@ -35,7 +35,7 @@ fn main(console: Console<Write>, allocator: Allocator, dir: Dir<Read>):
     let Ok(made): String = String.new(&allocator) else Err(code):
         text.close()
         return
-    var scratch = move made
+    let mut scratch = made
     let whole = text.span()
     show(&console, whole, "name", &mut scratch, &allocator)
     show(&console, whole, "greeting", &mut scratch, &allocator)

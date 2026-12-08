@@ -9,7 +9,7 @@ fn fill(items: &mut Vec<U64>, allocator: &Allocator, value: U64, count: U64) -> 
     ensures items.len() == old(items.len()) + result
     proof:
         auto
-    var done: U64 = 0
+    let mut done: U64 = 0
     while done < count:
         invariant done <= count
         invariant items.len() == old(items.len()) + done
@@ -87,9 +87,9 @@ fn raise_twice(pair: &mut Pair, by: U64) -> Result<(), U64>:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(empty):
-            var items = move empty
+            let mut items = empty
             console.print_int(fill(&mut items, &allocator, 7, 10))
             console.print_int(items.len())
             if room(&mut items, &allocator):
@@ -97,8 +97,8 @@ fn main(console: Console<Write>, allocator: Allocator):
             items.close()
         Err(code):
             console.print_int(code)
-    var one = Pair(1, 2)
-    var two = Pair(3, 4)
+    let mut one = Pair(1, 2)
+    let mut two = Pair(3, 4)
     trade(&mut one, &mut two)
     console.print_int(one.left * 10 + two.right)
     match raise_twice(&mut one, 5):

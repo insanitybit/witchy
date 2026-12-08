@@ -5,11 +5,11 @@ import text
 
 pub fn target_storage_path(parts: Halves, reference: &ContentReference, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 208)?
-    var path = move empty
+    let mut path = empty
     if let Err(code) = append_target(&mut path, parts, reference, allocator):
         path.close()
         return Err(code)
-    return Ok(move path)
+    return Ok(path)
 
 fn append_target(path: &mut String, parts: Halves, reference: &ContentReference, allocator: &Allocator) -> Result<(), U64>:
     path.push_text(allocator, "targets/")?

@@ -5,7 +5,7 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let count: U64 = 7
     if let Err(_) = text.push_format(&allocator, "${count} items, ${count * 2} halves; done ${count > 5}"):
         text.close()

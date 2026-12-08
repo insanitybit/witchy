@@ -5,7 +5,7 @@ import console
 import tasks
 
 fn polite(entry: U64) suspends:
-    var going = true
+    let mut going = true
     while going:
         if pause_for(entry) == CANCELLED:
             report(7)
@@ -14,7 +14,7 @@ fn polite(entry: U64) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Task = Task.spawn(&allocator, 1024, polite, 5) else Err(given):
         return
-    var task = move made
+    let mut task = made
     match task.step():
         Ok:
             console.line("finished early")
@@ -28,7 +28,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     task.close()
     let Ok(fresh): Task = Task.spawn(&allocator, 1024, polite, 6) else Err(given):
         return
-    var other = move fresh
+    let mut other = fresh
     match other.cancel():
         Ok(reported):
             console.print_int(reported)

@@ -10,11 +10,11 @@ pub fn verify_preparation(source: &Dir<Read>, root_pin: &[U8; 48], release_pin: 
     let path = literal_path(allocator, "release-trust.json")?
     let read = read_text_object(source, &path, 262144, allocator)
     path.close()
-    let Ok(wire): String = move read else Err(error):
+    let Ok(wire): String = read else Err(error):
         return Err(error)
     let parsed = read_release_trust(&wire, release_pin, allocator)
     wire.close()
-    let Ok(trust): ReleaseTrust = move parsed else Err(error):
+    let Ok(trust): ReleaseTrust = parsed else Err(error):
         return Err(AuthorityConflict)
     let verified = with_initial(source, root_pin, &trust, spool, now, allocator)
     trust.close()
@@ -24,7 +24,7 @@ fn with_initial(source: &Dir<Read>, root_pin: &[U8; 48], trust: &ReleaseTrust, s
     let path = literal_path(allocator, "initial-root.json")?
     let read = read_text_object(source, &path, metadata_limit(Root), allocator)
     path.close()
-    let Ok(root): String = move read else Err(error):
+    let Ok(root): String = read else Err(error):
         return Err(error)
     let result = with_repositories(source, &root, root_pin, trust, spool, now, allocator)
     root.close()

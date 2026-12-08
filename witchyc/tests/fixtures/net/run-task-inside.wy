@@ -10,7 +10,7 @@ fn nap(clock: Clock, ms: U64) suspends:
     report(ms)
 
 fn inner(allocator: Allocator, net: Net, clock: Clock) suspends:
-    match run_task_net(&allocator, &net, 8192, fn() -> (): nap(move clock, 1500)):
+    match run_task_net(&allocator, &net, 8192, fn() -> (): nap(clock, 1500)):
         Ok(reported):
             report(reported)
         Err(code):
@@ -21,7 +21,7 @@ fn main(console: Console<Write>, net: Net, allocator: Allocator, clock: Clock):
     let Ok(inside): Net = net.only("127.0.0.1:47628") else Err(error):
         return
     let timer = clock.share()
-    match run_task_net(&allocator, &net, 16384, fn() -> (): inner(move shared, move inside, move timer)):
+    match run_task_net(&allocator, &net, 16384, fn() -> (): inner(shared, inside, timer)):
         Ok(reported):
             console.print_int(reported)
         Err(code):

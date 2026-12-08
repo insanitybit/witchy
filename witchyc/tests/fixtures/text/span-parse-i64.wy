@@ -8,10 +8,10 @@ import int
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "12,-7,0,-0,9223372036854775807,-9223372036854775808,9223372036854775808,-9223372036854775809,,-,4x")
-    var rest = text.span()
-    var going = true
+    let mut rest = text.span()
+    let mut going = true
     while going:
         let part = match rest.split(','):
             Ok(halves):

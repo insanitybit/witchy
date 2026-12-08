@@ -5,4 +5,4 @@ fn once(n: U64) suspends:
 fn main(allocator: Allocator):
     let Ok(task): Task = Task.spawn(&allocator, 1024, once, 1) else Err(given):
         return
-    discard(move task)
+    discard(task)

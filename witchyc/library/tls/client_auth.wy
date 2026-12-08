@@ -35,7 +35,7 @@ fn check_identity(allocator: &Allocator, hostname: Span, anchors: &[U8], now: U6
         return false
     let Ok(output): Vec<U8> = Vec.filled(allocator, message.len() - 4, 0) else Err(reason):
         return false
-    var chain = move output
+    let mut chain = output
     let result = check_chain(hostname, anchors, now, message.part(4, message.len()), transcript.part(0, flight.certificate_verify), signature.part(4, signature.len()), chain.as_mut_slice())
     chain.close()
     return result
@@ -47,7 +47,7 @@ fn check_chain(hostname: Span, anchors: &[U8], now: U64, entries: &[U8], transcr
     return verify_signed(hostname, anchors, now, transcript, signature, chain, length)
 
 fn verify_signed(hostname: Span, anchors: &[U8], now: U64, transcript: &[U8], signature: &[U8], chain: &[U8], length: U64) -> Bool:
-    var signed: [U8; 154] = [0; 154]
+    let mut signed: [U8; 154] = [0; 154]
     let context: [U8; 33] = [84, 76, 83, 32, 49, 46, 51, 44, 32, 115, 101, 114, 118, 101, 114, 32, 67, 101, 114, 116, 105, 102, 105, 99, 97, 116, 101, 86, 101, 114, 105, 102, 121]
     for i in 0..8:
         signed[i] = U8.truncate(now >> ((7 - i) * 8))
@@ -63,9 +63,9 @@ fn u24(input: Span, at: U64) -> U64:
 
 // No certificate entry extensions were requested in this profile.
 fn parse_entries(entries: Span, output: &mut [U8]) -> U64:
-    var rest = entries
-    var length: U64 = 0
-    var certificates: U64 = 0
+    let mut rest = entries
+    let mut length: U64 = 0
+    let mut certificates: U64 = 0
     while !rest.is_empty():
         if rest.len() < 6 || certificates == 8:
             return 0
@@ -82,7 +82,7 @@ fn parse_entries(entries: Span, output: &mut [U8]) -> U64:
     return length
 
 fn finish(socket: &Socket, allocator: &Allocator, keys: &Handshake, transcript: &[U8], end: U64, plaintext: &mut [U8], frame: &mut [U8]) -> Result<Application, ClientAuthError>:
-    var hash: [U8; 48] = [0; 48]
+    let mut hash: [U8; 48] = [0; 48]
     if let Err(reason) = crypto.sha384(transcript.part(0, end), hash.slice_mut()):
         return Err(ClientFinishedFailed)
     let Ok(traffic): Application = keys.application(hash.slice()) else Err(reason):
@@ -91,16 +91,16 @@ fn finish(socket: &Socket, allocator: &Allocator, keys: &Handshake, transcript: 
         return Err(ClientFinishedFailed)
     let Ok(client_keys): RecordKeys = keys.keys(Client) else Err(reason):
         return Err(ClientFinishedFailed)
-    var finished: [U8; 52] = [0; 52]
+    let mut finished: [U8; 52] = [0; 52]
     finished[0] = 20
     finished[3] = 48
     tag.write_bytes(&mut hash)
     finished.slice_mut().part(4, 52).copy_from(hash.slice())
-    let Ok(epoch): WriteEpoch = tls_record.writer(allocator, move client_keys) else Err(reason):
+    let Ok(epoch): WriteEpoch = tls_record.writer(allocator, client_keys) else Err(reason):
         return Err(ClientFinishedFailed)
-    var writer = move epoch
+    let mut writer = epoch
     let sent = tls_transport.write_protected(socket, &mut writer, HandshakeMessage, finished.slice(), plaintext, frame)
     writer.close()
     if let Err(reason) = sent:
         return Err(ClientFinishedFailed)
-    return Ok(move traffic)
+    return Ok(traffic)

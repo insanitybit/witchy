@@ -28,7 +28,7 @@ pub fn say(console: &Console<Write>, text: Text):
 // The `index`th hex digit (0 to 95) of a 48-byte digest, as an ASCII byte.
 pub fn hex_digit(digest: &[U8], index: U64) -> U64:
     let byte = U8.to_u64(digest[index / 2])
-    var digit = byte / 16
+    let mut digit = byte / 16
     if index % 2 == 1:
         digit = byte % 16
     if digit < 10:
@@ -50,8 +50,8 @@ pub fn digest_of(bytes: &Vec<U8>, length: U64, digest: &mut Vec<U8>) -> Bool:
 
 // `from` read into `buffer` from `at`, up to `end`, then given back to the host: how many bytes.
 pub fn read_into(from: File<Read>, buffer: &mut Vec<U8>, at: U64, end: U64) -> U64:
-    var next = at
-    var more = true
+    let mut next = at
+    let mut more = true
     while more && next < end:
         let count = from.read_some(buffer.as_mut_slice().part(next, end))
         next += count
@@ -80,7 +80,7 @@ pub fn open_read(dir: &Dir<Read>, path: Text) -> Result<File<Read>, U64>:
     if code != 0:
         let closed = file.raw_close()
         return Err(code)
-    return Ok(move file)
+    return Ok(file)
 
 fn send(dir: &Dir<Write>, path: Text):
     for index in 0..path.byte_len():
@@ -107,7 +107,7 @@ fn opened(file: File<Write>) -> Result<File<Write>, U64>:
     if code != 0:
         file.raw_abandon()
         return Err(code)
-    return Ok(move file)
+    return Ok(file)
 
 // The digest as `sha384:<hex>` into `file`. Err: the host's status code.
 pub fn write_digest(file: &File<Write>, digest: &[U8]) -> Result<(), U64>:
@@ -131,8 +131,8 @@ pub fn write_digest(file: &File<Write>, digest: &[U8]) -> Result<(), U64>:
 pub fn holds_digest(file: File<Read>, digest: &[U8]) -> Bool:
     let first = file.raw_read_byte()
     let prefix: Text = "sha384:"
-    var same = true
-    var next = first
+    let mut same = true
+    let mut next = first
     for index in 0..prefix.byte_len():
         match prefix.byte_at(index):
             Ok(byte):

@@ -55,6 +55,6 @@ fn run(two: &mut Two):
     grow(&mut two.a)
 
 fn main(console: Console<Write>):
-    var two = Two(Pair(1, 2), Pair(3, 4), Small(5, 6))
+    let mut two = Two(Pair(1, 2), Pair(3, 4), Small(5, 6))
     run(&mut two)
     console.print_int(two.a.left + two.b.left)

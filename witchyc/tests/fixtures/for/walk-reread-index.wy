@@ -13,7 +13,7 @@ impl Box4:
 
 fn main(console: Console<Write>):
     let arr = [Box4([1, 2, 3, 4]), Box4([10, 20, 30, 40])]
-    var i: U64 = 0
+    let mut i: U64 = 0
     for x in &arr[i]:
         console.print_int(*x)
         i = 1

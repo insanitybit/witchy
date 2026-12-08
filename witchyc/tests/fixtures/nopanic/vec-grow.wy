@@ -5,7 +5,7 @@ import vec
 import string
 
 nopanic fn fill(cells: &mut Vec<U64>, allocator: &Allocator, count: U64) -> Bool:
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < count:
         match cells.push_mut(allocator, index):
             Ok:
@@ -24,11 +24,11 @@ nopanic fn room(text: &mut String, allocator: &Allocator) -> Bool:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(code):
         return
-    var cells = move made
+    let mut cells = made
     let Ok(start): String = String.new(&allocator) else Err(code):
         cells.close()
         return
-    var text = move start
+    let mut text = start
     if fill(&mut cells, &allocator, 100) && room(&mut text, &allocator):
         console.print_int(cells.len())
     cells.close()

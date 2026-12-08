@@ -22,8 +22,8 @@ pub fn append_json_string(output: &mut String, allocator: &Allocator, source: &S
 fn append_quoted(output: &mut String, allocator: &Allocator, text: &String, ascii: Bool) -> Result<(), U64>:
     output.push_text(allocator, "\"")?
     let bytes = text.as_bytes()
-    var start: U64 = 0
-    var at: U64 = 0
+    let mut start: U64 = 0
+    let mut at: U64 = 0
     while at < bytes.len():
         let byte = bytes[at]
         if byte == 34 || byte == 92 || byte < 32 || (ascii && byte >= 127):
@@ -59,7 +59,7 @@ fn escape_scalar(output: &mut String, allocator: &Allocator, scalar: U64) -> Res
             return escape_unit(output, allocator, 56320 + rest % 1024)
 
 fn escape_unit(output: &mut String, allocator: &Allocator, scalar: U64) -> Result<(), U64>:
-    var word: U64 = 30044
+    let mut word: U64 = 30044
     for i in 0..4:
         let digit = (scalar >> ((3 - i) * 4)) % 16
         let encoded = if digit < 10:

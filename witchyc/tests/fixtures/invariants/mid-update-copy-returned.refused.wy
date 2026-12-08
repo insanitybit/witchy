@@ -29,7 +29,7 @@ impl Account:
         return Ok(copy)
 
 fn main(console: Console<Write>):
-    var a = Account.open(5)
+    let mut a = Account.open(5)
     match a.trick():
         Ok(b):
             console.print_int(b.room())

@@ -8,11 +8,11 @@ import result
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(c):
         return
-    var v = move made
-    var want: [U64; 256] = [0; 256]
-    var size: U64 = 0
-    var seed: U64 = 8
-    var wrong: U64 = 0
+    let mut v = made
+    let mut want: [U64; 256] = [0; 256]
+    let mut size: U64 = 0
+    let mut seed: U64 = 8
+    let mut wrong: U64 = 0
     for step in 0..20000:
         seed = seed * 48271 % 2147483647
         let op = seed % 8

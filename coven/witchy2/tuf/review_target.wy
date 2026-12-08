@@ -21,11 +21,11 @@ pub fn read_comparison(source: &Dir<Read>, generation: &VerifiedTopLevel, trust:
         return Err(1)
     let read = read_text_object(source, &path, 2097152, allocator)
     path.close()
-    let Ok(wire): String = move read else Err(error):
+    let Ok(wire): String = read else Err(error):
         return Err(1)
     let opened = generation.open_role(role, &wire, allocator)
     wire.close()
-    let Ok(verified): VerifiedRole = move opened else Err(error):
+    let Ok(verified): VerifiedRole = opened else Err(error):
         return Err(1)
     let result = select_comparison(source, &verified, trust, name, version, output, destination, generation.checked_at(), allocator)
     verified.close()
@@ -48,11 +48,11 @@ fn read_target(source: &Dir<Read>, role: &VerifiedRole, trust: &ReleaseTrust, na
     let path = target_storage_path(parts, &reference, allocator)?
     let read = read_text_object(source, &path, reference.length(), allocator)
     path.close()
-    let Ok(bundle): String = move read else Err(error):
+    let Ok(bundle): String = read else Err(error):
         return Err(1)
     let verified = check_bundle(&bundle, &reference, trust, name, parts.tail.part(0, parts.tail.len() - 6), now, allocator)
     bundle.close()
-    let Ok(package): VerifiedPackage = move verified else Err(code):
+    let Ok(package): VerifiedPackage = verified else Err(code):
         return Err(code)
     let result = emit(&package, output, destination)
     package.close()
@@ -64,9 +64,9 @@ fn check_bundle(bundle: &String, reference: &ContentReference, trust: &ReleaseTr
     let text = version.to_string(allocator)?
     let checked = verify_release_package(bundle, trust, name, &text, now, allocator)
     text.close()
-    let Ok(package): VerifiedPackage = move checked else Err(error):
+    let Ok(package): VerifiedPackage = checked else Err(error):
         return Err(1)
-    return Ok(move package)
+    return Ok(package)
 
 fn emit(package: &VerifiedPackage, output: &Console<Write>, destination: &File<Write>) -> Result<Bool, U64>:
     if let Err(error) = destination.write_bytes(package.bytes()):

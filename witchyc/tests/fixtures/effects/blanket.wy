@@ -19,7 +19,7 @@ fn ticked(n: U64) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Task = Task.spawn(&allocator, 1024, ticked, 3) else Err(given):
         return
-    var task = move made
+    let mut task = made
     let first = task.step()
     match first:
         Ok:

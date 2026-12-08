@@ -15,7 +15,7 @@ impl Unit:
         return Unit(v: 3)
 
 fn main(console: Console<Write>):
-    var u = Unit(v: 10)
+    let mut u = Unit(v: 10)
     u.bump()
     console.print("${u.copy().v} ${u.helped()} ${u.statik()}")
     u.told(&console)

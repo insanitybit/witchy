@@ -46,18 +46,18 @@ fn sets(piece: Span, key: Text) -> Bool:
             return false
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
     if let Err(_) = text.push_text(&allocator, "name = witchy; width=80 ;height = 24;;verbose; depth =  x7 ;width=120"):
         text.close()
         return
     // `rest` is given narrower Spans of the same String as the loop goes on.
-    var rest = text.span()
-    var total: U64 = 0
-    var widths: U64 = 0
+    let mut rest = text.span()
+    let mut total: U64 = 0
+    let mut widths: U64 = 0
     while !rest.is_empty():
         match rest.split(59):
             Ok(halves):

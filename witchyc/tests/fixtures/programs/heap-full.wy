@@ -9,8 +9,8 @@ import vec
 // empty vectors. Holding that allocation makes the real queue allocation
 // fail after a small number of operations even on targets with large heaps.
 fn occupy_heap(allocator: &Allocator) -> Result<Vec<U8>, U64>:
-    var available: U64 = 0
-    var step: U64 = 1073741824
+    let mut available: U64 = 0
+    let mut step: U64 = 1073741824
     while step != 0:
         let requested = available + step
         step = step / 2
@@ -28,11 +28,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Heap<U64> = Heap.new(&allocator) else Err(code):
         reserved.close()
         return
-    var queue = move made
-    var seed: U64 = 7
-    var pushed: U64 = 0
-    var sum: U64 = 0
-    var refused = false
+    let mut queue = made
+    let mut seed: U64 = 7
+    let mut pushed: U64 = 0
+    let mut sum: U64 = 0
+    let mut refused = false
     while !refused:
         seed = seed * 48271 % 2147483647
         let value = seed % 1000
@@ -44,11 +44,11 @@ fn main(console: Console<Write>, allocator: Allocator):
                 refused = true
                 if back == value:
                     console.line("refused item came back")
-    var popped: U64 = 0
-    var total: U64 = 0
-    var last: U64 = 0
-    var ordered = true
-    var going = true
+    let mut popped: U64 = 0
+    let mut total: U64 = 0
+    let mut last: U64 = 0
+    let mut ordered = true
+    let mut going = true
     while going:
         match queue.pop():
             Ok(x):

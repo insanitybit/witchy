@@ -55,7 +55,7 @@ accepted as a byte.
 import "library/wasm-console.wy"
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    var text = String.new(&allocator)?
+    let mut text = String.new(&allocator)?
     loop:
         match input.read_line(&allocator, &mut text):
             Line: ...                    // `text` holds the line, without its newline

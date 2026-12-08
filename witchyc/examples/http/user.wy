@@ -11,7 +11,7 @@ pub type User:
 
 impl Discard for User:
     fn discard(self: User):
-        let User(id, name) = move self
+        let User(id, name) = self
         name.close()
 
 impl ToJson for User:
@@ -27,7 +27,7 @@ impl FromJson for User:
     fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
         let id = field_u64(value, "id")?
         let name = field_string(value, "name", allocator)?
-        return Ok(User(id, move name))
+        return Ok(User(id, name))
 
 impl Display for User:
     fn display(self: &User, console: &Console<Write>):

@@ -4,9 +4,9 @@ import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
     let made: Result<Vec<Span>, U64> = Vec.with_capacity(&allocator, 0)

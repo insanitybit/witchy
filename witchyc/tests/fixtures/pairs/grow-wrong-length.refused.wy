@@ -32,14 +32,14 @@ impl<T> Pairs<T>:
         proof:
             auto
         let first: Result<Allocation<T>, U64> = memory.try_allocate(allocator, capacity)
-        match move first:
+        match first:
             Ok(keys):
                 let second: Result<Allocation<T>, U64> = memory.try_allocate(allocator, capacity)
-                match move second:
+                match second:
                     Ok(values):
-                        return Ok(Pairs(move keys, move values, 0, capacity))
+                        return Ok(Pairs(keys, values, 0, capacity))
                     Err(code):
-                        memory.release_allocation(move keys, capacity)
+                        memory.release_allocation(keys, capacity)
                         return Err(code)
             Err(code):
                 return Err(code)
@@ -84,28 +84,28 @@ impl<T> Pairs<T>:
             auto
         let length = input.length
         if requested <= input.capacity:
-            return Ok(move input)
+            return Ok(input)
         let first: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-        match move first:
+        match first:
             Ok(keys):
                 let second: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-                match move second:
+                match second:
                     Ok(values):
-                        let Pairs(old_keys, old_values, count, capacity) = move input
-                        var from_keys = move old_keys
-                        var to_keys = move keys
-                        var from_values = move old_values
-                        var to_values = move values
+                        let Pairs(old_keys, old_values, count, capacity) = input
+                        let mut from_keys = old_keys
+                        let mut to_keys = keys
+                        let mut from_values = old_values
+                        let mut to_values = values
                         move_prefix(&mut from_keys, &mut to_keys, count)
                         move_prefix(&mut from_values, &mut to_values, count)
-                        memory.release_allocation(move from_keys, capacity)
-                        memory.release_allocation(move from_values, capacity)
-                        return Ok(Pairs(move to_keys, move to_values, count, requested))
+                        memory.release_allocation(from_keys, capacity)
+                        memory.release_allocation(from_values, capacity)
+                        return Ok(Pairs(to_keys, to_values, count, requested))
                     Err(code):
-                        memory.release_allocation(move keys, requested)
-                        return Err(move input)
+                        memory.release_allocation(keys, requested)
+                        return Err(input)
             Err(code):
-                return Err(move input)
+                return Err(input)
 
     // Both allocations are emptied up to the length and released.
     pub fn close(input: Pairs<T>):
@@ -113,13 +113,13 @@ impl<T> Pairs<T>:
         ensures memory.released(old(input.values))
         proof:
             auto
-        let Pairs(keys, values, length, capacity) = move input
-        var first = move keys
-        var second = move values
+        let Pairs(keys, values, length, capacity) = input
+        let mut first = keys
+        let mut second = values
         take_prefix(&mut first, length)
         take_prefix(&mut second, length)
-        memory.release_allocation(move first, capacity)
-        memory.release_allocation(move second, capacity)
+        memory.release_allocation(first, capacity)
+        memory.release_allocation(second, capacity)
 
 // Empty the first `count` cells (as in wasm-vec.wy).
 fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
@@ -129,7 +129,7 @@ fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     ensures memory.unchanged_from(buffer, old(buffer), count)
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < count:
         invariant index <= count
         invariant memory.empty_range(buffer, 0, index)
@@ -140,9 +140,9 @@ fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Pairs<U64>, U64> = Pairs.new(&allocator, 2)
-    match move made:
+    match made:
         Ok(start):
-            var pairs = move start
+            let mut pairs = start
             console.print_int(if pairs.push_mut(1, 10): 1 else: 0)
             console.print_int(if pairs.push_mut(2, 20): 1 else: 0)
             console.print_int(if pairs.push_mut(3, 30): 1 else: 0)
@@ -166,7 +166,7 @@ fn move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, c
     ensures memory.unchanged_from(target, old(target), count)
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < count:
         invariant index <= count
         invariant memory.empty_range(source, 0, index)
@@ -174,6 +174,6 @@ fn move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, c
         invariant memory.same_prefix(target, old(source), index)
         invariant memory.unchanged_from(target, old(target), index)
         let item = memory.take_unchecked(source, index)
-        memory.init_unchecked(target, index, move item)
+        memory.init_unchecked(target, index, item)
         index += 1
     return

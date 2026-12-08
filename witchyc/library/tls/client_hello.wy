@@ -41,9 +41,9 @@ fn write_sni(host: Span, output: &mut [U8]) -> U64:
 fn dns_name(host: Span) -> Bool:
     if host.is_empty() || host.len() > 253:
         return false
-    var label: U64 = 0
-    var last_dash = false
-    var has_letter = false
+    let mut label: U64 = 0
+    let mut last_dash = false
+    let mut has_letter = false
     for byte in host.as_bytes():
         if *byte == '.':
             if label == 0 || last_dash:
@@ -73,7 +73,7 @@ pub fn server_share(message: Span, session_id: &[U8; 32]) -> Result<Span, HelloE
             return Err(Unsupported)
     let retry: [U8; 32] = [207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145,
         194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156]
-    var retry_match = true
+    let mut retry_match = true
     for i in 0..32:
         retry_match = retry_match && message.byte_or_end(6 + i) == U8.to_u64(retry[i])
     if retry_match:

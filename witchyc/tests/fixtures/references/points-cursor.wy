@@ -11,8 +11,8 @@ fn step(pair: &Pair, cursor: &mut Bool) -> &U64:
     return &(*pair).b
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
-    var flag = false
+    let mut pair = Pair(1, 2)
+    let mut flag = false
     let first = step(&pair, &mut flag)
     let second = step(&pair, &mut flag)
     console.print_int(*first + *second)

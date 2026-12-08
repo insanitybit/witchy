@@ -7,13 +7,13 @@ import option
 fn insert<T: Any>(rows: &mut Vec<Option<T>>, index: U64, item: T) -> Result<(), T>:
     match rows.at_mut(index):
         Err(code):
-            return Err(move item)
+            return Err(item)
         Ok(slot):
             match &*slot:
                 Some(_):
-                    return Err(move item)
+                    return Err(item)
                 None:
-                    *slot = Some(move item)
+                    *slot = Some(item)
                     return Ok(())
 
 fn take<T: Any>(rows: &mut Vec<Option<T>>, index: U64) -> Option<T>:
@@ -26,7 +26,7 @@ fn take<T: Any>(rows: &mut Vec<Option<T>>, index: U64) -> Option<T>:
 fn give(rows: &mut Vec<Option<Vec<U8>>>, allocator: &Allocator, out: &Console<Write>, index: U64, marker: U64):
     let Ok(item): Vec<U8> = Vec.with_capacity(allocator, marker) else Err(code):
         unreachable
-    match insert(rows, index, move item):
+    match insert(rows, index, item):
         Ok:
             out.print_int(0)
         Err(back):
@@ -44,7 +44,7 @@ fn show(rows: &mut Vec<Option<Vec<U8>>>, out: &Console<Write>, index: U64):
 fn main(out: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Option<Vec<U8>>> = Vec.with_capacity(&allocator, 3) else Err(code):
         unreachable
-    var rows = move made
+    let mut rows = made
     for i in 0..3:
         match rows.push_spare_mut(None):
             Ok:
@@ -62,7 +62,7 @@ fn main(out: Console<Write>, allocator: Allocator):
     while rows.len() > 0:
         match rows.take_last_mut():
             Ok(slot):
-                match move slot:
+                match slot:
                     Some(left):
                         left.close()
                     None:

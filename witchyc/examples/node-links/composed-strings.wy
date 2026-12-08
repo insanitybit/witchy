@@ -7,9 +7,9 @@ fn make(a: &Allocator, label: Text) -> Option<String>:
         Err(code):
             return None
         Ok(blank):
-            var s = move blank
+            let mut s = blank
             if let Ok(_) = s.push_text(a, label):
-                return Some(move s)
+                return Some(s)
             s.close()
             return None
 
@@ -18,7 +18,7 @@ fn add(list: &mut DoublyLinkedList<String>, a: &Allocator, label: Text) -> Bool:
         None:
             return false
         Some(value):
-            match list.push_back(a, move value):
+            match list.push_back(a, value):
                 Some(original):
                     original.close()
                     return false
@@ -29,10 +29,10 @@ fn show(value: Option<String>, out: &Console<Write>):
     ensures true
     proof:
         auto
-    match move value:
+    match value:
         Some(text):
             let count = text.byte_len()
-            var i: U64 = 0
+            let mut i: U64 = 0
             while i < count:
                 invariant i <= count
                 match text.byte_at(i):
@@ -52,13 +52,13 @@ fn show(value: Option<String>, out: &Console<Write>):
 nopanic fn replace_last(list: &mut DoublyLinkedList<String>, a: &Allocator, replacement: String, out: &Console<Write>) -> Option<String>:
     let old = list.tail_address()
     let removed = list.pop_back()
-    match list.push_back(a, move replacement):
+    match list.push_back(a, replacement):
         Some(original):
             original.close()
         None:
             out.print_int(old)
             out.print_int(list.tail_address())
-    return move removed
+    return removed
 
 fn reuse(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console<Write>):
     if !add(list, a, "kept"):
@@ -67,19 +67,19 @@ fn reuse(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console<Write
         None:
             return
         Some(replacement):
-            let removed = replace_last(list, a, move replacement, out)
-            show(move removed, out)
+            let removed = replace_last(list, a, replacement, out)
+            show(removed, out)
 
 nopanic fn pair_owned(a: &Allocator, out: &Console<Write>, first: String, second: String):
-    var list: DoublyLinkedList<String> = DoublyLinkedList.new()
-    match list.push_back(a, move first):
+    let mut list: DoublyLinkedList<String> = DoublyLinkedList.new()
+    match list.push_back(a, first):
         Some(first_back):
             first_back.close()
             second.close()
             list.close()
             return
         None:
-            match list.push_back(a, move second):
+            match list.push_back(a, second):
                 Some(second_back):
                     second_back.close()
                 None:
@@ -98,7 +98,7 @@ fn main(out: Console<Write>, a: Allocator):
                     first.close()
                     return
                 Some(second):
-                    pair_owned(&a, &out, move first, move second)
-    var again: DoublyLinkedList<String> = DoublyLinkedList.new()
+                    pair_owned(&a, &out, first, second)
+    let mut again: DoublyLinkedList<String> = DoublyLinkedList.new()
     reuse(&mut again, &a, &out)
     again.close()

@@ -25,11 +25,11 @@ fn show(console: &Console<Write>, text: &str):
 fn check_fragmented_head(console: &Console<Write>, allocator: &Allocator):
     let Ok(wire): String = String.new(allocator) else Err(code):
         return
-    var message = move wire
+    let mut message = wire
     let added = message.push_text(allocator, "HTTP/1.1 200 OK\r\nHost: x\r\n\r\nbody\r\n\r\n")
     let bytes = message.span()
     let end = http.head_end(bytes, 0)
-    var valid = end == 28
+    let mut valid = end == 28
     for split in 0..end:
         if http.head_end(bytes.part(0, split), 0) != 0 || http.head_end(bytes, split) != end:
             valid = false

@@ -19,10 +19,10 @@ fn wait_forever(own: Allocator) -> U64 suspends:
 fn middle(own: Allocator) -> U64 suspends:
     let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 3, 2048) else Err(code):
         return 900
-    using var group = move made:
+    using mut group = made:
         for turn in 0..3:
             let mine = own.share()
-            match group.spawn(fn() -> U64: wait_forever(move mine)):
+            match group.spawn(fn() -> U64: wait_forever(mine)):
                 Ok(handle):
                     report(0)
                 Err(refused):
@@ -36,9 +36,9 @@ fn middle(own: Allocator) -> U64 suspends:
                 return 2
 
 fn outer(own: &Allocator) -> Result<(), U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 8192)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 1, 8192)?:
         let mine = own.share()
-        let Ok(handle): Handle = group.spawn(fn() -> U64: middle(move mine)) else Err(refused):
+        let Ok(handle): Handle = group.spawn(fn() -> U64: middle(mine)) else Err(refused):
             return Err(1)
         // Let the middle task start its three and wait.
         pass()
@@ -48,9 +48,9 @@ fn outer(own: &Allocator) -> Result<(), U64> suspends:
 fn quick(own: Allocator) suspends:
     let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 1, 2048) else Err(code):
         return
-    using var group = move made:
+    using mut group = made:
         let mine = own.share()
-        match group.spawn(fn() -> U64: wait_forever(move mine)):
+        match group.spawn(fn() -> U64: wait_forever(mine)):
             Ok(handle):
                 report(900)
             Err(refused):
@@ -74,7 +74,7 @@ fn all(own: Allocator) suspends:
             report(90000 + code)
     let a = own.share()
     let b = own.share()
-    match race(&own, 8192, fn() -> (): quick(move a), fn() -> (): idle(move b)):
+    match race(&own, 8192, fn() -> (): quick(a), fn() -> (): idle(b)):
         Ok(which):
             report(10000 * (which + 1))
         Err(code):
@@ -82,7 +82,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+    match run_local(&allocator, 16384, 16, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

@@ -11,6 +11,6 @@ fn escape(s: Seen) -> &Seen:
     let local = s
     return &local
 fn main(console: Console<Write>):
-    var p = Point(1, 2)
+    let mut p = Point(1, 2)
     let r = escape(Seen(&p, 3))
     console.print_int(r.n)

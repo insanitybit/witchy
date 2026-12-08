@@ -120,9 +120,9 @@ pub trait ToSegment:
 
 impl ToSegment for U64:
     fn segment(self: &U64, out: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
-        var digits: [U8; 20] = [0; 20]
-        var at: U64 = 20
-        var rest = *self
+        let mut digits: [U8; 20] = [0; 20]
+        let mut at: U64 = 20
+        let mut rest = *self
         while at == 20 || rest > 0:
             at -= 1
             digits[at] = U8.truncate(48 + rest % 10)
@@ -191,10 +191,10 @@ fn push_encoded(out: &mut Vec<U8>, allocator: &Allocator, raw: &[U8]) -> Result<
 fn placeholder_at(target: &[U8], name: &[U8]) -> U64:
     let length = target.len()
     let wanted = name.len() + 2
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at + wanted <= length:
         if target[at] == '{' && target[at + wanted - 1] == '}':
-            var same = true
+            let mut same = true
             for index in 0..name.len():
                 if target[at + 1 + index] != name[index]:
                     same = false
@@ -215,7 +215,7 @@ fn field_reserved(name: Span) -> Bool:
 
 impl Call:
     fn begin(allocator: &Allocator, method: Text, template: &str) -> Call:
-        var call = Call(method, Vec.new(), Vec.new(), Vec.new(), false, allocator.share(), 0)
+        let mut call = Call(method, Vec.new(), Vec.new(), Vec.new(), false, allocator.share(), 0)
         let bytes = template.as_bytes()
         if bytes.len() == 0 || bytes[0] != '/':
             call.failed = 1
@@ -223,7 +223,7 @@ impl Call:
             call.failed = 6
         else if let Err(code) = call.target.extend_from_slice_mut(allocator, bytes):
             call.failed = 7
-        return move call
+        return call
 
     fn fail(self: &mut Call, code: U64):
         if (*self).failed == 0:
@@ -233,14 +233,14 @@ impl Call:
     // segment, a query or a fragment, whatever bytes it holds. A value that is empty, `.`
     // or `..` is refused, since a server may read those as another place.
     pub fn path<T: Any + ToSegment>(self: Call, name: &str, value: &T) -> Call:
-        var call = move self
+        let mut call = self
         if call.failed != 0:
-            return move call
-        var raw: Vec<U8> = Vec.new()
+            return call
+        let mut raw: Vec<U8> = Vec.new()
         if let Err(code) = value.segment(&mut raw, &call.allocator):
             raw.close()
             call.fail(7)
-            return move call
+            return call
         let at = placeholder_at(call.target.as_slice(), name.as_bytes())
         let dots = (raw.len() == 1 && raw.index(0) == '.') || (raw.len() == 2 && raw.index(0) == '.' && raw.index(1) == '.')
         if at == call.target.len():
@@ -248,8 +248,8 @@ impl Call:
         else if raw.len() == 0 || dots:
             call.fail(4)
         else:
-            var built: Vec<U8> = Vec.new()
-            var good = true
+            let mut built: Vec<U8> = Vec.new()
+            let mut good = true
             if let Err(code) = built.extend_from_slice_mut(&call.allocator, call.target.as_slice().part(0, at)):
                 good = false
             if good:
@@ -267,18 +267,18 @@ impl Call:
                 memory.exchange(&mut call.target, &mut built)
             built.close()
         raw.close()
-        return move call
+        return call
 
     // Adds `name=value` to the query, both encoded.
     pub fn query<T: Any + ToSegment>(self: Call, name: &str, value: &T) -> Call:
-        var call = move self
+        let mut call = self
         if call.failed != 0:
-            return move call
-        var raw: Vec<U8> = Vec.new()
-        var good = true
+            return call
+        let mut raw: Vec<U8> = Vec.new()
+        let mut good = true
         if let Err(code) = value.segment(&mut raw, &call.allocator):
             good = false
-        var mark: U8 = '?'
+        let mut mark: U8 = '?'
         for byte in call.target.as_slice():
             if *byte == '?':
                 mark = '&'
@@ -299,22 +299,22 @@ impl Call:
             call.fail(7)
         else if call.target.len() > 8192:
             call.fail(6)
-        return move call
+        return call
 
     // Adds a header. The client writes `Host`, `Content-Length` and `Connection` itself.
     pub fn header(self: Call, name: &str, value: &str) -> Call:
-        var call = move self
+        let mut call = self
         if call.failed != 0:
-            return move call
+            return call
         let key = name.as_bytes()
-        var allowed = key.len() != 0 && !field_reserved(Span.of(key)) && field_value_ok(value.as_bytes())
+        let mut allowed = key.len() != 0 && !field_reserved(Span.of(key)) && field_value_ok(value.as_bytes())
         for byte in key:
             if !http_head.field_name_byte(*byte):
                 allowed = false
         if !allowed:
             call.fail(5)
-            return move call
-        var good = true
+            return call
+        let mut good = true
         if let Err(code) = call.fields.extend_from_slice_mut(&call.allocator, key):
             good = false
         if good:
@@ -330,34 +330,34 @@ impl Call:
             call.fail(7)
         else if call.fields.len() > 16384:
             call.fail(6)
-        return move call
+        return call
 
     // The body, as bytes of the kind `content_type` names.
     pub fn body(self: Call, content_type: &str, bytes: &[U8]) -> Call:
-        var call = (move self).header("Content-Type", content_type)
+        let mut call = (self).header("Content-Type", content_type)
         if call.failed != 0:
-            return move call
+            return call
         call.body.clear_mut()
         if let Err(code) = call.body.extend_from_slice_mut(&call.allocator, bytes):
             call.fail(7)
         call.has_body = true
-        return move call
+        return call
 
     // The body, as the JSON of `value`.
     pub fn json_body<T: Any + ToJson>(self: Call, value: &T) -> Call:
-        var call = move self
+        let mut call = self
         if call.failed != 0:
-            return move call
+            return call
         match to_json_text(value, &call.allocator, 16777216):
             Ok(text):
-                call = (move call).body("application/json", text.as_bytes())
+                call = (call).body("application/json", text.as_bytes())
                 text.close()
             Err(error):
                 call.fail(7)
-        return move call
+        return call
 
     pub fn close(self: Call):
-        let Call(method, target, fields, body, has_body, allocator, failed) = move self
+        let Call(method, target, fields, body, has_body, allocator, failed) = self
         target.close()
         fields.close()
         body.close()
@@ -396,7 +396,7 @@ impl ClientResponse:
         return String.from_utf8_bytes(allocator, (*self).body.as_slice())
 
     pub fn close(self: ClientResponse):
-        let ClientResponse(status, head, body) = move self
+        let ClientResponse(status, head, body) = self
         head.close()
         body.close()
 
@@ -433,12 +433,12 @@ pub sealed type HttpClient:
 fn endpoint(allocator: &Allocator, origin: HttpOrigin) -> Result<String, U64>:
     let Ok(authority): &str = origin.authority().as_str() else Err(code):
         return Err(1)
-    var address = String.from_str(allocator, authority)?
+    let mut address = String.from_str(allocator, authority)?
     if origin.port() == 443:
         if let Err(code) = address.push_text(allocator, ":443"):
             address.close()
             return Err(code)
-    return Ok(move address)
+    return Ok(address)
 
 fn close_all(a: Vec<U8>, b: Vec<U8>, c: Vec<U8>, d: Vec<U8>, e: Vec<U8>, f: Vec<U8>, g: Vec<U8>):
     a.close()
@@ -453,7 +453,7 @@ fn space(allocator: &Allocator, bytes: U64) -> Vec<U8>:
     let zero: U8 = 0
     match Vec.filled(allocator, bytes, zero):
         Ok(made):
-            return move made
+            return made
         Err(code):
             return Vec.new()
 
@@ -481,7 +481,7 @@ impl HttpClient:
             return Err(SetupNoMemory)
         let narrowed = net.only(address.as_str())
         address.close()
-        let Ok(own): Net = move narrowed else Err(error):
+        let Ok(own): Net = narrowed else Err(error):
             roots.close()
             return Err(OriginNotGranted)
         let transcript = space(allocator, 72704)
@@ -491,16 +491,16 @@ impl HttpClient:
         let body = space(allocator, config.body_bytes)
         let line = space(allocator, 1024)
         if transcript.len() == 0 || plaintext.len() == 0 || wire.len() == 0 || head.len() == 0 || body.len() == 0 || line.len() == 0:
-            close_all(move roots, move transcript, move plaintext, move wire, move head, move body, move line)
+            close_all(roots, transcript, plaintext, wire, head, body, line)
             let closed = own.raw_close()
             return Err(SetupNoMemory)
-        let boxed: Result<Box<Kept>, Kept> = memory.try_box(allocator, Kept(origin, config, move roots, move transcript, move plaintext, move wire, move head, move body, move line, 0))
-        let Ok(kept): Box<Kept> = move boxed else Err(back):
-            let Kept(text, bounds, a, b, c, d, e, f, g, count) = move back
-            close_all(move a, move b, move c, move d, move e, move f, move g)
+        let boxed: Result<Box<Kept>, Kept> = memory.try_box(allocator, Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, 0))
+        let Ok(kept): Box<Kept> = boxed else Err(back):
+            let Kept(text, bounds, a, b, c, d, e, f, g, count) = back
+            close_all(a, b, c, d, e, f, g)
             let closed = own.raw_close()
             return Err(SetupNoMemory)
-        return Ok(HttpClient(move own, rand.share(), clock.share(), allocator.share(), move kept, None))
+        return Ok(HttpClient(own, rand.share(), clock.share(), allocator.share(), kept, None))
 
     pub fn get(self: &HttpClient, template: &str) -> Call:
         return Call.begin(&(*self).allocator, "GET", template)
@@ -529,9 +529,9 @@ impl HttpClient:
 
     // Closes the kept connection, if there is one.
     pub fn disconnect(self: &mut HttpClient):
-        var old: Option<SecureSession> = None
+        let mut old: Option<SecureSession> = None
         memory.exchange(&mut (*self).session, &mut old)
-        match move old:
+        match old:
             Some(session):
                 session.close()
             None:
@@ -539,9 +539,9 @@ impl HttpClient:
 
     // Sends the request and gives the whole response, whatever its status.
     pub fn send(self: &mut HttpClient, call: Call) -> Result<ClientResponse, ClientError> suspends:
-        let Call(method, target, fields, body, has_body, allocator, failed) = move call
-        var path = move target
-        var unbound = false
+        let Call(method, target, fields, body, has_body, allocator, failed) = call
+        let mut path = target
+        let mut unbound = false
         for byte in path.as_slice():
             if *byte == '{' || *byte == '}':
                 unbound = true
@@ -556,31 +556,31 @@ impl HttpClient:
         path.close()
         fields.close()
         body.close()
-        return move outcome
+        return outcome
 
     // Sends the request and gives the body of a successful response as text.
     pub fn text(self: &mut HttpClient, call: Call) -> Result<String, ClientError> suspends:
-        let response = (*self).send(move call)?
+        let response = (*self).send(call)?
         if !response.success():
             let status = response.status()
             response.close()
             return Err(StatusUnsuccessful(status))
         let read = response.text(&(*self).allocator)
         response.close()
-        match move read:
+        match read:
             Ok(text):
-                return Ok(move text)
+                return Ok(text)
             Err(code):
                 return Err(DecodeFailed(Malformed(0)))
 
     // Sends the request, checks for a successful status, and decodes the body by `FromJson`.
     pub fn json<T: Any + FromJson>(self: &mut HttpClient, call: Call) -> Result<T, ClientError> suspends:
-        let text = (*self).text(move call)?
+        let text = (*self).text(call)?
         let decoded: Result<T, JsonError> = from_json_text(&text, &(*self).allocator)
         text.close()
-        match move decoded:
+        match decoded:
             Ok(value):
-                return Ok(move value)
+                return Ok(value)
             Err(error):
                 return Err(DecodeFailed(error))
 
@@ -592,12 +592,12 @@ impl HttpClient:
         let timer = (*self).clock.timer(due)
         let outcome = (*self).follow(method, path, fields, body, has_body, config.redirects, timer, due)
         (*self).clock.end_timer(timer)
-        return move outcome
+        return outcome
 
     fn follow(self: &mut HttpClient, method: Text, path: &mut Vec<U8>, fields: &[U8], body: &[U8], has_body: Bool, limit: U64, timer: U64, due: U64) -> Result<ClientResponse, ClientError> suspends:
-        var verb = method
-        var sending = has_body
-        var followed: U64 = 0
+        let mut verb = method
+        let mut sending = has_body
+        let mut followed: U64 = 0
         while true:
             let payload = if sending:
                 body
@@ -607,7 +607,7 @@ impl HttpClient:
             let status = response.status()
             let redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
             if !redirect || limit == 0:
-                return Ok(move response)
+                return Ok(response)
             if followed >= limit:
                 response.close()
                 (*self).disconnect()
@@ -630,7 +630,7 @@ impl HttpClient:
     fn location(self: &HttpClient, response: &ClientResponse, path: &mut Vec<U8>) -> Result<(), ExchangeError>:
         let Ok(place): Span = response.header("location") else Err(code):
             return Err(RedirectRefused)
-        var resource = place
+        let mut resource = place
         if place.len() == 0 || place.len() > 8192:
             return Err(RedirectRefused)
         if place.byte_or_end(0) != '/':
@@ -662,7 +662,7 @@ impl HttpClient:
             return Err(error)
         // A kept connection is checked before it is given anything. One that has ended is
         // replaced here, with nothing of this request sent on it.
-        var usable = false
+        let mut usable = false
         if let Some(session) = &mut (*self).session:
             usable = session.idle()
         if !usable:
@@ -672,12 +672,12 @@ impl HttpClient:
                 return Err(ExchangeFailed(error))
         let outcome = (*self).exchange(head.as_slice(), body, Span.of(method.as_str().as_bytes()).equals_text("HEAD"), timer, due)
         head.close()
-        match move outcome:
+        match outcome:
             Ok(pair):
-                let (response, reusable) = move pair
+                let (response, reusable) = pair
                 if !reusable:
                     (*self).disconnect()
-                return Ok(move response)
+                return Ok(response)
             Err(error):
                 (*self).disconnect()
                 return Err(error)
@@ -686,14 +686,14 @@ impl HttpClient:
         let kept: &Kept = memory.box_ref(&(*self).kept)
         let Ok(parsed): HttpOrigin = url.parse_origin(Span.of((*kept).origin.as_str().as_bytes())) else Err(why):
             return Err(RequestInvalid(TargetNotRelative))
-        var head: Vec<U8> = Vec.new()
+        let mut head: Vec<U8> = Vec.new()
         if let Err(code) = head_into(&mut head, &(*self).allocator, method.as_str().as_bytes(), path, parsed.authority().as_bytes(), fields, length, has_body):
             head.close()
             return Err(RequestInvalid(RequestNoMemory))
         if head.len() > 32768:
             head.close()
             return Err(RequestInvalid(RequestTooLong))
-        return Ok(move head)
+        return Ok(head)
 
     // Dials the origin and authenticates it. The handshake's reads and writes do not pause.
     fn connect(self: &mut HttpClient, due: U64) -> Result<(), ExchangeError>:
@@ -703,11 +703,11 @@ impl HttpClient:
         let Ok(parsed): HttpOrigin = url.parse_origin(Span.of((*kept).origin.as_str().as_bytes())) else Err(why):
             return Err(HandshakeRefused)
         let made = https_client.connect(&(*self).net, parsed, (*kept).roots.as_slice(), &(*self).rand, &(*self).clock, &(*self).allocator, (*kept).transcript.as_mut_slice(), (*kept).plaintext.as_mut_slice(), (*kept).wire.as_mut_slice())
-        match move made:
+        match made:
             Ok(session):
-                var fresh: Option<SecureSession> = Some(move session)
+                let mut fresh: Option<SecureSession> = Some(session)
                 memory.exchange(&mut (*self).session, &mut fresh)
-                match move fresh:
+                match fresh:
                     Some(old):
                         old.close()
                     None:
@@ -733,14 +733,14 @@ impl HttpClient:
 
     // Closes the connection and gives the client's memory back.
     pub fn close(self: HttpClient):
-        let HttpClient(net, rand, clock, allocator, kept, session) = move self
-        match move session:
+        let HttpClient(net, rand, clock, allocator, kept, session) = self
+        match session:
             Some(open):
                 open.close()
             None:
                 ()
-        let Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, count) = memory.unbox(move kept)
-        close_all(move roots, move transcript, move plaintext, move wire, move head, move body, move line)
+        let Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, count) = memory.unbox(kept)
+        close_all(roots, transcript, plaintext, wire, head, body, line)
         let closed = net.raw_close()
 
 // Work that holds a client and is dropped unstarted gives it back whole.
@@ -752,8 +752,8 @@ fn same_host(a: Span, b: Span) -> Bool:
     if a.len() != b.len():
         return false
     for index in 0..a.len():
-        var x = a.byte_or_end(index)
-        var y = b.byte_or_end(index)
+        let mut x = a.byte_or_end(index)
+        let mut y = b.byte_or_end(index)
         if x >= 'A' && x <= 'Z':
             x += 32
         if y >= 'A' && y <= 'Z':
@@ -786,10 +786,10 @@ fn exchange_on(session: &mut SecureSession, kept: &mut Kept, clock: &Clock, allo
     if body.len() != 0:
         if let Err(error) = session.write(body, (*kept).plaintext.as_mut_slice(), (*kept).wire.as_mut_slice()):
             return Err(ExchangeFailed(WriteFailed))
-    var decoder = http_framing.response_decoder()
+    let mut decoder = http_framing.response_decoder()
     if head_only:
         decoder = http_framing.head_response_decoder()
-    var ended = false
+    let mut ended = false
     while !decoder.complete():
         // Wait for the socket or the deadline; a cancel ends the exchange here.
         pause(ALSO + timer)
@@ -818,16 +818,16 @@ fn exchange_on(session: &mut SecureSession, kept: &mut Kept, clock: &Clock, allo
     let raw = Span.of((*kept).head.as_slice().part(0, decoder.head_len()))
     // Reused only when the framing said where the response ended, the peer did not
     // close, and neither side asked to.
-    var reusable = !ended && raw.starts_with_text("HTTP/1.1 ")
+    let mut reusable = !ended && raw.starts_with_text("HTTP/1.1 ")
     if let Ok(parts) = http_head.head(raw):
         if let Ok(option) = http.header(parts.headers, "connection"):
             if !option.equals_text_ignore_ascii_case("keep-alive"):
                 reusable = false
     else:
         reusable = false
-    var head_copy: Vec<U8> = Vec.new()
-    var body_copy: Vec<U8> = Vec.new()
-    var copied = true
+    let mut head_copy: Vec<U8> = Vec.new()
+    let mut body_copy: Vec<U8> = Vec.new()
+    let mut copied = true
     if let Err(code) = head_copy.extend_from_slice_mut(allocator, (*kept).head.as_slice().part(0, decoder.head_len())):
         copied = false
     if copied:
@@ -837,4 +837,4 @@ fn exchange_on(session: &mut SecureSession, kept: &mut Kept, clock: &Clock, allo
         head_copy.close()
         body_copy.close()
         return Err(ExchangeFailed(ExchangeNoMemory))
-    return Ok((ClientResponse(decoder.status(), move head_copy, move body_copy), reusable))
+    return Ok((ClientResponse(decoder.status(), head_copy, body_copy), reusable))

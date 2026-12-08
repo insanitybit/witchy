@@ -15,10 +15,10 @@ fn show(console: &Console<Write>, checked: Result<(), Failure>):
 fn made(allocator: &Allocator, fail: Bool) -> Result<U64, Failure>:
     if fail:
         let refused: Result<Vec<U64>, U64> = Err(41)
-        let items = testing.set_up(move refused)?
+        let items = testing.set_up(refused)?
         items.close()
         return Ok(0)
-    var items: Vec<U64> = testing.set_up(Vec.with_capacity(allocator, 2))?
+    let mut items: Vec<U64> = testing.set_up(Vec.with_capacity(allocator, 2))?
     let _ = items.push_mut(allocator, 5)
     let length = items.len()
     items.close()

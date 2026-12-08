@@ -37,7 +37,7 @@ pub fn grant_document<G: Brand>(doc: &Doc<G>, allocator: &Allocator) -> Result<O
         return Ok(None)
     let Some(grants) = doc.table(section) else None:
         return Err(1)
-    var next = doc.first(grants)
+    let mut next = doc.first(grants)
     while let Some(item) = next:
         let name = Span.of(doc.key(item).as_bytes())
         if !name.equals_text("document"):
@@ -49,7 +49,7 @@ pub fn grant_document<G: Brand>(doc: &Doc<G>, allocator: &Allocator) -> Result<O
     if let None = doc.get(grants, "document"):
         return Ok(None)
     let path = path_at(doc, grants, "document", allocator)?
-    return Ok(Some(move path))
+    return Ok(Some(path))
 
 // The compiler validates the rest of the plan against main. Grimoire also
 // applies the project launcher's policy before it prepares any other input.
@@ -90,7 +90,7 @@ pub type LaunchPlan:
 fn local_dirs<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
     let Some(dirs) = doc.table(section) else None:
         return false
-    var next = doc.first(dirs)
+    let mut next = doc.first(dirs)
     while let Some(item) = next:
         let Some(grant) = doc.table(item) else None:
             return false
@@ -110,7 +110,7 @@ fn local_dirs<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
 fn local_listeners<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
     let Some(listeners) = doc.table(section) else None:
         return false
-    var next = doc.first(listeners)
+    let mut next = doc.first(listeners)
     while let Some(item) = next:
         let Some(endpoint) = doc.str(item) else None:
             return false
@@ -146,7 +146,7 @@ fn local_input<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
     return false
 
 fn local_launch<G: Brand>(doc: &Doc<G>, plan: &mut LaunchPlan) -> Result<(), PlanError>:
-    var next = doc.first(doc.root())
+    let mut next = doc.first(doc.root())
     while let Some(item) = next:
         let key = Span.of(doc.key(item).as_bytes())
         if key.equals_text("args"):
@@ -180,15 +180,15 @@ pub fn admit_native_plan(project: &Dir<Read>, allocator: &Allocator, path: &str,
         return Err(PlanRead(error))
     let Ok(text): String = file.read_text_bounded(allocator, 65536) else Err(error):
         return Err(PlanRead(error))
-    using snapshot: String = move text:
+    using snapshot: String = text:
         let Ok(copy): String = String.from_str(allocator, snapshot.as_str()) else Err(_):
             return Err(PlanSnapshot)
-        let Ok(tree): Toml = Toml.parse_1_0(allocator, move copy) else Err(error):
+        let Ok(tree): Toml = Toml.parse_1_0(allocator, copy) else Err(error):
             return Err(PlanSyntax(error))
-        var plan = LaunchPlan(move snapshot, "none", "closed")
+        let mut plan = LaunchPlan(snapshot, "none", "closed")
         let result = validate_plan(&tree, &mut plan, run)
         tree.close()
         if let Err(error) = result:
             plan.snapshot.close()
             return Err(error)
-        return Ok(move plan)
+        return Ok(plan)

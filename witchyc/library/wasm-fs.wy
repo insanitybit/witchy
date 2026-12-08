@@ -24,7 +24,7 @@ pub type FsError:
     // The file's bytes are not UTF-8 text.
     NotText
     // The allocator had no room (the code it gave). What `?` makes of an allocation's error in a
-    // function whose errors are FsError: `using var text: String = String.new(allocator)?:`.
+    // function whose errors are FsError: `using mut text: String = String.new(allocator)?:`.
     NoRoom(U64)
     // No memory for the contents.
     OutOfMemory
@@ -55,7 +55,7 @@ impl Dir<Read>:
 
     fn send(dir: &Dir<Read>, path: &str):
         let count = path.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match path.byte_at(index):
                 Ok(byte):
@@ -67,7 +67,7 @@ impl Dir<Read>:
     // A path made at run time: a name from `list`, or one built from parts.
     fn send_string(dir: &Dir<Read>, path: &String):
         let count = path.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match path.byte_at(index):
                 Ok(byte):
@@ -84,7 +84,7 @@ impl Dir<Read>:
         if code != 0:
             let closed = file.raw_close()
             return Err(fs_error(code))
-        return Ok(move file)
+        return Ok(file)
 
     // `open`, `read_text` and `dir` for a path held in a String.
     pub fn open_path(dir: &Dir<Read>, path: &String) -> Result<File<Read>, FsError>:
@@ -94,7 +94,7 @@ impl Dir<Read>:
         if code != 0:
             let closed = file.raw_close()
             return Err(fs_error(code))
-        return Ok(move file)
+        return Ok(file)
 
     // Capture a bounded snapshot so its unread byte count can frame a response.
     pub fn open_snapshot(dir: &Dir<Read>, path: &str) -> Result<File<Read>, FsError>:
@@ -111,7 +111,7 @@ impl Dir<Read>:
         if code != 0:
             let closed = file.raw_close()
             return Err(fs_error(code))
-        return Ok(move file)
+        return Ok(file)
 
     pub fn read_text_path(dir: &Dir<Read>, allocator: &Allocator, path: &String) -> Result<String, FsError>:
         let file = dir.open_path(path)?
@@ -124,7 +124,7 @@ impl Dir<Read>:
         if code != 0:
             let closed = inner.raw_close()
             return Err(fs_error(code))
-        return Ok(move inner)
+        return Ok(inner)
 
     // The directory at `path`: authority over that subtree only, with the same right.
     pub fn dir(dir: &Dir<Read>, path: &str) -> Result<Dir<Read>, FsError>:
@@ -134,7 +134,7 @@ impl Dir<Read>:
         if code != 0:
             let closed = inner.raw_close()
             return Err(fs_error(code))
-        return Ok(move inner)
+        return Ok(inner)
 
     // The whole file at `path` as text.
     pub fn read_text(dir: &Dir<Read>, allocator: &Allocator, path: &str) -> Result<String, FsError>:
@@ -189,7 +189,7 @@ impl File<Read>:
     // return TooLarge after consuming one extra byte. The caller still owns the file.
     pub fn read_to_end_into(file: &File<Read>, output: &mut [U8]) -> Result<U64, FsError>:
         let capacity = output.len()
-        var count: U64 = 0
+        let mut count: U64 = 0
         while count < capacity:
             let added = file.read_some(output.part(count, capacity))
             if added == 0:
@@ -199,46 +199,46 @@ impl File<Read>:
 
     // Read at most limit bytes as UTF-8. Close the file on every returned result.
     pub fn read_text_bounded(file: File<Read>, allocator: &Allocator, limit: U64) -> Result<String, FsError>:
-        var chunk_size = limit
+        let mut chunk_size = limit
         if chunk_size > 16384:
             chunk_size = 16384
-        return read_text_with_chunk(move file, allocator, limit, chunk_size)
+        return read_text_with_chunk(file, allocator, limit, chunk_size)
 
     // The rest of the file as text. The file is given back to the host.
     pub fn read_text(file: File<Read>, allocator: &Allocator) -> Result<String, FsError>:
-        return read_text_with_chunk(move file, allocator, 18446744073709551615, 256)
+        return read_text_with_chunk(file, allocator, 18446744073709551615, 256)
 
     pub fn close(file: File<Read>):
         let closed = file.raw_close()
 
 fn check_end(file: &File<Read>, count: U64) -> Result<U64, FsError>:
-    var extra: [U8; 1] = [0]
+    let mut extra: [U8; 1] = [0]
     if file.read_some(extra.slice_mut()) != 0:
         return Err(TooLarge)
     return Ok(count)
 
 fn read_text_with_chunk(file: File<Read>, allocator: &Allocator, limit: U64, chunk_size: U64) -> Result<String, FsError>:
-    var capacity: U64 = 64
+    let mut capacity: U64 = 64
     if limit < capacity:
         capacity = limit
     let Ok(made): Vec<U8> = Vec.with_capacity(allocator, capacity) else Err(code):
         file.close()
         return Err(OutOfMemory)
-    var bytes = move made
+    let mut bytes = made
     let Ok(chunk_made): Vec<U8> = Vec.filled(allocator, chunk_size, 0) else Err(code):
         bytes.close()
         file.close()
         return Err(OutOfMemory)
-    var chunk = move chunk_made
+    let mut chunk = chunk_made
     let collected = collect_text(&file, allocator, &mut bytes, chunk.as_mut_slice(), limit)
     chunk.close()
     file.close()
     if let Err(error) = collected:
         bytes.close()
         return Err(error)
-    match String.from_utf8(move bytes):
+    match String.from_utf8(bytes):
         Ok(text):
-            return Ok(move text)
+            return Ok(text)
         Err(raw):
             raw.close()
             return Err(NotText)
@@ -246,7 +246,7 @@ fn read_text_with_chunk(file: File<Read>, allocator: &Allocator, limit: U64, chu
 fn collect_text(file: &File<Read>, allocator: &Allocator, bytes: &mut Vec<U8>, chunk: &mut [U8], limit: U64) -> Result<U64, FsError>:
     while bytes.len() < limit:
         let remaining = limit - bytes.len()
-        var take = chunk.len()
+        let mut take = chunk.len()
         if remaining < take:
             take = remaining
         let count = file.read_some(chunk.part(0, take))
@@ -262,7 +262,7 @@ fn opened(file: File<Write>) -> Result<File<Write>, FsError>:
     if code != 0:
         file.raw_abandon()
         return Err(fs_error(code))
-    return Ok(move file)
+    return Ok(file)
 
 impl Dir<Write>:
     // Gives the handle back. Optional, as for any capability, but a program that opens a
@@ -272,7 +272,7 @@ impl Dir<Write>:
 
     fn send(dir: &Dir<Write>, path: &str):
         let count = path.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match path.byte_at(index):
                 Ok(byte):
@@ -284,7 +284,7 @@ impl Dir<Write>:
     // A path made at run time: a name from `list`, or one built from parts.
     fn send_string(dir: &Dir<Write>, path: &String):
         let count = path.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match path.byte_at(index):
                 Ok(byte):
@@ -360,7 +360,7 @@ impl Dir<Write>:
         if code != 0:
             let closed = inner.raw_close()
             return Err(fs_error(code))
-        return Ok(move inner)
+        return Ok(inner)
 
     pub fn make_dir(dir: &Dir<Write>, path: &str) -> Result<(), FsError>:
         dir.send(path)
@@ -405,7 +405,7 @@ impl File<Write>:
 
     pub fn write(file: &File<Write>, text: &str) -> Result<(), FsError>:
         let count = text.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match text.byte_at(index):
                 Ok(byte):
@@ -451,4 +451,4 @@ impl Dir:
         if code != 0:
             let closed = inner.raw_close()
             return Err(fs_error(code))
-        return Ok(move inner)
+        return Ok(inner)

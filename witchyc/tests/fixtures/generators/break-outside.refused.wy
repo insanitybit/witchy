@@ -5,7 +5,7 @@ fn check(n: U64) -> Result<U64, U64>:
     return Err(n)
 
 gen fn top(limit: U64) -> U64:
-    var got: U64 = 0
+    let mut got: U64 = 0
     yield 1
     let Ok(v): U64 = check(limit) else Err(e):
         break

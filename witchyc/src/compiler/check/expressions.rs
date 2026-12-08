@@ -156,8 +156,34 @@ impl Checker<'_> {
                 // A field is read beside loans of the value's other fields.
                 let id = self.loan_id(&place);
                 self.access(id, false)?;
+                // The one owner a named record holds may be taken out of it by value. Asked here
+                // without `unsealed`, which notes that the function owes a proof: this arm is
+                // also tried where a refusal is put aside.
+                let takes = matches!(&expr.kind, a::Expression::Field(base, field) if matches!(&base.kind, a::Expression::Name(name)
+                    if self.scope.get(name).is_some_and(|local| self.layouts.sole_owner_field(local.ty).is_some_and(|owner| owner.name == *field)
+                        && self.sealed_reach(local.ty) && (self.layouts.invariants(local.ty).is_none() || self.record_proof.is_some() || self.memory_proof))));
+                if !self.layouts.properties(place.ty).copy && !takes {
+                    // Why not, where the record does hold this one owner.
+                    let holder = match &expr.kind {
+                        a::Expression::Field(base, field) => match &base.kind {
+                            a::Expression::Name(name) => self.scope.get(name).map(|local| local.ty).filter(|ty| self.layouts.sole_owner_field(*ty).is_some_and(|owner| owner.name == *field)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    return Err(error(match holder {
+                        Some(ty) if !self.sealed_reach(ty) => "sealed type: only its defining file may construct it, write its fields or take its owner",
+                        Some(_) => "cannot move an owner out of a type with an invariant here: it is taken apart only in a function whose proof covers it (give the function a contract)",
+                        None => "cannot move an owner out of a borrowed value or a field: it stays where it is. Lend it with `&`, or open the owned value that holds it",
+                    }));
+                }
                 if !self.layouts.properties(place.ty).copy {
-                    return Err(error("cannot move an owner out of a borrowed value or a field: it stays where it is. Lend it with `&`, or open the owned value that holds it"));
+                    // A field of an owned value, or what a `*mut` place holds: moved out where
+                    // that can be done, and the refusal says why where it cannot.
+                    let moved = a::Expr { kind: a::Expression::Unary("move", Box::new(expr.clone())), span: expr.span.clone() };
+                    return self.expr_inner(&moved, expected).map_err(|refused| if refused.message.starts_with("owner extraction") || refused.message.starts_with("move requires") || refused.message.starts_with("unknown owner extraction") {
+                        error("cannot move an owner out of a borrowed value or a field: it stays where it is. Lend it with `&`, or open the owned value that holds it")
+                    } else { refused });
                 }
                 // Through a reference to a view, a reference read out depends on what the
                 // reference holds, which includes the view's own loans.
@@ -212,7 +238,7 @@ impl Checker<'_> {
                         return Err(error("owner extraction requires a direct field of a bound owned record"));
                     };
                     let local = *self.scope.get(name).ok_or_else(|| error("unknown owner extraction binding"))?;
-                    let owner = self.layouts.sole_owner_field(local.ty).ok_or_else(|| error("owner extraction requires a bound one-owner record; open a record with several owners using `let Name(a, b) = move value`"))?;
+                    let owner = self.layouts.sole_owner_field(local.ty).ok_or_else(|| error("owner extraction requires a bound one-owner record; open a record with several owners using `let Name(a, b) = value`"))?;
                     if owner.name != *field { return Err(error("owner extraction requires the sole non-Copy field")); }
                     self.unsealed(local.ty)?;
                     let earlier = self.moved_at.get(&local.id).copied();
@@ -453,7 +479,7 @@ impl Checker<'_> {
                     "W0401",
                     expr.span.clone(),
                     if matches!(expr.kind, a::Expression::Try(_)) { "`?` ends a whole `let` value or a whole statement, not part of a larger expression" }
-                    else if matches!(&expr.kind, a::Expression::Unary("&" | "&mut", inner) if !Self::place_syntax(inner)) { "unsupported expression: a reference lends a variable, a field or an element; bind the value with `var` first and lend that" }
+                    else if matches!(&expr.kind, a::Expression::Unary("&" | "&mut", inner) if !Self::place_syntax(inner)) { "unsupported expression: a reference lends a variable, a field or an element; bind the value with `let mut` first and lend that" }
                     // `*v.cell(0)`, `*map.get(&k)`: a reference a call gives is read once it has a name.
                     else if matches!(&expr.kind, a::Expression::Unary("*", inner) if !matches!(inner.kind, a::Expression::Name(_))) { "`*` of what a call gives is read as a whole `let` value, `let x = *v.cell(0)`; inside a larger expression, bind it first" }
                     else { "unsupported expression: general loans, moves, memory and unsafe primitives require a future checker" },

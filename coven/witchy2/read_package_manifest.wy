@@ -34,7 +34,7 @@ fn check_version(out: &Console<Write>, value: &str) -> Bool:
 
 fn check_dependencies<G: Brand>(out: &Console<Write>, doc: &Doc<G>, table: Table<G>, owner: &str) -> Bool:
     let package = Span.of(owner.as_bytes())
-    var next = doc.first(table)
+    let mut next = doc.first(table)
     while let Some(item) = next:
         let Some(exact) = doc.str(item) else None:
             out.line("version")
@@ -76,7 +76,7 @@ fn manifest<G: Brand>(out: &Console<Write>, doc: &Doc<G>, digest: &[U8]):
     let Some(version) = doc.str(version_item) else None:
         out.line("version")
         return
-    var dependency_table: Option<Table<G>> = None
+    let mut dependency_table: Option<Table<G>> = None
     if let Some(member) = doc.get(root, "dependencies"):
         let Some(table) = doc.table(member) else None:
             out.line("dependencies")
@@ -93,7 +93,7 @@ fn manifest<G: Brand>(out: &Console<Write>, doc: &Doc<G>, digest: &[U8]):
     field(out, version)
     field(out, source)
     if let Some(dependencies) = dependency_table:
-        var next = doc.first(dependencies)
+        let mut next = doc.first(dependencies)
         while let Some(item) = next:
             let Some(exact) = doc.str(item) else None:
                 return
@@ -106,12 +106,12 @@ fn main(out: Console<Write>, input: File<Read>, allocator: Allocator):
     let Ok(text): String = input.read_text_bounded(&allocator, 131072) else Err(_):
         out.line("read")
         return
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(_) = sha384(text.as_bytes(), digest.slice_mut()):
         text.close()
         out.line("hash")
         return
-    let Ok(tree): Toml = Toml.parse_1_0(&allocator, move text) else Err(_):
+    let Ok(tree): Toml = Toml.parse_1_0(&allocator, text) else Err(_):
         out.line("syntax")
         return
     brand tree.doc() as doc:

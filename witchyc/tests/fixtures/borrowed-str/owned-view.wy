@@ -22,7 +22,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.with_capacity(&allocator, 20) else Err(code):
         value.close()
         return
-    var copy = move made
+    let mut copy = made
     let _ = copy.push_part(&allocator, &value, 1, 7)
     if let Err(code) = copy.reserve(&allocator, 32):
         copy.close()
@@ -39,8 +39,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     copy.cut(3)
     console.line(copy.as_str())
     copy.close()
-    let uncut = String.truncate(move value, 3)
+    let uncut = String.truncate(value, 3)
     console.line(uncut.as_str())
-    let shortened = String.truncate(move uncut, 4)
+    let shortened = String.truncate(uncut, 4)
     console.line(shortened.as_str())
     shortened.close()

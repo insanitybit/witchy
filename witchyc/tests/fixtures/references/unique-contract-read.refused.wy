@@ -16,5 +16,5 @@ fn fixed(pair: &mut Pair) -> U64:
     return (*pair).a
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
+    let mut pair = Pair(1, 2)
     console.print_int(fixed(&mut pair))

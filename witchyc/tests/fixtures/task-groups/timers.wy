@@ -14,7 +14,7 @@ import scheduler
 import task_group
 
 fn naps(clock: Clock) -> U64 suspends:
-    var slept: U64 = 0
+    let mut slept: U64 = 0
     for turn in 0..3:
         match clock.sleep(10):
             Ok:
@@ -37,9 +37,9 @@ fn own_timer(clock: Clock) -> U64 suspends:
     return 0
 
 fn body(own: &Allocator, clock: &Clock) -> Result<(), U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 4096)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 1, 4096)?:
         let theirs = clock.share()
-        let Ok(child): Handle = group.spawn(fn() -> U64: naps(move theirs)) else Err(refused):
+        let Ok(child): Handle = group.spawn(fn() -> U64: naps(theirs)) else Err(refused):
             return Err(1)
         if let Err(_) = clock.sleep(120):
             return Err(2)
@@ -51,7 +51,7 @@ fn body(own: &Allocator, clock: &Clock) -> Result<(), U64> suspends:
                 return Err(3)
         match group.join(child):
             Ok(ended):
-                match move ended:
+                match ended:
                     Completed(slept):
                         report(slept * 10)
                     Unstarted:
@@ -60,13 +60,13 @@ fn body(own: &Allocator, clock: &Clock) -> Result<(), U64> suspends:
                 return Err(5)
         // The stale wakeup: the same slot, one task after another.
         let first = clock.share()
-        let Ok(old): Handle = group.spawn(fn() -> U64: stale(move first)) else Err(refused):
+        let Ok(old): Handle = group.spawn(fn() -> U64: stale(first)) else Err(refused):
             return Err(6)
         pass()
         group.cancel(old)
         match group.join(old):
             Ok(ended):
-                match move ended:
+                match ended:
                     Completed(value):
                         report(value)
                     Unstarted:
@@ -74,11 +74,11 @@ fn body(own: &Allocator, clock: &Clock) -> Result<(), U64> suspends:
             Err(why):
                 return Err(8)
         let second = clock.share()
-        let Ok(fresh): Handle = group.spawn(fn() -> U64: own_timer(move second)) else Err(refused):
+        let Ok(fresh): Handle = group.spawn(fn() -> U64: own_timer(second)) else Err(refused):
             return Err(9)
         match group.join(fresh):
             Ok(ended):
-                match move ended:
+                match ended:
                     Completed(mine):
                         report(mine)
                     Unstarted:
@@ -97,7 +97,7 @@ fn all(own: Allocator, clock: Clock) suspends:
 fn main(console: Console<Write>, allocator: Allocator, listener: Listener, clock: Clock):
     let own = allocator.share()
     let ticks = clock.share()
-    match run(&allocator, &listener, 8192, 16, fn() -> (): all(move own, move ticks)):
+    match run(&allocator, &listener, 8192, 16, fn() -> (): all(own, ticks)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

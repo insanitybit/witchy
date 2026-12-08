@@ -23,17 +23,17 @@ impl Before for Hit:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(s): HashMap<U64, U64> = HashMap.new(&allocator, 16) else Err(e):
         return
-    var statuses = move s
+    let mut statuses = s
     let Ok(p): HashMap<String, U64> = HashMap.new(&allocator, 16) else Err(e):
         statuses.discard()
         return
-    var paths = move p
+    let mut paths = p
     let Ok(l): String = String.new(&allocator) else Err(e):
         statuses.discard()
         paths.discard()
         return
-    var line = move l
-    var bytes: U64 = 0
+    let mut line = l
+    let mut bytes: U64 = 0
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -69,7 +69,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                     Err(missing):
                         match u.head.to_string(&allocator):
                             Ok(key):
-                                match paths.put(&allocator, move key, 1):
+                                match paths.put(&allocator, key, 1):
                                     Ok:
                                         ()
                                     Err(back):
@@ -93,13 +93,13 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         statuses.discard()
         paths.discard()
         return
-    var hits = move h
-    var cursor: U64 = 0
+    let mut hits = h
+    let mut cursor: U64 = 0
     while true:
         match paths.take_next(&mut cursor):
             Ok(entry):
-                let Entry(path, count) = move entry
-                match hits.push_mut(&allocator, Hit(count, move path)):
+                let Entry(path, count) = entry
+                match hits.push_mut(&allocator, Hit(count, path)):
                     Ok:
                         ()
                     Err(back):

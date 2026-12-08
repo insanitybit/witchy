@@ -11,9 +11,9 @@ impl Checker<'_> {
         }
         // Each name that holds a reference needs the loans the whole value carries, as a field
         // read from it does (`inherit`): every such name takes them all again and keeps them
-        // to its own last use (`settle`). A `var` could be bound again, which a reference is not.
+        // to its own last use (`settle`). A `let mut` could be bound again, which a reference is not.
         let lends = self.layouts.lends(value.ty);
-        if lends && mutable { return Err(error("a value that holds a reference is opened with `let`, not `var`: a reference is bound once")); }
+        if lends && mutable { return Err(error("a value that holds a reference is opened with `let`, not `let mut`: a reference is bound once")); }
         let carried = if lends { self.carried.clone() } else { Vec::new() };
         let ty = value.ty;
         let fields = self.layouts.get(ty).unwrap().fields.clone();

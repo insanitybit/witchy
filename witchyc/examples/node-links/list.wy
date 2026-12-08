@@ -8,7 +8,7 @@ fn show(list: &DoublyLinkedList<U64>, out: &Console<Write>):
             out.print_int(0)
 
 fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<U64> = DoublyLinkedList.new()
     show(&list, &out)
     for i in 1..5:
         match list.insert(&a, i):

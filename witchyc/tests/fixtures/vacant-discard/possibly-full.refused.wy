@@ -8,8 +8,8 @@ type Shelf<T>:
     slot: Slot<T>
 
 nopanic fn unpack<T: Any>(shelf: Shelf<T>) -> U64:
-    let Shelf(count, held) = move shelf
-    memory.vacant(move held)
+    let Shelf(count, held) = shelf
+    memory.vacant(held)
     return count
 
 fn main(out: Console<Write>):

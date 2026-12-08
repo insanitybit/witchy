@@ -2,18 +2,18 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness = boxed(&allocator, 37)
     let held = boxed(&allocator, 42)
     let third = boxed(&allocator, 73)
     let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     let byte: U8 = 255
     if let Err(_) = vector.push_spare_mut(byte):
         unreachable
@@ -25,9 +25,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     let first_value = *first_loan
     let second_value = *second_loan
     let third_value = *third_loan
-    let _ = memory.unbox(move witness)
-    let _ = memory.unbox(move held)
-    let _ = memory.unbox(move third)
+    let _ = memory.unbox(witness)
+    let _ = memory.unbox(held)
+    let _ = memory.unbox(third)
     let Ok(value) = in_bounds else Err(_):
         unreachable
     console.print_int(74)

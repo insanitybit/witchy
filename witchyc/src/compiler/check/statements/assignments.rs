@@ -58,7 +58,7 @@ impl Checker<'_> {
         self.access(id, true)?;
         if !place.mutable {
             // Through a shared reference (`*x = v` where `x: &T`, as `for x in v` lends):
-            // no `var` mends that.
+            // no `let mut` mends that.
             let mut root = target;
             while let a::Expression::Field(inner, _) | a::Expression::Index(inner, _) = &root.kind { root = inner; }
             // Written `*x` or by the name alone (`x.field`, read through): the same refusal.
@@ -67,7 +67,7 @@ impl Checker<'_> {
                 && matches!(self.scope.get(name).map(|l| l.ty), Some(Ty::Borrow { mutable: false, .. })) {
                 return Err(error(format!("assignment requires a mutable root or unique referent: `{name}` is a shared reference (`&`), and nothing is written through one; a `for` lends `&mut` elements as `for {name} in &mut container` (`&mut *v` for a `&mut` parameter)")));
             }
-            return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `var` (or pass `&mut` to change a caller's value)"));
+            return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `let mut` (or pass `&mut` to change a caller's value)"));
         }
         // Through a `&mut` to a view, only what holds no reference changes: a callee
         // could otherwise plant a reference that lives shorter than the caller's view.

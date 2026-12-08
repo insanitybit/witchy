@@ -24,11 +24,11 @@ impl MaintainerPage:
 
 pub fn render_page(page: MaintainerPage, script: &Integrity, style: &Integrity, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 2048)?
-    var out = move empty
+    let mut out = empty
     if let Err(code) = write_page(&mut out, page, script, style, allocator):
         out.close()
         return Err(code)
-    return Ok(move out)
+    return Ok(out)
 
 fn write_page(out: &mut String, page: MaintainerPage, script: &Integrity, style: &Integrity, allocator: &Allocator) -> Result<(), U64>:
     out.push_text(allocator, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">")?

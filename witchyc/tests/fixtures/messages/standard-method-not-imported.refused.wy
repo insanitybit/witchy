@@ -6,6 +6,6 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var t = move made
+    let mut t = made
     let at = t.find_text("x", 0)
     t.close()

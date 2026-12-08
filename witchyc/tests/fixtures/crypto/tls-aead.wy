@@ -14,8 +14,8 @@ fn check(key: &[U8], expected: &[U8]) -> Result<Bool, CryptoError>:
     let nonce: [U8; 12] = [0; 12]
     let header: [U8; 5] = [23, 3, 3, 0, 19]
     let plaintext: [U8; 3] = [0, 255, 23]
-    var sealed: [U8; 19] = [0; 19]
-    var opened: [U8; 3] = [0; 3]
+    let mut sealed: [U8; 19] = [0; 19]
+    let mut opened: [U8; 3] = [0; 3]
     if key.len() == 16:
         crypto.tls13_aes128gcm_seal(key, nonce.slice(), header.slice(), plaintext.slice(), sealed.slice_mut())?
         crypto.tls13_aes128gcm_open(key, nonce.slice(), header.slice(), sealed.slice(), opened.slice_mut())?
@@ -30,7 +30,7 @@ fn rejected_without_output() -> Bool:
     let header: [U8; 5] = [23, 3, 3, 0, 19]
     // Last byte differs from the valid tag.
     let bad: [U8; 19] = [206, 88, 87, 110, 101, 228, 131, 98, 96, 134, 28, 0, 199, 141, 224, 37, 215, 114, 218]
-    var untouched: [U8; 3] = [165; 3]
+    let mut untouched: [U8; 3] = [165; 3]
     if let Err(Failed) = crypto.tls13_aes256gcm_open(key.slice(), nonce.slice(), header.slice(), bad.slice(), untouched.slice_mut()):
         if let Err(WrongLength) = crypto.tls13_aes256gcm_open(key.slice(), nonce.slice().part(0, 11), header.slice(), bad.slice(), untouched.slice_mut()):
             return untouched[0] == 165 && untouched[1] == 165 && untouched[2] == 165
@@ -50,7 +50,7 @@ fn main(output: Console<Write>):
     if rejected_without_output():
         report(&output, "invalid tag and nonce length refused without output")
     let tag: [U8; 48] = [0; 48]
-    var changed: [U8; 48] = [0; 48]
+    let mut changed: [U8; 48] = [0; 48]
     changed[47] = 1
     if crypto.verify_tag48(tag.slice(), tag.slice()) && !crypto.verify_tag48(tag.slice(), changed.slice()) && !crypto.verify_tag48(tag.slice(), tag.slice().part(0, 47)):
         report(&output, "tag equality and length matched")

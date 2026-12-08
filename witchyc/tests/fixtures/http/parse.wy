@@ -6,10 +6,10 @@ import http
 fn reply(allocator: &Allocator, text: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var whole = move made
+    let mut whole = made
     if let Err(_) = whole.push_text(allocator, text):
         unreachable
-    return move whole
+    return whole
 
 fn show(console: &Console<Write>, allocator: &Allocator, text: Text):
     let whole = reply(allocator, text)

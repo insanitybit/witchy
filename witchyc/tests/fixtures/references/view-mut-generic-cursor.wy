@@ -11,7 +11,7 @@ fn skip<T>(c: &mut Cursor<T>):
 
 fn main(console: Console<Write>):
     let numbers: [U64; 3] = [7, 8, 9]
-    var c = Cursor(numbers.slice(), 0)
+    let mut c = Cursor(numbers.slice(), 0)
     skip(&mut c)
     skip(&mut c)
     let items = c.items

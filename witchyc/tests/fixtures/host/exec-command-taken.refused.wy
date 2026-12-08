@@ -3,4 +3,4 @@ import exec
 
 fn main(exec: Exec):
     let command = exec.command("answer")
-    let taken = move command.narrowed
+    let taken = command.narrowed

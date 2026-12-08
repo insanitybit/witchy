@@ -53,7 +53,7 @@ pub fn verify_reserved_generation(root: &TrustedRoot, timestamp_bytes: &String, 
         return Err(MalformedGeneration)
     let result = verify_after_timestamp(root, &timestamp, timestamp_bytes, snapshot_bytes, targets_bytes, history, now_ms, reserved, allocator)
     timestamp.close()
-    return move result
+    return result
 
 fn verify_after_timestamp(root: &TrustedRoot, timestamp: &Metadata, timestamp_bytes: &String, snapshot_bytes: &String, targets_bytes: &String, history: History, now_ms: U64, reserved: &[U8], allocator: &Allocator) -> Result<VerifiedTopLevel, GenerationError>:
     authenticated(root, timestamp, now_ms, allocator)?
@@ -61,16 +61,16 @@ fn verify_after_timestamp(root: &TrustedRoot, timestamp: &Metadata, timestamp_by
     let Ok(snapshot): Metadata = reference.open(Snapshot, snapshot_bytes, allocator) else Err(error):
         return Err(MalformedGeneration)
     let checked = verify_after_snapshot(root, timestamp, &snapshot, timestamp_bytes, targets_bytes, history, now_ms, reserved, allocator)
-    match move checked:
+    match checked:
         Ok(targets):
             let Ok(version): U64 = timestamp.version() else Err(error):
                 targets.close()
                 snapshot.close()
                 return Err(MalformedGeneration)
-            let boxed: Result<Box<Metadata>, Metadata> = memory.try_box(allocator, move snapshot)
-            match move boxed:
+            let boxed: Result<Box<Metadata>, Metadata> = memory.try_box(allocator, snapshot)
+            match boxed:
                 Ok(owner):
-                    return Ok(VerifiedTopLevel(move owner, move targets, version, now_ms))
+                    return Ok(VerifiedTopLevel(owner, targets, version, now_ms))
                 Err(unsaved):
                     unsaved.close()
                     targets.close()
@@ -89,7 +89,7 @@ fn verify_after_snapshot(root: &TrustedRoot, timestamp: &Metadata, snapshot: &Me
     if let Err(error) = checked:
         targets.close()
         return Err(error)
-    return Ok(move targets)
+    return Ok(targets)
 
 fn check_parent(root: &TrustedRoot, snapshot: &Metadata, parent: &Metadata, now_ms: U64, reserved: &[U8], allocator: &Allocator) -> Result<(), GenerationError>:
     authenticated(root, parent, now_ms, allocator)?
@@ -193,7 +193,7 @@ fn compare_entries(snapshot: &Metadata, previous: &Metadata, allocator: &Allocat
 
 // parse_metadata has already sorted member names and rejected duplicates.
 fn compare_sorted_entries(current: &Vec<Member>, old: &Vec<Member>, allocator: &Allocator) -> Result<(), GenerationError>:
-    var index: U64 = 0
+    let mut index: U64 = 0
     for entry in old:
         let Ok(floor): MetadataReference = parse_metadata_reference(&entry.value, allocator, metadata_limit(Targets)) else Err(error):
             return Err(InvalidHistory)
@@ -210,7 +210,7 @@ fn compare_sorted_entries(current: &Vec<Member>, old: &Vec<Member>, allocator: &
     return Ok(())
 
 fn skip_new_entries(entries: &Vec<Member>, start: U64, name: &String) -> U64:
-    var index = start
+    let mut index = start
     while index < entries.len():
         let Ok(entry): &Member = entries.at(index) else Err(code):
             return entries.len()
@@ -234,7 +234,7 @@ impl VerifiedTopLevel:
     pub fn open_role(self: &VerifiedTopLevel, name: &String, wire: &String, allocator: &Allocator) -> Result<VerifiedRole, DelegationError>:
         let snapshot = self.snapshot()
         let document = authenticate_role(snapshot, &(*self).targets, name, wire, (*self).checked_at, allocator)?
-        return Ok(VerifiedRole(move document, (*self).checked_at))
+        return Ok(VerifiedRole(document, (*self).checked_at))
 
     pub fn snapshot(self: &VerifiedTopLevel) -> &Metadata:
         return memory.box_ref(&(*self).snapshot)
@@ -249,8 +249,8 @@ impl VerifiedTopLevel:
         return (*self).checked_at
 
     pub fn close(self: VerifiedTopLevel):
-        let VerifiedTopLevel(snapshot, targets, version, when) = move self
-        let document = memory.unbox(move snapshot)
+        let VerifiedTopLevel(snapshot, targets, version, when) = self
+        let document = memory.unbox(snapshot)
         document.close()
         targets.close()
 
@@ -280,5 +280,5 @@ impl VerifiedRole:
         return Ok(())
 
     pub fn close(self: VerifiedRole):
-        let VerifiedRole(document, when) = move self
+        let VerifiedRole(document, when) = self
         document.close()

@@ -6,7 +6,7 @@ import string
 import text
 
 fn main(input: File<Read>, stage: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
-    let captured = capture(move input, &args, &out, &allocator)
+    let captured = capture(input, &args, &out, &allocator)
     stage.close()
     return captured
 
@@ -14,11 +14,11 @@ fn capture(input: File<Read>, args: &Args, out: &Console<Write>, allocator: &All
     let Ok(mode) = args.get(allocator, 0) else Err(_):
         input.close()
         return Err(1)
-    using selected: String = move mode:
+    using selected: String = mode:
         let limit: U64 = if selected.equals_text("trust"): 262144 else: 2097152
         let Ok(captured) = input.read_text_bounded(allocator, limit) else Err(_):
             return Err(1)
-        using wire: String = move captured:
+        using wire: String = captured:
             if wire.byte_len() == 0:
                 return Err(1)
             if selected.equals_text("bundle"):

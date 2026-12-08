@@ -29,7 +29,7 @@ pub derive StrEq:
 pub derive PtSig:
     impl Sig for Self:
         fn sig(self: &Self) -> U64:
-            var s: U64 = 0
+            let mut s: U64 = 0
             static for f in fields:
                 s = s + mix(&(*self).f)
             return s
@@ -37,7 +37,7 @@ pub derive PtSig:
 pub derive PtSum:
     impl Sig for Self:
         fn sig(self: &Self) -> U64:
-            var s: U64 = 0
+            let mut s: U64 = 0
             static for f in fields:
                 s = s + (*self).f.sum()
             return s

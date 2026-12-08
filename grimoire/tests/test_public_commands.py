@@ -273,7 +273,7 @@ class PublicCommands(unittest.TestCase):
     def test_a_pure_tool_takes_its_input_from_the_pipe_or_a_file_the_document_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
-            (project / "main.wy").write_text("import console\n\nfn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):\n    var total: U64 = 0\n"
+            (project / "main.wy").write_text("import console\n\nfn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):\n    let mut total: U64 = 0\n"
                                              "    while true:\n        let byte = input.next_byte()\n        if byte == 256:\n            break\n        total += byte\n    console.print_int(total)\n")
             (project / "main.grants.toml").write_text("[input]\ninput = { stdin = true }\n")
             manifest = project / "witchy.toml"

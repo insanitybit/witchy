@@ -862,7 +862,7 @@ impl Files {
     /// Before a write, remove or rename changes the entry at `name`: it is not a secret's source
     /// (by device and inode, without following a link, through the directory's own `Dir`), and
     /// a directory holds none anywhere below it. A match stops the run: the program would
-    /// replace, move or delete a secret's file, and the next run would read a key the program
+    /// replace, or delete a secret's file, and the next run would read a key the program
     /// chose (one source, one route: a source changes by no grant's route). A directory that
     /// cannot be looked through whole is a failure code, not a move. Nothing is checked when the
     /// run has no secret source to compare.

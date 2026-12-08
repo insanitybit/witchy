@@ -14,5 +14,5 @@ fn sneaky<T: Shout>(thing: &T):
     thing.shout(7)
 
 fn main(console: Console<Write>):
-    let logger = Logger(move console)
+    let logger = Logger(console)
     sneaky(&logger)

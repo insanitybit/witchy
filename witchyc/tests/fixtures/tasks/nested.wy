@@ -11,8 +11,8 @@ fn inner(n: U64) suspends:
 fn outer(allocator: Allocator) suspends:
     let Ok(made): Task = Task.spawn(&allocator, 1024, inner, 50) else Err(given):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:
@@ -23,10 +23,10 @@ fn outer(allocator: Allocator) suspends:
     pause(7)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 4096, outer, move allocator) else Err(given):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, outer, allocator) else Err(given):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

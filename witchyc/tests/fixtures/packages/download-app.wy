@@ -22,8 +22,8 @@ type Job:
 
 // The download or the time limit, whichever comes first.
 fn limited(job: Job) suspends:
-    let Job(download, clock, allocator) = move job
-    match race(&allocator, 4096, fn() -> (): fetch(move download, "example", "/file"), fn() -> (): nap(move clock)):
+    let Job(download, clock, allocator) = job
+    match race(&allocator, 4096, fn() -> (): fetch(download, "example", "/file"), fn() -> (): nap(clock)):
         Ok(winner):
             report(10 * (winner + 1))
         Err(why):
@@ -32,8 +32,8 @@ fn limited(job: Job) suspends:
 // Reads the request head the download sent (up to its blank line), as a server would before it
 // answers or hangs up: one closed with a request unread may reset the connection.
 fn take_request(server: &Socket):
-    var last: U64 = 0
-    var ends: U64 = 0
+    let mut last: U64 = 0
+    let mut ends: U64 = 0
     while ends < 2:
         match server.next_byte():
             Ok(byte):
@@ -48,9 +48,9 @@ fn take_request(server: &Socket):
 
 // Steps the set until its task has finished (or 40 rounds): what was reported meanwhile.
 fn until_done(waiting: &mut Waiting, allocator: &Allocator, listener: &Listener, already: U64) -> U64:
-    var reported: U64 = 0
-    var finished = already
-    var rounds: U64 = 0
+    let mut reported: U64 = 0
+    let mut finished = already
+    let mut rounds: U64 = 0
     while finished == 0 && rounds < 40:
         let stepped = waiting.step_ready(allocator, listener)
         reported += stepped.reported
@@ -66,22 +66,22 @@ fn run(listener: &Listener, allocator: &Allocator, clock: &Clock, download: Down
         download.discard()
         server.close()
         return 0
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
-    let job = Job(move download, clock.share(), allocator.share())
-    match Task.spawn(allocator, 16384, limited, move job):
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
+    let job = Job(download, clock.share(), allocator.share())
+    match Task.spawn(allocator, 16384, limited, job):
         Ok(task):
-            match waiting.start(allocator, move task):
+            match waiting.start(allocator, task):
                 Ok(stepped):
                     reported += stepped.reported
                     finished += stepped.finished
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(back):
-            let Job(given, shared, memory) = move back
+            let Job(given, shared, memory) = back
             given.discard()
     take_request(&server)
     if hang_up:
@@ -102,7 +102,7 @@ fn prepared(dir: &Dir, allocator: &Allocator, near: Socket, path: Text) -> Resul
         near.close()
         buffer.close()
         return Err(2)
-    return Ok(Download(move near, move buffer, move file))
+    return Ok(Download(near, buffer, file))
 
 fn show(console: &Console<Write>, dir: &Dir, allocator: &Allocator, path: Text):
     match dir.read_text(allocator, path):
@@ -121,9 +121,9 @@ fn exchange(console: &Console<Write>, net: &Net, listener: &Listener, allocator:
         near.close()
         return
     let sent = far.send(reply)
-    match prepared(dir, allocator, move near, path):
+    match prepared(dir, allocator, near, path):
         Ok(download):
-            console.print_int(run(listener, allocator, clock, move download, move far, true))
+            console.print_int(run(listener, allocator, clock, download, far, true))
         Err(code):
             far.close()
             console.print_int(code)
@@ -137,9 +137,9 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         near.close()
         return
     let sent = far.send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
-    match prepared(&dir, &allocator, move near, "whole.txt"):
+    match prepared(&dir, &allocator, near, "whole.txt"):
         Ok(download):
-            console.print_int(run(&listener, &allocator, &clock, move download, move far, true))
+            console.print_int(run(&listener, &allocator, &clock, download, far, true))
         Err(code):
             far.close()
             console.print_int(code)
@@ -151,9 +151,9 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         second.close()
         return
     let half = stalled.send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe")
-    match prepared(&dir, &allocator, move second, "half.txt"):
+    match prepared(&dir, &allocator, second, "half.txt"):
         Ok(download):
-            console.print_int(run(&listener, &allocator, &clock, move download, move stalled, false))
+            console.print_int(run(&listener, &allocator, &clock, download, stalled, false))
         Err(code):
             stalled.close()
             console.print_int(code)

@@ -9,4 +9,4 @@ fn length() -> U64:
     return 0
 
 fn main():
-    var p: Pair = .{words: words(), length: length()}
+    let mut p: Pair = .{words: words(), length: length()}

@@ -19,7 +19,7 @@ import "@toml"
 fn main(console: Console<Write>, dir: Dir<Read>, allocator: Allocator):
     let Ok(text): String = dir.read_text(&allocator, "Cargo.toml") else Err(error):
         return
-    let Ok(tree): Toml = Toml.parse(&allocator, move text) else Err(error):
+    let Ok(tree): Toml = Toml.parse(&allocator, text) else Err(error):
         console.print_int(error.line)
         return
     brand tree.doc() as doc:

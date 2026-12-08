@@ -1,25 +1,25 @@
 fn recover(owner: Box<U64>, flag: Bool) -> Result<Box<U64>, Box<U64>>:
     if flag:
-        return Ok(move owner)
-    return Err(move owner)
+        return Ok(owner)
+    return Err(owner)
 
 fn owned_guard(owner: Box<U64>, flag: Bool) -> U64:
-    let Ok(value) = recover(move owner, flag) else Err(retained):
-        let _ = memory.unbox(move retained)
+    let Ok(value) = recover(owner, flag) else Err(retained):
+        let _ = memory.unbox(retained)
         return 9
-    let _ = memory.unbox(move value)
+    let _ = memory.unbox(value)
     return 7
 
 fn main(console: Console<Write>, allocator: Allocator):
     let first: Result<Box<U64>, U64> = memory.try_box(&allocator, 0)
-    let Ok(success) = move first else Err(_):
+    let Ok(success) = first else Err(_):
         unreachable
-    console.print_int(owned_guard(move success, true))
+    console.print_int(owned_guard(success, true))
     let second: Result<Box<U64>, U64> = memory.try_box(&allocator, 0)
-    let Ok(failure) = move second else Err(_):
+    let Ok(failure) = second else Err(_):
         unreachable
-    console.print_int(owned_guard(move failure, false))
+    console.print_int(owned_guard(failure, false))
     let choice: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(kept) = move choice else Err(_):
+    let Ok(kept) = choice else Err(_):
         return
-    console.print_int(memory.unbox(move kept))
+    console.print_int(memory.unbox(kept))

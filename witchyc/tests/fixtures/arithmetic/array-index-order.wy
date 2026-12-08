@@ -8,9 +8,9 @@ fn bump(a: &mut [U64; 4]) -> U64:
     return 2
 
 fn main(console: Console<Write>):
-    var a: [U64; 4] = [10, 20, 30, 40]
-    var i: U64 = 3
-    var total: U64 = 0
+    let mut a: [U64; 4] = [10, 20, 30, 40]
+    let mut i: U64 = 3
+    let mut total: U64 = 0
     while i > 0:
         total += a[i] * i
         a[i - 1] = a[i] + 1

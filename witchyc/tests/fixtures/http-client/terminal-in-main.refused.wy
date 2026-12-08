@@ -9,9 +9,9 @@ import http_client
 
 fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator: Allocator):
     let roots: Vec<U8> = Vec.new()
-    let Ok(made): HttpClient = HttpClient.new(&net, "https://localhost:47999", move roots, &random, &clock, &allocator, client_config()) else Err(error):
+    let Ok(made): HttpClient = HttpClient.new(&net, "https://localhost:47999", roots, &random, &clock, &allocator, client_config()) else Err(error):
         return
-    var api = move made
+    let mut api = made
     match api.text(api.get("/")):
         Ok(text):
             text.close()

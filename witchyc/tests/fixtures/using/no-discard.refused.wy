@@ -7,7 +7,7 @@ type Pair:
     right: String
 
 fn work(allocator: &Allocator, left: String, right: String) -> U64:
-    using pair = Pair(move left, move right):
+    using pair = Pair(left, right):
         return 1
 
 fn main(allocator: Allocator):

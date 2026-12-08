@@ -6,7 +6,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let seven: U8 = 7
     let Ok(made): Vec<U8> = Vec.filled(&allocator, 4, seven) else Err(code):
         return
-    var buffer = move made
+    let mut buffer = made
     console.print_int(buffer.as_slice().part(0, 2).len())
     console.print_int(U8.to_u64(buffer.as_slice()[3]))
     console.print_int(buffer.as_mut_slice().len())

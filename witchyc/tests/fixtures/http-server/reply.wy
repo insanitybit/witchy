@@ -13,7 +13,7 @@ type User:
 
 impl Discard for User:
     fn discard(self: User):
-        let User(id, name) = move self
+        let User(id, name) = self
         name.close()
 
 impl ToJson for User:
@@ -35,7 +35,7 @@ fn show(console: &Console<Write>, allocator: &Allocator, users: &Vec<User>, id: 
     let Ok(made): Reply = Reply.new(allocator, limit) else Err(code):
         console.line("no memory")
         return
-    var reply = move made
+    let mut reply = made
     match find(users, id):
         Ok(user):
             reply.json(user)
@@ -47,7 +47,7 @@ fn show(console: &Console<Write>, allocator: &Allocator, users: &Vec<User>, id: 
 fn limit(console: &Console<Write>, allocator: &Allocator):
     let Ok(made): Reply = Reply.new(allocator, 8) else Err(code):
         return
-    var reply = move made
+    let mut reply = made
     reply.text("12345")
     reply.text("678")
     console.print("at the limit: bytes ${reply.len()} ok ${reply.ok()}")
@@ -59,7 +59,7 @@ fn limit(console: &Console<Write>, allocator: &Allocator):
 fn outcome(console: &Console<Write>, allocator: &Allocator, given: Result<Created<Text>, Conflict>):
     let Ok(made): Reply = Reply.new(allocator, 64) else Err(code):
         return
-    var reply = move made
+    let mut reply = made
     reply.send(given)
     console.print("result: status ${reply.status()} bytes ${reply.len()}")
     reply.discard()
@@ -67,11 +67,11 @@ fn outcome(console: &Console<Write>, allocator: &Allocator, given: Result<Create
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<User> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
-    var users = move made
+    let mut users = made
     let Ok(name): String = String.from_str(&allocator, "Ada") else Err(code):
         users.discard()
         return
-    if let Err(back) = users.push_spare_mut(User(1, move name)):
+    if let Err(back) = users.push_spare_mut(User(1, name)):
         back.discard()
     show(&console, &allocator, &users, 1, 64)
     show(&console, &allocator, &users, 2, 64)

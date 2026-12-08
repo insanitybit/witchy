@@ -30,22 +30,22 @@ fn main(console: Console<Write>, allocator: Allocator):
     let infinite: U64 = 1000000000000000000
     let Ok(made_w): Vec<U64> = Vec.filled(&allocator, n * n, 0) else Err(code):
         return
-    var weight = move made_w
-    var seed: U64 = 7
+    let mut weight = made_w
+    let mut seed: U64 = 7
     for i in 0..n * n:
         seed = seed * 48271 % 2147483647
         weight[i] = 1 + ((seed >> 8) & 15)
     let Ok(made_c): Vec<U64> = Vec.filled(&allocator, n * n, infinite) else Err(code):
         weight.close()
         return
-    var cost = move made_c
+    let mut cost = made_c
     let Ok(made_q): Heap<Visit> = Heap.new(&allocator) else Err(code):
         weight.close()
         cost.close()
         return
-    var queue = move made_q
+    let mut queue = made_q
     cost[0] = weight[0]
-    var ok = true
+    let mut ok = true
     match queue.push(&allocator, Visit(weight[0], 0)):
         Ok:
             ()
@@ -69,7 +69,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(empty):
                 ok = false
     console.print_int(cost[n * n - 1])
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for i in 0..n * n:
         sum = (sum + cost[i]) % 1000000007
     console.print_int(sum)

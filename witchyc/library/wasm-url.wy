@@ -112,8 +112,8 @@ fn decimal_port(input: Span) -> Result<U64, UrlError>:
 fn valid_hostname(host: Span) -> Bool:
     if host.len() > 253:
         return false
-    var label: U64 = 0
-    var last_hyphen = false
+    let mut label: U64 = 0
+    let mut last_hyphen = false
     for byte in host.as_bytes():
         if *byte == '.':
             if label == 0 || last_hyphen:
@@ -140,7 +140,7 @@ fn resource_at(input: Span, start: U64) -> U64:
     return input.len()
 
 fn valid_resource(input: Span) -> Bool:
-    var digits: U64 = 0
+    let mut digits: U64 = 0
     for byte in input.as_bytes():
         if digits != 0:
             if !hex_digit(*byte):

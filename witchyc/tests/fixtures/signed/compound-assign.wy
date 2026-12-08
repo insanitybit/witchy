@@ -3,7 +3,7 @@ import console
 import int
 
 fn main(console: Console<Write>):
-    var x: I64 = -3
+    let mut x: I64 = -3
     x *= 4
     console.show(x)
     x += 2

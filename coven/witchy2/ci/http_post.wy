@@ -22,16 +22,16 @@ pub fn post_headers(request: &Json, authority: Span, length: U64, allocator: &Al
             return Err(1)
     let Ok(empty): RequestHeaders = http.request_headers(allocator) else Err(reason):
         return Err(1)
-    var headers = move empty
+    let mut headers = empty
     if !route.equals_text("/v1/ci/challenge"):
         if let Err(code) = auth_headers(request, &mut headers, allocator):
             headers.close()
             return Err(code)
     let result = http.request_head(allocator, PostRequest(length), authority, route.span(), &headers)
     headers.close()
-    let Ok(head): String = move result else Err(reason):
+    let Ok(head): String = result else Err(reason):
         return Err(1)
-    return Ok(move head)
+    return Ok(head)
 
 fn auth_headers(request: &Json, headers: &mut RequestHeaders, allocator: &Allocator) -> Result<(), U64>:
     let token = string_field(request, "token")?
@@ -42,7 +42,7 @@ fn auth_headers(request: &Json, headers: &mut RequestHeaders, allocator: &Alloca
     let package = string_field(request, "package")?
     let digest = string_field(request, "digest")?
     let empty = String.with_capacity(allocator, token.byte_len() + 7)?
-    var bearer = move empty
+    let mut bearer = empty
     let added = add_bearer(headers, &mut bearer, token, allocator)
     bearer.close()
     added?
@@ -99,8 +99,8 @@ fn finish_response(stream: &mut SecureSession, buffer: &mut [U8], used: U64, rep
     let Ok(state): IdentityBody = https.identity_body(FixedLength(reply.length), used - reply.body_at,
         IdentityExactly(reply.length), RequireIdentityClose) else Err(reason):
         return Err(3)
-    var body = state
-    var received = used
+    let mut body = state
+    let mut received = used
     while true:
         let Ok(count): U64 = https.read_identity_chunk(&mut body, stream, plaintext, wire) else Err(reason):
             if let BodyTransportError(code) = reason:

@@ -24,7 +24,7 @@ impl FromJson for User:
     fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
         let id = field_u64(value, "id")?
         let name = field_string(value, "name", allocator)?
-        return Ok(User(id, move name))
+        return Ok(User(id, name))
 
 type NewUser:
     name: Text
@@ -42,9 +42,9 @@ fn load_user(api: &mut HttpClient, id: U64) -> Result<User, ClientError> suspend
 
 // 0 when `loaded` is the user `id` named `name`; otherwise what it was instead.
 fn is_user(loaded: Result<User, ClientError>, id: U64, name: &str) -> U64:
-    match move loaded:
+    match loaded:
         Ok(user):
-            let User(got, text) = move user
+            let User(got, text) = user
             let same = got == id && text.equals_text(name)
             text.close()
             if same:
@@ -114,7 +114,7 @@ fn kind(error: ClientError) -> U64:
                     return 54
 
 fn text_is(got: Result<String, ClientError>, wanted: &str) -> U64:
-    match move got:
+    match got:
         Ok(text):
             let same = text.equals_text(wanted)
             text.close()
@@ -125,7 +125,7 @@ fn text_is(got: Result<String, ClientError>, wanted: &str) -> U64:
             return kind(error)
 
 fn text_kind(got: Result<String, ClientError>) -> U64:
-    match move got:
+    match got:
         Ok(text):
             text.close()
             return 0
@@ -145,10 +145,10 @@ fn checks(api: &mut HttpClient, clock: &Clock) -> Result<U64, U64> suspends:
         return Err(3)
     // 4, 5: a body that is not JSON, and JSON of another shape, are decoding failures.
     let broken: Result<User, ClientError> = api.json(api.get("/bad-json"))
-    if is_user(move broken, 0, "") != 51:
+    if is_user(broken, 0, "") != 51:
         return Err(4)
     let shaped: Result<User, ClientError> = api.json(api.get("/wrong-shape"))
-    if is_user(move shaped, 0, "") != 53:
+    if is_user(shaped, 0, "") != 53:
         return Err(5)
     // 6, 7, 8: requests that cannot be made are refused before anything is sent.
     if text_kind(api.text(api.get("/never/{id}"))) != 12:
@@ -201,7 +201,7 @@ fn checks(api: &mut HttpClient, clock: &Clock) -> Result<U64, U64> suspends:
     // 22: the response itself, for a caller that wants status and headers.
     match api.send(api.get("/users/1").header("X-Trace", "abc")):
         Ok(response):
-            var good = response.status() == 200 && response.success() && response.body().len() == 21
+            let mut good = response.status() == 200 && response.success() && response.body().len() == 21
             match response.header("content-type"):
                 Ok(value):
                     good = good && value.equals_text("application/json")
@@ -234,7 +234,7 @@ fn checks(api: &mut HttpClient, clock: &Clock) -> Result<U64, U64> suspends:
 fn unfollowed(api: &mut HttpClient) -> Bool suspends:
     match api.send(api.get("/redirect/path")):
         Ok(response):
-            var good = response.status() == 302
+            let mut good = response.status() == 302
             match response.header("location"):
                 Ok(value):
                     good = good && value.equals_text("/users/1")
@@ -248,7 +248,7 @@ fn unfollowed(api: &mut HttpClient) -> Bool suspends:
 // Cancelled in the middle of an exchange: the operation returns through its own code with
 // the connection closed, and the client is whole.
 fn cancelled(api: HttpClient) -> U64 suspends:
-    var mine = move api
+    let mut mine = api
     let outcome = text_kind(mine.text(mine.get("/slow")))
     let closed = !mine.connected()
     mine.close()
@@ -259,17 +259,17 @@ fn cancelled(api: HttpClient) -> U64 suspends:
 // Starts an exchange in a task of its own, cancels it while it waits for the response, and
 // gives what the task returned.
 fn cancel_one(net: &Net, roots: &Vec<U8>, rand: &Rand, clock: &Clock, allocator: &Allocator) -> Result<U64, U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(allocator, 1, 262144)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(allocator, 1, 262144)?:
         let racing: HttpClient = client(net, "https://localhost:MAIN_PORT", roots, rand, clock, allocator, 0)?
-        let Ok(handle): Handle = group.spawn(fn() -> U64: cancelled(move racing)) else Err(refused):
-            let NotStarted(why, work) = move refused
+        let Ok(handle): Handle = group.spawn(fn() -> U64: cancelled(racing)) else Err(refused):
+            let NotStarted(why, work) = refused
             work.discard()
             return Err(3)
         let slept = clock.sleep(300)
         group.cancel(handle)
         match group.join(handle):
             Ok(ended):
-                match move ended:
+                match ended:
                     Completed(value):
                         return Ok(value)
                     Unstarted:
@@ -278,7 +278,7 @@ fn cancel_one(net: &Net, roots: &Vec<U8>, rand: &Rand, clock: &Clock, allocator:
                 return Err(5)
 
 fn refused(api: HttpClient) -> Bool suspends:
-    var mine = move api
+    let mut mine = api
     let outcome = text_kind(mine.text(mine.get("/users/1")))
     mine.close()
     return outcome == 22
@@ -288,7 +288,7 @@ fn others(first: &Net, second: &Net, third: &Net, roots: &Vec<U8>, rand: &Rand, 
     // 27: a 3xx is the response for a client that did not ask for redirects.
     let Ok(plain): HttpClient = client(first, "https://localhost:MAIN_PORT", roots, rand, clock, allocator, 0) else Err(code):
         return 27
-    var second_api = move plain
+    let mut second_api = plain
     let unfollowed_ok = unfollowed(&mut second_api)
     second_api.close()
     if !unfollowed_ok:
@@ -296,12 +296,12 @@ fn others(first: &Net, second: &Net, third: &Net, roots: &Vec<U8>, rand: &Rand, 
     // 28: a certificate that does not chain to the trust anchors.
     let Ok(untrusted): HttpClient = client(second, "https://localhost:UNTRUSTED_PORT", roots, rand, clock, allocator, 0) else Err(code):
         return 28
-    if !refused(move untrusted):
+    if !refused(untrusted):
         return 28
     // 29: a certificate for another name.
     let Ok(misnamed): HttpClient = client(third, "https://localhost:MISNAMED_PORT", roots, rand, clock, allocator, 0) else Err(code):
         return 29
-    if !refused(move misnamed):
+    if !refused(misnamed):
         return 29
     // 30: cancellation. The exchange returned through its own code, with its connection
     // closed and its client whole, before its task ended.
@@ -315,11 +315,11 @@ fn others(first: &Net, second: &Net, third: &Net, roots: &Vec<U8>, rand: &Rand, 
             return 30
 
 fn scenario(first: Net, second: Net, third: Net, rand: Rand, clock: Clock, allocator: Allocator, roots: Vec<U8>) suspends:
-    var failed: U64 = 0
-    var passed: U64 = 0
+    let mut failed: U64 = 0
+    let mut passed: U64 = 0
     match client(&first, "https://localhost:MAIN_PORT", &roots, &rand, &clock, &allocator, 2):
         Ok(made):
-            var api = move made
+            let mut api = made
             match checks(&mut api, &clock):
                 Ok(count):
                     passed = count
@@ -341,24 +341,24 @@ fn scenario(first: Net, second: Net, third: Net, rand: Rand, clock: Clock, alloc
         report(passed)
 
 fn client(net: &Net, origin: Text, roots: &Vec<U8>, rand: &Rand, clock: &Clock, allocator: &Allocator, redirects: U64) -> Result<HttpClient, U64>:
-    var anchors: Vec<U8> = Vec.new()
+    let mut anchors: Vec<U8> = Vec.new()
     if let Err(code) = anchors.extend_copy_mut(allocator, roots):
         anchors.close()
         return Err(1)
-    var config = client_config()
+    let mut config = client_config()
     config.body_bytes = 4096
     config.exchange_ms = 1500
     config.redirects = redirects
-    match HttpClient.new(net, origin, move anchors, rand, clock, allocator, config):
+    match HttpClient.new(net, origin, anchors, rand, clock, allocator, config):
         Ok(made):
-            return Ok(move made)
+            return Ok(made)
         Err(error):
             return Err(2)
 
 fn setup_refusals(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, allocator: &Allocator):
     // Not HTTPS, and an origin the grant does not reach.
-    var spare: Vec<U8> = Vec.new()
-    match HttpClient.new(net, "http://localhost:MAIN_PORT", move spare, rand, clock, allocator, client_config()):
+    let mut spare: Vec<U8> = Vec.new()
+    match HttpClient.new(net, "http://localhost:MAIN_PORT", spare, rand, clock, allocator, client_config()):
         Ok(made):
             made.close()
             console.line("plain HTTP was accepted")
@@ -368,8 +368,8 @@ fn setup_refusals(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Cloc
                     console.line("plain HTTP origin refused")
                 _:
                     console.line("plain HTTP: another error")
-    var other: Vec<U8> = Vec.new()
-    match HttpClient.new(net, "https://elsewhere.test", move other, rand, clock, allocator, client_config()):
+    let mut other: Vec<U8> = Vec.new()
+    match HttpClient.new(net, "https://elsewhere.test", other, rand, clock, allocator, client_config()):
         Ok(made):
             made.close()
             console.line("an origin outside the grant was accepted")
@@ -397,7 +397,7 @@ fn run(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, roots: V
     let dice: Rand = rand.share()
     let timer: Clock = clock.share()
     let own: Allocator = allocator.share()
-    match run_net(allocator, net, 524288, 8, fn() -> (): scenario(move first, move second, move third, move dice, move timer, move own, move roots)):
+    match run_net(allocator, net, 524288, 8, fn() -> (): scenario(first, second, third, dice, timer, own, roots)):
         Ok(reported):
             return Ok(reported)
         Err(why):
@@ -407,10 +407,10 @@ fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, roots_dir
     let Ok(file): File<Read> = roots_dir.open("root.pem") else Err(reason):
         console.line("no trust anchors")
         return
-    let Ok(roots): Vec<U8> = tls_trust_pem.read_trust_bundle(move file, &allocator) else Err(code):
+    let Ok(roots): Vec<U8> = tls_trust_pem.read_trust_bundle(file, &allocator) else Err(code):
         console.line("trust anchors unreadable")
         return
-    match run(&console, &net, &random, &clock, move roots, &allocator):
+    match run(&console, &net, &random, &clock, roots, &allocator):
         Ok(reported):
             console.print("checks ${reported}")
         Err(code):

@@ -6,8 +6,8 @@ fn f(n: U64, d: U64) -> U64:
     ensures result <= 100
     proof:
         auto
-    var i: U64 = 0
-    var q: U64 = 0
+    let mut i: U64 = 0
+    let mut q: U64 = 0
     while i < n:
         q = 50 * i / d
         i += 1

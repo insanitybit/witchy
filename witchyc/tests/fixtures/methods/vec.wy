@@ -12,13 +12,13 @@ impl<T> Vec<T>:
                 true
         proof:
             auto
-        let one = Vec.push(move self, allocator, first)?
-        let two = Vec.push(move one, allocator, second)?
-        return Ok(move two)
+        let one = Vec.push(self, allocator, first)?
+        let two = Vec.push(one, allocator, second)?
+        return Ok(two)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         console.print_int(code)
         return
     match empty.push_pair(&allocator, 11, 12):
@@ -27,11 +27,11 @@ fn main(console: Console<Write>, allocator: Allocator):
             match pair.push_pair(&allocator, 13, 14):
                 Ok(four):
                     console.print_int(four.len())
-                    Vec.close(move four)
+                    Vec.close(four)
                 Err(failure):
-                    let VecPushError(vector, item) = move failure
-                    Vec.close(move vector)
+                    let VecPushError(vector, item) = failure
+                    Vec.close(vector)
         Err(failure):
-            let VecPushError(vector, item) = move failure
+            let VecPushError(vector, item) = failure
             console.print_int(902)
-            Vec.close(move vector)
+            Vec.close(vector)

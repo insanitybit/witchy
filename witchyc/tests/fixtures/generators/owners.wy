@@ -17,11 +17,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(two): Vec<U64> = Vec.filled(&allocator, 2, 5) else Err(code):
         one.close()
         return
-    var g = sums(move one, move two)
+    let mut g = sums(one, two)
     for n in g:
         console.print_int(n)
     let back = g.finish()
-    let .{left, right} = move back
+    let .{left, right} = back
     console.print_int(left.len() + right.len())
     left.close()
     right.close()

@@ -53,7 +53,7 @@ fn primary(bytes: &[U8], cursor: &mut Cursor) -> Result<F64, U64>:
     return number(bytes, cursor)
 
 fn product(bytes: &[U8], cursor: &mut Cursor) -> Result<F64, U64>:
-    var value = primary(bytes, cursor)?
+    let mut value = primary(bytes, cursor)?
     while true:
         let next = peek(bytes, cursor)
         if next == '*':
@@ -67,7 +67,7 @@ fn product(bytes: &[U8], cursor: &mut Cursor) -> Result<F64, U64>:
     return Ok(value)
 
 fn sum(bytes: &[U8], cursor: &mut Cursor) -> Result<F64, U64>:
-    var value = product(bytes, cursor)?
+    let mut value = product(bytes, cursor)?
     while true:
         let next = peek(bytes, cursor)
         if next == '+':
@@ -83,13 +83,13 @@ fn sum(bytes: &[U8], cursor: &mut Cursor) -> Result<F64, U64>:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
+    let mut line = made
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
             .Line:
                 let bytes = line.as_bytes()
-                var cursor: Cursor = .{at: 0}
+                let mut cursor: Cursor = .{at: 0}
                 match sum(bytes, &mut cursor):
                     Ok(value):
                         if peek(bytes, &mut cursor) == 0:

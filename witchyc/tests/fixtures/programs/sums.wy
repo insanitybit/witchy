@@ -5,8 +5,8 @@ import "../../../library/wasm-string.wy"
 
 // The sum of the numbers on a line. Err: where the first other character is.
 fn sum(line: &String) -> Result<U64, U64>:
-    var total: U64 = 0
-    var number: U64 = 0
+    let mut total: U64 = 0
+    let mut number: U64 = 0
     for index in 0..line.byte_len():
         let byte = match line.byte_at(index):
             Ok(found):
@@ -23,13 +23,13 @@ fn sum(line: &String) -> Result<U64, U64>:
     return Ok(total + number)
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
-    var total: U64 = 0
-    var count: U64 = 0
+    let mut total: U64 = 0
+    let mut count: U64 = 0
     while true:
         text.clear()
         match input.read_line(&allocator, &mut text):

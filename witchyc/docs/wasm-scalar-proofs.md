@@ -16,7 +16,7 @@ or sealed fields is proved there, and everything else here.
   value of a type parameter is one nothing is known about. A generic function whose
   clauses are in the memory or record models' vocabulary is still proved there.
 - Body: anything the language has. Numbers and Bools are followed exactly through
-  `let`/`var`, assignment, `+ - * / %`, comparisons, `&&`, `||`, `!`, `if`/`else`,
+  `let`/`let mut`, assignment, `+ - * / %`, comparisons, `&&`, `||`, `!`, `if`/`else`,
   `while`, `match`, `break`/`continue` (in a loop without invariants), early `return`
   and calls, whether they are locals, fields of a record local, or fields of a record
   behind a reference. Everything else is a value nothing is known about.
@@ -110,7 +110,7 @@ fn push_mut(vector: &mut Vec<T>, allocator: &Allocator, item: T) -> Result<(), T
 
 At a `return Ok(...)` only the `Ok` clauses are shown, at a `return Err(...)` only the
 `Err` clauses. Where a call's result is returned as it is (`return
-vector.push_spare_mut(move item)`), each arm's clauses are shown from what the callee's
+vector.push_spare_mut(item)`), each arm's clauses are shown from what the callee's
 contract says of that arm. Where the variant cannot be read from the `return`, every
 clause of both arms must hold. A caller gets each arm's clauses in the matching arm of
 its `match`, `let ... else` or `?`, as for the Vec library's other contracts.
@@ -237,7 +237,7 @@ condition: every way out has shown the invariants, and that is all the ways out
 share. A claim that needs more is carried by an invariant, as in
 
 ```
-var found = items.len()
+let mut found = items.len()
 for index in 0..items.len():
     invariant found <= items.len()
     ...

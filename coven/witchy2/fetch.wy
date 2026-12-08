@@ -34,22 +34,22 @@ fn main(console: Console<Write>, allocator: Allocator, input: Console<Read>, slo
         let closed_source = source.raw_close()
         say(&console, "refused: out of memory\n")
         return
-    var bytes = move bytes_made
+    let mut bytes = bytes_made
     let Ok(digest_made): Vec<U8> = Vec.filled(&allocator, 48, 0) else Err(code):
         let closed_package = package.raw_close()
         let closed_source = source.raw_close()
         bytes.close()
         say(&console, "refused: out of memory\n")
         return
-    var digest = move digest_made
-    let head = read_into(move package, &mut bytes, 0, package_bound() + 1)
-    var length = head
+    let mut digest = digest_made
+    let head = read_into(package, &mut bytes, 0, package_bound() + 1)
+    let mut length = head
     if head <= package_bound():
-        length = head + read_into(move source, &mut bytes, head, package_bound() + 1)
+        length = head + read_into(source, &mut bytes, head, package_bound() + 1)
     else:
         let closed_source = source.raw_close()
     let hashed = length <= package_bound() && digest_of(&bytes, length, &mut digest)
-    fetch(&console, &bytes, head, length, hashed, digest.as_slice(), &slot, move expected, &cache, &allocator)
+    fetch(&console, &bytes, head, length, hashed, digest.as_slice(), &slot, expected, &cache, &allocator)
     digest.close()
     bytes.close()
 
@@ -66,7 +66,7 @@ fn fetch(console: &Console<Write>, bytes: &Vec<U8>, head: U64, length: U64, hash
         let closed = expected.raw_close()
         say(console, "refused: the registry has no digest for this version\n")
         return
-    if !holds_digest(move record, digest):
+    if !holds_digest(record, digest):
         let closed = expected.raw_close()
         say(console, "refused: the registry's package does not match its recorded digest (it hashes to ")
         say_digest(console, digest)

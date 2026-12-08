@@ -14,8 +14,8 @@ fn both(pair: &mut Pair, which: &U64) -> Result<&mut U64, &U64>:
     return Err(which)
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
-    var which: U64 = 1
+    let mut pair = Pair(1, 2)
+    let mut which: U64 = 1
     let got = both(&mut pair, &which)
     which = 4
     match got:

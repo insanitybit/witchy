@@ -22,8 +22,8 @@ fn flag(code: U64) -> Result<Bool, U64>:
     return Ok(code > 1)
 
 fn a(allocator: &Allocator, k: U64) -> Result<U64, U64>:
-    using var s: String = String.new(allocator)?:
-        var i: U64 = 0
+    using mut s: String = String.new(allocator)?:
+        let mut i: U64 = 0
         while flag(k + i)?:
             i += 1
         let m = fail(k + 2)?

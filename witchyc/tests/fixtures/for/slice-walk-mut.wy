@@ -10,7 +10,7 @@ type Point derive(Discard):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Point> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var v = move made
+    let mut v = made
     for i in 0..5:
         let pushed = v.push_mut(&allocator, Point(i, i * 10))
     for i, p in &mut v:
@@ -19,7 +19,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         (*p).y += 1
     for p in &mut v:
         (*p).x *= 2
-    var count: U64 = 0
+    let mut count: U64 = 0
     for p in &mut v:
         if (*p).x > 4:
             let n = v.len()

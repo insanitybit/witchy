@@ -2,8 +2,8 @@ type ArrayBox:
     data: [U64; 3]
 
 fn slice_sum(values: &[U64]) -> U64:
-    var total = 0
-    var index = 0
+    let mut total = 0
+    let mut index = 0
     while index < values.len():
         total += values[index]
         index += 1
@@ -14,14 +14,14 @@ fn slice_replace(values: &mut [U64]):
     values[2] += 2
 
 fn array_roundtrip(values: [U64; 3]) -> [U64; 3]:
-    return move values
+    return values
 
 fn arrays_exercise() -> U64:
-    var boxed = ArrayBox([1, 2, 3])
+    let mut boxed = ArrayBox([1, 2, 3])
     slice_replace(&mut boxed.data)
     if !(slice_sum(&boxed.data) == 11):
         return 120
-    var moved = array_roundtrip(move boxed.data)
+    let mut moved = array_roundtrip(boxed.data)
     moved[0] = moved[2]
     if !(slice_sum(&moved) == 15):
         return 121

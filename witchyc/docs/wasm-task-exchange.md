@@ -9,18 +9,18 @@ exchange of two places is unrelated: [exchange](wasm-exchange.md).)
 
 ```
 fn serve(own: &Allocator) -> Result<(), U64> suspends:
-    var world = World.new()
-    using var desk: Exchange<Command, Reply> = Exchange.new(own, 16)?:
-        using var group: TaskGroup<U64> = TaskGroup.new(own, 64, 8192)?:
+    let mut world = World.new()
+    using mut desk: Exchange<Command, Reply> = Exchange.new(own, 16)?:
+        using mut group: TaskGroup<U64> = TaskGroup.new(own, 64, 8192)?:
             let port = desk.port(own)?
-            let started = group.spawn(fn() -> U64: connection(move port, ...))
+            let started = group.spawn(fn() -> U64: connection(port, ...))
             ...
             let (ticket, command) = desk.next()?
-            let reply = apply(&mut world, move command)     // synchronous: nothing else runs
-            desk.reply(ticket, move reply)
+            let reply = apply(&mut world, command)     // synchronous: nothing else runs
+            desk.reply(ticket, reply)
 
 fn connection(port: Port<Command, Reply>, ...) -> U64 suspends:
-    var mine = move port
+    let mut mine = port
     let reply = mine.call(Command.Move(step))
     ...
     mine.close()

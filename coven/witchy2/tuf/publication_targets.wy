@@ -12,7 +12,7 @@ import text
 pub fn verify_repository_roles(repo: Repository, generation: &VerifiedTopLevel, trust: &ReleaseTrust, allocator: &Allocator) -> Result<U64, PublicationError>:
     let Ok(count): U64 = generation.role_count() else Err(code):
         return Err(CandidateGenerationInvalid)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for index in 0..count:
         let Ok(name): &String = generation.role_name(index) else Err(code):
             return Err(CandidateGenerationInvalid)
@@ -24,11 +24,11 @@ fn verify_role_file(repo: Repository, generation: &VerifiedTopLevel, name: &Stri
         return Err(CandidateGenerationInvalid)
     let path = delegated_path(allocator, reference.version(), name)?
     let read = read_immutable(repo, &path, metadata_limit(Targets), allocator)
-    let Ok(wire): String = move read else Err(error):
+    let Ok(wire): String = read else Err(error):
         path.close()
         return Err(error)
     let opened = generation.open_role(name, &wire, allocator)
-    let Ok(role): VerifiedRole = move opened else Err(error):
+    let Ok(role): VerifiedRole = opened else Err(error):
         wire.close()
         path.close()
         return Err(CandidateGenerationInvalid)
@@ -97,17 +97,17 @@ fn append_span(output: &mut String, part: Span, allocator: &Allocator) -> Result
 
 fn compare_version(published: &Dir<Read>, parts: Halves, expected_path: Span, allocator: &Allocator) -> Result<(), PublicationError>:
     let folder = literal_path(allocator, "targets/")?
-    var directory = move folder
+    let mut directory = folder
     if let Err(code) = append_span(&mut directory, parts.head, allocator):
         directory.close()
         return Err(InvalidObject)
     let read = published.dir_path(&directory)
     directory.close()
-    match move read:
+    match read:
         Ok(held):
             let result = held.list(allocator)
             held.close()
-            let Ok(names): String = move result else Err(code):
+            let Ok(names): String = result else Err(code):
                 return Err(InvalidObject)
             let leaf_at = 9 + parts.head.len()
             let checked = check_version_names(names.span(), parts.tail, expected_path.part(leaf_at, expected_path.len()))

@@ -39,7 +39,7 @@ fn check_signed_request(request: &Json, enrollment: &Json, token: &String, body_
 fn verify_signature(message: &String, request: &Json, enrollment: &Json, allocator: &Allocator) -> Result<(), U64>:
     let key = decode_field(enrollment, "key", allocator, 2592)?
     let decoded = decode_field(request, "proof", allocator, 4627)
-    let Ok(signature): Vec<U8> = move decoded else Err(code):
+    let Ok(signature): Vec<U8> = decoded else Err(code):
         key.close()
         return Err(code)
     let valid = crypto.mldsa87_verify(key.as_slice(), message.as_bytes(), signature.as_slice())

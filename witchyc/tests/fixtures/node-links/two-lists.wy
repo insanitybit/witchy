@@ -1,8 +1,8 @@
 import list
 
 fn main(out: Console<Write>, a: Allocator):
-    var first: DoublyLinkedList<U64> = DoublyLinkedList.new()
-    var second: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut first: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut second: DoublyLinkedList<U64> = DoublyLinkedList.new()
     match first.insert(&a, 10):
         Ok:
             first.move_prev()

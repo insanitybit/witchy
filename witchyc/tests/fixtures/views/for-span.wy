@@ -7,10 +7,10 @@ import span
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "say hello there")
     let view = s.span().part(4, 9)
-    var vowels: U64 = 0
+    let mut vowels: U64 = 0
     for b in view:
         if *b == 'a' || *b == 'e' || *b == 'i' || *b == 'o' || *b == 'u':
             vowels += 1

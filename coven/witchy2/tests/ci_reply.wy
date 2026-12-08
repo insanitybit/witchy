@@ -18,15 +18,15 @@ fn checks_reply(allocator: &Allocator, request: Text, response: Text, code: U64)
     let raw = testing.set_up(reply_text(allocator, request))?
     let parsed = json_tree(&raw, allocator)
     raw.close()
-    let Ok(document): Json = move parsed else Err(reason):
+    let Ok(document): Json = parsed else Err(reason):
         return testing.ok(false)
     let made = reply_text(allocator, response)
-    let Ok(body): String = move made else Err(reason):
+    let Ok(body): String = made else Err(reason):
         document.discard()
         return testing.ok(false)
     let decoded = json_tree(&body, allocator)
     body.close()
-    let Ok(reply): Json = move decoded else Err(reason):
+    let Ok(reply): Json = decoded else Err(reason):
         document.discard()
         return testing.ok(false)
     let checked = check_client_reply(&document, &reply)
@@ -40,8 +40,8 @@ fn checks_reply(allocator: &Allocator, request: Text, response: Text, code: U64)
 
 fn reply_text(allocator: &Allocator, text: Text) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, text.byte_len())?
-    var raw = move empty
+    let mut raw = empty
     if let Err(code) = raw.push_text(allocator, text):
         raw.close()
         return Err(code)
-    return Ok(move raw)
+    return Ok(raw)

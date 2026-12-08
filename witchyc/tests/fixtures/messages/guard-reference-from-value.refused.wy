@@ -11,6 +11,6 @@ fn first(v: &Vec<U64>) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 0) else Err(c):
         return
-    var v = move made
+    let mut v = made
     console.print_int(first(&v))
     v.close()

@@ -8,8 +8,8 @@ type Shelf<T>:
     slot: Slot<T>
 
 nopanic fn end<T: Any>(slot: Slot<T>) -> Slot<T>:
-    memory.vacant(move slot)
-    return move slot
+    memory.vacant(slot)
+    return slot
 
 fn main(out: Console<Write>):
     out.print_int(1)

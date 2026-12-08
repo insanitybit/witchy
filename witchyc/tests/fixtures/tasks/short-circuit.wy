@@ -8,7 +8,7 @@ fn small(n: U64) -> Bool  suspends:
 
 fn run(console: &Console<Write>, allocator: &Allocator)  suspends:
     let arr: [U64; 3] = [4, 5, 6]
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < 3 && small(arr[i]):
         i += 1
     console.print_int(i)
@@ -21,10 +21,10 @@ fn work(env: TaskEnvZ) suspends:
     run(&env.console, &env.allocator)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 4096, work, TaskEnvZ(move console, move allocator)) else Err(back):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, work, TaskEnvZ(console, allocator)) else Err(back):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

@@ -5,4 +5,4 @@ main.wy: *
 # The file server package is given connections, a read-only directory, a clock and memory: it
 # can dial nowhere, accept nothing itself, write no file, and holds nothing unchecked. The digest
 # pins the reviewed source.
-@httpd/: Allocator, Clock, Dir<Read>, Socket ; no unchecked ; digest sha384:8e293926f483100628b97b91b4286d9a7ace86fa48a61c9633f496bbe565395c5a7c6ae43ab0b03c24ec3fcfbbb54777
+@httpd/: Allocator, Clock, Dir<Read>, Socket ; no unchecked ; digest sha384:96faf513bb4203da0a0973379587a2fcbc798c26cbfd0017786236637f24a7526cfb7d072c0f651eec62ca5c3b24440c

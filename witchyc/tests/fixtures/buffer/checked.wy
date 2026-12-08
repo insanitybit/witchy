@@ -6,14 +6,14 @@ fn text(allocator: &Allocator, scalar: U64) -> Result<String, U64>:
     let empty = String.new(allocator)?
     match empty.push_scalar(allocator, scalar):
         Ok(one):
-            return Ok(move one)
+            return Ok(one)
         Err(back):
             back.close()
             return Err(901)
 
 // Fill a cell, or print why not and close the value that came back.
 fn put(console: &Console<Write>, cells: &mut Buckets<String>, index: U64, item: String):
-    match cells.try_init(index, move item):
+    match cells.try_init(index, item):
         Ok:
             console.print_int(1)
         Err(back):
@@ -38,7 +38,7 @@ fn empty(console: &Console<Write>, cells: &mut Buckets<String>, index: U64):
 fn fill(console: &Console<Write>, allocator: &Allocator, cells: &mut Buckets<String>, index: U64, scalar: U64):
     match text(allocator, scalar):
         Ok(name):
-            put(console, cells, index, move name)
+            put(console, cells, index, name)
         Err(code):
             console.print_int(code)
 
@@ -48,13 +48,13 @@ fn finish(console: &Console<Write>, cells: Buckets<String>):
             console.print_int(1)
         Err(stuck):
             console.print_int(907)
-            finish(console, move stuck)
+            finish(console, stuck)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Buckets<String>, U64> = Buckets.new(&allocator, 4)
-    match move made:
+    match made:
         Ok(buffer):
-            var cells = move buffer
+            let mut cells = buffer
             fill(&console, &allocator, &mut cells, 2, 65)
             // A full cell and a cell out of range both hand the value back.
             fill(&console, &allocator, &mut cells, 2, 233)
@@ -67,6 +67,6 @@ fn main(console: Console<Write>, allocator: Allocator):
             empty(&console, &mut cells, 0)
             empty(&console, &mut cells, 0)
             empty(&console, &mut cells, 2)
-            finish(&console, move cells)
+            finish(&console, cells)
         Err(code):
             console.print_int(code)

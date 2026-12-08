@@ -1,1 +1,1 @@
-sealed type: only its defining file may construct it, write its fields or take its owner
+a capability inside a sealed type is reached only in the type's own file

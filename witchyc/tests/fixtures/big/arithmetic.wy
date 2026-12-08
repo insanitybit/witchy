@@ -1,9 +1,9 @@
 import big
 
 fn check(allocator: &Allocator) -> Result<Bool, U64>:
-    using var left = BigNat.with_capacity(allocator, 0)?:
-        using var right = BigNat.with_capacity(allocator, 0)?:
-            using var expected = BigNat.with_capacity(allocator, 0)?:
+    using mut left = BigNat.with_capacity(allocator, 0)?:
+        using mut right = BigNat.with_capacity(allocator, 0)?:
+            using mut expected = BigNat.with_capacity(allocator, 0)?:
                 left.set_word(allocator, 18446744073709551615)?
                 right.set_word(allocator, 1)?
                 left.add_scaled(allocator, &right, 1)?

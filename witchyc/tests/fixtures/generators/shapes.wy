@@ -4,15 +4,15 @@
 import console
 import "parts/seq.wy"
 gen fn grid(rows: U64, cols: U64) -> U64:
-    var r: U64 = 0
+    let mut r: U64 = 0
     while r < rows:
-        var c: U64 = 0
+        let mut c: U64 = 0
         while c < cols:
             yield r * 10 + c
             c += 1
         r += 1
 gen fn parity(limit: U64) -> Bool:
-    var k: U64 = 0
+    let mut k: U64 = 0
     while k < limit:
         if k % 2 == 0:
             yield true
@@ -20,11 +20,11 @@ gen fn parity(limit: U64) -> Bool:
             yield false
         k += 1
 gen fn first_big(limit: U64) -> U64:
-    var x: U64 = 1
+    let mut x: U64 = 1
     while x < limit:
         x = x * 3
         yield x
-        var t: U64 = 0
+        let mut t: U64 = 0
         while t < 100:
             t += 1
             if t == 50:

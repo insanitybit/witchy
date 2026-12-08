@@ -26,13 +26,13 @@ impl Equivalent<NameKey> for NameQuery:
 fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy, text: &String):
     let Ok(made): KeyMap<NameKey, U64> = KeyMap.new(allocator, 4, policy) else Err(code):
         return
-    var map = move made
+    let mut map = made
     let Ok(name_made): String = String.new(allocator) else Err(code):
         map.discard()
         return
-    var name = move name_made
+    let mut name = name_made
     let _ = name.push_text(allocator, "beta")
-    match map.put(allocator, NameKey(tenant: U32.truncate(4000000000), name: move name), 42):
+    match map.put(allocator, NameKey(tenant: U32.truncate(4000000000), name: name), 42):
         Ok:
             ()
         Err(entry):
@@ -58,7 +58,7 @@ fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy, text: &S
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(text_made): String = String.new(&allocator) else Err(code):
         return
-    var text = move text_made
+    let mut text = text_made
     let _ = text.push_text(&allocator, "alpha beta gamma")
     run(&console, &allocator, Reference(0), &text)
     run(&console, &allocator, Reference(1), &text)

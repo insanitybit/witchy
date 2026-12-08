@@ -7,7 +7,7 @@ fn keep(v: &Vec<U64>) -> &[U64]:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 2) else Err(c):
         return
-    var v = move made
+    let mut v = made
     match v.push_mut(&allocator, 77):
         Ok:
             console.print_int(1)

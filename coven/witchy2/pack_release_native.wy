@@ -23,11 +23,11 @@ fn pack(project: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allo
         return Err(1)
     let Ok(leaf): String = args.get(allocator, 0) else Err(_):
         return Err(1)
-    using filename: String = move leaf:
+    using filename: String = leaf:
         let Ok(expected): String = args.get(allocator, 1) else Err(_):
             return Err(1)
-        using pin: String = move expected:
-            using var manifest: PackManifest = pack_manifest(project, filename.as_str(), allocator)?:
+        using pin: String = expected:
+            using mut manifest: PackManifest = pack_manifest(project, filename.as_str(), allocator)?:
                 if pin.byte_len() != 0 && !manifest.pin.span().same(pin.span()):
                     return Err(1)
                 if args.count() == 2:
@@ -42,7 +42,7 @@ fn pack(project: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allo
                     return Err(1)
                 let Ok(entry): String = args.get(allocator, 2) else Err(_):
                     return Err(1)
-                using resolved: String = move entry:
+                using resolved: String = entry:
                     return write_release(project, &resolved, &mut manifest, out, allocator)
 
 fn write_release(project: &Dir<Read>, resolved: &String, manifest: &mut PackManifest, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
@@ -50,7 +50,7 @@ fn write_release(project: &Dir<Read>, resolved: &String, manifest: &mut PackMani
     let has_tests = project.exists("test.wy")
     if has_tests && (path.equals_text("test.wy") || path.starts_with_text("tests/")):
         return Err(1)
-    var leaf: U64 = path.len()
+    let mut leaf: U64 = path.len()
     while leaf > 0 && path.byte_or_end(leaf - 1) != '/':
         leaf -= 1
     if leaf == 0:
@@ -64,7 +64,7 @@ fn write_release(project: &Dir<Read>, resolved: &String, manifest: &mut PackMani
         return result
 
 fn write_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, manifest: &mut PackManifest, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var files: Vec<ReleaseSource> = pack_sources(source, entry, exclude_tests, allocator)?:
+    using mut files: Vec<ReleaseSource> = pack_sources(source, entry, exclude_tests, allocator)?:
         let name = manifest.name.span()
         let version = manifest.version.span()
         using payload: Vec<U8> = encode_release(name, version, entry.span(), &mut manifest.requires, &mut files, allocator)?:

@@ -12,13 +12,13 @@ fn main(parent: Dir<Write>, args: Args, allocator: Allocator) -> Result<(), U64>
 fn publish(parent: &Dir<Write>, args: &Args, allocator: &Allocator) -> Result<(), U64>:
     let Ok(stage) = args.get(allocator, 0) else Err(_):
         return Err(1)
-    using var source: String = move stage:
+    using mut source: String = stage:
         if !stage_name(source.span()):
             return Err(1)
         source.push_text(allocator, "/prefix")?
         let Ok(leaf) = args.get(allocator, 1) else Err(_):
             return Err(1)
-        using destination: String = move leaf:
+        using destination: String = leaf:
             if !prefix_name(destination.span()):
                 return Err(1)
             send(parent, source.span())

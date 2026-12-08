@@ -8,8 +8,8 @@ fn check(n: U64) -> Result<U64, U64>:
     return Ok(n)
 
 gen fn after(limit: U64) -> U64:
-    var n: U64 = 0
-    var got: U64 = 0
+    let mut n: U64 = 0
+    let mut got: U64 = 0
     while n < limit:
         n += 1
         let w: U64 = match check(n):

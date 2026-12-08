@@ -8,8 +8,8 @@ import vec
 fn grow(allocator: Allocator) suspends:
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
-    var numbers = move made
-    var n: U64 = 0
+    let mut numbers = made
+    let mut n: U64 = 0
     while n < 5:
         match numbers.push_mut(&allocator, n * n):
             Ok:
@@ -17,7 +17,7 @@ fn grow(allocator: Allocator) suspends:
             Err(lost):
                 n = 5
         pause(numbers.len())
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for number in numbers.as_slice():
         sum += *number
     numbers.close()
@@ -26,12 +26,12 @@ fn grow(allocator: Allocator) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Task = Task.spawn(&allocator, 2048, grow, allocator.share()) else Err(given):
         return
-    var task = move made
+    let mut task = made
     let Ok(mine): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
         task.close()
         return
-    var seen = move mine
-    var going = true
+    let mut seen = mine
+    let mut going = true
     while going:
         match task.step():
             Ok:

@@ -10,11 +10,11 @@ import vec
 
 // Breadth-first steps from the first node; unreached nodes stay at `far`.
 fn steps<G: Brand>(nodes: &Nodes<G>, allocator: &Allocator, far: U64) -> Result<Distances<G>, U64>:
-    var distance = nodes.distances(allocator, far)?
+    let mut distance = nodes.distances(allocator, far)?
     let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 0) else Err(code):
         distance.close()
         return Err(code)
-    var queue = move made
+    let mut queue = made
     if let Some(home) = nodes.first():
         distance.set(home, 0)
         match queue.push_mut(allocator, nodes.number(home)):
@@ -22,7 +22,7 @@ fn steps<G: Brand>(nodes: &Nodes<G>, allocator: &Allocator, far: U64) -> Result<
                 ()
             Err(back):
                 ()
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < queue.len():
         if let Some(here) = nodes.node(queue[at]):
             let next_step = distance.get(here) + 1
@@ -36,7 +36,7 @@ fn steps<G: Brand>(nodes: &Nodes<G>, allocator: &Allocator, far: U64) -> Result<
                             ()
         at += 1
     queue.close()
-    return Ok(move distance)
+    return Ok(distance)
 
 // Each word's node: the order it first appeared in. False: no room.
 fn number_words(text: Span, allocator: &Allocator, index: &mut HashMap<String, U64>, names: &mut Vec<String>, counts: &mut Vec<U64>) -> Bool:
@@ -47,16 +47,16 @@ fn number_words(text: Span, allocator: &Allocator, index: &mut HashMap<String, U
             let at = names.len()
             let Ok(key) = word.to_string(allocator) else Err(code):
                 return false
-            match index.insert(move key, at):
+            match index.insert(key, at):
                 Ok:
                     ()
                 Err(back):
-                    let Entry(k, v) = move back
+                    let Entry(k, v) = back
                     k.close()
                     return false
             let Ok(name) = word.to_string(allocator) else Err(code):
                 return false
-            match names.push_mut(allocator, move name):
+            match names.push_mut(allocator, name):
                 Ok:
                     ()
                 Err(back):
@@ -71,7 +71,7 @@ fn number_words(text: Span, allocator: &Allocator, index: &mut HashMap<String, U
 
 // An edge from each word to the word after it.
 fn link(text: Span, allocator: &Allocator, index: &HashMap<String, U64>, roads: &mut Graph) -> Bool:
-    var before: U64 = 18446744073709551615
+    let mut before: U64 = 18446744073709551615
     for word in text.words():
         if let Ok(at) = index.get(&word):
             if before != 18446744073709551615:
@@ -93,12 +93,12 @@ fn report(roads: &Graph, allocator: &Allocator, names: &Vec<String>, counts: &Ve
     return Ok(())
 
 fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result<(), U64>:
-    using var index: HashMap<String, U64> = HashMap.new(allocator, 16)?:
-        using var names: Vec<String> = Vec.with_capacity(allocator, 0)?:
-            using var counts: Vec<U64> = Vec.with_capacity(allocator, 0)?:
+    using mut index: HashMap<String, U64> = HashMap.new(allocator, 16)?:
+        using mut names: Vec<String> = Vec.with_capacity(allocator, 0)?:
+            using mut counts: Vec<U64> = Vec.with_capacity(allocator, 0)?:
                 if !number_words(text.span(), allocator, &mut index, &mut names, &mut counts):
                     return Err(1)
-                using var roads: Graph = Graph.new(allocator, names.len())?:
+                using mut roads: Graph = Graph.new(allocator, names.len())?:
                     if !link(text.span(), allocator, &index, &mut roads):
                         return Err(1)
                     report(&roads, allocator, &names, &counts, console)?
@@ -107,7 +107,7 @@ fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made_text): String = String.new(&allocator) else Err(code):
         return
-    var text = move made_text
+    let mut text = made_text
     let _ = text.push_text(&allocator, "the cat saw the dog and the dog saw a bird")
     match run(&text, &allocator, &console):
         Ok:

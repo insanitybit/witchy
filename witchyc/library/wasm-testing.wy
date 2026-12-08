@@ -35,7 +35,7 @@ pub fn eq_i64(actual: I64, expected: I64, site: U64 = source_site()) -> Result<(
 // holds the index in `actual` and the byte that was expected in `expected`; where one run is
 // the start of the other, reason 6 and the two lengths.
 pub fn eq_bytes(actual: &[U8], expected: &[U8], site: U64 = source_site()) -> Result<(), Failure>:
-    var index = 0
+    let mut index = 0
     while index < actual.len() && index < expected.len():
         if actual[index] != expected[index]:
             return Err(Failure(5, site, index, U8.to_u64(expected[index])))
@@ -47,9 +47,9 @@ pub fn eq_bytes(actual: &[U8], expected: &[U8], site: U64 = source_site()) -> Re
 // A step a case needs before it checks anything, as most of the library answers it:
 // `let items = testing.set_up(Vec.with_capacity(allocator, 4))?`. A failure holds the code in `actual`.
 pub fn set_up<T: Any>(made: Result<T, U64>, site: U64 = source_site()) -> Result<T, Failure>:
-    match move made:
+    match made:
         Ok(value):
-            return Ok(move value)
+            return Ok(value)
         Err(code):
             return Err(Failure(7, site, code, 0))
 

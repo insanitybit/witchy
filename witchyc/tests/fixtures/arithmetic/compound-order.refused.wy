@@ -15,7 +15,7 @@ fn over(x: U64) -> U64:
     ensures true
     proof:
         auto
-    var n = x
+    let mut n = x
     n += reset(&mut n)
     return n
 

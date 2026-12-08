@@ -5,7 +5,7 @@ import tasks
 import vec
 
 fn total(numbers: Vec<U64>) suspends:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for n in numbers.as_slice():
         sum += *n
     numbers.close()
@@ -15,10 +15,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(numbers): Vec<U64> = Vec.filled(&allocator, 3, 7) else Err(code):
         return
     let bonus: U64 = 100
-    match Task.spawn(&allocator, 2048, fn() -> (): total(move numbers)):
+    match Task.spawn(&allocator, 2048, fn() -> (): total(numbers)):
         Ok(task):
-            var running = move task
-            var going = true
+            let mut running = task
+            let mut going = true
             while going:
                 match running.step():
                     Ok:

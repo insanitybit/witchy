@@ -41,7 +41,7 @@ fn row(line: Span) -> Result<Row, Fault>:
 fn count(totals: &mut HashMap<String, Stats>, allocator: &Allocator, row: Row) -> Result<(), Fault>:
     let key = match row.department.to_string(allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             return Err(.NoRoom)
     match totals.get_mut(&key):
@@ -53,7 +53,7 @@ fn count(totals: &mut HashMap<String, Stats>, allocator: &Allocator, row: Row) -
             key.close()
             return Ok(())
         Err(code):
-            match totals.put(allocator, move key, Stats(1, row.salary, row.salary)):
+            match totals.put(allocator, key, Stats(1, row.salary, row.salary)):
                 Ok(done):
                     return Ok(())
                 Err(entry):
@@ -61,9 +61,9 @@ fn count(totals: &mut HashMap<String, Stats>, allocator: &Allocator, row: Row) -
                     return Err(.NoRoom)
 
 fn names(totals: &HashMap<String, Stats>, allocator: &Allocator) -> Result<Vec<String>, Fault>:
-    var out: Vec<String> = match Vec.with_capacity(allocator, totals.len()):
+    let mut out: Vec<String> = match Vec.with_capacity(allocator, totals.len()):
         Ok(made):
-            move made
+            made
         Err(code):
             return Err(.NoRoom)
     for slot in 0..totals.capacity():
@@ -71,14 +71,14 @@ fn names(totals: &HashMap<String, Stats>, allocator: &Allocator) -> Result<Vec<S
             Ok(entry):
                 match entry.key.span().to_string(allocator):
                     Ok(name):
-                        out.put_back(move name)
+                        out.put_back(name)
                     Err(code):
                         out.discard()
                         return Err(.NoRoom)
             Err(code):
                 continue
     sort(&mut out)
-    return Ok(move out)
+    return Ok(out)
 
 fn report(console: &Console<Write>, totals: &HashMap<String, Stats>, allocator: &Allocator) -> Result<(), Fault>:
     let order = names(totals, allocator)?
@@ -98,19 +98,19 @@ fn report(console: &Console<Write>, totals: &HashMap<String, Stats>, allocator: 
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let made: Result<HashMap<String, Stats>, U64> = HashMap.new(&allocator, 0)
-    var totals = match move made:
+    let mut totals = match made:
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             totals.discard()
             return
-    var number: U64 = 0
-    var skipped: U64 = 0
+    let mut number: U64 = 0
+    let mut skipped: U64 = 0
     while true:
         text.clear()
         match input.read_line(&allocator, &mut text):

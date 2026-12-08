@@ -7,7 +7,7 @@ fn smallest_at(s: &[U64]) -> U64:
     ensures result < s.len()
     proof:
         auto
-    var best: U64 = 0
+    let mut best: U64 = 0
     for j in 0..s.len():
         invariant best < s.len()
         if s[j] < s[best]:

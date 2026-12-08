@@ -4,7 +4,7 @@ import console
 import tasks
 
 fn work(seed: U64) suspends:
-    var a: [U8; 130] = [0; 130]
+    let mut a: [U8; 130] = [0; 130]
     a[3] = 1
     pause(seed)
     a[4] = 2
@@ -13,8 +13,8 @@ fn work(seed: U64) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m1): Task = Task.spawn(&allocator, 1024, work, 7) else Err(given):
         return
-    var t1 = move m1
-    var g1 = true
+    let mut t1 = m1
+    let mut g1 = true
     while g1:
         match t1.step():
             Ok:

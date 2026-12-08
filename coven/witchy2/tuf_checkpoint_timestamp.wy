@@ -1,4 +1,4 @@
 import "tuf/fetch_checkpoint.wy"
 
 fn main(cache: Dir<Read>, input: Console<Read>, output: Console<Write>, destination: File<Write>, allocator: Allocator):
-    persist_checkpoint(false, move cache, &input, &output, move destination, &allocator)
+    persist_checkpoint(false, cache, &input, &output, destination, &allocator)

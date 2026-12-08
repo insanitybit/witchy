@@ -32,9 +32,9 @@ pub fn read_server_hello(socket: &Socket, output: &mut [U8]) -> Result<U64, Tran
 
 fn read_hello(socket: &Socket, output: &mut [U8], expected: U8, allow_ccs: Bool) -> Result<U64, TransportError>:
     let capacity = output.len()
-    var length: U64 = 0
-    var wanted: U64 = 0
-    var header: [U8; 5] = [0; 5]
+    let mut length: U64 = 0
+    let mut wanted: U64 = 0
+    let mut header: [U8; 5] = [0; 5]
     while wanted == 0 || length < wanted:
         read_exact(socket, header.slice_mut())?
         if allow_ccs && header[0] == 20:
@@ -98,7 +98,7 @@ pub fn write_protected(socket: &Socket, writer: &mut WriteEpoch, content: Conten
                 return Err(HandshakeBufferTooSmall)
         _:
             ()
-    var offset: U64 = 0
+    let mut offset: U64 = 0
     while offset < message.len():
         let remaining = message.len() - offset
         let count = if remaining < fragment:
@@ -114,7 +114,7 @@ pub fn write_protected(socket: &Socket, writer: &mut WriteEpoch, content: Conten
 pub pure fn fragment_capacity(scratch: U64, frame: U64) -> U64:
     if scratch < 2 || frame < 23:
         return 0
-    var available = scratch - 1
+    let mut available = scratch - 1
     if available > frame - 22:
         available = frame - 22
     if available > 16384:
@@ -127,7 +127,7 @@ pub fn read_protected(socket: &Socket, reader: &mut ReadEpoch, frame: &mut [U8],
     let capacity = frame.len()
     if capacity < 5:
         return Err(HandshakeBufferTooSmall)
-    var compatibility = true
+    let mut compatibility = true
     while compatibility:
         read_exact(socket, frame.part(0, 5))?
         compatibility = allow_ccs && frame[0] == 20
@@ -147,7 +147,7 @@ pub fn read_protected(socket: &Socket, reader: &mut ReadEpoch, frame: &mut [U8],
 fn read_compatibility_ccs(socket: &Socket, header: &[U8]) -> Result<(), TransportError>:
     if header[3] != 0 || header[4] != 1:
         return Err(InvalidHandshakeRecord)
-    var change: [U8; 1] = [0]
+    let mut change: [U8; 1] = [0]
     read_exact(socket, change.slice_mut())?
     if change[0] != 1:
         return Err(InvalidHandshakeRecord)

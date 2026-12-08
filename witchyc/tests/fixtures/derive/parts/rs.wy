@@ -22,7 +22,7 @@ fn slen(s: &String) -> U64:
 pub derive ByMethod:
     impl Size for Self:
         fn size(self: &Self) -> U64:
-            var n: U64 = 0
+            let mut n: U64 = 0
             static for f in fields:
                 n = n + (*self).f.sz()
             return n
@@ -30,7 +30,7 @@ pub derive ByMethod:
 pub derive ByHelper:
     impl Size for Self:
         fn size(self: &Self) -> U64:
-            var n: U64 = 0
+            let mut n: U64 = 0
             static for f in fields:
                 n = n + sz_it(&(*self).f)
             return n

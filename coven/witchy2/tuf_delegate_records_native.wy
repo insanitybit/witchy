@@ -27,7 +27,7 @@ fn prepare(stage: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &All
 fn argument(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
     let Ok(value) = args.get(allocator, index) else Err(_):
         return Err(1)
-    return Ok(move value)
+    return Ok(value)
 
 fn request(args: &Args, mode: &String, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using role: String = argument(args, 1, allocator)?:
@@ -98,7 +98,7 @@ fn read(stage: &Dir<Read>, name: &str, limit: U64, allocator: &Allocator) -> Res
         return Err(1)
     let Ok(wire) = file.read_text_bounded(allocator, limit) else Err(_):
         return Err(1)
-    return Ok(move wire)
+    return Ok(wire)
 
 fn unsigned(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using reply: String = read(stage, "prepared", 2097161, allocator)?:
@@ -109,7 +109,7 @@ fn unsigned(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> R
 
 fn signatures(stage: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using wire: String = read(stage, "signatures.raw", 2087680, allocator)?:
-        using var sorted: Vec<String> = Vec.with_capacity(allocator, 2)?:
+        using mut sorted: Vec<String> = Vec.with_capacity(allocator, 2)?:
             collect_signatures(wire.span(), &mut sorted, allocator)?
             sort(&mut sorted)
             return write_signatures(&sorted, out)
@@ -125,7 +125,7 @@ fn collect_signatures(data: Span, sorted: &mut Vec<String>, allocator: &Allocato
         if !lowercase_hex(item.part(0, 64)) || !lowercase_hex(item.part(65, 9319)):
             return Err(1)
         let entry = item.to_string(allocator)?
-        if let Err(unused) = sorted.push_mut(allocator, move entry):
+        if let Err(unused) = sorted.push_mut(allocator, entry):
             unused.close()
             return Err(1)
     return Ok(())

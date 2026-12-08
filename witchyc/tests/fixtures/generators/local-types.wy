@@ -3,16 +3,16 @@
 import console
 
 gen fn steps(start: U8, limit: U64) -> U64:
-    var n = 0
-    var small = start
-    var big = limit * 2
-    var done = false
+    let mut n = 0
+    let mut small = start
+    let mut big = limit * 2
+    let mut done = false
     while !done:
         yield n + U8.to_u64(small)
         n += 1
         small = small + 1
         done = n >= big
-    var half = 0.5
+    let mut half = 0.5
     if half > 0.25:
         yield 99
 

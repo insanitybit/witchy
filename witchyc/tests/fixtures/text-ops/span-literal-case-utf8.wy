@@ -14,7 +14,7 @@ fn show(console: &Console<Write>, found: Bool):
 fn utf8(console: &Console<Write>, allocator: &Allocator, a: U8, b: U8, c: U8):
     let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 3) else Err(code):
         return
-    var bytes = move made
+    let mut bytes = made
     let _ = bytes.push_mut(allocator, a)
     let _ = bytes.push_mut(allocator, b)
     let _ = bytes.push_mut(allocator, c)
@@ -24,7 +24,7 @@ fn utf8(console: &Console<Write>, allocator: &Allocator, a: U8, b: U8, c: U8):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "Content-LENGTH")
     show(&console, text.span().equals_text_ignore_ascii_case("content-length"))
     show(&console, text.span().equals_text_ignore_ascii_case("content-lengt"))

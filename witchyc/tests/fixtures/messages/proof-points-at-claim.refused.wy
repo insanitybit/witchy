@@ -12,10 +12,10 @@ fn stuff(slot: &mut Slot, item: U64) -> U64:
     ensures result == item + 1
     proof:
         auto
-    var next: Slot = Full(item)
+    let mut next: Slot = Full(item)
     memory.exchange(&mut *slot, &mut next)
     return item
 
 fn main(out: Console<Write>):
-    var slot: Slot = Vacant
+    let mut slot: Slot = Vacant
     out.print_int(stuff(&mut slot, 3))

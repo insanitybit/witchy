@@ -2,7 +2,7 @@
 
 ```
 fn total(items: &Vec<U64>) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for i in 0..items.len():
         sum += items[i]
     return sum

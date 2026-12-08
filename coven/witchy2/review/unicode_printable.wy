@@ -10,8 +10,8 @@ pub fn printable(value: U64) -> Bool:
     if value < 128:
         return value >= 32 && value < 127
     let table = Span.of(printable_table().as_str().as_bytes())
-    var left: U64 = 0
-    var right = table.len() / 12
+    let mut left: U64 = 0
+    let mut right = table.len() / 12
     while left < right:
         let middle = left + (right - left) / 2
         let low = scalar(table, middle * 12)
@@ -25,7 +25,7 @@ pub fn printable(value: U64) -> Bool:
     return false
 
 fn scalar(table: Span, at: U64) -> U64:
-    var value: U64 = 0
+    let mut value: U64 = 0
     for offset in 0..6:
         let byte = table.byte_or_end(at + offset)
         let digit = if byte <= 57: byte - 48 else: byte - 87

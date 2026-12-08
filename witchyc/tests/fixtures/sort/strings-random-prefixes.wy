@@ -9,7 +9,7 @@ import sort
 fn bytes_before(a: &String, b: &String) -> Bool:
     let x = a.as_bytes()
     let y = b.as_bytes()
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < x.len() && i < y.len():
         if x[i] != y[i]:
             return x[i] < y[i]
@@ -19,14 +19,14 @@ fn bytes_before(a: &String, b: &String) -> Bool:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 3000) else Err(c):
         return
-    var words = move made
-    var seed: U64 = 9
-    var sum: U64 = 0
-    var lengths: U64 = 0
+    let mut words = made
+    let mut seed: U64 = 9
+    let mut sum: U64 = 0
+    let mut lengths: U64 = 0
     for n in 0..3000:
         let Ok(w): String = String.new(&allocator) else Err(c):
             break
-        var word = move w
+        let mut word = w
         seed = seed * 48271 % 2147483647
         let length = seed % 9
         for k in 0..length:
@@ -34,15 +34,15 @@ fn main(console: Console<Write>, allocator: Allocator):
             let _ = word.push(&allocator, 97 + seed % 3)
         sum += word.hash()
         lengths += word.byte_len()
-        match words.push_mut(&allocator, move word):
+        match words.push_mut(&allocator, word):
             Ok:
                 ()
             Err(back):
                 back.close()
     sort(&mut words)
-    var wrong: U64 = 0
-    var after: U64 = 0
-    var after_lengths: U64 = 0
+    let mut wrong: U64 = 0
+    let mut after: U64 = 0
+    let mut after_lengths: U64 = 0
     for i in 0..words.len():
         if i > 0 && bytes_before(words.cell(i), words.cell(i - 1)):
             wrong += 1

@@ -2,7 +2,7 @@
 import console
 
 fn main(console: Console<Write>):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for step in 0..3:
         let key = step * 2
         for key in 0..4:

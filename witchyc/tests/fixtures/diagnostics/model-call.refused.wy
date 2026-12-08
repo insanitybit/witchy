@@ -10,9 +10,9 @@ type Job:
 
 fn job(allocator: &Allocator, id: U64) -> Result<Job, U64>:
     ensures true
-    var text = String.new(allocator)?
+    let mut text = String.new(allocator)?
     let _ = text.push_repeated(allocator, 112, 3)
-    return Ok(Job(id, move text))
+    return Ok(Job(id, text))
 
 fn main(out: Console<Write>, allocator: Allocator):
     match job(&allocator, 1):

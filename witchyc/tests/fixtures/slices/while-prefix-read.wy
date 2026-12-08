@@ -3,8 +3,8 @@
 import console
 
 fn sum(s: &[U64]) -> U64:
-    var t: U64 = 0
-    var i: U64 = 0
+    let mut t: U64 = 0
+    let mut i: U64 = 0
     while i < s.len():
         let here = s[i]
         t += here * s[i]
@@ -12,8 +12,8 @@ fn sum(s: &[U64]) -> U64:
     return t
 
 fn pairs(s: &[U64]) -> U64:
-    var t: U64 = 0
-    var i: U64 = 0
+    let mut t: U64 = 0
+    let mut i: U64 = 0
     while i < s.len():
         if s[i] > 2:
             t += 1

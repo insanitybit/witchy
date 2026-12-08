@@ -94,7 +94,7 @@ impl Checker<'_> {
                 self.element_limits.push(element);
                 (element, Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, id, vec![owner]))
             }
-            // `memory.box_into_word(move owner)`: the box's address, its ownership given up to
+            // `memory.box_into_word(owner)`: the box's address, its ownership given up to
             // whoever holds the word. `memory.box_from_word(word)`: the box again. Unchecked.
             "box_into_word" => {
                 let [arg] = args else { return Err(error("box_into_word takes one owner")); };
@@ -240,7 +240,7 @@ impl Checker<'_> {
                 let token = Expr { ty: Ty::U64, kind: Value::BoxOp(crate::compiler::operations::BoxOp::PauseToken, 0, vec![self.expect(token, Ty::U64)?]) };
                 (Ty::U64, Value::Pause(Box::new(token)))
             }
-            // `memory.ask(move request)`: a pause whose token names a request to the scheduler
+            // `memory.ask(request)`: a pause whose token names a request to the scheduler
             // stepping the task, by the address of the box given up (the asker takes it back
             // from the same word). Unchecked: the scheduler reads what the address holds.
             "ask" => {

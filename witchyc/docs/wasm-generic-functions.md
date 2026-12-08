@@ -92,7 +92,7 @@ selected [runtime profile](wasm-store-confinement.md).
 
 ## Type arguments from a later use
 
-`var numbers = Vec.with_capacity(allocator, 2)?` names no element type. When a `let` or `var` of a
+`let mut numbers = Vec.with_capacity(allocator, 2)?` names no element type. When a `let` or `let mut` of a
 `Type.constructor(...)` call (with or without `?`) leaves type arguments open, the first
 later call of one of `Type`'s methods on it settles them: `numbers.push_mut(allocator, 0)`
 says the elements are `U64` (`inference/later-use.wy`). That call's arguments are typed

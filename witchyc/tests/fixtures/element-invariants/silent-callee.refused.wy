@@ -24,9 +24,9 @@ impl Index:
             auto
         let bytes: Vec<U8> = Vec.with_capacity(allocator, 0)?
         let made: Result<Vec<Span>, U64> = Vec.with_capacity(allocator, 0)
-        match move made:
+        match made:
             Ok(spans):
-                return Ok(Index(move bytes, move spans))
+                return Ok(Index(bytes, spans))
             Err(code):
                 bytes.release_empty()
                 return Err(code)
@@ -41,14 +41,14 @@ impl Index:
         tamper(&mut (*index).spans)
 
     pub fn close(index: Index):
-        let Index(bytes, spans) = move index
+        let Index(bytes, spans) = index
         bytes.close()
         spans.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
     match Index.new(&allocator):
         Ok(made):
-            var index = move made
+            let mut index = made
             console.print_int(index.spans_len())
             index.close()
         Err(code):

@@ -9,7 +9,7 @@ fn flip(o: &mut Option<U64>) -> Bool:
     false
 
 fn main(console: Console<Write>):
-    var o: Option<U64> = Some(5)
+    let mut o: Option<U64> = Some(5)
     match o:
         None:
             console.print_int(0)

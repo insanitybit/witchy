@@ -2,7 +2,7 @@
 
 ```
 gen fn squares(limit: U64) -> U64:
-    var n: U64 = 1
+    let mut n: U64 = 1
     while n <= limit:
         yield n * n
         n += 1
@@ -34,7 +34,7 @@ models and the code generator see nothing new:
   around one; a step is one arm of a loop over the step number.
 
 `for x in squares(4)` uses `next_mut` when the type has no `at` and no `next`; a
-generator held in a `var` can also be stepped by hand with `next_mut`.
+generator held in a `let mut` can also be stepped by hand with `next_mut`.
 
 ## What the first version takes
 
@@ -56,7 +56,7 @@ generator held in a `var` can also be stepped by hand with `next_mut`.
   that advice: which owners are initialized at each `yield` is a flow fact, known only after
   checking, and this rewrite runs before; the typed state-machine lowering of
   docs/design-async.md (step 7) is where it belongs.
-- A local's type is written (`var n: U64 = 1`) unless its value shows it: a whole number is a
+- A local's type is written (`let mut n: U64 = 1`) unless its value shows it: a whole number is a
   U64, a decimal an F64, a comparison a Bool, a parameter or earlier local its own type, and
   arithmetic the type of an operand that shows one, and a plain function's call its signature's
   result type (`generators/local-types.wy`, `closures/captures-calls.wy`); a generic call's
@@ -91,7 +91,7 @@ level being cut is not kept between steps: using it after a `yield` is refused.
 ```
 impl Counter:
     gen fn upto(self: &Counter) -> U64:
-        var i: U64 = 0
+        let mut i: U64 = 0
         while i < self.n:
             yield i
             i = i + self.step
@@ -110,8 +110,8 @@ A `gen fn` whose parameters are all numbers or Bools makes a record of numbers, 
 
 ```
 gen fn fibonacci(limit: U64) -> U64:
-    var a: U64 = 0
-    var b: U64 = 1
+    let mut a: U64 = 0
+    let mut b: U64 = 1
     while a < limit:
         yield a
         let next = a + b
@@ -119,13 +119,13 @@ gen fn fibonacci(limit: U64) -> U64:
         b = next
 
 gen fn even_fibonacci(limit: U64) -> U64:
-    var numbers = fibonacci(limit)
+    let mut numbers = fibonacci(limit)
     for n in numbers:
         if n % 2 == 0:
             yield n
 ```
 
-The inner generator is bound to a name first (`var numbers = ...`); the two functions may be
+The inner generator is bound to a name first (`let mut numbers = ...`); the two functions may be
 declared in either order. One that holds a reference (`gen fn items(v: &Vec<U64>)`)
 is not a record of numbers and is refused as a local (`tests/fixtures/generators/compose*`).
 

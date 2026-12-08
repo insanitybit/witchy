@@ -15,16 +15,16 @@ fn main(console: Console<Write>, data: File<Read>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 16) else Err(code):
         contents.close()
         return
-    var scores = move made
-    var cursor: U64 = 0
-    var first = true
+    let mut scores = made
+    let mut cursor: U64 = 0
+    let mut first = true
     while cursor < contents.byte_len():
         let Ok(line): String = contents.field(&allocator, '\n', &mut cursor) else Err(code):
             break
         if first:
             first = false
         else:
-            var at: U64 = 0
+            let mut at: U64 = 0
             match line.field(&allocator, ',', &mut at):
                 Ok(name):
                     name.close()
@@ -51,16 +51,16 @@ fn main(console: Console<Write>, data: File<Read>, allocator: Allocator):
         console.line("no rows")
         scores.close()
         return
-    var total: U64 = 0
+    let mut total: U64 = 0
     for x in &scores:
         total += *x
     let mean = F64.from_u64(total) / F64.from_u64(count)
-    var squares = 0.0
+    let mut squares = 0.0
     for x in &scores:
         let d = F64.from_u64(*x) - mean
         squares += d * d
     sort(&mut scores)
-    var median = F64.from_u64(scores[count / 2])
+    let mut median = F64.from_u64(scores[count / 2])
     if count % 2 == 0:
         median = (F64.from_u64(scores[count / 2 - 1]) + median) / 2.0
     console.print_int(count)

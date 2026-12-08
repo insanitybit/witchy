@@ -2,4 +2,4 @@
 <standard>/: *
 config-app.wy: *
 # The config package is given text and memory: no file, no network, nothing unchecked.
-config/: Allocator ; no unchecked ; digest sha384:fd3444b0dfd4aa92e3f92f50cb730d07829877611e47cc2e43e45cb4f5c77bdb2db0320a9c05f10317d85ffb4f12b760
+config/: Allocator ; no unchecked ; digest sha384:e307259efdff3ac12bee565742cd099a8891c7b82b1831cb255deaf25cc885372a7b1652ddf1456de63d02a54e8c7ec6

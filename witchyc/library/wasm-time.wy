@@ -68,7 +68,7 @@ impl Show for Duration:
         if self.millis == 0:
             console.write("0ms")
             return
-        var left = self.millis
+        let mut left = self.millis
         let (days, after_days) = time_part(left, 86400000)
         left = after_days
         if days > 0:
@@ -95,7 +95,7 @@ impl Show for Duration:
     fn push_on(self: Duration, text: &mut String, allocator: &Allocator) -> Result<(), U64>:
         if self.millis == 0:
             return text.push_text(allocator, "0ms")
-        var left = self.millis
+        let mut left = self.millis
         let (days, after_days) = time_part(left, 86400000)
         left = after_days
         if days > 0:
@@ -143,13 +143,13 @@ pub pure fn parse_utc_seconds(date: &[U8]) -> Result<U64, UtcTimestampError>:
         return Err(InvalidUtcTimestamp)
     if year < 1970:
         return Err(BeforeUnixEpoch)
-    var days = preceding_days(year) - preceding_days(1970) + day - 1
+    let mut days = preceding_days(year) - preceding_days(1970) + day - 1
     for prior in 1..month:
         days += month_days(year, prior)
     return Ok(days * 86400 + hour * 3600 + minute * 60 + second)
 
 pure fn digits(bytes: &[U8]) -> Result<U64, UtcTimestampError>:
-    var value: U64 = 0
+    let mut value: U64 = 0
     for byte in bytes:
         if *byte < '0' || *byte > '9':
             return Err(InvalidUtcTimestamp)
@@ -174,16 +174,16 @@ pub fn append_utc_seconds(out: &mut String, seconds: U64, allocator: &Allocator)
     let days = seconds / 86400 + preceding_days(1970)
     if days >= preceding_days(10000):
         return Err(1)
-    var low: U64 = 1970
-    var high: U64 = 10000
+    let mut low: U64 = 1970
+    let mut high: U64 = 10000
     while high - low > 1:
         let middle = (low + high) / 2
         if preceding_days(middle) <= days:
             low = middle
         else:
             high = middle
-    var day = days - preceding_days(low)
-    var month: U64 = 1
+    let mut day = days - preceding_days(low)
+    let mut month: U64 = 1
     while day >= month_days(low, month):
         day -= month_days(low, month)
         month += 1

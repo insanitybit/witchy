@@ -50,18 +50,18 @@ fn countdown(n: U64) -> U64:
 
 // What may pause runs in a task (`main` never pauses); it hands its results back as tokens.
 fn remote_part(start: U64) suspends:
-    var remote = Remote(start)
+    let mut remote = Remote(start)
     pause(fetch(&mut remote))
     pause(apply(fn(n: U64) -> U64: wait_for_data(n), 1))
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var memory = Memory(0)
+    let mut memory = Memory(0)
     console.print_int(two(&mut memory))
     console.print_int(quiet_sum(&mut memory))
     let Ok(made): Task = Task.spawn(&allocator, 1024, remote_part, 0) else Err(given):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

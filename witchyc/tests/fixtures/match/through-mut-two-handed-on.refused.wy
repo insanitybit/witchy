@@ -15,7 +15,7 @@ fn grow(s: &mut Shape):
             return
 
 fn main(console: Console<Write>):
-    var s = Rect(1, 1)
+    let mut s = Rect(1, 1)
     grow(&mut s)
     match s:
         Rect(w, h):

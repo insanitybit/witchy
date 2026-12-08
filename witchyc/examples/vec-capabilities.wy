@@ -1,7 +1,7 @@
 import vec
 
 fn drain(console: Console<Write>, input: Vec<U64>):
-    var vector = move input
+    let mut vector = input
     while vector.len() > 0:
         let Ok(value) = vector.take_last_mut() else Err(_):
             unreachable
@@ -10,10 +10,10 @@ fn drain(console: Console<Write>, input: Vec<U64>):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let allocation: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move allocation else Err(_):
+    let Ok(empty) = allocation else Err(_):
         console.print_int(0)
         return
-    var vector = move empty
+    let mut vector = empty
     let Ok(_) = vector.push_mut(&allocator, 73) else Err(_):
         vector.close()
         return
@@ -24,4 +24,4 @@ fn main(console: Console<Write>, allocator: Allocator):
         vector.close()
         return
     console.print_int(previous)
-    drain(move console, move vector)
+    drain(console, vector)

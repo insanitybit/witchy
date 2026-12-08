@@ -7,13 +7,13 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.new(&allocator, 8) else Err(c):
         return
-    var map = move m
+    let mut map = m
     // 0 = absent, else value + 1.
-    var want: [U64; 48] = [0; 48]
-    var held: U64 = 0
-    var seed: U64 = 12345
-    var wrong: U64 = 0
-    var walks: U64 = 0
+    let mut want: [U64; 48] = [0; 48]
+    let mut held: U64 = 0
+    let mut seed: U64 = 12345
+    let mut wrong: U64 = 0
+    let mut walks: U64 = 0
     for step in 0..20000:
         seed = seed * 48271 % 2147483647
         let key = seed % 48
@@ -58,8 +58,8 @@ fn main(console: Console<Write>, allocator: Allocator):
         if map.len() != held:
             wrong += 1
         if step % 50 == 0:
-            var visits: [U64; 48] = [0; 48]
-            var walked: U64 = 0
+            let mut visits: [U64; 48] = [0; 48]
+            let mut walked: U64 = 0
             for entry in &map:
                 walked += 1
                 if entry.key >= 48 || want[entry.key] != entry.value + 1:

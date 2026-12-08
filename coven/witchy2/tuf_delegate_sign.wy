@@ -30,7 +30,7 @@ fn run(source: &Dir<Read>, output: &Console<Write>, signer: &Mldsa87Signer, now:
     let wire = read_delegated_input(source, "request.json", 512, allocator)?
     let parsed = parse_release_json(&wire, allocator)
     wire.close()
-    let Ok(request): Json = move parsed else Err(code):
+    let Ok(request): Json = parsed else Err(code):
         return Err(1)
     let checked = with_request(&request, source, output, signer, now, allocator)
     request.discard()
@@ -64,7 +64,7 @@ fn sign_child(parent: &Metadata, child: &Metadata, name: &String, trust: &Releas
     let role = checked_signing_role(parent, child, name, now, allocator)?
     verify_signing_targets(source, child, trust, now, allocator)?
     let empty: Vec<U8> = Vec.filled(allocator, 2592, 0)?
-    var public = move empty
+    let mut public = empty
     let checked = identify_and_sign(parent, child, role, trust, public.as_mut_slice(), output, signer, allocator)
     public.close()
     return checked
@@ -73,7 +73,7 @@ fn identify_and_sign(parent: &Metadata, child: &Metadata, role: &Json, trust: &R
     signer.public_key(public)?
     let key = signing_key(parent, role, trust, public, allocator)?
     let empty: Vec<U8> = Vec.filled(allocator, 4627, 0)?
-    var signature = move empty
+    let mut signature = empty
     let signed = signer.sign(child.signature_message(), signature.as_mut_slice())
     let checked = emit(output, key, signature.as_slice(), signed, allocator)
     signature.close()
@@ -82,7 +82,7 @@ fn identify_and_sign(parent: &Metadata, child: &Metadata, role: &Json, trust: &R
 fn emit(output: &Console<Write>, key: &String, signature: &[U8], signed: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     signed?
     let empty = String.with_capacity(allocator, 9254)?
-    var hex = move empty
+    let mut hex = empty
     if let Err(code) = push_hex(&mut hex, allocator, signature):
         hex.close()
         return Err(code)

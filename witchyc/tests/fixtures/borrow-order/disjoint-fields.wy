@@ -12,7 +12,7 @@ type Pair:
     inner: Inner
 
 fn main(console: Console<Write>):
-    var p = Pair(1, 2, Inner(3, 4))
+    let mut p = Pair(1, 2, Inner(3, 4))
     let a = &p.left
     let b = &mut p.right
     *b += 10

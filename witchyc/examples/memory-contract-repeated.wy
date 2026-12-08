@@ -2,13 +2,13 @@ import cell
 
 fn main(console: Console<Write>, allocator: Allocator):
     let first: Result<VacantCell<Bool>, U64> = VacantCell.new(&allocator)
-    let Ok(left) = move first else Err(_):
+    let Ok(left) = first else Err(_):
         unreachable
     let second: Result<VacantCell<Bool>, U64> = VacantCell.new(&allocator)
-    let Ok(right) = move second else Err(_):
+    let Ok(right) = second else Err(_):
         unreachable
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let saved = memory.box_ref(&owner)
     let occupied_left = left.fill(false)
@@ -20,4 +20,4 @@ fn main(console: Console<Write>, allocator: Allocator):
     taken_left.vacant.close()
     taken_right.vacant.close()
     console.print_int(*saved)
-    let _ = memory.unbox(move owner)
+    let _ = memory.unbox(owner)

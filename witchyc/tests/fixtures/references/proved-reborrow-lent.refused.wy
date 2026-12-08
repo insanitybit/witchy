@@ -14,7 +14,7 @@ fn f(x: U64) -> U64:
     ensures result < 20
     proof:
         auto
-    var v = x
+    let mut v = x
     let r = &mut v
     let q = &mut *r
     *q = 5000

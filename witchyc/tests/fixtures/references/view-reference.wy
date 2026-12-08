@@ -18,7 +18,7 @@ fn pick(seen: &Seen) -> &Point:
     return (*seen).point
 
 fn main(console: Console<Write>):
-    var p = Point(3, 4)
+    let mut p = Point(3, 4)
     let s = Seen(&p, 5)
     console.print_int(total(&s))
     let r = &s

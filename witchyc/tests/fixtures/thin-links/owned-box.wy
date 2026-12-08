@@ -24,11 +24,11 @@ fn empty_next_to_data() -> U64:
     let row = Adjacent(Absent, U32.truncate(17))
     let observed = read(&row.choice)
     let marker = U32.to_u64(row.marker)
-    match move row.choice:
+    match row.choice:
         Absent:
             return observed + marker
         Present(box):
-            let value = memory.unbox(move box)
+            let value = memory.unbox(box)
             return value.second
 
 type Row:
@@ -37,31 +37,31 @@ type Row:
 
 fn many(console: &Console<Write>, allocator: &Allocator):
     let outer: Result<Buckets<Box<Row>>, U64> = Buckets.new(allocator, 80)
-    match move outer:
+    match outer:
         Err(code):
             console.print_int(code)
         Ok(container):
-            var boxes = move container
+            let mut boxes = container
             for i in 0..80:
                 let row = Row([11; 12], i)
                 let allocation: Result<Box<Row>, Row> = memory.try_box(allocator, row)
-                match move allocation:
+                match allocation:
                     Err(back):
                         console.print_int(back.number)
                     Ok(held):
-                        match boxes.try_init(i, move held):
+                        match boxes.try_init(i, held):
                             Ok:
                                 continue
                             Err(back):
-                                let value = memory.unbox(move back)
+                                let value = memory.unbox(back)
                                 console.print_int(value.number)
-            var sum: U64 = 0
+            let mut sum: U64 = 0
             for i in 0..80:
                 match boxes.take(i):
                     Err(code):
                         console.print_int(code)
                     Ok(held):
-                        let value = memory.unbox(move held)
+                        let value = memory.unbox(held)
                         sum += value.number
             console.print_int(sum)
             match boxes.try_release():
@@ -75,18 +75,18 @@ fn main(out: Console<Write>, a: Allocator):
     many(&out, &a)
     let pair = Pair(U8.truncate(3), 27)
     let made: Result<Box<Pair>, Pair> = memory.try_box(&a, pair)
-    match move made:
+    match made:
         Err(original):
             out.print_int(original.second)
         Ok(owner):
-            var held = move owner
+            let mut held = owner
             let item = memory.box_mut(&mut held)
             (*item).second = 43
-            let wrapped = Present(move held)
+            let wrapped = Present(held)
             out.print_int(read(&wrapped))
-            match move wrapped:
+            match wrapped:
                 Absent:
                     out.print_int(0)
                 Present(box):
-                    let value = memory.unbox(move box)
+                    let value = memory.unbox(box)
                     out.print_int(U8.to_u64(value.first))

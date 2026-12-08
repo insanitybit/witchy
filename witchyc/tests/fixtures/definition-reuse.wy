@@ -13,6 +13,6 @@ fn main(console: Console<Write>, allocator: Allocator):
         unreachable
     console.print_int(observed)
     let made: Result<Box<U64>, U64> = memory.try_box(&allocator, 37)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    console.print_int(memory.unbox(move owner))
+    console.print_int(memory.unbox(owner))

@@ -12,9 +12,9 @@ fn record(file: File<Write>) suspends:
 fn task_for(dir: &Dir, allocator: &Allocator, path: Text) -> Result<Task, U64>:
     let Ok(file): File<Write> = dir.create(path) else Err(error):
         return Err(1)
-    match Task.spawn(allocator, 2048, fn() -> (): record(move file)):
+    match Task.spawn(allocator, 2048, fn() -> (): record(file)):
         Ok(task):
-            return Ok(move task)
+            return Ok(task)
         Err(back):
             back.discard()
             return Err(2)
@@ -31,14 +31,14 @@ fn show(console: &Console<Write>, dir: &Dir, allocator: &Allocator, path: Text):
 fn main(console: Console<Write>, allocator: Allocator, dir: Dir):
     let Ok(first): Task = task_for(&dir, &allocator, "cancelled.txt") else Err(code):
         return
-    var cancelled = move first
+    let mut cancelled = first
     let told = cancelled.cancel()
     cancelled.close()
     show(&console, &dir, &allocator, "cancelled.txt")
     let Ok(second): Task = task_for(&dir, &allocator, "stepped.txt") else Err(code):
         return
-    var stepped = move second
-    var going = true
+    let mut stepped = second
+    let mut going = true
     while going:
         match stepped.step():
             Ok:

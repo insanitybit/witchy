@@ -5,21 +5,21 @@ import "../../../library/wasm-deque.wy"
 import "../../../library/wasm-string.wy"
 
 fn word(allocator: &Allocator, text: Text) -> Result<String, U64>:
-    var made: String = String.new(allocator)?
+    let mut made: String = String.new(allocator)?
     if let Err(_) = made.push_text(allocator, text):
         made.discard()
         return Err(1)
-    return Ok(move made)
+    return Ok(made)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Deque<String>, U64> = Deque.new(&allocator, 1)
-    match move made:
+    match made:
         Ok(empty):
-            var words = move empty
+            let mut words = empty
             for text in ["pear", "fig", "plum"]:
                 match word(&allocator, *text):
                     Ok(fruit):
-                        match words.push_back(&allocator, move fruit):
+                        match words.push_back(&allocator, fruit):
                             Ok:
                                 continue
                             Err(back):
@@ -28,7 +28,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         console.print_int(900)
             match word(&allocator, "apple"):
                 Ok(fruit):
-                    match words.push_front(&allocator, move fruit):
+                    match words.push_front(&allocator, fruit):
                         Ok:
                             console.print_int(words.len())
                         Err(back):

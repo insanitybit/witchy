@@ -6,7 +6,7 @@ import string
 fn main(source: Dir<Read>, output: Console<Write>, clock: Clock, allocator: Allocator):
     let finished = finalize(&source, clock.now_ms(), &allocator)
     source.close()
-    match move finished:
+    match finished:
         Ok(envelope):
             output.line("finalized")
             output.write_string(&envelope)

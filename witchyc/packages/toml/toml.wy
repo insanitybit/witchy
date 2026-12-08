@@ -218,7 +218,7 @@ nopanic fn same_bytes(left: &[U8], right: &[U8]) -> Bool:
     let count = left.len()
     if count != right.len():
         return false
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < count:
         invariant at <= count
         if left[at] != right[at]:
@@ -231,8 +231,8 @@ nopanic fn key_hash(parent: U64, key: &[U8]) -> U64:
     ensures true
     proof:
         auto
-    var hash: U64 = 14695981039346656037 ^ U64.wrapping_mul(parent, 11400714819323198485)
-    var at: U64 = 0
+    let mut hash: U64 = 14695981039346656037 ^ U64.wrapping_mul(parent, 11400714819323198485)
+    let mut at: U64 = 0
     // Eight bytes a step, each step folding both halves of a product so that every byte
     // reaches the low bits the index is cut from.
     while key.len() - at >= 8:
@@ -275,9 +275,9 @@ nopanic fn hex_value(byte: U64) -> U64:
 
 // `count` hexadecimal digits from `from`, or NONE when one is not.
 nopanic fn hex_run(bytes: &[U8], from: U64, count: U64) -> U64:
-    var value: U64 = 0
-    var at = from
-    var left = count
+    let mut value: U64 = 0
+    let mut at = from
+    let mut left = count
     while left != 0:
         let digit = hex_value(peek(bytes, at))
         if digit > 15:
@@ -292,7 +292,7 @@ nopanic fn skip_space(bytes: &[U8], from: U64) -> U64:
     ensures true
     proof:
         auto
-    var at = from
+    let mut at = from
     while at < bytes.len():
         invariant true
         let byte = bytes[at]
@@ -307,7 +307,7 @@ nopanic fn skip_comment(bytes: &[U8], from: U64) -> U64:
     ensures true
     proof:
         auto
-    var at = from
+    let mut at = from
     if at <= bytes.len():
         // Eight bytes together, up to the first control character or DEL; the loop after
         // looks at that one.
@@ -336,7 +336,7 @@ nopanic fn skip_comment(bytes: &[U8], from: U64) -> U64:
 
 // Past spaces, comments and newlines.
 nopanic fn skip_blank(bytes: &[U8], from: U64) -> U64:
-    var at = from
+    let mut at = from
     while true:
         at = skip_space(bytes, at)
         let byte = peek(bytes, at)
@@ -358,7 +358,7 @@ nopanic fn skip_blank(bytes: &[U8], from: U64) -> U64:
 
 // The rest of a line after what it held: spaces, a comment, then a newline or the end.
 nopanic fn end_line(bytes: &[U8], from: U64) -> U64:
-    var at = skip_space(bytes, from)
+    let mut at = skip_space(bytes, from)
     if peek(bytes, at) == 35:
         at = skip_comment(bytes, up(at))
         if at >= BAD:
@@ -377,8 +377,8 @@ nopanic fn end_line(bytes: &[U8], from: U64) -> U64:
 nopanic fn scan_string(bytes: &[U8], from: U64, multi_ok: Bool) -> Token:
     let quote = peek(bytes, from)
     let basic = quote == 34
-    var at = up(from)
-    var multi = false
+    let mut at = up(from)
+    let mut multi = false
     if peek(bytes, at) == quote && peek(bytes, up(at)) == quote:
         if !multi_ok:
             return Token(at, 0, false, false, up(at))
@@ -391,7 +391,7 @@ nopanic fn scan_string(bytes: &[U8], from: U64, multi_ok: Bool) -> Token:
             if peek(bytes, at) == 13 && peek(bytes, up(at)) == 10:
                 at = up(up(at))
     let start = at
-    var escaped = false
+    let mut escaped = false
     while true:
         at = plain_end(bytes, at, quote)
         let byte = peek(bytes, at)
@@ -401,8 +401,8 @@ nopanic fn scan_string(bytes: &[U8], from: U64, multi_ok: Bool) -> Token:
             if !multi:
                 return Token(start, U64.wrapping_sub(at, start), escaped, false, up(at))
             // Three quotes close; one or two more before them belong to the text.
-            var run: U64 = 1
-            var probe = up(at)
+            let mut run: U64 = 1
+            let mut probe = up(at)
             while run < 5 && peek(bytes, probe) == quote:
                 run = up(run)
                 probe = up(probe)
@@ -464,11 +464,11 @@ nopanic fn days_in(year: U64, month: U64) -> U64:
 
 // A date, a time or both in the bytes from `from` to `end`: kind 0 when they are none.
 nopanic fn read_date(bytes: &[U8], from: U64, end: U64, modern: Bool) -> TomlDateTime:
-    var at = from
-    var year: U64 = 0
-    var month: U64 = 0
-    var day: U64 = 0
-    var dated = false
+    let mut at = from
+    let mut year: U64 = 0
+    let mut month: U64 = 0
+    let mut day: U64 = 0
+    let mut dated = false
     if peek(bytes, U64.wrapping_add(from, 2)) != 58:
         let century = two_digits(bytes, at)
         let years = two_digits(bytes, U64.wrapping_add(at, 2))
@@ -496,8 +496,8 @@ nopanic fn read_date(bytes: &[U8], from: U64, end: U64, modern: Bool) -> TomlDat
     if hour > 23 || minute > 59:
         return no_date()
     at = U64.wrapping_add(at, 5)
-    var second: U64 = 0
-    var nanosecond: U64 = 0
+    let mut second: U64 = 0
+    let mut nanosecond: U64 = 0
     if at < end && peek(bytes, at) == 58:
         second = two_digits(bytes, up(at))
         if second == NONE || second > 60:
@@ -505,7 +505,7 @@ nopanic fn read_date(bytes: &[U8], from: U64, end: U64, modern: Bool) -> TomlDat
         at = U64.wrapping_add(at, 3)
         if at < end && peek(bytes, at) == 46:
             at = up(at)
-            var places: U64 = 0
+            let mut places: U64 = 0
             while at < end && is_digit(peek(bytes, at)):
                 if places < 9:
                     nanosecond = U64.wrapping_add(U64.wrapping_mul(nanosecond, 10), peek(bytes, at) & 15)
@@ -543,9 +543,9 @@ nopanic fn read_date(bytes: &[U8], from: U64, end: U64, modern: Bool) -> TomlDat
 // A whole number in a radix of 16, 8 or 2 from `from` to `end`; `limit` is the most the
 // number may be before one more digit.
 nopanic fn read_radix(bytes: &[U8], from: U64, end: U64, radix: U64, limit: U64) -> Scalar:
-    var at = from
-    var value: U64 = 0
-    var digit_before = false
+    let mut at = from
+    let mut value: U64 = 0
+    let mut digit_before = false
     while at < end:
         let byte = peek(bytes, at)
         if byte == 95:
@@ -566,9 +566,9 @@ nopanic fn read_radix(bytes: &[U8], from: U64, end: U64, radix: U64, limit: U64)
 
 // A whole number in decimal.
 nopanic fn read_integer(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Scalar:
-    var at = from
-    var value: U64 = 0
-    var digit_before = false
+    let mut at = from
+    let mut value: U64 = 0
+    let mut digit_before = false
     while at < end:
         let byte = peek(bytes, at)
         if byte == 95:
@@ -597,14 +597,14 @@ nopanic fn read_integer(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Sc
 // A number with a fraction or an exponent. A number of at most 19 digits and a power of ten
 // up to 22 is rounded once; any other is kind SLOW_FLOAT, read digit by digit afterwards.
 nopanic fn read_float(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Scalar:
-    var at = from
-    var mantissa: U64 = 0
-    var kept: U64 = 0
-    var up_by: U64 = 0
-    var down_by: U64 = 0
-    var lost = false
-    var digit_before = false
-    var whole: U64 = 0
+    let mut at = from
+    let mut mantissa: U64 = 0
+    let mut kept: U64 = 0
+    let mut up_by: U64 = 0
+    let mut down_by: U64 = 0
+    let mut lost = false
+    let mut digit_before = false
+    let mut whole: U64 = 0
     while at < end:
         let byte = peek(bytes, at)
         if byte == 95:
@@ -630,11 +630,11 @@ nopanic fn read_float(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Scal
         return Scalar(0, 0, fail(from, NUMBER))
     if peek(bytes, from) == 48 && whole > 1:
         return Scalar(0, 0, fail(from, NUMBER))
-    var parts = false
+    let mut parts = false
     if at < end && peek(bytes, at) == 46:
         parts = true
         at = up(at)
-        var places: U64 = 0
+        let mut places: U64 = 0
         digit_before = false
         while at < end:
             let byte = peek(bytes, at)
@@ -662,11 +662,11 @@ nopanic fn read_float(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Scal
     if at < end && (peek(bytes, at) == 101 || peek(bytes, at) == 69):
         parts = true
         at = up(at)
-        var down = false
+        let mut down = false
         if peek(bytes, at) == 43 || peek(bytes, at) == 45:
             down = peek(bytes, at) == 45
             at = up(at)
-        var power: U64 = 0
+        let mut power: U64 = 0
         digit_before = false
         while at < end:
             let byte = peek(bytes, at)
@@ -692,21 +692,21 @@ nopanic fn read_float(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Scal
             up_by = U64.wrapping_add(up_by, power)
     if at != end || !parts:
         return Scalar(0, 0, fail(at, NUMBER))
-    var sign: U64 = 0
+    let mut sign: U64 = 0
     if negative:
         sign = 9223372036854775808
     if mantissa == 0:
         return Scalar(FLOAT, sign, end)
     if !lost && mantissa <= 9007199254740992:
-        var tens = 1.0
+        let mut tens = 1.0
         if up_by >= down_by && U64.wrapping_sub(up_by, down_by) <= 22:
-            var left = U64.wrapping_sub(up_by, down_by)
+            let mut left = U64.wrapping_sub(up_by, down_by)
             while left != 0:
                 tens = tens * 10.0
                 left = U64.wrapping_sub(left, 1)
             return Scalar(FLOAT, F64.bits(F64.from_u64(mantissa) * tens) | sign, end)
         if down_by > up_by && U64.wrapping_sub(down_by, up_by) <= 22:
-            var left = U64.wrapping_sub(down_by, up_by)
+            let mut left = U64.wrapping_sub(down_by, up_by)
             while left != 0:
                 tens = tens * 10.0
                 left = U64.wrapping_sub(left, 1)
@@ -715,7 +715,7 @@ nopanic fn read_float(bytes: &[U8], from: U64, end: U64, negative: Bool) -> Scal
 
 // A number, a truth value or a date from `from`.
 nopanic fn scan_scalar(bytes: &[U8], from: U64, modern: Bool) -> Scalar:
-    var end = from
+    let mut end = from
     while is_word(peek(bytes, end)):
         end = up(end)
     // A date, a space, a time.
@@ -734,9 +734,9 @@ nopanic fn scan_scalar(bytes: &[U8], from: U64, modern: Bool) -> Scalar:
         return Scalar(BOOLEAN, 1, end)
     if length == 5 && first == 102 && second == 97 && peek(bytes, U64.wrapping_add(from, 2)) == 108 && peek(bytes, U64.wrapping_add(from, 3)) == 115 && peek(bytes, U64.wrapping_add(from, 4)) == 101:
         return Scalar(BOOLEAN, 0, end)
-    var start = from
-    var negative = false
-    var signed = false
+    let mut start = from
+    let mut negative = false
+    let mut signed = false
     if first == 43 || first == 45:
         negative = first == 45
         signed = true
@@ -745,7 +745,7 @@ nopanic fn scan_scalar(bytes: &[U8], from: U64, modern: Bool) -> Scalar:
     let after = peek(bytes, up(start))
     let third = peek(bytes, U64.wrapping_add(start, 2))
     if U64.wrapping_sub(end, start) == 3:
-        var sign: U64 = 0
+        let mut sign: U64 = 0
         if negative:
             sign = 9223372036854775808
         if lead == 105 && after == 110 && third == 102:
@@ -767,7 +767,7 @@ nopanic fn scan_scalar(bytes: &[U8], from: U64, modern: Bool) -> Scalar:
             return read_radix(bytes, U64.wrapping_add(from, 2), end, 8, 1152921504606846975)
         if lead == 48 && after == 98:
             return read_radix(bytes, U64.wrapping_add(from, 2), end, 2, 4611686018427387903)
-    var probe = start
+    let mut probe = start
     while probe < end:
         let byte = peek(bytes, probe)
         if byte == 46 || byte == 101 || byte == 69:
@@ -782,8 +782,8 @@ nopanic fn count_marks(bytes: &[U8]) -> U64:
     ensures true
     proof:
         auto
-    var count: U64 = 2
-    var at: U64 = 0
+    let mut count: U64 = 2
+    let mut at: U64 = 0
     while bytes.len() - at >= 8:
         invariant at <= bytes.len()
         let word = bytes.read_le64(at)
@@ -810,7 +810,7 @@ nopanic fn bare_end(bytes: &[U8], from: U64) -> U64:
     ensures true
     proof:
         auto
-    var at = from
+    let mut at = from
     if at <= bytes.len():
         // Eight bytes together, each tested in its own lane: a lane's top bit says the byte
         // is a letter, a digit, `-` or `_`.
@@ -841,7 +841,7 @@ nopanic fn plain_end(bytes: &[U8], from: U64, quote: U64) -> U64:
     ensures true
     proof:
         auto
-    var at = from
+    let mut at = from
     if at <= bytes.len():
         // Eight bytes together: one that stops the run loses its top bit in `plain`.
         let quotes = U64.wrapping_mul(quote & 255, 72340172838076673)
@@ -949,7 +949,7 @@ nopanic fn add(w: &mut [U64], parent: U64, kind: U64, flags: U64, key: U64, span
     let held_at = U64.wrapping_add(place(parent), 3)
     let held = get(w, held_at)
     let count = held >> 32
-    var next = node
+    let mut next = node
     if count != 0:
         let last = place(held)
         let word = get(w, last)
@@ -977,8 +977,8 @@ nopanic fn key_is(bytes: &[U8], decoded: &String, w: &[U64], node: U64, key: &[U
 nopanic fn probe(bytes: &[U8], decoded: &String, w: &[U64], x: &[U64], parent: U64, key: &[U8]) -> U64:
     let cells = x.len()
     let mask = U64.wrapping_sub(cells, 1)
-    var slot = key_hash(parent, key) & mask
-    var tried: U64 = 0
+    let mut slot = key_hash(parent, key) & mask
+    let mut tried: U64 = 0
     while tried < cells && tried < CROWD:
         let cell = get(x, slot)
         if cell == 0:
@@ -999,7 +999,7 @@ nopanic fn lookup(bytes: &[U8], decoded: &String, w: &[U64], x: &[U64], parent: 
 
 // A keyed value in a table, entered in the index cell `lookup` found for its key.
 nopanic fn add_keyed(w: &mut [U64], x: &mut [U64], missed: U64, parent: U64, kind: U64, flags: U64, key: Token, span: U64, data: U64) -> U64:
-    var all = flags
+    let mut all = flags
     if key.escaped:
         all = flags | KEY_DECODED
     // No cell was found for the key: the index is full or too crowded.
@@ -1025,8 +1025,8 @@ nopanic fn decode(text: &str, decoded: &mut String, allocator: &Allocator, start
             Err(code):
                 return fail(start, MEMORY)
     let begun = decoded.byte_len()
-    var at = start
-    var run = start
+    let mut at = start
+    let mut run = start
     while at < end:
         if peek(bytes, at) != 92:
             at = up(at)
@@ -1037,8 +1037,8 @@ nopanic fn decode(text: &str, decoded: &mut String, allocator: &Allocator, start
             Err(code):
                 return fail(at, MEMORY)
         let letter = peek(bytes, up(at))
-        var scalar: U64 = NONE
-        var used: U64 = 2
+        let mut scalar: U64 = NONE
+        let mut used: U64 = 2
         if letter == 98:
             scalar = 8
         if letter == 116:
@@ -1064,7 +1064,7 @@ nopanic fn decode(text: &str, decoded: &mut String, allocator: &Allocator, start
             used = 10
         if multi && (letter == 32 || letter == 9 || letter == 10 || letter == 13):
             // A `\` that ends a line: the spaces and newlines after it are left out.
-            var probe = skip_space(bytes, up(at))
+            let mut probe = skip_space(bytes, up(at))
             let ending = peek(bytes, probe)
             if ending != 10 && ending != 13:
                 return fail(at, ESCAPE)
@@ -1113,8 +1113,8 @@ nopanic fn take_key(text: &str, decoded: &mut String, allocator: &Allocator, at:
 // after the `=`. A table on the way is made, or was made by a dotted key.
 nopanic fn key_path(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, allocator: &Allocator, modern: Bool, from_table: U64, from: U64) -> Path:
     let bytes = text.as_bytes()
-    var table = from_table
-    var at = from
+    let mut table = from_table
+    let mut at = from
     while true:
         let key = take_key(text, decoded, allocator, at, modern)
         if key.next >= BAD:
@@ -1156,12 +1156,12 @@ nopanic fn key_path(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut Stri
 // belong to.
 nopanic fn header(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, allocator: &Allocator, modern: Bool, from: U64) -> Step:
     let bytes = text.as_bytes()
-    var at = from
+    let mut at = from
     let twice = peek(bytes, at) == 91
     if twice:
         at = up(at)
     at = skip_space(bytes, at)
-    var table: U64 = 0
+    let mut table: U64 = 0
     while true:
         let key = take_key(text, decoded, allocator, at, modern)
         if key.next >= BAD:
@@ -1199,7 +1199,7 @@ nopanic fn header(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String
             if peek(bytes, at) != 93:
                 return Step(0, fail(at, UNEXPECTED))
             at = up(at)
-            var array = found
+            let mut array = found
             if found >= MISS:
                 array = add_keyed(w, x, found, table, ARRAY, TABLES, key, where & NONE, 0)
                 if array >= NONE:
@@ -1232,13 +1232,13 @@ nopanic fn header(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String
 nopanic fn one(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, allocator: &Allocator, modern: Bool, target: U64, key: Token, missed: U64, at: U64) -> Made:
     let bytes = text.as_bytes()
     let byte = peek(bytes, at)
-    var kind = STRING
-    var flags: U64 = 0
-    var start = at
-    var len: U64 = 0
-    var data: U64 = 0
-    var next = up(at)
-    var open: U64 = 0
+    let mut kind = STRING
+    let mut flags: U64 = 0
+    let mut start = at
+    let mut len: U64 = 0
+    let mut data: U64 = 0
+    let mut next = up(at)
+    let mut open: U64 = 0
     if byte == 91:
         kind = ARRAY
         open = 1
@@ -1272,7 +1272,7 @@ nopanic fn one(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, a
                 len = U64.wrapping_sub(next, at)
                 if kind == SLOW_FLOAT:
                     kind = FLOAT
-                    var digits = at
+                    let mut digits = at
                     if peek(bytes, at) == 43 || peek(bytes, at) == 45:
                         digits = up(at)
                     let size = slow_float(bytes, w, digits, next)
@@ -1282,7 +1282,7 @@ nopanic fn one(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, a
                         return Made(NONE, fail(at, NUMBER), 0)
                     data = size | data
     let span = (start & NONE) | (len << 32)
-    var node = NONE
+    let mut node = NONE
     if missed == NONE:
         node = add(w, target, kind, flags, 0, span, data)
     else:
@@ -1294,16 +1294,16 @@ nopanic fn one(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, a
 // The value at `from` and all it holds, put in `into` under `key`: where reading goes on.
 nopanic fn value(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String, allocator: &Allocator, modern: Bool, into: U64, first_key: Token, first_missed: U64, from: U64) -> U64:
     let bytes = text.as_bytes()
-    var target = into
-    var key = first_key
-    var missed = first_missed
-    var at = from
+    let mut target = into
+    let mut key = first_key
+    let mut missed = first_missed
+    let mut at = from
     while true:
         let made = one(text, w, x, decoded, allocator, modern, target, key, missed, at)
         if made.next >= BAD:
             return made.next
         at = made.next
-        var fresh = false
+        let mut fresh = false
         if made.open != 0:
             let depth = get(w, 3)
             if depth >= 256:
@@ -1315,14 +1315,14 @@ nopanic fn value(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String,
             if get(w, 3) == 0:
                 return at
         // Go on with the innermost open array or table, closing each that ends.
-        var more = false
+        let mut more = false
         while !more:
             let depth = get(w, 3)
             if depth == 0:
                 return at
             let holder = get(w, U64.wrapping_add(STACK_AT, U64.wrapping_sub(depth, 1)))
             let table = kind_of(w, holder) == TABLE
-            var close: U64 = 93
+            let mut close: U64 = 93
             if table:
                 close = 125
             if table && !modern:
@@ -1331,7 +1331,7 @@ nopanic fn value(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String,
                 at = skip_blank(bytes, at)
             if at >= BAD:
                 return at
-            var byte = peek(bytes, at)
+            let mut byte = peek(bytes, at)
             if !fresh:
                 if byte == 44:
                     if table && !modern:
@@ -1376,10 +1376,10 @@ nopanic fn build(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String,
     put(w, 1, room)
     put(w, 3, 0)
     put(w, NODES_AT, TABLE | (EXPLICIT << 8))
-    var at: U64 = 0
+    let mut at: U64 = 0
     if peek(bytes, 0) == 239 && peek(bytes, 1) == 187 && peek(bytes, 2) == 191:
         at = 3
-    var current: U64 = 0
+    let mut current: U64 = 0
     while true:
         at = skip_blank(bytes, at)
         if at >= BAD:
@@ -1415,9 +1415,9 @@ nopanic fn build(text: &str, w: &mut [U64], x: &mut [U64], decoded: &mut String,
 // What an internal error says, with the line and the column it is at.
 nopanic fn located(bytes: &[U8], code: U64) -> TomlError:
     let at = (code >> 8) & NONE
-    var line: U64 = 1
-    var column: U64 = 1
-    var probe: U64 = 0
+    let mut line: U64 = 1
+    let mut column: U64 = 1
+    let mut probe: U64 = 0
     while probe < at && probe < bytes.len():
         if peek(bytes, probe) == 10:
             line = up(line)
@@ -1482,8 +1482,8 @@ impl Toml:
         if cells == 0:
             return NONE
         let mask = U64.wrapping_sub(cells, 1)
-        var slot = key_hash(parent, key) & mask
-        var tried: U64 = 0
+        let mut slot = key_hash(parent, key) & mask
+        let mut tried: U64 = 0
         while tried < cells && tried < CROWD:
             match tree.index.at(slot):
                 Ok(cell):
@@ -1505,13 +1505,13 @@ impl Toml:
         proof:
             auto
         let made_nodes: Result<Vec<Node>, U64> = Vec.with_capacity(allocator, room)
-        match move made_nodes:
+        match made_nodes:
             Ok(nodes):
-                return Ok(Toml(move text, move nodes, move index, move decoded))
+                return Ok(Toml(text, nodes, index, decoded))
             Err(code):
                 index.close()
                 decoded.close()
-                return Err(move text)
+                return Err(text)
 
     // One more node, from the four numbers the reader made of it: false when its key or its
     // text would not be inside the text.
@@ -1539,7 +1539,7 @@ impl Toml:
 
     // The nodes read into `w`, made the document's (there is room for each).
     nopanic fn seal(tree: &mut Toml, w: &[U64], count: U64) -> Bool:
-        var at: U64 = 0
+        let mut at: U64 = 0
         while at < count:
             let base = place(at)
             if !tree.push(get(w, base), get(w, U64.wrapping_add(base, 1)), get(w, U64.wrapping_add(base, 2)), get(w, U64.wrapping_add(base, 3))):
@@ -1552,33 +1552,33 @@ impl Toml:
             text.close()
             return Err(TomlError(0, 1, 1, Large))
         let room = count_marks(text.as_bytes())
-        var cells: U64 = 16
+        let mut cells: U64 = 16
         while cells < U64.wrapping_mul(room, 2) && cells < 4611686018427387904:
             cells = cells << 1
         let made_work: Result<Vec<U64>, U64> = Vec.filled(allocator, U64.wrapping_add(U64.wrapping_mul(room, 4), NODES_AT), 0)
-        match move made_work:
+        match made_work:
             Err(code):
                 text.close()
                 return Err(TomlError(0, 1, 1, Memory))
             Ok(filled):
-                var work = move filled
+                let mut work = filled
                 let made_index: Result<Vec<U64>, U64> = Vec.filled(allocator, cells, 0)
-                match move made_index:
+                match made_index:
                     Err(code):
                         text.close()
                         work.close()
                         return Err(TomlError(0, 1, 1, Memory))
                     Ok(zeroed):
-                        var index = move zeroed
+                        let mut index = zeroed
                         let made_decoded: Result<String, U64> = String.new(allocator)
-                        match move made_decoded:
+                        match made_decoded:
                             Err(code):
                                 text.close()
                                 work.close()
                                 index.close()
                                 return Err(TomlError(0, 1, 1, Memory))
                             Ok(blank):
-                                var decoded = move blank
+                                let mut decoded = blank
                                 let outcome = build(text.as_str(), work.as_mut_slice(), index.as_mut_slice(), &mut decoded, allocator, modern, room)
                                 if outcome >= BAD:
                                     let error = located(text.as_bytes(), outcome)
@@ -1588,34 +1588,34 @@ impl Toml:
                                     decoded.close()
                                     return Err(error)
                                 let count = get(work.as_slice(), 0)
-                                match Toml.empty(allocator, move text, move index, move decoded, count):
+                                match Toml.empty(allocator, text, index, decoded, count):
                                     Err(back):
                                         back.close()
                                         work.close()
                                         return Err(TomlError(0, 1, 1, Memory))
                                     Ok(made):
-                                        var tree = move made
+                                        let mut tree = made
                                         let whole = tree.seal(work.as_slice(), count)
                                         work.close()
                                         if !whole:
                                             tree.close()
                                             return Err(TomlError(0, 1, 1, Internal))
-                                        return Ok(move tree)
+                                        return Ok(tree)
 
     // Read TOML 1.1. The document takes the text and keeps it.
     pub nopanic fn parse(allocator: &Allocator, text: String) -> Result<Toml, TomlError>:
-        return Toml.parse_as(allocator, move text, true)
+        return Toml.parse_as(allocator, text, true)
 
     // Read TOML 1.0.
     pub nopanic fn parse_1_0(allocator: &Allocator, text: String) -> Result<Toml, TomlError>:
-        return Toml.parse_as(allocator, move text, false)
+        return Toml.parse_as(allocator, text, false)
 
     // How many values the document has, tables and arrays among them.
     pub nopanic fn count(tree: &Toml) -> U64:
         return tree.nodes.len()
 
     pub nopanic fn close(tree: Toml):
-        let Toml(text, nodes, index, decoded) = move tree
+        let Toml(text, nodes, index, decoded) = tree
         text.close()
         nodes.close()
         index.close()
@@ -1670,8 +1670,8 @@ nopanic fn digit_set(digits: &mut [U64], at: U64, value: U64):
         put(digits, U64.wrapping_add(DIGITS_AT, at), value)
 
 nopanic fn two_to(power: U64) -> U64:
-    var value: U64 = 1
-    var left = power
+    let mut value: U64 = 1
+    let mut left = power
     while left != 0:
         value = U64.wrapping_mul(value, 2)
         left = U64.wrapping_sub(left, 1)
@@ -1679,8 +1679,8 @@ nopanic fn two_to(power: U64) -> U64:
 
 // Without the digits past the room and the zeros at the end.
 nopanic fn trimmed(digits: &[U64], from: Decimal) -> Decimal:
-    var count = from.count
-    var cut = from.cut
+    let mut count = from.count
+    let mut cut = from.cut
     while count > DIGITS:
         count = U64.wrapping_sub(count, 1)
         if digit_at(digits, count) != 0:
@@ -1695,8 +1695,8 @@ nopanic fn trimmed(digits: &[U64], from: Decimal) -> Decimal:
 nopanic fn halved(digits: &mut [U64], from: Decimal, by: U64) -> Decimal:
     let inverse = two_to(U64.wrapping_sub(64, by))
     let mask = U64.wrapping_sub(two_to(by), 1)
-    var read: U64 = 0
-    var carry: U64 = 0
+    let mut read: U64 = 0
+    let mut carry: U64 = 0
     while U64.mul_high(carry, inverse) == 0:
         if read >= from.count:
             if carry == 0:
@@ -1708,8 +1708,8 @@ nopanic fn halved(digits: &mut [U64], from: Decimal, by: U64) -> Decimal:
         carry = U64.wrapping_add(U64.wrapping_mul(carry, 10), digit_at(digits, read))
         read = up(read)
     let point = U64.wrapping_sub(from.point, U64.wrapping_sub(read, 1))
-    var write: U64 = 0
-    var cut = from.cut
+    let mut write: U64 = 0
+    let mut cut = from.cut
     while read < from.count:
         let digit = U64.mul_high(carry, inverse)
         carry = carry & mask
@@ -1732,9 +1732,9 @@ nopanic fn halved(digits: &mut [U64], from: Decimal, by: U64) -> Decimal:
 // The number times two to the `by` (1 to 60): at most 19 digits more.
 nopanic fn doubled(digits: &mut [U64], from: Decimal, by: U64) -> Decimal:
     let power = two_to(by)
-    var read = from.count
-    var write = U64.wrapping_add(from.count, 19)
-    var carry: U64 = 0
+    let mut read = from.count
+    let mut write = U64.wrapping_add(from.count, 19)
+    let mut carry: U64 = 0
     while read > 0:
         read = U64.wrapping_sub(read, 1)
         carry = U64.wrapping_add(carry, U64.wrapping_mul(digit_at(digits, read), power))
@@ -1746,7 +1746,7 @@ nopanic fn doubled(digits: &mut [U64], from: Decimal, by: U64) -> Decimal:
         digit_set(digits, write, carry % 10)
         carry = carry / 10
     let total = U64.wrapping_sub(U64.wrapping_add(from.count, 19), write)
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < total:
         digit_set(digits, at, digit_at(digits, U64.wrapping_add(at, write)))
         at = up(at)
@@ -1756,20 +1756,20 @@ nopanic fn doubled(digits: &mut [U64], from: Decimal, by: U64) -> Decimal:
 nopanic fn nearest(digits: &[U64], from: Decimal) -> U64:
     if from.point > U64.wrapping_add(POINT, 19):
         return 18446744073709551615
-    var whole: U64 = 0
+    let mut whole: U64 = 0
     if from.point > POINT:
         whole = U64.wrapping_sub(from.point, POINT)
-    var value: U64 = 0
-    var at: U64 = 0
+    let mut value: U64 = 0
+    let mut at: U64 = 0
     while at < whole:
-        var digit: U64 = 0
+        let mut digit: U64 = 0
         if at < from.count:
             digit = digit_at(digits, at)
         value = U64.wrapping_add(U64.wrapping_mul(value, 10), digit)
         at = up(at)
     if from.point >= POINT && whole < from.count:
         let half = digit_at(digits, whole)
-        var more = half >= 5
+        let mut more = half >= 5
         if half == 5 && up(whole) == from.count && !from.cut:
             more = whole > 0 && digit_at(digits, U64.wrapping_sub(whole, 1)) % 2 != 0
         if more:
@@ -1802,11 +1802,11 @@ nopanic fn places(decimal: U64) -> U64:
 // digits it has: the digits are halved or doubled, as decimal digits, until the number is
 // between a half and one, then 53 bits of it are taken and rounded.
 nopanic fn slow_float(bytes: &[U8], digits: &mut [U64], from: U64, end: U64) -> U64:
-    var count: U64 = 0
-    var point = POINT
-    var cut = false
-    var dotted = false
-    var at = from
+    let mut count: U64 = 0
+    let mut point = POINT
+    let mut cut = false
+    let mut dotted = false
+    let mut at = from
     while at < end:
         let byte = peek(bytes, at)
         if byte == 101 || byte == 69:
@@ -1832,11 +1832,11 @@ nopanic fn slow_float(bytes: &[U8], digits: &mut [U64], from: U64, end: U64) -> 
             point = up(point)
     if at < end:
         at = up(at)
-        var down = false
+        let mut down = false
         if peek(bytes, at) == 43 || peek(bytes, at) == 45:
             down = peek(bytes, at) == 45
             at = up(at)
-        var power: U64 = 0
+        let mut power: U64 = 0
         while at < end:
             let byte = peek(bytes, at)
             if is_digit(byte) && power < 100000:
@@ -1849,7 +1849,7 @@ nopanic fn slow_float(bytes: &[U8], digits: &mut [U64], from: U64, end: U64) -> 
                 point = 1024
         else:
             point = U64.wrapping_add(point, power)
-    var number = trimmed(digits, Decimal(count, point, cut))
+    let mut number = trimmed(digits, Decimal(count, point, cut))
     if number.count == 0:
         return 0
     if number.point > U64.wrapping_add(POINT, 310):
@@ -1857,7 +1857,7 @@ nopanic fn slow_float(bytes: &[U8], digits: &mut [U64], from: U64, end: U64) -> 
     if U64.wrapping_add(number.point, 330) < POINT:
         return 0
     // The binary exponent, plus 4096.
-    var exponent: U64 = 4096
+    let mut exponent: U64 = 4096
     while number.point > POINT:
         let by = places(U64.wrapping_sub(number.point, POINT))
         number = halved(digits, number, by)
@@ -1869,9 +1869,9 @@ nopanic fn slow_float(bytes: &[U8], digits: &mut [U64], from: U64, end: U64) -> 
     exponent = U64.wrapping_sub(exponent, 1)
     // Too small for a full 53 bits: fewer are kept.
     if exponent < 3074:
-        var left = U64.wrapping_sub(3074, exponent)
+        let mut left = U64.wrapping_sub(3074, exponent)
         while left > 0:
-            var by = left
+            let mut by = left
             if by > 60:
                 by = 60
             number = halved(digits, number, by)
@@ -1880,7 +1880,7 @@ nopanic fn slow_float(bytes: &[U8], digits: &mut [U64], from: U64, end: U64) -> 
     if exponent >= 5120:
         return 9218868437227405312
     number = doubled(digits, number, 53)
-    var mantissa = nearest(digits, number)
+    let mut mantissa = nearest(digits, number)
     if mantissa == 9007199254740992:
         mantissa = mantissa >> 1
         exponent = up(exponent)

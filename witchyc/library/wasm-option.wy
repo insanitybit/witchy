@@ -8,7 +8,7 @@ pub type Option<T>:
 // What is there is discarded; `None` owns nothing.
 impl<T: Any + Discard> Discard for Option<T>:
     fn discard(self: Option<T>):
-        match move self:
+        match self:
             Some(item):
                 item.discard()
             None:
@@ -32,23 +32,23 @@ impl<T: Any> Option<T>:
     // Take the value out and leave `None`. For an owner too: the value handed back is the one
     // that was there, and a caller's proof knows it as that value and the place as `None`.
     pub nopanic fn take(slot: &mut Option<T>) -> Option<T>:
-        var previous: Option<T> = None
+        let mut previous: Option<T> = None
         memory.exchange(&mut *slot, &mut previous)
-        return move previous
+        return previous
 
     // Put `next` there and hand back what was there. Replacing a value that is there is fine:
     // it is returned, not lost.
     pub nopanic fn replace(slot: &mut Option<T>, next: Option<T>) -> Option<T>:
-        var held = move next
+        let mut held = next
         memory.exchange(&mut *slot, &mut held)
-        return move held
+        return held
 
     // The value, or `Err(error)` when there is none. The error is a copied value (a code),
     // since it is dropped when the value is there.
     pub fn ok_or<E>(value: Option<T>, error: E) -> Result<T, E>:
-        match move value:
+        match value:
             Some(item):
-                return Ok(move item)
+                return Ok(item)
             None:
                 return Err(error)
 

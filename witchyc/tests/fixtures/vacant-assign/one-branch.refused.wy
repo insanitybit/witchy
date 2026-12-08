@@ -8,11 +8,11 @@ type Shelf<T>:
     slot: Slot<T>
 
 nopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T, empty: Bool) -> Slot<T>:
-    var held: Slot<T> = Vacant
+    let mut held: Slot<T> = Vacant
     if empty:
         memory.exchange(&mut (*shelf).slot, &mut held)
-    (*shelf).slot = Full(move item)
-    return move held
+    (*shelf).slot = Full(item)
+    return held
 
 fn main(out: Console<Write>):
     out.print_int(1)

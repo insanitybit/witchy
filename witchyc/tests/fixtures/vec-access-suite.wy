@@ -2,35 +2,35 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn owner_access(console: &Console<Write>, allocator: &Allocator):
     let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     let Ok(_) = vector.push_mut(allocator, boxed(allocator, 73)) else Err(rejected):
-        let _ = memory.unbox(move rejected)
+        let _ = memory.unbox(rejected)
         vector.release_empty()
         return
     let Ok(_) = vector.reserve_mut(allocator, 3) else Err(_):
         unreachable
     let Ok(previous) = vector.replace_mut(0, boxed(allocator, 74)) else Err(rejected):
-        let _ = memory.unbox(move rejected)
+        let _ = memory.unbox(rejected)
         unreachable
-    console.print_int(memory.unbox(move previous))
+    console.print_int(memory.unbox(previous))
     let Ok(item) = vector.take_last_mut() else Err(_):
         unreachable
-    console.print_int(memory.unbox(move item))
+    console.print_int(memory.unbox(item))
     vector.release_empty()
 
 fn indexed_access(console: &Console<Write>, allocator: &Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     for index in 0..100:
         let Ok(_) = vector.push_mut(allocator, index) else Err(_):
             unreachable
@@ -41,7 +41,7 @@ fn indexed_access(console: &Console<Write>, allocator: &Allocator):
     let Err(_) = vector.get(100) else Ok(_):
         unreachable
     console.print_int(999)
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     while vector.len() > 0:
         let Ok(tail) = vector.take_last_mut() else Err(_):
             unreachable

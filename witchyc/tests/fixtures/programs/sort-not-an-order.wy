@@ -12,13 +12,13 @@ impl Before for W:
         return true
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 1
+    let mut seed: U64 = 1
     for n in 0..200:
         let Ok(made): Vec<W> = Vec.with_capacity(&allocator, n + 1) else Err(code):
             return
-        var v = move made
-        var sum: U64 = 0
-        var xor: U64 = 0
+        let mut v = made
+        let mut sum: U64 = 0
+        let mut xor: U64 = 0
         for i in 0..n:
             seed = seed * 48271 % 2147483647
             let x = seed % 1000
@@ -30,8 +30,8 @@ fn main(console: Console<Write>, allocator: Allocator):
                 Err(back):
                     continue
         sort(&mut v)
-        var sum2: U64 = 0
-        var xor2: U64 = 0
+        let mut sum2: U64 = 0
+        let mut xor2: U64 = 0
         for w in &v:
             sum2 += w.x
             xor2 += w.x * w.x * w.x

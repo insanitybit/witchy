@@ -5,7 +5,7 @@ fn step(x: U64) -> U64:
     return x + 1
 
 fn main(console: Console<Write>):
-    var s: U64 = 0
+    let mut s: U64 = 0
     s = (s + step(0)) % 1000003
     s = (s + step(1)) % 1000003
     s = (s + step(2)) % 1000003

@@ -1092,7 +1092,7 @@ impl Types {
             .ok_or_else(|| error("generic record constructor requires a matching concrete expected type: write the type on the `let`, or give field values whose types settle every type parameter"))
     }
     /// A generic record's type from the types of the values given for its fields, when they
-    /// settle every type parameter: `Pack(move data, 0)` with `data` a `allocation<U64>` is a
+    /// settle every type parameter: `Pack(data, 0)` with `data` a `allocation<U64>` is a
     /// `Pack<U64>`. `None` when a parameter is left open. The constructor's own check then
     /// holds each value to its field's type as usual.
     pub fn constructed(&mut self,name:&str,fields:&[Option<Ty>])->Result<Option<Ty>> {

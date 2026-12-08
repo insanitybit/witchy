@@ -14,9 +14,9 @@ fn read_text(input: &Console<Read>, buffer: &mut [U8; 64]) -> Result<U64, U64>:
     return Ok(length)
 
 fn main(input: Console<Read>, output: Console<Write>):
-    var query: [U8; 64] = [0; 64]
-    var name: [U8; 64] = [0; 64]
-    var visible: [U8; 64] = [0; 64]
+    let mut query: [U8; 64] = [0; 64]
+    let mut name: [U8; 64] = [0; 64]
+    let mut visible: [U8; 64] = [0; 64]
     let Ok(query_length): U64 = read_text(&input, &mut query) else Err(code):
         return
     let rows = input.next_byte()

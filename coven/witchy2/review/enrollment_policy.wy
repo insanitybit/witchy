@@ -127,8 +127,8 @@ pub fn same_scope(installed: &Json, proposed: &Json) -> Bool:
             return false
 
 fn has_package(scope: &Json, name: &String, count: U64) -> Bool:
-    var first: U64 = 0
-    var end = count
+    let mut first: U64 = 0
+    let mut end = count
     while first < end:
         let middle = first + (end - first) / 2
         let Ok(item): &Json = scope.item(middle) else Err(code):
@@ -155,8 +155,8 @@ fn finish(change: &Enrollment, token: &String, pin: &String, expires: U64, out: 
 
 fn encode_policy(change: &Enrollment, out: &mut String, allocator: &Allocator) -> Result<(), U64>:
     out.push_text(allocator, "{\"credentials\":{")?
-    var first = true
-    var added = false
+    let mut first = true
+    let mut added = false
     for entry in (*change).credentials:
         if !added && (*change).ident.less(&entry.key):
             append_new(change, out, &mut first, allocator)?

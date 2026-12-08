@@ -4,7 +4,7 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made = String.from_str(&allocator, "hé✓🧙\n")
-    let Ok(text) = move made else Err(_):
+    let Ok(text) = made else Err(_):
         return
     console.write_string(&text)
     let length = text.byte_len()
@@ -13,13 +13,13 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(length)
 
     let created: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(empty) = move created else Err(_):
+    let Ok(empty) = created else Err(_):
         return
-    var bytes = move empty
+    let mut bytes = empty
     let stray: U8 = 255
     let Ok(_) = bytes.push_spare_mut(stray) else Err(_):
         unreachable
-    let Err(retained) = String.from_utf8(move bytes) else Ok(unexpected):
+    let Err(retained) = String.from_utf8(bytes) else Ok(unexpected):
         unexpected.close()
         console.print_int(900)
         return

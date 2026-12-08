@@ -21,12 +21,12 @@ fn main(console: Console<Write>, allocator: Allocator):
     ]
     let Ok(made): Heap<Event> = Heap.new(&allocator) else Err(code):
         return
-    var queue = move made
+    let mut queue = made
     for i in 0..3:
         if queue.push(&allocator, Event(at: jobs[i].every, job: i)).is_err():
             queue.into_vec().close()
             return
-    var (now, left): (Duration, [U64; 3]) = (0ms, [3, 2, 1])
+    let mut (now, left): (Duration, [U64; 3]) = (0ms, [3, 2, 1])
     while let Ok(event) = queue.pop():
         let late = event.at - now
         now = event.at

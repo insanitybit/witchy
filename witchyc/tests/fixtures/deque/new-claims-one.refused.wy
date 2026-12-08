@@ -21,9 +21,9 @@ impl<T: Any> Deque<T>:
         proof:
             auto
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-        match move allocation:
+        match allocation:
             Ok(buffer):
-                return Ok(Deque(move buffer, 0, 1, requested))
+                return Ok(Deque(buffer, 0, 1, requested))
             Err(allocation_error):
                 return Err(allocation_error)
 

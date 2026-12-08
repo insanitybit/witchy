@@ -5,7 +5,7 @@ import console
 import "parts/limits.wy"
 
 fn main(console: Console<Write>, limit: RateLimit):
-    var made: U64 = 0
+    let mut made: U64 = 0
     while limits.allows(&limit, made):
         made += 1
     console.print_int(made)

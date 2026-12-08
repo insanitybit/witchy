@@ -2,27 +2,27 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let beside: Result<Box<U64>, U64> = memory.try_box(&allocator, 37)
-    let Ok(held) = move beside else Err(_):
+    let Ok(held) = beside else Err(_):
         unreachable
     let proposed: Result<Box<U64>, U64> = memory.try_box(&allocator, 73)
-    let Ok(offered) = move proposed else Err(_):
+    let Ok(offered) = proposed else Err(_):
         unreachable
     let created: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move created else Err(_):
+    let Ok(empty) = created else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     // Even before allocating, this capacity overflows the byte size of the array.
     let Err(_) = vector.reserve_mut(&allocator, 18446744073709551615) else Ok(_):
         unreachable
     console.print_int(76)
-    let Err(recovered) = vector.push_spare_mut(move offered) else Ok(_):
+    let Err(recovered) = vector.push_spare_mut(offered) else Ok(_):
         unreachable
-    console.print_int(memory.unbox(move recovered))
+    console.print_int(memory.unbox(recovered))
     console.print_int(vector.len())
     vector.release_empty()
     console.print_int(74)
-    console.print_int(memory.unbox(move held))
-    console.print_int(memory.unbox(move owner))
+    console.print_int(memory.unbox(held))
+    console.print_int(memory.unbox(owner))

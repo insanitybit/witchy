@@ -19,7 +19,7 @@ pub sealed type ByteBuffer:
 
 // The storage's length sets the buffer capacity, including zero.
 pub fn byte_buffer(storage: Vec<U8>) -> ByteBuffer:
-    return ByteBuffer(move storage, 0, 0)
+    return ByteBuffer(storage, 0, 0)
 
 impl ByteBuffer:
     pub fn buffered(self: &ByteBuffer) -> U64:
@@ -77,7 +77,7 @@ impl ByteBuffer:
                 return Err(failure.error)
 
     pub fn close(self: ByteBuffer):
-        let ByteBuffer(storage, head, end) = move self
+        let ByteBuffer(storage, head, end) = self
         storage.close()
 
 fn smaller(left: U64, right: U64) -> U64:

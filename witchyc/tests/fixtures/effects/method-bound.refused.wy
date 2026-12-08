@@ -19,13 +19,13 @@ fn slow(n: &mut U64) -> U64 suspends:
     return *n
 
 fn all(own: Allocator) suspends:
-    var holder: Holder<U64> = Holder(4)
+    let mut holder: Holder<U64> = Holder(4)
     let a: U64 = holder.apply_method(fn(n: &mut U64) -> U64: slow(n))
     report(a)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 65536, 4, fn() -> (): all(move own)):
+    match run_local(&allocator, 65536, 4, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

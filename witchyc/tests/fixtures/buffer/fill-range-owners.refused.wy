@@ -5,7 +5,7 @@ fn fill<T: Any>(buffer: &mut Allocation<T>, count: U64, item: T):
     ensures memory.initialized_range(buffer, 0, count)
     proof:
         auto
-    memory.fill_unchecked(buffer, count, move item)
+    memory.fill_unchecked(buffer, count, item)
     return
 
 fn main():

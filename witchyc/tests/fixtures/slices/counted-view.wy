@@ -21,7 +21,7 @@ impl Bag:
         return bag.view()[at]
 
 fn total(bag: &Bag, from: U64) -> U64:
-    var n: U64 = 0
+    let mut n: U64 = 0
     for i in from..bag.len():
         n += bag[i] * (i + 1)
     return n
@@ -29,10 +29,10 @@ fn total(bag: &Bag, from: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var items = move made
+    let mut items = made
     for x in [3, 1, 4, 1, 5]:
         let _ = items.push_mut(&allocator, *x)
-    let bag = Bag(move items)
+    let bag = Bag(items)
     console.print("${total(&bag, 0)} ${total(&bag, 2)} ${total(&bag, 9)}")
-    let Bag(owned) = move bag
+    let Bag(owned) = bag
     owned.close()

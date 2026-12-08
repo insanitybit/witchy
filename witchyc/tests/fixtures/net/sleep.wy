@@ -27,22 +27,22 @@ type Pair:
 
 // The shorter nap wins; the long one is cancelled (and reports 20).
 fn race(pair: Pair) suspends:
-    let Pair(one, two, allocator) = move pair
+    let Pair(one, two, allocator) = pair
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var tasks = move made
-    match Task.spawn(&allocator, 1024, long, move one):
+    let mut tasks = made
+    match Task.spawn(&allocator, 1024, long, one):
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     report(0)
                 Err(back):
                     back.close()
         Err(given):
             report(0)
-    match Task.spawn(&allocator, 1024, nap, move two):
+    match Task.spawn(&allocator, 1024, nap, two):
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     report(0)
                 Err(back):
@@ -66,21 +66,21 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     let started = clock.now_ms()
     let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
     let Ok(task): Task = Task.spawn(&allocator, 8192, race, Pair(clock.share(), clock.share(), allocator.share())) else Err(back):
         waiting.close()
         return
-    match waiting.start(&allocator, move task):
+    match waiting.start(&allocator, task):
         Ok(stepped):
             reported += stepped.reported
             finished += stepped.finished
         Err(back):
-            var lost = move back
+            let mut lost = back
             let cancelled = lost.cancel()
             lost.close()
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while finished == 0 && rounds < 100:
         let stepped = waiting.step_ready(&allocator, &listener)
         reported += stepped.reported

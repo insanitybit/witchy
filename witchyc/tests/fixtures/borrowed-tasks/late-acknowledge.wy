@@ -106,9 +106,9 @@ fn read_late(wire: &Shared<Wire>) -> U64 suspends:
     return 1000 + change(wire, 4)
 
 fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
-    match move ended:
+    match ended:
         Ok(how):
-            match move how:
+            match how:
                 Completed(value):
                     return value
                 Unstarted:
@@ -118,9 +118,9 @@ fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
 
 fn work(own: &Allocator, wire: &Shared<Wire>) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
-    var seen: U64 = 0
-    brand borrowing(move group) as opened:
-        using var scope = move opened:
+    let mut seen: U64 = 0
+    brand borrowing(group) as opened:
+        using mut scope = opened:
             let Ok(reader) = scope.spawn(wire, once fn(wire: &Shared<Wire>) -> U64: read_late(wire)) else Err(refused):
                 refused.work.discard()
                 return Err(1)
@@ -158,7 +158,7 @@ fn all(own: Allocator, console: Console<Write>) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 65536, 16, fn() -> (): all(move own, move console)):
+    match run_local(&allocator, 65536, 16, fn() -> (): all(own, console)):
         Ok(reported):
             return
         Err(why):

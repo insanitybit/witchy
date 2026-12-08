@@ -35,5 +35,5 @@ fn put(x: &mut U64, v: U64):
     *x = v
 
 fn main(console: Console<Write>):
-    var a = Account.open(5)
+    let mut a = Account.open(5)
     console.print_int(a.trick())

@@ -9,5 +9,5 @@ impl Shelf:
         return self.top + i
 
 fn main(console: Console<Write>):
-    var shelf = Shelf(43)
+    let mut shelf = Shelf(43)
     console.print_int(&mut shelf[0])

@@ -6,8 +6,8 @@ fn count_up(n: U64) -> U64:
     ensures true
     proof:
         auto
-    var i: U64 = 0
-    var total: U64 = 0
+    let mut i: U64 = 0
+    let mut total: U64 = 0
     while i < n:
         invariant total <= i
         total += 2

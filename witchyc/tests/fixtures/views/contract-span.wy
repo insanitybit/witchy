@@ -22,7 +22,7 @@ impl Short:
 fn show(console: &Console<Write>, allocator: &Allocator, words: Text):
     let Ok(made): String = String.new(allocator) else Err(code):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(allocator, words)
     match Short.parse(s.span()):
         Ok(short):

@@ -47,8 +47,8 @@ pub fn package_header(payload: Span) -> Result<PackageHeader, PackageError>:
     return Ok(PackageHeader(name, version, requirements, tail, multi))
 
 fn skip_requirements(lines: Span, package: Span) -> Result<Span, PackageError>:
-    var tail = lines
-    var previous = lines.part(0, 0)
+    let mut tail = lines
+    let mut previous = lines.part(0, 0)
     while tail.starts_with_text("requires "):
         let Ok(row): Halves = tail.split(10) else Err(rest):
             return Err(InvalidRecord)
@@ -67,7 +67,7 @@ fn skip_requirements(lines: Span, package: Span) -> Result<Span, PackageError>:
 pub fn declares_dependency(requirements: Span, name: Span) -> Bool:
     if !package_name(name):
         return false
-    var tail = requirements
+    let mut tail = requirements
     while !tail.is_empty():
         let Ok(row): Halves = tail.split(10) else Err(rest):
             return false
@@ -103,9 +103,9 @@ pub fn package_files(payload: Span, record: Span, files: &mut Vec<PackageFile>, 
     return find_file(payload, files, path)
 
 fn read_files(payload: Span, listing: Span, body_at: U64, files: &mut Vec<PackageFile>, allocator: &Allocator) -> Result<(), PackageError>:
-    var remaining = listing
-    var data_at = body_at
-    var previous = payload.part(0, 0)
+    let mut remaining = listing
+    let mut data_at = body_at
+    let mut previous = payload.part(0, 0)
     while !remaining.is_empty():
         if files.len() == 64:
             return Err(InvalidFiles)
@@ -157,7 +157,7 @@ fn check_digest(expected: Span, content: Span, allocator: &Allocator) -> Result<
             return Err(InvalidRecord)
     let Ok(decoded): Vec<U8> = decode_hex(allocator, text.as_bytes()) else Err(code):
         return Err(PackageResourceFailure)
-    var actual: [U8; 48] = [0; 48]
+    let mut actual: [U8; 48] = [0; 48]
     let hashed = crypto.sha384(content.as_bytes(), actual.slice_mut())
     let matched = Span.of(decoded.as_slice()).same(Span.of(actual.slice()))
     decoded.close()
@@ -168,8 +168,8 @@ fn check_digest(expected: Span, content: Span, allocator: &Allocator) -> Result<
     return Ok(())
 
 pub fn find_file(payload: Span, files: &Vec<PackageFile>, path: Span) -> Result<U64, PackageError>:
-    var low: U64 = 0
-    var high = files.len()
+    let mut low: U64 = 0
+    let mut high = files.len()
     while low < high:
         let middle = low + (high - low) / 2
         let Ok(file): &PackageFile = files.at(middle) else Err(code):

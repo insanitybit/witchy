@@ -7,7 +7,7 @@ import tasks
 import vec
 
 fn listen(socket: Socket, made: Vec<U8>) suspends:
-    var buffer = move made
+    let mut buffer = made
     match socket.read(buffer.as_mut_slice()):
         Ok(count):
             report(100 + count)
@@ -28,7 +28,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         far.close()
         return
     let sent = far.send("hello")
-    match run_task_net(&allocator, &net, 8192, fn() -> (): listen(move near, move buffer)):
+    match run_task_net(&allocator, &net, 8192, fn() -> (): listen(near, buffer)):
         Ok(reported):
             console.print_int(reported)
         Err(code):

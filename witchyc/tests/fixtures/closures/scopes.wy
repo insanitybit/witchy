@@ -6,7 +6,7 @@ fn apply(f: fn(U64) -> U64, x: U64) -> U64:
     return f(x)
 
 fn main(console: Console<Write>):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..4:
         total += apply(fn(n: U64) -> U64: n * i, 10)
     console.print_int(total)

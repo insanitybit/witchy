@@ -16,7 +16,7 @@ fn pick(packet: Packet, index: U64) -> Pair:
     return packet.pairs[index]
 
 fn main(console: Console<Write>):
-    var packet = make(40)
+    let mut packet = make(40)
     let original = pick(packet, 0)
     packet.pairs = [Pair(9, 90, true), Pair(8, 80, false)]
     packet.prefix += 1

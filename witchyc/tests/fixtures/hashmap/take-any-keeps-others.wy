@@ -6,7 +6,7 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<U64, U64> = HashMap.new(&allocator, 8) else Err(c):
         return
-    var map = move m
+    let mut map = m
     let a = map.put(&allocator, 0, 10)
     let b = map.put(&allocator, 8, 20)
     console.print("${map.capacity()} ${map.len()}")

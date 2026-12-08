@@ -5,21 +5,21 @@ import hashmap
 fn check(allocator: &Allocator, remaining: U64) -> U64:
     if remaining > 0:
         let made: Result<Box<U8>, U8> = memory.try_box(allocator, U8.truncate(1))
-        let Ok(held) = move made else Err(original):
+        let Ok(held) = made else Err(original):
             return 0
         let result = check(allocator, remaining - 1)
-        let _ = memory.unbox(move held)
+        let _ = memory.unbox(held)
         return result
     let Ok(made): HashMap<U64, U64> = HashMap.new(allocator, 41) else Err(code):
         return 0
-    var map = move made
+    let mut map = made
     for i in 0..32:
         match map.insert(i * 41, i + 1):
             Ok:
                 continue
             Err(back):
                 unreachable
-    var checksum: U64 = 0
+    let mut checksum: U64 = 0
     for i in 0..32:
         let key = i * 41
         if let Ok(value) = map.get(&key):

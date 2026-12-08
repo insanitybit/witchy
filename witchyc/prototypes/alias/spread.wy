@@ -5,7 +5,7 @@ import console
 import vec
 
 fn spread(src: &Vec<U64>, dst: &mut Vec<U64>, rounds: U64) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for round in 0..rounds:
         for i in 0..src.len():
             match src.get(i):
@@ -23,11 +23,11 @@ fn spread(src: &Vec<U64>, dst: &mut Vec<U64>, rounds: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(first): Vec<U64> = Vec.filled(&allocator, 1024, 3) else Err(code):
         return
-    var src = move first
+    let mut src = first
     let Ok(second): Vec<U64> = Vec.filled(&allocator, 1024, 0) else Err(code):
         src.close()
         return
-    var dst = move second
+    let mut dst = second
     for i in 0..1024:
         match src.set(i, i * 7):
             Ok:

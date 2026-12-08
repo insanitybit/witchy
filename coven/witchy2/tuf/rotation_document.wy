@@ -23,14 +23,14 @@ pub fn check_rotation(active: &Json, next: &Json, allocator: &Allocator) -> Resu
 
 pub fn rotated_document(trust: &ReleaseTrust, next: &Json, fresh: &Vec<String>, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 4096)?
-    var output = move empty
+    let mut output = empty
     if let Err(code) = write_document(&mut output, trust, next, fresh, allocator):
         output.close()
         return Err(code)
     if output.byte_len() > 262144:
         output.close()
         return Err(23)
-    return Ok(move output)
+    return Ok(output)
 
 fn write_document(output: &mut String, trust: &ReleaseTrust, next: &Json, fresh: &Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     let previous = trust.fields()
@@ -74,7 +74,7 @@ fn write_entry(output: &mut String, active: &Json, fresh: &Vec<String>, allocato
     output.push_text(allocator, "{\"policy\":")?
     append_json(output, active, allocator)?
     output.push_text(allocator, ",\"targets\":[")?
-    var first = true
+    let mut first = true
     for pin in fresh:
         if !first:
             output.push_text(allocator, ",")?

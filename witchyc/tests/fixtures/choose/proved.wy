@@ -22,7 +22,7 @@ fn clamp(value: U64, low: U64, high: U64) -> U64:
     ensures result <= high
     proof:
         auto
-    var out = if value < low:
+    let mut out = if value < low:
         low
     else if value > high:
         high

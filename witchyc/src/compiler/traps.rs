@@ -324,7 +324,7 @@ mod tests {
         let source = r#"fn fold() -> U64:
     let data = [1, 2, 4]
     let values = data.slice()
-    var checksum: U64 = 0
+    let mut checksum: U64 = 0
     for i in 0..values.len():
         checksum = checksum ^ values[i]
     return checksum
@@ -344,7 +344,7 @@ fn main():
     /// literal index is followed) keeps them all.
     #[test]
     fn a_proof_of_range_removes_overflow() {
-        let source = "fn bump(x: U64) -> U64:\n    requires x < 100\n    ensures result <= 200\n    proof:\n        auto\n    var y = x + 1\n    y += x\n    return y\n\nfn poke(x: U64) -> U64:\n    requires x < 100\n    ensures true\n    proof:\n        auto\n    var a: [U64; 2] = [0, 0]\n    var i: U64 = 0\n    a[i] += x\n    return a[i]\n\nfn main():\n    let x = bump(3)\n    let y = poke(4)\n";
+        let source = "fn bump(x: U64) -> U64:\n    requires x < 100\n    ensures result <= 200\n    proof:\n        auto\n    let mut y = x + 1\n    y += x\n    return y\n\nfn poke(x: U64) -> U64:\n    requires x < 100\n    ensures true\n    proof:\n        auto\n    let mut a: [U64; 2] = [0, 0]\n    let mut i: U64 = 0\n    a[i] += x\n    return a[i]\n\nfn main():\n    let x = bump(3)\n    let y = poke(4)\n";
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
         let mut proved = super::super::source_vc::prepare_with_sites(&logical).expect("goals").proved_arithmetic;
@@ -365,7 +365,7 @@ fn main():
     const TYPES: &str = "type Pick:\n    Yes(U64)\n    No\n\ntype Pair:\n    xs: [U64; 3]\n    k: U64\n\nnopanic fn id(x: U64) -> U64:\n    return x\n\nnopanic fn get(x: &U64) -> U64:\n    return *x\n\nfn make() -> [U64; 3]:\n    return [1, 2, 3]\n\n";
     fn f(parameters: &str, body: &[&str]) -> String { g(parameters, "", body) }
     fn g(parameters: &str, contract: &str, body: &[&str]) -> String {
-        format!("{TYPES}nopanic fn f({parameters}) -> U64:\n{contract}    var arr: [U64; 3] = [1, 2, 3]\n    var x: U64 = 9\n{}\n\nfn main():\n    let unused = 0\n", body.iter().map(|line| format!("    {line}\n")).collect::<String>())
+        format!("{TYPES}nopanic fn f({parameters}) -> U64:\n{contract}    let mut arr: [U64; 3] = [1, 2, 3]\n    let mut x: U64 = 9\n{}\n\nfn main():\n    let unused = 0\n", body.iter().map(|line| format!("    {line}\n")).collect::<String>())
     }
     use std::collections::BTreeSet;
     /// Review 2026-11-21: an index past the end through a place was counted only for stores, so
@@ -388,7 +388,7 @@ fn main():
             ("index of an index", &["return arr[arr[n]]"]),
             ("operand", &["return arr[n] / 2"]),
             ("let", &["let y = arr[n]", "return y"]),
-            ("field then index, store", &["var p = Pair(xs: [1, 2, 3], k: 4)", "p.xs[n] = 3", "return 1"]),
+            ("field then index, store", &["let mut p = Pair(xs: [1, 2, 3], k: 4)", "p.xs[n] = 3", "return 1"]),
             ("field then index, read", &["let p = Pair(xs: [1, 2, 3], k: 4)", "return p.xs[n]"]),
             ("element of an element", &["let grid: [[U64; 2]; 2] = [[1, 2], [3, 4]]", "return grid[1][n]"]),
             ("outer element", &["let grid: [[U64; 2]; 2] = [[1, 2], [3, 4]]", "return grid[n][1]"]),

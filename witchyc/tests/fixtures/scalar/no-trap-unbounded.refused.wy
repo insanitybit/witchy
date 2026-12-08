@@ -9,14 +9,14 @@ sealed type Tally:
 impl Tally:
     fn new(allocator: &Allocator) -> Result<Tally, U64>:
         let marks: Vec<U8> = Vec.with_capacity(allocator, 4)?
-        return Ok(Tally(move marks, 3))
+        return Ok(Tally(marks, 3))
 
     // Nothing bounds the sum, so a step can overflow.
     fn weight(self: &Tally) -> U64:
         ensures true
         proof:
             auto
-        var sum: U64 = 0
+        let mut sum: U64 = 0
         for index in 0..self.marks.len():
             match self.marks.get(index):
                 Ok(mark):
@@ -26,7 +26,7 @@ impl Tally:
         return sum
 
     fn close(self: Tally):
-        let Tally(marks, scale) = move self
+        let Tally(marks, scale) = self
         marks.close()
 
 fn main(console: Console<Write>, allocator: Allocator):

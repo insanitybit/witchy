@@ -7,5 +7,5 @@ type Slot:
 
 fn main(out: Console<Write>, allocator: Allocator):
     let slot: Slot = Vacant
-    memory.vacant(move slot)
+    memory.vacant(slot)
     out.print_int(1)

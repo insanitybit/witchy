@@ -18,13 +18,13 @@ pub fn mldsa87_key(key: &Json, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let pem = public.text()?
     let Ok(empty): Vec<U8> = Vec.filled(allocator, 3488, 0) else Err(code):
         return Err(code)
-    var b64 = move empty
+    let mut b64 = empty
     let decoded = decode_public_pem(pem.as_bytes(), b64.as_mut_slice(), allocator)
     b64.close()
-    match move decoded:
+    match decoded:
         Ok(der):
             if valid_spki(der.as_slice()):
-                return Ok(move der)
+                return Ok(der)
             der.close()
             return Err(1)
         Err(code):
@@ -52,8 +52,8 @@ fn decode_public_pem(input: &[U8], b64: &mut [U8], allocator: &Allocator) -> Res
     let end: Text = "-----END PUBLIC KEY-----"
     if !at_literal(input, 0, begin):
         return Err(1)
-    var at = after_line(input, begin.byte_len())?
-    var wrote: U64 = 0
+    let mut at = after_line(input, begin.byte_len())?
+    let mut wrote: U64 = 0
     while at < input.len() && input[at] != '-':
         if input[at] == 10 || input[at] == 13:
             at = after_line(input, at)?

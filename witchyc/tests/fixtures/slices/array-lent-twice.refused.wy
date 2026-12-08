@@ -6,5 +6,5 @@ fn both(read: &[U64], write: &mut [U64]) -> U64:
     return read[0]
 
 fn main(console: Console<Write>):
-    var a: [U64; 3] = [1, 2, 3]
+    let mut a: [U64; 3] = [1, 2, 3]
     console.print_int(both(&a, &mut a))

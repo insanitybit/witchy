@@ -28,7 +28,7 @@ fn probe(n: U64) -> Probe:
     return Probe(w: U32.truncate(n), x: U32.truncate(n * 3 + 4294967000), y: U32.truncate(n % 7), z: U32.truncate(4294967295 - n))
 
 fn same_hashes(policy: Policy) -> U64:
-    var same: U64 = 0
+    let mut same: U64 = 0
     for n in 0..500:
         let q = quad(n)
         let p = quad.Plain(a: q.a, b: q.b, c: q.c, d: q.d)
@@ -39,21 +39,21 @@ fn same_hashes(policy: Policy) -> U64:
 fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy):
     let Ok(made): KeyMap<quad.Quad, U64> = KeyMap.new(allocator, 4, policy) else Err(code):
         return
-    var map = move made
+    let mut map = made
     for n in 0..200:
         match map.put(allocator, quad(n), n * 10):
             Ok:
                 ()
             Err(entry):
                 entry.discard()
-    var found: U64 = 0
+    let mut found: U64 = 0
     for n in 0..200:
         match map.get(&probe(n)):
             Ok(v):
                 found += *v
             Err(code):
                 ()
-    var missing: U64 = 0
+    let mut missing: U64 = 0
     for n in 200..250:
         if !map.contains(&probe(n)):
             missing += 1
@@ -63,7 +63,7 @@ fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy):
                 entry.discard()
             Err(code):
                 ()
-    var left: U64 = 0
+    let mut left: U64 = 0
     for n in 0..200:
         if map.contains(&probe(n)):
             left += n

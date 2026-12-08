@@ -12,13 +12,13 @@ type Inputs:
 fn open_packet(dir: &Dir<Read>) -> Packet:
     let Ok(file): File<Read> = dir.open("value") else Err(error):
         unreachable
-    return Packet(move file)
+    return Packet(file)
 
 fn prepare(first: &Dir<Read>, second: &Dir<Read>) -> Inputs:
     return Inputs(open_packet(second), open_packet(first))
 
 fn observe(packet: Packet) -> U64:
-    let file = move packet.file
+    let file = packet.file
     let byte = file.next_byte()
     file.close()
     match byte:
@@ -29,8 +29,8 @@ fn observe(packet: Packet) -> U64:
 
 using prepare
 test fn owned(front: Packet, back: Packet) -> Result<(), Failure>:
-    testing.eq_u64(observe(move front), 33)?
-    return testing.eq_u64(observe(move back), 65)
+    testing.eq_u64(observe(front), 33)?
+    return testing.eq_u64(observe(back), 65)
 
 test fn number(first: U64) -> Result<(), Failure>:
     return testing.eq_u64(first, 33)

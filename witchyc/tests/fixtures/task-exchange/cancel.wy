@@ -27,7 +27,7 @@ type Reply:
 
 impl Discard for Command:
     fn discard(self: Command):
-        match move self:
+        match self:
             Add(amount):
                 return
             Read:
@@ -35,20 +35,20 @@ impl Discard for Command:
 
 impl Discard for Reply:
     fn discard(self: Reply):
-        match move self:
+        match self:
             Total(now):
                 return
 
 fn client(port: Port<Command, Reply>, amount: U64) -> U64 suspends:
-    var mine = move port
-    var seen: U64 = 0
+    let mut mine = port
+    let mut seen: U64 = 0
     match mine.call(Add(amount)):
         Ok(reply):
-            match move reply:
+            match reply:
                 Total(now):
                     seen = now
         Err(why):
-            match move why:
+            match why:
                 Cancelled(command):
                     command.discard()
                     seen = 800 + amount
@@ -68,12 +68,12 @@ fn client(port: Port<Command, Reply>, amount: U64) -> U64 suspends:
     return seen
 
 fn collect(group: &mut TaskGroup<U64>) -> U64 suspends:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     while group.len() > 0:
         match group.next():
             Ok(pair):
-                let (handle, ended) = move pair
-                match move ended:
+                let (handle, ended) = pair
+                match ended:
                     Completed(value):
                         sum += value
                     Unstarted:
@@ -83,7 +83,7 @@ fn collect(group: &mut TaskGroup<U64>) -> U64 suspends:
     return sum
 
 fn apply(world: &mut U64, command: Command) -> Reply:
-    match move command:
+    match command:
         Add(amount):
             *world = *world + amount
         Read:
@@ -91,21 +91,21 @@ fn apply(world: &mut U64, command: Command) -> Reply:
     return Total(*world)
 
 fn serve(own: &Allocator) -> Result<U64, U64> suspends:
-    var world: U64 = 0
-    var out: U64 = 0
-    using var desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
-        using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
+    let mut world: U64 = 0
+    let mut out: U64 = 0
+    using mut desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
+        using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
             let Ok(pa): Port<Command, Reply> = desk.port(own) else Err(code):
                 return Err(2)
-            let Ok(a): Handle = group.spawn(fn() -> U64: client(move pa, 1)) else Err(refused):
+            let Ok(a): Handle = group.spawn(fn() -> U64: client(pa, 1)) else Err(refused):
                 return Err(3)
             let Ok(pb): Port<Command, Reply> = desk.port(own) else Err(code):
                 return Err(2)
-            let Ok(b): Handle = group.spawn(fn() -> U64: client(move pb, 2)) else Err(refused):
+            let Ok(b): Handle = group.spawn(fn() -> U64: client(pb, 2)) else Err(refused):
                 return Err(3)
             let Ok(pc): Port<Command, Reply> = desk.port(own) else Err(code):
                 return Err(2)
-            let Ok(c): Handle = group.spawn(fn() -> U64: client(move pc, 4)) else Err(refused):
+            let Ok(c): Handle = group.spawn(fn() -> U64: client(pc, 4)) else Err(refused):
                 return Err(3)
             pass()
             if desk.len() != 2 || desk.ports() != 3:
@@ -115,17 +115,17 @@ fn serve(own: &Allocator) -> Result<U64, U64> suspends:
             pass()
             let Ok(first): (Ticket, Command) = desk.next() else Err(why):
                 return Err(4)
-            let (kept, command) = move first
-            let reply = apply(&mut world, move command)
+            let (kept, command) = first
+            let reply = apply(&mut world, command)
             group.cancel(a)
             pass()
-            desk.reply(kept, move reply)
+            desk.reply(kept, reply)
             // `b`'s command is reached here, and disposed of.
             match desk.try_next():
                 Ok(found):
-                    match move found:
+                    match found:
                         Some(pair):
-                            let (ticket, unexpected) = move pair
+                            let (ticket, unexpected) = pair
                             unexpected.discard()
                             return Err(11)
                         None:
@@ -141,17 +141,17 @@ fn serve(own: &Allocator) -> Result<U64, U64> suspends:
             // A ticket outlives its request: the slot is `d`'s now.
             let Ok(pd): Port<Command, Reply> = desk.port(own) else Err(code):
                 return Err(2)
-            let Ok(d): Handle = group.spawn(fn() -> U64: client(move pd, 8)) else Err(refused):
+            let Ok(d): Handle = group.spawn(fn() -> U64: client(pd, 8)) else Err(refused):
                 return Err(3)
             let Ok(second): (Ticket, Command) = desk.next() else Err(why):
                 return Err(4)
-            let (ticket, later) = move second
+            let (ticket, later) = second
             if ticket.slot != kept.slot || ticket.generation == kept.generation:
                 return Err(14)
             desk.reply(kept, Total(999))
             pass()
-            let answer = apply(&mut world, move later)
-            desk.reply(ticket, move answer)
+            let answer = apply(&mut world, later)
+            desk.reply(ticket, answer)
             out += collect(&mut group)
 
             // Shutting with requests waiting.
@@ -159,7 +159,7 @@ fn serve(own: &Allocator) -> Result<U64, U64> suspends:
                 let Ok(port): Port<Command, Reply> = desk.port(own) else Err(code):
                     return Err(2)
                 let size: U64 = *amount
-                let Ok(child): Handle = group.spawn(fn() -> U64: client(move port, size)) else Err(refused):
+                let Ok(child): Handle = group.spawn(fn() -> U64: client(port, size)) else Err(refused):
                     return Err(3)
             pass()
             desk.shut()
@@ -177,7 +177,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+    match run_local(&allocator, 16384, 16, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

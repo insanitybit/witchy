@@ -65,7 +65,7 @@ fn verify_approval(snapshot: WitnessSnapshot, name: &String, version: &String, d
 
 fn seal(claim: ReleaseClaim, proof: WitnessProof, package: Span, trust: &ReleaseTrust, output: &Console<Write>, signer: &Mldsa87Signer, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let empty: Vec<U8> = Vec.filled(allocator, 4627, 0)?
-    var signature = move empty
+    let mut signature = empty
     let signed = sign_witness(claim, proof, trust, now, signer, signature.as_mut_slice(), allocator)
     let emitted = emit(signed, proof, package, signature.as_slice(), output, now, allocator)
     signature.close()

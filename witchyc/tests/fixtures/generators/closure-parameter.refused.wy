@@ -8,7 +8,7 @@ gen fn steps(each: &fn(U64) -> (), count: U64) -> U64:
 
 fn main(console: Console<Write>):
     let log = fn(n: U64) -> (): console.print_int(n * 100)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in steps(&log, 3):
         total += i
     log(total)

@@ -3,7 +3,7 @@
 import console
 
 gen fn halves(n: U64) -> U64:
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < n:
         let b = U8.truncate(i * 37)
         let w = U8.to_u64(b)
@@ -11,7 +11,7 @@ gen fn halves(n: U64) -> U64:
         if w >= 0:
             yield w
 fn main(console: Console<Write>):
-    var t: U64 = 0
+    let mut t: U64 = 0
     for x in halves(10):
         t += x
     console.print_int(t)

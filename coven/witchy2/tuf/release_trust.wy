@@ -27,7 +27,7 @@ pub sealed type ReleaseTrust:
 pub fn read_release_trust(input: &String, pin: &[U8; 48], allocator: &Allocator) -> Result<ReleaseTrust, ReleaseError>:
     if input.byte_len() > 262144:
         return Err(InvalidTrust)
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(error) = crypto.sha384(input.as_bytes(), digest.slice_mut()):
         return Err(EvidenceResourceFailure)
     for i in 0..48:
@@ -44,7 +44,7 @@ pub fn parse_release_trust(input: &String, allocator: &Allocator) -> Result<Rele
     if let Err(error) = checked:
         parsed.discard()
         return Err(error)
-    return Ok(ReleaseTrust(move parsed))
+    return Ok(ReleaseTrust(parsed))
 
 pub fn parse_release_json(input: &String, allocator: &Allocator) -> Result<Json, U64>:
     return json_sorted_tree(input, allocator)
@@ -87,15 +87,15 @@ pub fn declared_integer(object: &Json, name: Text) -> Result<U64, U64>:
             return Err(1)
 
 pub fn digest_text(bytes: &[U8], allocator: &Allocator) -> Result<String, U64>:
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(error) = crypto.sha384(bytes, digest.slice_mut()):
         return Err(1)
     let made = String.with_capacity(allocator, 103)?
-    var output = move made
+    let mut output = made
     if let Err(code) = write_digest(&mut output, digest.slice(), allocator):
         output.close()
         return Err(code)
-    return Ok(move output)
+    return Ok(output)
 
 fn write_digest(output: &mut String, digest: &[U8], allocator: &Allocator) -> Result<(), U64>:
     output.push_text(allocator, "sha384:")?
@@ -105,7 +105,7 @@ pub fn digest_json(value: &Json, allocator: &Allocator) -> Result<String, U64>:
     let encoded = release_json(value, allocator)?
     let digest = digest_text(encoded.as_bytes(), allocator)
     encoded.close()
-    return move digest
+    return digest
 
 fn check_trust(document: &Json, allocator: &Allocator) -> Result<(), ReleaseError>:
     let Ok(format): &String = string_field(document, "format") else Err(code):
@@ -172,7 +172,7 @@ fn check_history(history: &Json, active: &Json) -> Result<(), ReleaseError>:
         Array(entries):
             if entries.len() > 16:
                 return Err(InvalidTrust)
-            var previous: U64 = 0
+            let mut previous: U64 = 0
             for entry in entries:
                 let next = historical_revision(entry, registry, origin)?
                 if next <= previous || next >= revision:
@@ -281,12 +281,12 @@ impl ReleaseTrust:
             Object(entries):
                 let Ok(empty): Vec<U8> = Vec.filled(allocator, (entries.len() + 1) * 48, 0) else Err(code):
                     return Err(EvidenceResourceFailure)
-                var fingerprints = move empty
+                let mut fingerprints = empty
                 let checked = hash_authority_keys(self, entries, fingerprints.as_mut_slice(), allocator)
                 if let Err(error) = checked:
                     fingerprints.close()
                     return Err(error)
-                return Ok(move fingerprints)
+                return Ok(fingerprints)
             _:
                 return Err(InvalidTrust)
 
@@ -317,7 +317,7 @@ impl ReleaseTrust:
         return decode_field(&(*self).document, "witness", allocator, 2592)
 
     pub fn close(self: ReleaseTrust):
-        let ReleaseTrust(document) = move self
+        let ReleaseTrust(document) = self
         document.discard()
 
 fn hash_authority_keys(trust: &ReleaseTrust, entries: &Vec<Member>, output: &mut [U8], allocator: &Allocator) -> Result<(), ReleaseError>:
@@ -327,7 +327,7 @@ fn hash_authority_keys(trust: &ReleaseTrust, entries: &Vec<Member>, output: &mut
     witness.close()
     if let Err(error) = hashed:
         return Err(EvidenceResourceFailure)
-    var at: U64 = 48
+    let mut at: U64 = 48
     for entry in entries:
         let Ok(encoded): &String = entry.value.text() else Err(code):
             return Err(InvalidTrust)

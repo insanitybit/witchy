@@ -5,7 +5,7 @@ import net
 import console
 
 fn report(console: &Console<Write>, result: Result<Socket, NetError>):
-    match move result:
+    match result:
         Ok(socket):
             console.line("connected")
             socket.close()

@@ -15,7 +15,7 @@ type Quad derive(keys.Key, keys.Fed):
 fn main(console: Console<Write>):
     let q = Quad(a: U32.truncate(50462976), b: U32.truncate(117835012), c: U32.truncate(185207048), d: U32.truncate(252579084))
     console.print_int(hash_key(&q, Reference(0)))
-    var w = HashState.start(Reference(0))
+    let mut w = HashState.start(Reference(0))
     w.word(506097522914230528, 8)
     w.word(1084818905618843912, 8)
     console.print_int(w.finish())

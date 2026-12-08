@@ -3,11 +3,11 @@ import text
 
 pub fn challenge_plan(release: Bool, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 2048)?
-    var plan = move empty
+    let mut plan = empty
     if let Err(code) = steps(&mut plan, release, allocator):
         plan.close()
         return Err(code)
-    return Ok(move plan)
+    return Ok(plan)
 
 fn steps(plan: &mut String, release: Bool, allocator: &Allocator) -> Result<(), U64>:
     plan.push_text(allocator, "expect\trelease policy changed during challenge issuance\tSELECT EXISTS(SELECT document FROM policy WHERE singleton=1 AND CAST(document AS TEXT)=json_extract(CAST(:blob AS TEXT),'$.policy'))\n")?

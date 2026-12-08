@@ -6,7 +6,7 @@ fn count_nines(bytes: &[U8]) -> U64:
     ensures true
     proof:
         auto
-    var found: U64 = 0
+    let mut found: U64 = 0
     for i in 0..bytes.len():
         if bytes[i] == 9:
             return i

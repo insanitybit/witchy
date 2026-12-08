@@ -24,18 +24,18 @@ fn number(row: &Vec<U64>, index: U64) -> U64:
 
 // Where each bracket's partner is; other commands hold their own index.
 fn partners(allocator: &Allocator, code: &Vec<U8>) -> Result<Vec<U64>, Fault>:
-    var jumps: Vec<U64> = match Vec.filled(allocator, code.len(), 0):
+    let mut jumps: Vec<U64> = match Vec.filled(allocator, code.len(), 0):
         Ok(made):
-            move made
+            made
         Err(reason):
             return Err(NoRoom)
-    var open: Vec<U64> = match Vec.with_capacity(allocator, 8):
+    let mut open: Vec<U64> = match Vec.with_capacity(allocator, 8):
         Ok(made):
-            move made
+            made
         Err(reason):
             jumps.close()
             return Err(NoRoom)
-    var fault: U64 = 0
+    let mut fault: U64 = 0
     for index in 0..code.len():
         let command = byte(code, index)
         if command == '[':
@@ -62,12 +62,12 @@ fn partners(allocator: &Allocator, code: &Vec<U8>) -> Result<Vec<U64>, Fault>:
     if fault == 2:
         jumps.close()
         return Err(Unmatched)
-    return Ok(move jumps)
+    return Ok(jumps)
 
 fn run(console: &Console<Write>, code: &Vec<U8>, jumps: &Vec<U64>, cells: &mut Vec<U64>) -> Result<U64, Fault>:
-    var at: U64 = 0
-    var head: U64 = 0
-    var steps: U64 = 0
+    let mut at: U64 = 0
+    let mut head: U64 = 0
+    let mut steps: U64 = 0
     while at < code.len():
         let command = byte(code, at)
         if head >= cells.len():
@@ -99,9 +99,9 @@ fn run(console: &Console<Write>, code: &Vec<U8>, jumps: &Vec<U64>, cells: &mut V
     return Ok(steps)
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
-    var code: Vec<U8> = match Vec.with_capacity(&allocator, 64):
+    let mut code: Vec<U8> = match Vec.with_capacity(&allocator, 64):
         Ok(made):
-            move made
+            made
         Err(reason):
             return
     while true:
@@ -116,9 +116,9 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     match partners(&allocator, &code):
         Ok(jumps):
             let tape: Result<Vec<U64>, U64> = Vec.filled(&allocator, 300, 0)
-            match move tape:
+            match tape:
                 Ok(made):
-                    var cells: Vec<U64> = move made
+                    let mut cells: Vec<U64> = made
                     match run(&console, &code, &jumps, &mut cells):
                         Ok(steps):
                             console.line("")

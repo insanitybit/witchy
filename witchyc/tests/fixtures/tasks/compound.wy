@@ -13,13 +13,13 @@ fn bump(v: &mut U64, by: U64) -> U64  suspends:
     return old
 
 fn run(console: &Console<Write>, allocator: &Allocator)  suspends:
-    var y: U64 = 2
+    let mut y: U64 = 2
     y += bump(&mut y, 5)
     console.print_int(y)
-    var p = P(1, 2)
+    let mut p = P(1, 2)
     p.a *= bump(&mut p.a, 10)
     console.print_int(p.a)
-    var arr: [U64; 2] = [3, 4]
+    let mut arr: [U64; 2] = [3, 4]
     arr[1] -= bump(&mut arr[1], 100)
     console.print_int(arr[1])
 
@@ -31,10 +31,10 @@ fn work(env: TaskEnvZ) suspends:
     run(&env.console, &env.allocator)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 4096, work, TaskEnvZ(move console, move allocator)) else Err(back):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, work, TaskEnvZ(console, allocator)) else Err(back):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

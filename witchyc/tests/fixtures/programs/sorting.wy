@@ -5,15 +5,15 @@ import "../../../library/wasm-string.wy"
 import "../../../library/wasm-vec.wy"
 
 fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
-    var made = String.new(allocator)?
+    let mut made = String.new(allocator)?
     if let Err(_) = made.push_text(allocator, value):
         made.close()
         return Err(1)
-    return Ok(move made)
+    return Ok(made)
 
 fn add(names: &mut Vec<String>, allocator: &Allocator, value: Text) -> Result<(), U64>:
     let name = text(allocator, value)?
-    match names.push_mut(allocator, move name):
+    match names.push_mut(allocator, name):
         Ok(done):
             return Ok(())
         Err(back):
@@ -30,12 +30,12 @@ fn fill(names: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     return add(names, allocator, "cherry")
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var numbers: Vec<U64> = match Vec.with_capacity(&allocator, 0):
+    let mut numbers: Vec<U64> = match Vec.with_capacity(&allocator, 0):
         Ok(made):
-            move made
+            made
         Err(code):
             return
-    var seed: U64 = 12345
+    let mut seed: U64 = 12345
     for step in 0..1000:
         seed = (seed * 1103515245 + 12345) % 2147483648
         match numbers.push_mut(&allocator, seed % 1000):
@@ -58,9 +58,9 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.line("short")
     numbers.close()
-    var names: Vec<String> = match Vec.with_capacity(&allocator, 0):
+    let mut names: Vec<String> = match Vec.with_capacity(&allocator, 0):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     match fill(&mut names, &allocator):

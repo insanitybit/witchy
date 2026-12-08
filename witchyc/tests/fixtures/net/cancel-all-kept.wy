@@ -13,7 +13,7 @@ fn stubborn(clock: Clock) suspends:
     let w1 = pause_for(far)
     let w2 = pause_for(a)
     let w3 = pause_for(b)
-    var w4 = pause_for(b)
+    let mut w4 = pause_for(b)
     while clock.now_ms() < start + 100:
         w4 = pause_for(b)
     if clock.now_ms() - start < 1000:
@@ -27,23 +27,23 @@ fn stubborn(clock: Clock) suspends:
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
     let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
     match Task.spawn(&allocator, 4096, stubborn, clock.share()):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(started):
                     reported += started.reported
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(input):
             reported += 0
     reported += waiting.cancel_all(&allocator)
     console.print_int(waiting.len())
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while waiting.len() > 0 && rounds < 20:
         let stepped = waiting.step_ready(&allocator, &listener)
         reported += stepped.reported

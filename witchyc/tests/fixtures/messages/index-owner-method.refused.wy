@@ -8,11 +8,11 @@ import hash
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(e):
         return
-    var v = move made
+    let mut v = made
     let Ok(k): String = String.new(&allocator) else Err(e):
         v.discard()
         return
-    var key = move k
+    let mut key = k
     let same = v[0].eq(&key)
     key.close()
     v.discard()

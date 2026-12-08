@@ -34,7 +34,7 @@ fn verify_with_reserved(repo: Repository, initial: &String, pin: &[U8; 48], trus
 fn read_timestamp(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, now: U64, reserved: &[U8], allocator: &Allocator) -> Result<PublicationResult, PublicationError>:
     let path = literal_path(allocator, "metadata/timestamp.json")?
     let read = read_text_object(repo.incoming, &path, metadata_limit(Timestamp), allocator)
-    let Ok(timestamp): String = move read else Err(error):
+    let Ok(timestamp): String = read else Err(error):
         path.close()
         return Err(error)
     let checked = read_snapshot(repo, root, trust, &timestamp, now, reserved, allocator)
@@ -47,7 +47,7 @@ fn read_snapshot(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, tim
     let reference = timestamp_link(timestamp, allocator)?
     let path = metadata_path(allocator, reference.version(), "snapshot")?
     let read = read_immutable(repo, &path, metadata_limit(Snapshot), allocator)
-    let Ok(snapshot): String = move read else Err(error):
+    let Ok(snapshot): String = read else Err(error):
         path.close()
         return Err(error)
     let checked = read_targets(repo, root, trust, timestamp, &snapshot, &reference, now, reserved, allocator)
@@ -73,7 +73,7 @@ fn read_targets(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, time
     let reference = found?
     let path = metadata_path(allocator, reference.version(), "targets")?
     let read = read_immutable(repo, &path, metadata_limit(Targets), allocator)
-    let Ok(targets): String = move read else Err(error):
+    let Ok(targets): String = read else Err(error):
         path.close()
         return Err(error)
     let checked = read_history(repo, root, trust, Candidate(timestamp, snapshot, &targets), now, reserved, allocator)
@@ -107,7 +107,7 @@ fn read_history(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, cand
     let path = literal_path(allocator, "metadata/timestamp.json")?
     let read = read_text_object(repo.published, &path, metadata_limit(Timestamp), allocator)
     path.close()
-    match move read:
+    match read:
         Ok(previous):
             let result = with_history(repo, root, trust, candidate, &previous, now, reserved, allocator)
             previous.close()
@@ -123,7 +123,7 @@ fn with_history(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, cand
     let path = metadata_path(allocator, reference.version(), "snapshot")?
     let read = read_text_object(repo.published, &path, metadata_limit(Snapshot), allocator)
     path.close()
-    let Ok(snapshot): String = move read else Err(error):
+    let Ok(snapshot): String = read else Err(error):
         return Err(PriorGenerationInvalid)
     let history = Published(PreviousGeneration(previous, &snapshot))
     let result = verify_candidate(repo, root, trust, candidate, history, now, reserved, allocator)
@@ -132,7 +132,7 @@ fn with_history(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, cand
 
 fn verify_candidate(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, candidate: Candidate, history: History, now: U64, reserved: &[U8], allocator: &Allocator) -> Result<PublicationResult, PublicationError>:
     let verified = verify_reserved_generation(root, candidate.timestamp, candidate.snapshot, candidate.targets, history, now, reserved, allocator)
-    let Ok(generation): VerifiedTopLevel = move verified else Err(error):
+    let Ok(generation): VerifiedTopLevel = verified else Err(error):
         if let InvalidHistory = error:
             return Err(PriorGenerationInvalid)
         return Err(CandidateGenerationInvalid)

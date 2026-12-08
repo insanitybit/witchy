@@ -10,7 +10,7 @@ fn write(word: &mut Usize):
     *word = Usize.checked(31)
 
 fn main(out: Console<Write>):
-    var row = Words(8, 23, 14)
+    let mut row = Words(8, 23, 14)
     write(&mut row.second)
     out.print_int(read(&row))
     out.print_int(row.first + row.third)

@@ -7,7 +7,7 @@ import vec
 fn complement(byte: U8) -> U8:
     let table: Text = "TVGHEFCDIJMLKNOPQYSAABWXRZ"
     let value = U8.to_u64(byte)
-    var index: U64 = 99
+    let mut index: U64 = 99
     if value >= 65 && value <= 90:
         index = value - 65
     else if value >= 97 && value <= 122:
@@ -22,7 +22,7 @@ fn complement(byte: U8) -> U8:
 
 // The sequence held so far, reversed and complemented, in lines of 60; then it is emptied.
 fn flush(console: &Console<Write>, sequence: &mut Vec<U8>):
-    var written: U64 = 0
+    let mut written: U64 = 0
     while sequence.len() > 0:
         match sequence.take_last_mut():
             Ok(byte):
@@ -38,9 +38,9 @@ fn flush(console: &Console<Write>, sequence: &mut Vec<U8>):
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 4096) else Err(code):
         return
-    var sequence = move made
-    var in_header = false
-    var going = true
+    let mut sequence = made
+    let mut in_header = false
+    let mut going = true
     while going:
         match input.read_byte():
             Ok(byte):

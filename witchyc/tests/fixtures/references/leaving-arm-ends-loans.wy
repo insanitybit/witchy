@@ -5,7 +5,7 @@ import span
 import string
 
 fn first(allocator: &Allocator) -> Result<U64, U64>:
-    using var request: String = String.new(allocator)?:
+    using mut request: String = String.new(allocator)?:
         let _ = request.push_text(allocator, "12 34")
         let words = request.span()
         match words.split(32):

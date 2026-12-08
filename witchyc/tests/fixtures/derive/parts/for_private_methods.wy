@@ -24,7 +24,7 @@ pub derive Stat:
 pub derive Inst:
     impl Make<For> for Self:
         fn made(self: &Self, base: For) -> For:
-            var t = base
+            let mut t = base
             t.set((*self).a)
             return t
 

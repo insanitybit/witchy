@@ -15,7 +15,7 @@ pub type Response:
 
 impl Response:
     pub fn close(response: Response):
-        let Response(status, body) = move response
+        let Response(status, body) = response
         body.close()
 
 pub type HttpError:
@@ -33,7 +33,7 @@ pub sealed type ResponseHeaders:
 pub fn response_headers(allocator: &Allocator) -> Result<ResponseHeaders, HttpError>:
     let Ok(encoded): String = String.new(allocator) else Err(code):
         return Err(OutOfMemory)
-    return Ok(ResponseHeaders(move encoded))
+    return Ok(ResponseHeaders(encoded))
 
 impl ResponseHeaders:
     // A refused field leaves the already-staged fields intact.
@@ -60,13 +60,13 @@ impl ResponseHeaders:
     pub fn add_text(self: &mut ResponseHeaders, allocator: &Allocator, name: &str, value: &str) -> Result<(), HttpError>:
         let Ok(empty): String = String.new(allocator) else Err(code):
             return Err(OutOfMemory)
-        var field = move empty
+        let mut field = empty
         let result = add_text_field(self, allocator, &mut field, name, value)
         field.close()
         return result
 
     pub fn close(self: ResponseHeaders):
-        let ResponseHeaders(encoded) = move self
+        let ResponseHeaders(encoded) = self
         encoded.close()
 
 fn add_text_field(headers: &mut ResponseHeaders, allocator: &Allocator, field: &mut String, name: &str, value: &str) -> Result<(), HttpError>:
@@ -120,7 +120,7 @@ pub sealed type RequestHeaders:
 pub fn request_headers(allocator: &Allocator) -> Result<RequestHeaders, HttpError>:
     let Ok(encoded): String = String.new(allocator) else Err(code):
         return Err(OutOfMemory)
-    return Ok(RequestHeaders(move encoded, false))
+    return Ok(RequestHeaders(encoded, false))
 
 impl RequestHeaders:
     pub fn add(self: &mut RequestHeaders, allocator: &Allocator, name: &str, value: Span) -> Result<(), HttpError>:
@@ -155,7 +155,7 @@ impl RequestHeaders:
         return (*self).encoded.as_str()
 
     pub fn close(self: RequestHeaders):
-        let RequestHeaders(encoded, has_content_type) = move self
+        let RequestHeaders(encoded, has_content_type) = self
         encoded.close()
 
 // Encode one HTTP/1.1 exchange. For POST, the caller sends exactly the declared length.
@@ -180,14 +180,14 @@ pub fn request_head_str(allocator: &Allocator, kind: RequestKind, host: &str, pa
     let fields = (*headers).encoded.as_str()
     let Ok(empty): String = String.new(allocator) else Err(code):
         return Err(OutOfMemory)
-    var head = move empty
+    let mut head = empty
     if let Err(reason) = append_request_head(&mut head, allocator, kind, host, path, fields):
         head.close()
         return Err(OutOfMemory)
     if head.byte_len() > 32768:
         head.close()
         return Err(Malformed)
-    return Ok(move head)
+    return Ok(head)
 
 fn append_request_head(head: &mut String, allocator: &Allocator, kind: RequestKind, host: &str, path: &str, fields: &str) -> Result<(), U64>:
     match kind:
@@ -240,11 +240,11 @@ fn encode_response_head(allocator: &Allocator, version: ResponseVersion, status:
             return Err(Malformed)
     let Ok(empty): String = String.new(allocator) else Err(code):
         return Err(OutOfMemory)
-    var head = move empty
+    let mut head = empty
     if let Err(code) = append_response_head(&mut head, allocator, version, status, content_type, length, extra):
         head.close()
         return Err(OutOfMemory)
-    return Ok(move head)
+    return Ok(head)
 
 fn append_response_head(head: &mut String, allocator: &Allocator, version: ResponseVersion, status: U64, content_type: &str, length: U64, extra: &str) -> Result<(), U64>:
     let prefix: &str = match version:
@@ -270,7 +270,7 @@ pub fn parse(response: &String, allocator: &Allocator) -> Result<Response, HttpE
     let parts = head(response.span())?
     let Ok(body): String = parts.body.to_string(allocator) else Err(code):
         return Err(OutOfMemory)
-    return Ok(Response(parts.status, move body))
+    return Ok(Response(parts.status, body))
 
 pub type Head = .{status: U64, headers: Span, body: Span}
 pub type RequestHead = .{method: Span, target: Span, headers: Span, body: Span}
@@ -298,10 +298,10 @@ pub fn request(text: Span) -> Result<RequestHead, HttpError>:
 // The value of the first header called `name` (any case), without the spaces around it.
 // Err(1): there is none.
 pub fn header(headers: Span, name: &str) -> Result<Span, U64>:
-    var rest = headers
-    var going = !rest.is_empty()
+    let mut rest = headers
+    let mut going = !rest.is_empty()
     while going:
-        var line = rest
+        let mut line = rest
         match rest.split(10):
             Ok(halves):
                 line = halves.head
@@ -312,7 +312,7 @@ pub fn header(headers: Span, name: &str) -> Result<Span, U64>:
         match line.split(58):
             Ok(pair):
                 if pair.head.trim().equals_text_ignore_ascii_case(name):
-                    var value = pair.tail.trim()
+                    let mut value = pair.tail.trim()
                     // A line ends in CRLF: the CR stays on the value.
                     if value.byte_or_end(value.len() - 1) == 13:
                         value = value.part(0, value.len() - 1).trim()
@@ -336,12 +336,12 @@ pub fn https_host_status(headers: Span, authority: Span) -> U64:
     return host_status_with_default(headers, authority, ":443")
 
 fn host_status_with_default(headers: Span, authority: Span, default_port: &str) -> U64:
-    var found: U64 = 0
-    var value = headers.part(0, 0)
-    var rest = headers
-    var going = !rest.is_empty()
+    let mut found: U64 = 0
+    let mut value = headers.part(0, 0)
+    let mut rest = headers
+    let mut going = !rest.is_empty()
     while going:
-        var line = rest
+        let mut line = rest
         match rest.split(10):
             Ok(halves):
                 line = halves.head
@@ -384,7 +384,7 @@ pub fn request_on(socket: &Socket, text: Span) -> Result<RequestHead, U64>:
         return Err(400)
     if head.target.byte_or_end(0) != 47:
         return Err(400)
-    var authority: [U8; 64] = [0; 64]
+    let mut authority: [U8; 64] = [0; 64]
     let length = socket.accepted_on(authority.slice_mut())
     let status = host_status(head.headers, Span.of(authority.slice().part(0, length)))
     if status != 0:
@@ -417,7 +417,7 @@ pub capability Fetch:
 pub fn fetcher(net: &Net, address: Text, host: Text) -> Result<Fetch, HttpError>:
     match net.only(address):
         Ok(narrowed):
-            return Ok(Fetch(move narrowed, address, host))
+            return Ok(Fetch(narrowed, address, host))
         Err(failure):
             return Err(Connect(failure))
 
@@ -436,7 +436,7 @@ pub fn get(net: &Net, allocator: &Allocator, address: &str, host: &str, path: &s
         return Err(Connect(Io))
     let response = receive(&socket, allocator)
     socket.close()
-    return move response
+    return response
 
 let GET_HEAD_BYTES = 16384
 let GET_BODY_BYTES = 16777216
@@ -444,28 +444,28 @@ let GET_BODY_BYTES = 16777216
 fn receive(socket: &Socket, allocator: &Allocator) -> Result<Response, HttpError>:
     let Ok(workspace): Vec<U8> = Vec.filled(allocator, GET_HEAD_BYTES, 0) else Err(code):
         return Err(OutOfMemory)
-    var head = move workspace
+    let mut head = workspace
     let result = receive_body(socket, allocator, head.as_mut_slice())
     head.close()
-    return move result
+    return result
 
 fn receive_body(socket: &Socket, allocator: &Allocator, head: &mut [U8]) -> Result<Response, HttpError>:
-    var body: Vec<U8> = Vec.new()
+    let mut body: Vec<U8> = Vec.new()
     let Ok(status): U64 = decode_body(socket, allocator, head, &mut body) else Err(reason):
         body.close()
         return Err(reason)
-    match String.from_utf8(move body):
+    match String.from_utf8(body):
         Ok(text):
-            return Ok(Response(status, move text))
+            return Ok(Response(status, text))
         Err(raw):
             raw.close()
             return Err(Connect(NotText))
 
 fn decode_body(socket: &Socket, allocator: &Allocator, head: &mut [U8], body: &mut Vec<U8>) -> Result<U64, HttpError>:
-    var decoder = http_framing.response_decoder()
-    var input: [U8; 256] = [0; 256]
-    var chunk: [U8; 256] = [0; 256]
-    var line: [U8; 256] = [0; 256]
+    let mut decoder = http_framing.response_decoder()
+    let mut input: [U8; 256] = [0; 256]
+    let mut chunk: [U8; 256] = [0; 256]
+    let mut line: [U8; 256] = [0; 256]
     while !decoder.complete():
         let Ok(count): U64 = socket.read_some(input.slice_mut()) else Err(failure):
             return Err(Connect(failure))

@@ -27,14 +27,14 @@ fn read_field(value: &U64) -> U64:
     return *loan
 
 fn main(out: Console<Write>, a: Allocator):
-    var local: U64 = 17
+    let mut local: U64 = 17
     write_field(&mut local)
     out.print_int(read_field(&local))
     let made: Result<Box<U64>, U64> = memory.try_box(&a, 12)
-    match move made:
+    match made:
         Ok(item):
-            var owner = move item
+            let mut owner = item
             change(&mut owner)
-            out.print_int(memory.unbox(move owner))
+            out.print_int(memory.unbox(owner))
         Err(original):
             out.print_int(original)

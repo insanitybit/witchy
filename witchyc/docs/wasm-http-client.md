@@ -12,7 +12,7 @@ fn load_user(api: &mut HttpClient, id: U64) -> Result<User, ClientError> suspend
 ## Making a client
 
 ```
-let client = HttpClient.new(&net, "https://api.example.test", move roots, &rand, &clock, &allocator, client_config())
+let client = HttpClient.new(&net, "https://api.example.test", roots, &rand, &clock, &allocator, client_config())
 ```
 
 | Argument | What it is for |

@@ -32,7 +32,7 @@ fn refused_postcondition_proof_points_at_the_return_and_names_the_clause() {
 fn refused_vacant_discard_names_the_owner() {
     assert_refused_proof_at(
         "vacant-discard/possibly-full.refused.wy",
-        "12:24",
+        "12:19",
         "`held` may still hold an owner here",
     );
 }

@@ -3,13 +3,13 @@ fn bad(old: Box<U64>, a: &Allocator):
     proof:
         auto
     let address = memory.ptr_address(memory.as_ptr(&old))
-    let _ = memory.unbox(move old)
+    let _ = memory.unbox(old)
     let replacement: Result<Box<U64>, U64> = memory.try_box(a, 7)
-    match move replacement:
+    match replacement:
         Ok(current):
             if memory.ptr_address(memory.as_ptr(&current)) == address:
                 memory.raw_ref(&current, address)
-            memory.unbox(move current)
+            memory.unbox(current)
         Err(original):
             return
 

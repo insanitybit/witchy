@@ -15,7 +15,7 @@ let HISTORY_BYTES = 2113728
 pub fn persist_checkpoint(history: Bool, cache: Dir<Read>, input: &Console<Read>, output: &Console<Write>, destination: File<Write>, allocator: &Allocator):
     let staged = stage_checkpoint(history, &cache, input, &destination, allocator)
     cache.close()
-    finish_checkpoint(move destination, output, staged)
+    finish_checkpoint(destination, output, staged)
 
 pub fn finish_checkpoint(destination: File<Write>, output: &Console<Write>, staged: Result<Bool, U64>):
     match staged:
@@ -36,7 +36,7 @@ fn stage_checkpoint(history: Bool, cache: &Dir<Read>, input: &Console<Read>, des
     let request = read_signing_request(input, allocator)?
     let decoded = decode_checkpoint(history, &request, input, allocator)
     request.discard()
-    let Ok(checkpoint): String = move decoded else Err(code):
+    let Ok(checkpoint): String = decoded else Err(code):
         return Err(code)
     let staged = compare_and_stage(history, cache, &checkpoint, destination, allocator)
     checkpoint.close()
@@ -59,7 +59,7 @@ fn decode_checkpoint(history: Bool, request: &Json, input: &Console<Read>, alloc
     let timestamp_text = string_field(request, "timestamp")?
     let timestamp_pin = timestamp_text.span()
     let empty = timestamp_pin.part(0, 0)
-    var pins = CheckpointPins(timestamp_pin, empty, empty)
+    let mut pins = CheckpointPins(timestamp_pin, empty, empty)
     if history:
         let root_text = string_field(request, "root")?
         let snapshot_text = string_field(request, "snapshot")?
@@ -68,7 +68,7 @@ fn decode_checkpoint(history: Bool, request: &Json, input: &Console<Read>, alloc
     let wire = Span.of(bytes.as_slice())
     let material = encode_checkpoint(history, pins, version, wire.part(0, root_size), wire.part(root_size, root_size + stamp_size), wire.part(root_size + stamp_size, wire.len()), allocator)
     bytes.close()
-    return move material
+    return material
 
 pub type CheckpointPins:
     timestamp: Span
@@ -76,7 +76,7 @@ pub type CheckpointPins:
     snapshot: Span
 
 pub fn encode_checkpoint(history: Bool, pins: CheckpointPins, version: U64, root: Span, timestamp: Span, snapshot: Span, allocator: &Allocator) -> Result<String, U64>:
-    using var checkpoint: String = String.with_capacity(allocator, 128 + timestamp.len() + snapshot.len())?:
+    using mut checkpoint: String = String.with_capacity(allocator, 128 + timestamp.len() + snapshot.len())?:
         checkpoint.push_u64(allocator, version)?
         checkpoint.push_text(allocator, "\n")?
         require_pin(pins.timestamp, timestamp, allocator)?
@@ -89,7 +89,7 @@ pub fn encode_checkpoint(history: Bool, pins: CheckpointPins, version: U64, root
             checkpoint.push_text(allocator, "\n")?
         checkpoint.push_utf8_slice(allocator, timestamp.as_bytes())?
         checkpoint.push_utf8_slice(allocator, snapshot.as_bytes())?
-        return Ok(move checkpoint)
+        return Ok(checkpoint)
 
 fn require_pin(expected: Span, material: Span, allocator: &Allocator) -> Result<(), U64>:
     let digest = digest_text(material.as_bytes(), allocator)?
@@ -112,7 +112,7 @@ pub fn compare_and_stage(history: Bool, cache: &Dir<Read>, checkpoint: &String, 
 
 fn already_saved(cache: &Dir<Read>, name: Text, checkpoint: &String, limit: U64, allocator: &Allocator) -> Result<Bool, U64>:
     let opened = cache.open(name)
-    match move opened:
+    match opened:
         Ok(file):
             let result = compare_file(&file, checkpoint, limit, allocator)
             file.close()
@@ -123,7 +123,7 @@ fn already_saved(cache: &Dir<Read>, name: Text, checkpoint: &String, limit: U64,
             return Err(1)
 
 fn compare_file(file: &File<Read>, checkpoint: &String, limit: U64, allocator: &Allocator) -> Result<Bool, U64>:
-    using var prior: Vec<U8> = Vec.filled(allocator, limit, 0)?:
+    using mut prior: Vec<U8> = Vec.filled(allocator, limit, 0)?:
         let Ok(size): U64 = file.read_to_end_into(prior.as_mut_slice()) else Err(error):
             return Err(1)
         return Ok(Span.of(prior.as_slice().part(0, size)).same(checkpoint.span()))

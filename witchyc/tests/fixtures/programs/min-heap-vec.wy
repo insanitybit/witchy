@@ -4,7 +4,7 @@ import console
 import vec
 
 fn sift_up(items: &mut Vec<U64>, start: U64):
-    var at = start
+    let mut at = start
     while at > 0:
         let parent = (at - 1) / 2
         if items[parent] <= items[at]:
@@ -15,13 +15,13 @@ fn sift_up(items: &mut Vec<U64>, start: U64):
         at = parent
 
 fn sift_down(items: &mut Vec<U64>):
-    var at: U64 = 0
+    let mut at: U64 = 0
     let n = items.len()
     while true:
         let left = at * 2 + 1
         if left >= n:
             return
-        var smallest = left
+        let mut smallest = left
         let right = left + 1
         if right < n && items[right] < items[left]:
             smallest = right
@@ -51,10 +51,10 @@ fn pop(items: &mut Vec<U64>) -> Result<U64, U64>:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 8) else Err(c):
         return
-    var heap = move made
+    let mut heap = made
     for x in [9, 4, 7, 1, 8, 2, 6, 3, 5, 0]:
         push(&mut heap, &allocator, *x)
-    var out: U64 = 0
+    let mut out: U64 = 0
     while true:
         match pop(&mut heap):
             Ok(v):

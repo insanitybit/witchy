@@ -22,48 +22,48 @@ fn quick(own: Allocator) -> U64 suspends:
     return 5
 
 fn show(ended: Ended<U64>) -> U64:
-    match move ended:
+    match ended:
         Completed(value):
             return value
         Unstarted:
             return 1
 
 fn body(own: &Allocator) -> Result<(), U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 2048)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 2048)?:
         // 1. Stopped before its first step.
         let a = own.share()
-        let Ok(unstarted): Handle = group.spawn(fn() -> U64: wait_forever(move a)) else Err(refused):
+        let Ok(unstarted): Handle = group.spawn(fn() -> U64: wait_forever(a)) else Err(refused):
             return Err(1)
         group.cancel(unstarted)
         match group.join(unstarted):
             Ok(ended):
-                report(show(move ended))
+                report(show(ended))
             Err(why):
                 return Err(2)
         // 2. Stopped while it waits: it is stepped first, so that it waits.
         let b = own.share()
-        let Ok(waiting): Handle = group.spawn(fn() -> U64: wait_forever(move b)) else Err(refused):
+        let Ok(waiting): Handle = group.spawn(fn() -> U64: wait_forever(b)) else Err(refused):
             return Err(3)
         let c = own.share()
-        let Ok(done): Handle = group.spawn(fn() -> U64: quick(move c)) else Err(refused):
+        let Ok(done): Handle = group.spawn(fn() -> U64: quick(c)) else Err(refused):
             return Err(4)
         match group.join(done):
             Ok(ended):
-                report(show(move ended) * 100)
+                report(show(ended) * 100)
             Err(why):
                 return Err(5)
         group.cancel(waiting)
         group.cancel(waiting)
         match group.join(waiting):
             Ok(ended):
-                report(show(move ended) * 100000)
+                report(show(ended) * 100000)
             Err(why):
                 return Err(6)
         // 3. Finished before the request.
         let d = own.share()
-        let Ok(early): Handle = group.spawn(fn() -> U64: quick(move d)) else Err(refused):
+        let Ok(early): Handle = group.spawn(fn() -> U64: quick(d)) else Err(refused):
             return Err(7)
-        var spins: U64 = 0
+        let mut spins: U64 = 0
         while spins < 4:
             match group.finished(early):
                 Ok(finished):
@@ -76,15 +76,15 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
         group.cancel(early)
         match group.join(early):
             Ok(ended):
-                report(show(move ended) * 100000000)
+                report(show(ended) * 100000000)
             Err(why):
                 return Err(9)
         // 4. Left waiting when the block ends.
         let e = own.share()
-        let Ok(left): Handle = group.spawn(fn() -> U64: wait_forever(move e)) else Err(refused):
+        let Ok(left): Handle = group.spawn(fn() -> U64: wait_forever(e)) else Err(refused):
             return Err(10)
         let f = own.share()
-        let Ok(also): Handle = group.spawn(fn() -> U64: quick(move f)) else Err(refused):
+        let Ok(also): Handle = group.spawn(fn() -> U64: quick(f)) else Err(refused):
             return Err(11)
         match group.join(also):
             Ok(ended):
@@ -101,7 +101,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 16, fn() -> (): all(move own)):
+    match run_local(&allocator, 8192, 16, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

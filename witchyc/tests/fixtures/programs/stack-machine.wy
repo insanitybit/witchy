@@ -19,9 +19,9 @@ type Op:
     Halt
 
 fn run(console: &Console<Write>, allocator: &Allocator, code: &[Op]) -> Result<(), U64>:
-    using var stack: Vec<I64> = Vec.with_capacity(allocator, 16)?:
-        var pc: U64 = 0
-        var steps: U64 = 0
+    using mut stack: Vec<I64> = Vec.with_capacity(allocator, 16)?:
+        let mut pc: U64 = 0
+        let mut steps: U64 = 0
         while pc < code.len() && steps < 10000:
             steps += 1
             let op = &code[pc]
@@ -78,7 +78,7 @@ fn push(code: &mut Vec<Op>, allocator: &Allocator, op: Op):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Op> = Vec.with_capacity(&allocator, 32) else Err(c):
         return
-    var code = move made
+    let mut code = made
     // [acc n]: while n != 0: acc = acc * n; n = n - 1; then print acc.
     let program: [Op; 15] = [Push(1), Push(10), Dup, JumpIfZero(12), Swap, Over, Mul, Swap, Push(1), Sub, Jump(2), Halt, Drop, Print, Halt]
     for op in program:

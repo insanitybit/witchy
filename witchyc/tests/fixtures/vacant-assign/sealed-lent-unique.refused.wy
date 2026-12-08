@@ -29,12 +29,12 @@ impl<T: Any> Shelf<T>:
         return 0
 
     nopanic fn swap_in(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
-        var held: Slot<T> = Vacant
+        let mut held: Slot<T> = Vacant
         memory.exchange(&mut (*shelf).slot, &mut held)
         (*shelf).count = 1
         let seen = Shelf.touch(&mut *shelf)
-        (*shelf).slot = Full(move item)
-        return move held
+        (*shelf).slot = Full(item)
+        return held
 
 fn main(out: Console<Write>):
     out.print_int(1)

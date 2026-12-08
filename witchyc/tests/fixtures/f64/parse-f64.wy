@@ -8,7 +8,7 @@ import float
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
+    let mut line = made
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):

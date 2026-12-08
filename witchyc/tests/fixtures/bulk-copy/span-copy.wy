@@ -10,12 +10,12 @@ import format
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var source = move made
+    let mut source = made
     let _ = source.push_text(&allocator, "héllo, wörld: the quick brown fox ✓ jumps over the lazy dog 🙂 again and again")
     let whole = source.span()
-    var good: U64 = 0
-    var bad: U64 = 0
-    var check: U64 = 0
+    let mut good: U64 = 0
+    let mut bad: U64 = 0
+    let mut check: U64 = 0
     for to in 0..whole.len() + 1:
         match whole.part(0, to).to_string(&allocator):
             Ok(copy):
@@ -32,7 +32,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(other): String = String.new(&allocator) else Err(code):
         source.close()
         return
-    var out = move other
+    let mut out = other
     let _ = out.push_text(&allocator, "<")
     for to in 0..whole.len() + 1:
         let before = out.byte_len()

@@ -9,7 +9,7 @@ import rand
 import http_client
 
 fn fetch(api: HttpClient) suspends:
-    var mine = move api
+    let mut mine = api
     match mine.text(mine.get("/")):
         Ok(text):
             text.close()
@@ -18,7 +18,7 @@ fn fetch(api: HttpClient) suspends:
     mine.close()
 
 fn both_fetch(api: HttpClient, allocator: Allocator) suspends:
-    match both(&allocator, 65536, fn() -> (): fetch(move api), fn() -> (): fetch(move api)):
+    match both(&allocator, 65536, fn() -> (): fetch(api), fn() -> (): fetch(api)):
         Ok(done):
             report(0)
         Err(code):

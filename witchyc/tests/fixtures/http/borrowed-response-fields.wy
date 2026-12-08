@@ -6,7 +6,7 @@ import text
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(staged): ResponseHeaders = http.response_headers(&allocator) else Err(reason):
         return
-    var fields = move staged
+    let mut fields = staged
     let Ok(value): String = String.from_str(&allocator, "fresh") else Err(code):
         fields.close()
         return
@@ -23,7 +23,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         return
     let response = http.response_head_str(&allocator, ResponseHttp11, 200, "text/plain", 0, &fields)
     fields.close()
-    match move response:
+    match response:
         Ok(text):
             if text.equals_text("HTTP/1.1 200 \r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nX-Test: fresh\r\n\r\n"):
                 console.line("exact response")

@@ -6,7 +6,7 @@ fn bump(xs: [U64; 3]) -> U64:
     ensures result < 1001
     proof:
         auto
-    var ys = xs
+    let mut ys = xs
     ys[1] = 5000
     ys[0] + 1
 

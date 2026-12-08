@@ -10,19 +10,19 @@ fn change(owner: &mut Box<U64>, value: U64):
 
 fn main(out: Console<Write>, allocator: Allocator):
     let made_first: Result<Box<U64>, U64> = memory.try_box(&allocator, 11)
-    let Ok(first) = move made_first else Err(original):
+    let Ok(first) = made_first else Err(original):
         out.print_int(original)
         return
     let saved: *const U64 = memory.as_ptr(&first)
-    out.print_int(memory.unbox(move first))
+    out.print_int(memory.unbox(first))
     let made_second: Result<Box<U64>, U64> = memory.try_box(&allocator, 22)
-    let Ok(second) = move made_second else Err(original):
+    let Ok(second) = made_second else Err(original):
         out.print_int(original)
         return
-    var owner = move second
+    let mut owner = second
     if memory.ptr_address(saved) == memory.ptr_address(memory.as_ptr(&owner)):
         out.print_int(1)
     else:
         out.print_int(0)
     change(&mut owner, 33)
-    out.print_int(memory.unbox(move owner))
+    out.print_int(memory.unbox(owner))

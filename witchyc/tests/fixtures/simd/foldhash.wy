@@ -2,7 +2,7 @@
 import foldhash
 
 fn main(console: Console<Write>):
-    var data: [U8; 256] = [0; 256]
+    let mut data: [U8; 256] = [0; 256]
     for i in 0..256:
         data[i] = U8.truncate(i * 197 + 13)
     console.print_int(foldhash(data.slice().part(0, 0)))

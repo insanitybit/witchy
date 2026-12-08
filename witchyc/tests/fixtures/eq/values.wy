@@ -28,14 +28,14 @@ fn main(console: Console<Write>, allocator: Allocator):
     flag(&console, a == b)
     flag(&console, a != c)
     flag(&console, a == c)
-    var one = match String.new(&allocator):
+    let mut one = match String.new(&allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             return
-    var two = match String.new(&allocator):
+    let mut two = match String.new(&allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             one.close()
             return

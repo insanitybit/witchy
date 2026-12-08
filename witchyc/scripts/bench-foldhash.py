@@ -23,7 +23,7 @@ def main():
 fn main(console: Console<Write>):
     let a: &str = "{source_bytes[:size]}"
     let b: &str = "{source_bytes[1:size+1]}"
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..{count}:
         if (i & 1) == 0:
             total = U64.wrapping_add(total, foldhash(a.as_bytes()))

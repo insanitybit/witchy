@@ -9,7 +9,7 @@ pub fn send_ci_response(stream: &mut SecureSession, status: U64, body: Span, pla
     let code = ci_status(status)
     let Ok(empty): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(SessionNoRoom)
-    var headers = move empty
+    let mut headers = empty
     let added = ci_fields(&mut headers, code, allocator)
     if let Err(reason) = added:
         headers.close()
@@ -20,7 +20,7 @@ pub fn send_ci_response(stream: &mut SecureSession, status: U64, body: Span, pla
 
 fn ci_fields(headers: &mut ResponseHeaders, status: U64, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 96)?
-    var field = move empty
+    let mut field = empty
     let added = add_ci_fields(headers, &mut field, status, allocator)
     field.close()
     return added

@@ -10,7 +10,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(p.x)
     let Ok(made): Vec<P> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var ps = move made
+    let mut ps = made
     for p in [P(x: 7), P(x: 8)]:
         match ps.push_mut(&allocator, *p):
             Ok:

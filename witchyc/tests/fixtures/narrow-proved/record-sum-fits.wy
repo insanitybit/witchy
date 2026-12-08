@@ -25,9 +25,9 @@ impl Box8:
         proof:
             auto
         let allocation: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, 4)
-        match move allocation:
+        match allocation:
             Ok(buffer):
-                return Ok(Box8(move buffer, 0, 4))
+                return Ok(Box8(buffer, 0, 4))
             Err(e):
                 return Err(e)
     fn close(input: Box8):
@@ -36,9 +36,9 @@ impl Box8:
             auto
         let length = input.length
         let capacity = input.capacity
-        var buffer = move input.data
+        let mut buffer = input.data
         take_prefix(&mut buffer, length)
-        memory.release_allocation(move buffer, capacity)
+        memory.release_allocation(buffer, capacity)
     nopanic fn bump(value: &Box8, a: U8, b: U8) -> U8:
         ensures value.length == old(value.length)
         ensures memory.unchanged(value.data, old(value.data))

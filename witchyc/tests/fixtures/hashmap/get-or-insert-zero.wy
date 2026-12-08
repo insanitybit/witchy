@@ -4,7 +4,7 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(table): HashMap<U64, U64> = HashMap.new(&allocator, 0) else Err(code):
         return
-    var map = move table
+    let mut map = table
     match map.get_or_insert(&allocator, &7, 41):
         Ok(value):
             *value += 1

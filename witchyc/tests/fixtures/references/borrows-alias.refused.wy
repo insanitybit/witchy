@@ -9,7 +9,7 @@ fn choose(left: &U64, right: &U64, flag: Bool) -> Result<&U64, &U64>:
     return Err(right)
 
 fn main(console: Console<Write>):
-    var a: U64 = 1
+    let mut a: U64 = 1
     match choose(&a, &a, true):
         Ok(item):
             a = 5

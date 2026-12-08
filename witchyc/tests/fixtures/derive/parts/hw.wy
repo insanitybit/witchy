@@ -16,6 +16,6 @@ pub trait Make<X>:
 pub derive Wh:
     impl Make<For> for Self:
         fn made(self: &Self, base: For) -> For:
-            var t = base
+            let mut t = base
             set_v(&mut t, 999)
             return t

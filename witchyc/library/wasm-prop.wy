@@ -6,7 +6,7 @@ pub type Trial:
 impl Trial:
     // xorshift64. Zero is mapped to a nonzero initial state.
     pub fn next_word(self: &mut Trial) -> U64:
-        var x = (*self).state
+        let mut x = (*self).state
         if x == 0:
             x = 11400714819323198485
         x = x ^ (x << 13)
@@ -49,17 +49,17 @@ pub type Counterexample<T>:
 
 // Only a candidate failing the original assertion can replace the current minimum.
 pub fn check<T, S: Strategy<T>, P: Property<T>>(strategy: &S, property: &P, seed: U64, trials: U64, steps: U64) -> Result<(), Counterexample<T>>:
-    var trial = Trial(seed)
+    let mut trial = Trial(seed)
     for index in 0..trials:
         let original = strategy.generate(&mut trial)
         match property.observe(original):
             Ok:
                 continue
             Err(first):
-                var best = original
-                var failure = first
-                var cursor: U64 = 0
-                var attempts: U64 = 0
+                let mut best = original
+                let mut failure = first
+                let mut cursor: U64 = 0
+                let mut attempts: U64 = 0
                 while attempts < steps:
                     match strategy.smaller(best, cursor):
                         Err:

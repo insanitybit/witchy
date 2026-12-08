@@ -6,7 +6,7 @@ import vec
 import string
 
 fn numbers(allocator: &Allocator, count: U64) -> Result<Vec<U64>, U64>:
-    var made: Vec<U64> = Vec.with_capacity(allocator, count)?
+    let mut made: Vec<U64> = Vec.with_capacity(allocator, count)?
     for n in 0..count:
         made.push_mut(allocator, n * n)?
     return Ok(made)
@@ -14,7 +14,7 @@ fn numbers(allocator: &Allocator, count: U64) -> Result<Vec<U64>, U64>:
 fn total(allocator: &Allocator, count: U64) -> Result<U64, U64>:
     let squares = numbers(allocator, count)?
     let name = String.from_str(allocator, "sum")?
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for n in &squares:
         sum = sum + *n
     if sum > 100:

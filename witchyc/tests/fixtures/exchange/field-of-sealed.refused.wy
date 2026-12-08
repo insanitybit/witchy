@@ -7,13 +7,13 @@ fn cheat(one: &mut Vec<U64>, two: &mut Vec<U64>):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let a: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
-    match move a:
+    match a:
         Ok(first):
             let b: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 8)
-            match move b:
+            match b:
                 Ok(second):
-                    var one = move first
-                    var two = move second
+                    let mut one = first
+                    let mut two = second
                     cheat(&mut one, &mut two)
                     one.close()
                     two.close()

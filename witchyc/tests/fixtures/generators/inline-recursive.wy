@@ -2,7 +2,7 @@
 import console
 
 gen fn g(n: U64) -> U64:
-    var s: U64 = 0
+    let mut s: U64 = 0
     if n > 0:
         for x in g(n - 1):
             s += x

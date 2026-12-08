@@ -13,27 +13,27 @@ fn take_twice<T>(allocator: &Allocator, first: T, second: T) -> Result<Taken<T>,
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
-    let Ok(storage) = move made else Err(code):
+    let Ok(storage) = made else Err(code):
         return Err(code)
-    var backing = move storage
+    let mut backing = storage
     memory.init_unchecked(&mut backing, 0, first)
     let first_item = memory.take_unchecked(&mut backing, 0)
     memory.init_unchecked(&mut backing, 0, second)
     let second_item = memory.take_unchecked(&mut backing, 0)
-    return Ok(Taken(move backing, first_item, second_item))
+    return Ok(Taken(backing, first_item, second_item))
 
 fn release<T>(storage: Taken<T>):
     ensures memory.released(old(storage.backing))
     proof:
         auto
-    memory.release_allocation(move storage.backing, 1)
+    memory.release_allocation(storage.backing, 1)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let zero: U8 = 0
     let result = take_twice(&allocator, Entry(zero, 4294967297), Entry(zero, 8589934595))
-    let Ok(taken) = move result else Err(_):
+    let Ok(taken) = result else Err(_):
         unreachable
     console.print_int(taken.first.word)
     console.print_int(taken.second.word)
-    release(move taken)
+    release(taken)
     console.print_int(42)

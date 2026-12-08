@@ -19,12 +19,12 @@ fn fails(flag: Bool) -> Result<U64, U64>:
     return Ok(1)
 
 fn leave(own: &Allocator, how: U64) -> Result<U64, U64> suspends:
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while rounds < 2:
         rounds += 1
-        using var group: TaskGroup<U64> = TaskGroup.new(own, 2, 2048)?:
+        using mut group: TaskGroup<U64> = TaskGroup.new(own, 2, 2048)?:
             let mine = own.share()
-            let Ok(handle): Handle = group.spawn(fn() -> U64: wait_forever(move mine)) else Err(refused):
+            let Ok(handle): Handle = group.spawn(fn() -> U64: wait_forever(mine)) else Err(refused):
                 return Err(1)
             // Let the task start, so that it is waiting when the block is left.
             pass()
@@ -49,7 +49,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 16, fn() -> (): all(move own)):
+    match run_local(&allocator, 8192, 16, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

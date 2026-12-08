@@ -5,7 +5,7 @@ import vec
 import query
 
 fn count_over(items: &[U64], limit: &U64) -> U64:
-    var found: U64 = 0
+    let mut found: U64 = 0
     let over = fn(n: U64) -> Bool: n > *limit
     for item in items:
         if over(*item):
@@ -18,7 +18,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(count_over(numbers.slice(), &limit))
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 6) else Err(code):
         return
-    var v = move made
+    let mut v = made
     let threshold: U64 = 5
     let t: &U64 = &threshold
     console.print_int(v.count_where(fn(n: U64) -> Bool: n > *t))

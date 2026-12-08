@@ -24,9 +24,9 @@ fn put(p: &mut [U8; 3], i: U64, value: U8):
     (*p)[i] = value
 
 fn main():
-    var record: Outer<U8> = Outer(Inner(100, 2), 3)
+    let mut record: Outer<U8> = Outer(Inner(100, 2), 3)
     edit(&mut record)
-    var bytes: [U8; 3] = [1, 2, 3]
+    let mut bytes: [U8; 3] = [1, 2, 3]
     put(&mut bytes, 1, 9)
 ```
 

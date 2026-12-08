@@ -2,31 +2,31 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness = boxed(&allocator, 42)
     let held = boxed(&allocator, 37)
     let offered = boxed(&allocator, 73)
     let allocation: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(vector) = move allocation else Err(_):
-        let _ = memory.unbox(move offered)
-        let _ = memory.unbox(move held)
-        let _ = memory.unbox(move witness)
+    let Ok(vector) = allocation else Err(_):
+        let _ = memory.unbox(offered)
+        let _ = memory.unbox(held)
+        let _ = memory.unbox(witness)
         return
     let saved = memory.box_ref(&witness)
-    let attempt = vector.push_spare(move offered)
+    let attempt = vector.push_spare(offered)
     let witness_value = *saved
-    let _ = memory.unbox(move witness)
-    let Err(failed) = move attempt else Ok(unexpected):
+    let _ = memory.unbox(witness)
+    let Err(failed) = attempt else Ok(unexpected):
         unreachable
-    let VecPushError(empty, recovered) = move failed
+    let VecPushError(empty, recovered) = failed
     console.print_int(76)
-    console.print_int(memory.unbox(move recovered))
+    console.print_int(memory.unbox(recovered))
     console.print_int(empty.len())
     empty.release_empty()
     console.print_int(74)
-    console.print_int(memory.unbox(move held))
+    console.print_int(memory.unbox(held))
     console.print_int(witness_value)

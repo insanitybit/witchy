@@ -10,11 +10,11 @@ fn keep(text: String) -> U64:
 
 fn work(allocator: &Allocator, rounds: U64) -> Result<U64, U64>:
     using text = String.new(allocator)?:
-        var seen: U64 = 0
-        var round: U64 = 0
+        let mut seen: U64 = 0
+        let mut round: U64 = 0
         while round < rounds:
             if round == 3:
-                seen = keep(move text)
+                seen = keep(text)
             round += 1
         return Ok(seen)
 

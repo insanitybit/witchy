@@ -17,7 +17,7 @@ pub type Download:
 impl Download:
     // Given up unstarted: what it holds is closed, and the file is not written.
     pub fn discard(download: Download):
-        let Download(socket, buffer, sink) = move download
+        let Download(socket, buffer, sink) = download
         socket.close()
         buffer.close()
         sink.abandon()
@@ -47,11 +47,11 @@ fn value_at(line: &[U8], kept: U64, name: Text) -> U64:
 
 // A decimal number from `at`, after spaces, up to the line's end. Err: none, or too long.
 fn decimal(line: &[U8], kept: U64, at: U64) -> Result<U64, U64>:
-    var index = at
+    let mut index = at
     while index < kept && line[index] == 32:
         index += 1
-    var value: U64 = 0
-    var digits: U64 = 0
+    let mut value: U64 = 0
+    let mut digits: U64 = 0
     while index < kept && line[index] >= 48 && line[index] <= 57:
         if digits == 15:
             return Err(1)
@@ -64,10 +64,10 @@ fn decimal(line: &[U8], kept: U64, at: U64) -> Result<U64, U64>:
 
 // Whether the value from `at` is `chunked` (any case, spaces around it).
 fn is_chunked(line: &[U8], kept: U64, at: U64) -> Bool:
-    var index = at
+    let mut index = at
     while index < kept && line[index] == 32:
         index += 1
-    var end = kept
+    let mut end = kept
     while end > index && (line[end - 1] == 32 || line[end - 1] == 13):
         end -= 1
     if end - index != 7:
@@ -80,13 +80,13 @@ fn is_chunked(line: &[U8], kept: U64, at: U64) -> Bool:
 
 // A chunk's size: the hex digits a chunk line starts with. Err: none, or too long.
 fn hex(line: &[U8], kept: U64) -> Result<U64, U64>:
-    var value: U64 = 0
-    var digits: U64 = 0
-    var index: U64 = 0
-    var going = true
+    let mut value: U64 = 0
+    let mut digits: U64 = 0
+    let mut index: U64 = 0
+    let mut going = true
     while going && index < kept:
         let byte = lower(U8.to_u64(line[index]))
-        var digit: U64 = 16
+        let mut digit: U64 = 16
         if byte >= 48 && byte <= 57:
             digit = byte - 48
         else if byte >= 97 && byte <= 102:
@@ -107,7 +107,7 @@ fn hex(line: &[U8], kept: U64) -> Result<U64, U64>:
 fn status_of(line: &[U8], kept: U64) -> U64:
     if kept < 12 || line[0] != 72 || line[1] != 84 || line[2] != 84 || line[3] != 80 || line[4] != 47 || line[5] != 49 || line[6] != 46 || line[8] != 32:
         return 0
-    var status: U64 = 0
+    let mut status: U64 = 0
     for index in 9..12:
         if line[index] < 48 || line[index] > 57:
             return 0
@@ -134,24 +134,24 @@ type Phase:
 // before the body's end or not HTTP; 3 when the file could not be written; 4000 + the status
 // when it was not a success (2xx). On every way but the first the file is abandoned.
 pub fn fetch(download: Download, host: Text, path: Text) suspends:
-    let Download(socket, made, sink) = move download
-    var buffer = move made
+    let Download(socket, made, sink) = download
+    let mut buffer = made
     let request = socket.send("GET ")
     let named = socket.send(path)
     let version = socket.send(" HTTP/1.1\r\nHost: ")
     let hosted = socket.send(host)
     let ended = socket.send("\r\nConnection: close\r\n\r\n")
-    var line: [U8; 32] = [0; 32]
-    var kept: U64 = 0
-    var phase = Phase.StatusLine
-    var status: U64 = 0
-    var length: U64 = 0
-    var sized = false
-    var chunked = false
-    var remaining: U64 = 0
-    var written: U64 = 0
-    var outcome: U64 = 0
-    var going = true
+    let mut line: [U8; 32] = [0; 32]
+    let mut kept: U64 = 0
+    let mut phase = Phase.StatusLine
+    let mut status: U64 = 0
+    let mut length: U64 = 0
+    let mut sized = false
+    let mut chunked = false
+    let mut remaining: U64 = 0
+    let mut written: U64 = 0
+    let mut outcome: U64 = 0
+    let mut going = true
     while going:
         match socket.read(buffer.as_mut_slice()):
             Ok(count):
@@ -165,12 +165,12 @@ pub fn fetch(download: Download, host: Text, path: Text) suspends:
                         _:
                             outcome = 2
                     going = false
-                var index: U64 = 0
+                let mut index: U64 = 0
                 while going && index < count:
                     match phase:
                         Sized | UntilClose | ChunkData:
                             // A run of body bytes, written at once.
-                            var run = count - index
+                            let mut run = count - index
                             match phase:
                                 UntilClose:
                                     run = count - index
@@ -206,7 +206,7 @@ pub fn fetch(download: Download, host: Text, path: Text) suspends:
                                     kept += 1
                             else:
                                 // A whole line (its CR, if any, kept at its end).
-                                var end = kept
+                                let mut end = kept
                                 if end > 0 && line[end - 1] == 13:
                                     end -= 1
                                 match phase:

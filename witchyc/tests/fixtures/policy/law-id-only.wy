@@ -13,7 +13,7 @@ type Account derive(keys.Key(by: id), keys.Fed(by: id), Discard):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): KeyMap<Account, U64> = KeyMap.new(&allocator, 4, Reference(1)) else Err(code):
         return
-    var map = move made
+    let mut map = made
     match map.put(&allocator, Account(id: 7, visits: 1), 70):
         Ok:
             ()

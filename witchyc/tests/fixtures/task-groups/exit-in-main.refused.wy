@@ -7,5 +7,5 @@ import task_group
 fn main(allocator: Allocator):
     let Ok(made): TaskGroup<U64> = TaskGroup.new(&allocator, 1, 2048) else Err(code):
         return
-    using var group = move made:
+    using mut group = made:
         let count = group.len()

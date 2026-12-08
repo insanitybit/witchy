@@ -36,7 +36,7 @@ fn zero(x: &mut U64):
     *x = 0
 
 fn main(console: Console<Write>):
-    var few = Few(3, 10)
+    let mut few = Few(3, 10)
     let n = size(&few)
     zero(&mut few.count)
     console.print_int(at(&few, n - 1))

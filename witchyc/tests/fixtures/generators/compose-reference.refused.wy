@@ -8,7 +8,7 @@ gen fn items(v: &Vec<U64>) -> U64:
 
 // Refused: `items` holds a reference, so its generator is no record of numbers.
 gen fn doubled(v: &Vec<U64>) -> U64:
-    var inner = items(v)
+    let mut inner = items(v)
     for x in inner:
         yield x * 2
 

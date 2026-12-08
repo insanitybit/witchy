@@ -8,7 +8,7 @@ trait Packed:
 derive Pack:
     impl Packed for Self:
         fn packed(self: &Self) -> U64:
-            var out: U64 = 0
+            let mut out: U64 = 0
             static for f in fields:
                 out = (out << 8) | U8.to_u64((*self).f)
             return out

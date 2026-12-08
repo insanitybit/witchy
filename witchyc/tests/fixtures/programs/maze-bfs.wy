@@ -8,13 +8,13 @@ import deque
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(g): Vec<U8> = Vec.with_capacity(&allocator, 256) else Err(code):
         return
-    var grid = move g
-    var width: U64 = 0
-    var height: U64 = 0
+    let mut grid = g
+    let mut width: U64 = 0
+    let mut height: U64 = 0
     let Ok(made): String = String.new(&allocator) else Err(code):
         grid.close()
         return
-    var line = move made
+    let mut line = made
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -38,8 +38,8 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 break
     line.close()
     let cells = width * height
-    var start = cells
-    var end = cells
+    let mut start = cells
+    let mut end = cells
     for at in 0..cells:
         if grid[at] == 'S':
             start = at
@@ -53,7 +53,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(p): Vec<U64> = Vec.with_capacity(&allocator, cells) else Err(code):
         grid.close()
         return
-    var previous = move p
+    let mut previous = p
     for at in 0..cells:
         match previous.push_mut(&allocator, none):
             Ok:
@@ -64,7 +64,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         previous.close()
         grid.close()
         return
-    var queue = move q
+    let mut queue = q
     previous[start] = start
     match queue.push_back(&allocator, start):
         Ok:
@@ -79,7 +79,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 let row = at / width
                 let column = at % width
                 // Up, down, left, right, where the grid goes on and there is no wall.
-                var next: [U64; 4] = [none, none, none, none]
+                let mut next: [U64; 4] = [none, none, none, none]
                 if row > 0:
                     next[0] = at - width
                 if row + 1 < height:
@@ -102,8 +102,8 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     if previous[end] == none:
         console.line("no path")
     else:
-        var steps: U64 = 0
-        var at = previous[end]
+        let mut steps: U64 = 0
+        let mut at = previous[end]
         while at != start:
             grid[at] = '.'
             steps += 1

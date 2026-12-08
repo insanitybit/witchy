@@ -18,20 +18,20 @@ import time
 import vec
 
 fn main(output: Console<Write>, input: Console<Read>, net: Net, roots: File<Read>, clock: Clock, rng: Rand, allocator: Allocator):
-    if let Err(code) = post(&input, &output, &net, move roots, &rng, &clock, &allocator):
+    if let Err(code) = post(&input, &output, &net, roots, &rng, &clock, &allocator):
         output.write("refused ")
         output.write_u64(code)
         output.print_byte(10)
 
 fn post(input: &Console<Read>, output: &Console<Write>, net: &Net, roots: File<Read>, rng: &Rand, clock: &Clock, allocator: &Allocator) -> Result<(), U64>:
-    let Ok(pem): String = tls_trust_pem.read_trust_pem(move roots, allocator) else Err(code):
+    let Ok(pem): String = tls_trust_pem.read_trust_pem(roots, allocator) else Err(code):
         return Err(5)
     let Ok(request): Json = read_request(input, allocator) else Err(code):
         pem.close()
         return Err(code)
     let checked = pinned_roots(&request, &pem, allocator)
     pem.close()
-    let Ok(anchors): Vec<U8> = move checked else Err(code):
+    let Ok(anchors): Vec<U8> = checked else Err(code):
         request.discard()
         return Err(code)
     let result = with_body(&request, input, output, net, rng, clock, anchors.as_slice(), allocator)
@@ -49,16 +49,16 @@ fn pinned_roots(request: &Json, pem: &String, allocator: &Allocator) -> Result<V
         return Err(8)
     let Ok(anchors): Vec<U8> = tls_trust_pem.trust_bundle(pem.span(), allocator) else Err(code):
         return Err(5)
-    return Ok(move anchors)
+    return Ok(anchors)
 
 fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<Json, U64>:
     let Ok(line): String = input.read_text_frame(allocator, 16384) else Err(reason):
         return Err(1)
     let checked = parse_release_json(&line, allocator)
     line.close()
-    let Ok(request): Json = move checked else Err(reason):
+    let Ok(request): Json = checked else Err(reason):
         return Err(1)
-    return Ok(move request)
+    return Ok(request)
 
 fn with_body(request: &Json, input: &Console<Read>, output: &Console<Write>, net: &Net, rng: &Rand, clock: &Clock, anchors: &[U8], allocator: &Allocator) -> Result<(), U64>:
     let origin = string_field(request, "origin")?
@@ -74,7 +74,7 @@ fn with_body(request: &Json, input: &Console<Read>, output: &Console<Write>, net
 
 fn read_and_send(request: &Json, head: &String, input: &Console<Read>, output: &Console<Write>, net: &Net, rng: &Rand, clock: &Clock, endpoint: HttpOrigin, anchors: &[U8], length: U64, allocator: &Allocator) -> Result<(), U64>:
     let empty: Vec<U8> = Vec.filled(allocator, length, 0)?
-    var body = move empty
+    let mut body = empty
     if let Err(reason) = input.read_exact_to_end(body.as_mut_slice()):
         body.close()
         return Err(1)
@@ -84,16 +84,16 @@ fn read_and_send(request: &Json, head: &String, input: &Console<Read>, output: &
 
 fn run_post(request: &Json, head: &String, body: &[U8], output: &Console<Write>, net: &Net, rng: &Rand, clock: &Clock, endpoint: HttpOrigin, anchors: &[U8], allocator: &Allocator) -> Result<(), U64>:
     let scratch: Vec<U8> = Vec.filled(allocator, 72704, 0)?
-    var transcript = move scratch
+    let mut transcript = scratch
     let Ok(clear): Vec<U8> = Vec.filled(allocator, 16385, 0) else Err(code):
         transcript.close()
         return Err(code)
-    var plaintext = move clear
+    let mut plaintext = clear
     let Ok(ciphertext): Vec<U8> = Vec.filled(allocator, 16406, 0) else Err(code):
         transcript.close()
         plaintext.close()
         return Err(code)
-    var wire = move ciphertext
+    let mut wire = ciphertext
     let result = exchange(request, head, body, output, net, rng, clock, endpoint, anchors, allocator, transcript.as_mut_slice(), plaintext.as_mut_slice(), wire.as_mut_slice())
     transcript.close()
     plaintext.close()
@@ -102,7 +102,7 @@ fn run_post(request: &Json, head: &String, body: &[U8], output: &Console<Write>,
 
 fn exchange(request: &Json, head: &String, body: &[U8], output: &Console<Write>, net: &Net, rng: &Rand, clock: &Clock, endpoint: HttpOrigin, anchors: &[U8], allocator: &Allocator, buffer: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), U64>:
     let connected = connect_https(net, endpoint, anchors, rng, clock, allocator, buffer, plaintext, wire)?
-    var stream = move connected
+    let mut stream = connected
     let result = send_post(&mut stream, head, body, plaintext, wire)
     if let Err(code) = result:
         stream.close()
@@ -119,7 +119,7 @@ fn write_reply(request: &Json, output: &Console<Write>, bytes: &[U8], allocator:
     let Ok(body): String = String.from_utf8_bytes(allocator, bytes) else Err(code):
         return Err(3)
     let parsed = parse_release_json(&body, allocator)
-    let Ok(reply): Json = move parsed else Err(reason):
+    let Ok(reply): Json = parsed else Err(reason):
         body.close()
         return Err(3)
     let checked = check_client_reply(request, &reply)

@@ -22,9 +22,9 @@ fn area(shape: Shape) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Buckets<Shape>, U64> = Buckets.new(&allocator, 2)
-    match move made:
+    match made:
         Ok(buffer):
-            var cells = move buffer
+            let mut cells = buffer
             match cells.try_init(0, Square(5)):
                 Ok:
                     console.print_int(1)
@@ -56,7 +56,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let tagged = Tagged(Circle(2), 7)
     console.print_int(area(tagged.shape) + tagged.weight)
     let shapes: Result<Vec<Shape>, U64> = Vec.with_capacity(&allocator, 2)
-    match move shapes:
+    match shapes:
         Ok(empty):
             match empty.push(&allocator, Circle(1)):
                 Ok(one):
@@ -68,7 +68,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                     one.close()
                 Err(back):
                     console.print_int(8)
-                    let VecPushError(vector, item) = move back
+                    let VecPushError(vector, item) = back
                     vector.close()
         Err(code):
             console.print_int(code)

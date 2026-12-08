@@ -11,7 +11,7 @@ fn bounded_code_calls_the_methods_of_its_bounds(){
     checked("fn run(square: Square) -> U64:\n    return twice(&square) + square.area()\n").unwrap();
     checked("fn both<T: Area + Same>(left: &T, right: &T) -> U64:\n    if left.same(right):\n        return left.area()\n    return twice(right)\n\nfn run(square: Square) -> U64:\n    return both(&square, &square)\n").unwrap();
     // `Any` and a trait together: an owner is passed through and still measured.
-    checked("fn keep<T: Any + Area>(shape: T) -> T:\n    let size = shape.area()\n    return move shape\n\nfn run(holder: Holder) -> Holder:\n    return keep(move holder)\n").unwrap();
+    checked("fn keep<T: Any + Area>(shape: T) -> T:\n    let size = shape.area()\n    return shape\n\nfn run(holder: Holder) -> Holder:\n    return keep(holder)\n").unwrap();
     checked("fn run(left: Pair<Square>, right: Pair<Square>) -> Bool:\n    return left.same(&right)\n").unwrap();
 }
 #[test]

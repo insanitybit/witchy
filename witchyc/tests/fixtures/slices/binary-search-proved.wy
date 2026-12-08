@@ -6,8 +6,8 @@ fn lower_bound(s: &[U64], want: U64) -> U64:
     ensures result <= s.len()
     proof:
         auto
-    var lo: U64 = 0
-    var hi = s.len()
+    let mut lo: U64 = 0
+    let mut hi = s.len()
     while lo < hi:
         invariant lo <= hi && hi <= s.len()
         let mid = lo + (hi - lo) / 2

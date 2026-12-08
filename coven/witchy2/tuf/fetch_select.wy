@@ -49,7 +49,7 @@ fn with_request(source: &Dir<Read>, cache: &Dir<Read>, request: &Json, initial: 
     let wire = trust_wire.to_string(allocator)?
     let parsed = parse_pinned_trust(&wire, trust_pin, allocator)
     wire.close()
-    let Ok(trust): ReleaseTrust = move parsed else Err(code):
+    let Ok(trust): ReleaseTrust = parsed else Err(code):
         return Err(code)
     let result = with_trust(source, cache, request, &trust, initial, scope, output, now, allocator)
     trust.close()
@@ -60,7 +60,7 @@ fn parse_pinned_trust(wire: &String, pin: &String, allocator: &Allocator) -> Res
         return Err(1)
     let Ok(trust): ReleaseTrust = parse_release_trust(wire, allocator) else Err(error):
         return Err(1)
-    return Ok(move trust)
+    return Ok(trust)
 
 fn with_trust(source: &Dir<Read>, cache: &Dir<Read>, request: &Json, trust: &ReleaseTrust, initial: Span, scope: FetchScope, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let policy = trust.policy()?
@@ -86,10 +86,10 @@ fn with_keys(source: &Dir<Read>, cache: &Dir<Read>, request: &Json, initial: Spa
 fn with_floor(source: &Dir<Read>, cache: &Dir<Read>, initial: Span, pin: &String, latest: U64, wire: Span, reserved: &[U8], scope: FetchScope, mode: &String, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let floor = read_root_floor(wire, latest)?
     let empty = String.new(allocator)?
-    var selected = move empty
-    var retired_at: U64 = 1
+    let mut selected = empty
+    let mut retired_at: U64 = 1
     let fetched = fetch_root(source, "root_history/", initial, pin, latest, floor, reserved, &mut selected, &mut retired_at, allocator)
-    let Ok(root): TrustedRoot = move fetched else Err(code):
+    let Ok(root): TrustedRoot = fetched else Err(code):
         selected.close()
         return Err(code)
     let window = MetadataWindow(floor, latest, retired_at)

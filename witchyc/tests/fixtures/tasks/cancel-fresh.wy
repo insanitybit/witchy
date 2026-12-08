@@ -4,7 +4,7 @@ import console
 import tasks
 
 fn tidy(entry: U64) suspends:
-    var going = true
+    let mut going = true
     while going:
         if pause_for(entry) == CANCELLED:
             let last = pause_for(entry + 1)
@@ -13,7 +13,7 @@ fn tidy(entry: U64) suspends:
 fn try(console: &Console<Write>, allocator: &Allocator, first: Bool):
     let Ok(made): Task = Task.spawn(allocator, 1024, tidy, 256) else Err(given):
         return
-    var task = move made
+    let mut task = made
     if first:
         let r = task.step()
     match task.cancel():

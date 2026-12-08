@@ -10,7 +10,7 @@ sealed type Log:
 
 fn open_log(dir: &Dir<Write>) -> Result<Log, FsError>:
     let file = dir.create("log.txt")?
-    return Ok(Log(move file, 0))
+    return Ok(Log(file, 0))
 
 impl Log:
     fn line(log: &mut Log, text: Text) -> Result<(), FsError>:
@@ -19,14 +19,14 @@ impl Log:
         return log.file.write("\n")
 
     fn finish(log: Log) -> Result<U64, FsError>:
-        let Log(file, lines) = move log
+        let Log(file, lines) = log
         file.finish()?
         return Ok(lines)
 
 fn main(console: Console<Write>, dir: Dir<Write>):
     match open_log(&dir):
         Ok(made):
-            var log = move made
+            let mut log = made
             let a = log.line("first")
             let b = log.line("second")
             match log.finish():

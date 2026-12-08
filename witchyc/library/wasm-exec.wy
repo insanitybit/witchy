@@ -60,7 +60,7 @@ fn exec_error(code: U64) -> ExecError:
 impl Exec:
     fn send_name(exec: &Exec, name: &str):
         let count = name.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match name.byte_at(index):
                 Ok(byte):
@@ -76,12 +76,12 @@ impl Exec:
         let code = narrowed.raw_status()
         if code != 0:
             return Err(exec_error(code))
-        return Ok(move narrowed)
+        return Ok(narrowed)
 
     // Add one argument for the next `run`, whole: no shell splits or expands it.
     pub fn arg(exec: &Exec, text: &str):
         let count = text.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match text.byte_at(index):
                 Ok(byte):
@@ -94,7 +94,7 @@ impl Exec:
     // Add one argument held in a String.
     pub fn arg_string(exec: &Exec, text: &String):
         let count = text.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match text.byte_at(index):
                 Ok(byte):
@@ -111,7 +111,7 @@ impl Exec:
         let code = done.raw_status()
         if code != 0:
             return Err(exec_error(code))
-        return Ok(move done)
+        return Ok(done)
 
 // A program that has finished: its exit code and what it wrote to its standard output.
 impl Run:
@@ -137,8 +137,8 @@ impl Run:
     pub fn read_error_text(run: &Run, allocator: &Allocator) -> Result<String, ExecError>:
         let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 64) else Err(code):
             return Err(OutOfMemory)
-        var bytes = move made
-        var next = run.raw_err_byte()
+        let mut bytes = made
+        let mut next = run.raw_err_byte()
         while next < 256:
             match bytes.push_mut(allocator, U8.truncate(next)):
                 Ok:
@@ -146,9 +146,9 @@ impl Run:
                 Err(byte):
                     bytes.close()
                     return Err(OutOfMemory)
-        match String.from_utf8(move bytes):
+        match String.from_utf8(bytes):
             Ok(text):
-                return Ok(move text)
+                return Ok(text)
             Err(raw):
                 raw.close()
                 return Err(NotText)
@@ -157,8 +157,8 @@ impl Run:
     pub fn read_text(run: &Run, allocator: &Allocator) -> Result<String, ExecError>:
         let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 64) else Err(code):
             return Err(OutOfMemory)
-        var bytes = move made
-        var next = run.raw_out_byte()
+        let mut bytes = made
+        let mut next = run.raw_out_byte()
         while next < 256:
             match bytes.push_mut(allocator, U8.truncate(next)):
                 Ok:
@@ -166,9 +166,9 @@ impl Run:
                 Err(byte):
                     bytes.close()
                     return Err(OutOfMemory)
-        match String.from_utf8(move bytes):
+        match String.from_utf8(bytes):
             Ok(text):
-                return Ok(move text)
+                return Ok(text)
             Err(raw):
                 raw.close()
                 return Err(NotText)
@@ -193,42 +193,42 @@ impl Exec:
         // The name again, on the narrowed `Exec`: what its run will run.
         if refused == 0:
             narrowed.send_name(name)
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
 impl Command:
     // Add one argument, whole: no shell splits or expands it.
     pub fn arg(command: Command, text: &str) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             narrowed.arg(text)
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Add one argument held in a String.
     pub fn arg_string(command: Command, text: &String) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             narrowed.arg_string(text)
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // What the program reads on its standard input (none by default), counted with the
     // arguments against what may wait to be run (1 MiB).
     pub fn input(command: Command, bytes: &[U8]) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             for index in 0..bytes.len():
                 narrowed.raw_input_byte(bytes[index])
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Text for the program's standard input.
     pub fn input_text(command: Command, text: &str) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             let count = text.byte_len()
-            var index: U64 = 0
+            let mut index: U64 = 0
             while index < count:
                 match text.byte_at(index):
                     Ok(byte):
@@ -236,56 +236,56 @@ impl Command:
                     Err(code):
                         index = count
                 index += 1
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Stop the program after `ms` milliseconds: at most a program's own limit (two seconds),
     // never more (`Wider`), and never 0 (`InvalidName`).
     pub fn deadline_ms(command: Command, ms: U64) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             narrowed.raw_deadline_ms(ms)
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Hand back at most `bytes` of standard output and error together: at most what the run
     // grants all programs (`Wider` past it); what is left of that budget still applies.
     pub fn output_limit(command: Command, bytes: U64) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             narrowed.raw_output_limit(bytes)
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Run the program in a granted directory, which it is given up to: the program starts there
     // (the directory as the run's grant opened it, never a path). `cwd_writable` for a
     // `Dir<Write>`; a full `Dir` may be given to either.
     pub fn cwd(command: Command, dir: Dir<Read>) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
-            narrowed.raw_cwd(move dir)
+            narrowed.raw_cwd(dir)
         else:
             let closed = dir.raw_close()
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     pub fn cwd_writable(command: Command, dir: Dir<Write>) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
-            narrowed.raw_cwd_write(move dir)
+            narrowed.raw_cwd_write(dir)
         else:
             let closed = dir.raw_close()
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Give the program the variable `name` with `value`: only a name the Exec grant declares
     // (`env = ["LANG"]`; any other fails the run with `NotGranted`), a value without NUL of at
     // most 4096 bytes, at most 16 variables. Nothing else of any environment reaches it.
     pub fn env(command: Command, name: &str, value: &str) -> Command:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused == 0:
             let count = name.byte_len()
-            var index: U64 = 0
+            let mut index: U64 = 0
             while index < count:
                 match name.byte_at(index):
                     Ok(byte):
@@ -303,16 +303,16 @@ impl Command:
                         index = length
                 index += 1
             narrowed.raw_env_end()
-        return Command(move narrowed, refused)
+        return Command(narrowed, refused)
 
     // Run it and wait for it: its exit code, standard output and standard error.
     pub fn run(command: Command) -> Result<Run, ExecError>:
         let refused = command.refused
-        let narrowed = move command.narrowed
+        let narrowed = command.narrowed
         if refused != 0:
             return Err(exec_error(refused))
         let done = narrowed.raw_run()
         let code = done.raw_status()
         if code != 0:
             return Err(exec_error(code))
-        return Ok(move done)
+        return Ok(done)

@@ -27,7 +27,7 @@ fn show(console: &Console<Write>, bytes: &[U8]):
             console.line("refused")
 
 fn main(console: Console<Write>):
-    var good: [U8; 32] = [0; 32]
+    let mut good: [U8; 32] = [0; 32]
     let a: Text = "GET /a?b HTTP/1.1\r\nHost: x\r\n\r\nhi"
     for index in 0..a.byte_len():
         match a.byte_at(index):
@@ -37,7 +37,7 @@ fn main(console: Console<Write>):
                 return
     show(&console, good.slice().part(0, a.byte_len()))
     show(&console, good.slice().part(0, 20))
-    var bad: [U8; 24] = [0; 24]
+    let mut bad: [U8; 24] = [0; 24]
     let b: Text = "GET /a b HTTP/1.1\r\n\r\n"
     for index in 0..b.byte_len():
         match b.byte_at(index):

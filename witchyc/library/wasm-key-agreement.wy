@@ -10,7 +10,7 @@ impl Rand:
         if key.raw_p384_public(public_key) != 0:
             key.raw_close()
             return Err(AgreementFailed)
-        return Ok(move key)
+        return Ok(key)
 
 impl P384Key:
     // Consume the ephemeral key, including on failure. Shared output requires

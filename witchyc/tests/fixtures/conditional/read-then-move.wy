@@ -10,9 +10,9 @@ type P:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 4, 3) else Err(code):
         return
-    var v = move made
+    let mut v = made
     let c = true
-    let p = P(first: v[0] + 1, v: if c: move v else: move v)
+    let p = P(first: v[0] + 1, v: if c: v else: v)
     console.print_int(p.first)
-    let P(x, y) = move p
+    let P(x, y) = p
     y.close()

@@ -5,7 +5,7 @@ fn main(out: Console<Write>, exec: Exec):
     exec.raw_name_byte(U8.truncate(107))
     exec.raw_name_byte(U8.truncate(115))
     let run = exec.raw_run()
-    var byte = run.raw_out_byte()
+    let mut byte = run.raw_out_byte()
     while byte < 256:
         out.print_byte(U8.truncate(byte))
         byte = run.raw_out_byte()

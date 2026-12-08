@@ -5,7 +5,7 @@ pub sealed type Logger:
     lines: U64
 
 pub fn logger(console: Console<Write>) -> Logger:
-    return Logger(move console, 0)
+    return Logger(console, 0)
 
 impl Logger:
     pub fn log(logger: &mut Logger, value: U64):

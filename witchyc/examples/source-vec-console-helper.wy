@@ -3,17 +3,17 @@ import vec
 fn print_last(token: Console<Write>, vector: &mut Vec<U64>) -> Console<Write>:
     if let Ok(value) = vector.take_last_mut():
         token.print_int(value)
-    return move token
+    return token
 
 fn main(token: Console<Write>, allocator: Allocator):
     let initial: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 1)
-    let Ok(empty) = move initial else Err(_):
+    let Ok(empty) = initial else Err(_):
         token.print_int(95)
         return
-    var vector = move empty
+    let mut vector = empty
     let Ok(_) = vector.push_spare_mut(73) else Err(_):
         unreachable
-    let returned = print_last(move token, &mut vector)
+    let returned = print_last(token, &mut vector)
     vector.release_empty()
     returned.print_int(74)
     returned.print_int(42)

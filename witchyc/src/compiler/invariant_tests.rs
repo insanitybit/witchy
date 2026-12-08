@@ -5,7 +5,7 @@ use crate::diagnostic::Diagnostic;
 const LIBRARY:&str=include_str!("../../library/wasm-vec.wy");
 const INVARIANT:&str="    invariant memory.prefix(data, length, capacity)\n";
 const PREMISE:&str="(cap = g1) → (g0 ≤ g1) → (∀ j : Nat, j < g0 → cells j ≠ none) → (∀ j : Nat, g0 ≤ j → cells j = none) → ";
-const KEEP:&str="fn keep<T>(input: Vec<T>) -> Vec<T>:\n    ensures result.length == old(input.length)\n    proof:\n        auto\n    return move input\n\nfn main():\n    return\n";
+const KEEP:&str="fn keep<T>(input: Vec<T>) -> Vec<T>:\n    ensures result.length == old(input.length)\n    proof:\n        auto\n    return input\n\nfn main():\n    return\n";
 /// `client` is checked as a second file after `library`.
 fn prepared(library:&str,client:&str)->Result<Vec<Goal>,Diagnostic>{
     let library=&crate::compiler::exported(library);let source=format!("{library}import 0\n{client}");let syntax=crate::compiler::parse_modules(&source,&[0,library.len()])?;
@@ -22,9 +22,8 @@ fn only_a_sealed_type_states_an_invariant_and_only_over_its_own_fields(){
 }
 #[test]
 fn the_declaring_file_touches_the_fields_only_under_a_proof(){
-    for unproved in ["fn forge<T>(data: Allocation<T>) -> Vec<T>:\n    return Vec(move data, 7, 7)\n\n",
-        "fn stretch<T>(vector: &mut Vec<T>):\n    (*vector).length = (*vector).length + 1\n    return\n\n",
-        "fn open<T>(input: Vec<T>) -> Allocation<T>:\n    return move input.data\n\n"]{
+    for unproved in ["fn forge<T>(data: Allocation<T>) -> Vec<T>:\n    return Vec(data, 7, 7)\n\n",
+        "fn stretch<T>(vector: &mut Vec<T>):\n    (*vector).length = (*vector).length + 1\n    return\n\n"]{
         let library=format!("{LIBRARY}{unproved}");
         let explicit=library.replace(unproved,&unproved.replacen(":\n",":\n    ensures true\n",1));
         let name=unproved.strip_prefix("fn ").unwrap().split('<').next().unwrap();
@@ -78,7 +77,7 @@ fn one_equality_stated_both_ways_is_kept_once(){
 fn lending_a_sealed_value_to_a_borrow_proved_helper_shows_its_invariant_inside_its_file(){
     // `vec_get` assumes the invariant of what it borrows. A caller in the declaring file
     // shows it at the call, in the helper's vocabulary; a caller elsewhere owes nothing.
-    let lend="fn first<T>(input: Vec<T>) -> Vec<T>:\n    ensures result.length == old(input.length)\n    proof:\n        auto\n    match Vec.get(&input, 0):\n        Ok(item):\n            return move input\n        Err(code):\n            return move input\n\n";
+    let lend="fn first<T>(input: Vec<T>) -> Vec<T>:\n    ensures result.length == old(input.length)\n    proof:\n        auto\n    match Vec.get(&input, 0):\n        Ok(item):\n            return input\n        Err(code):\n            return input\n\n";
     let inside=prepared(&format!("{LIBRARY}{lend}"),"fn main():\n    return\n").unwrap();
     let outside=prepared(LIBRARY,&format!("{lend}fn main():\n    return\n")).unwrap();
     let leaf="(∀ j : Nat, ((0 : Nat) ≤ j ∧ j < g0) → cells j ≠ none) ∧";

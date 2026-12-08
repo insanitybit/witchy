@@ -27,7 +27,7 @@ impl Vec:
         return v.view()[at]
 
 fn total(v: &Vec) -> U64:
-    var n: U64 = 0
+    let mut n: U64 = 0
     for i in 0..v.len():
         n += v[i]
     return n

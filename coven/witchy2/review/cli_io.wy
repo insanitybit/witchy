@@ -16,7 +16,7 @@ pub fn read_text(spool: &Dir<Read>, name: Text, limit: U64, allocator: &Allocato
         return Err(1)
     let Ok(buffer) = file.read_text_bounded(allocator, limit) else Err(reason):
         return Err(1)
-    return Ok(move buffer)
+    return Ok(buffer)
 
 fn parse_reply(wire: Span, err: &Stderr, allocator: &Allocator) -> Result<Json, U64>:
     let Ok(head) = wire.split(10) else Err(reason):

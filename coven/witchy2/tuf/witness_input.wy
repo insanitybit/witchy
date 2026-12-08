@@ -43,12 +43,12 @@ pub fn read_witness_approval(wire: Span, allocator: &Allocator) -> Result<Json, 
     let text = wire.to_string(allocator)?
     let parsed = parse_release_json(&text, allocator)
     text.close()
-    return move parsed
+    return parsed
 
 pub fn read_witness_trust(wire: Span, allocator: &Allocator) -> Result<ReleaseTrust, U64>:
     let text = wire.to_string(allocator)?
     let parsed = parse_release_trust(&text, allocator)
     text.close()
-    let Ok(trust): ReleaseTrust = move parsed else Err(error):
+    let Ok(trust): ReleaseTrust = parsed else Err(error):
         return Err(1)
-    return Ok(move trust)
+    return Ok(trust)

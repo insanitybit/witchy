@@ -438,7 +438,7 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
 mod tests {
     #[test]
     fn a_function_holds_what_its_parameters_hold_and_nothing_else() {
-        let source = "type Holder:\n    out: Console<Write>\n\nfn pure(x: U64) -> U64:\n    return x + 1\n\nfn via(holder: &Holder) -> U64:\n    return 1\n\nfn direct(console: &Console<Write>):\n    console.print_int(pure(1))\n\nfn main(console: Console<Write>, dir: Dir<Read>):\n    direct(&console)\n    let holder = Holder(move console)\n    console_free(via(&holder))\n\nfn console_free(x: U64):\n    return\n";
+        let source = "type Holder:\n    out: Console<Write>\n\nfn pure(x: U64) -> U64:\n    return x + 1\n\nfn via(holder: &Holder) -> U64:\n    return 1\n\nfn direct(console: &Console<Write>):\n    console.print_int(pure(1))\n\nfn main(console: Console<Write>, dir: Dir<Read>):\n    direct(&console)\n    let holder = Holder(console)\n    console_free(via(&holder))\n\nfn console_free(x: U64):\n    return\n";
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
         let report = super::report(&logical, 2);
@@ -489,7 +489,7 @@ mod files_tests {
         let caller = r#"
 fn main(allocator: Allocator):
     let allocated: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 0)
-    match move allocated:
+    match allocated:
         Ok(vector):
             let text: &str = "hello"
             let viewed = reborrow(&vector, text)

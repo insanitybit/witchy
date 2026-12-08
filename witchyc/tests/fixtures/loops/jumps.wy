@@ -2,7 +2,7 @@
 import "../../../library/wasm-vec.wy"
 
 fn first_multiple(of: U64, from: U64) -> U64:
-    var candidate = from
+    let mut candidate = from
     while true:
         if candidate % of == 0:
             break
@@ -10,7 +10,7 @@ fn first_multiple(of: U64, from: U64) -> U64:
     return candidate
 
 fn odd_sum(limit: U64) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for value in 0..limit:
         if value % 2 == 0:
             continue
@@ -19,7 +19,7 @@ fn odd_sum(limit: U64) -> U64:
 
 // The inner loop's `break` leaves only the inner loop.
 fn pairs(limit: U64) -> U64:
-    var count: U64 = 0
+    let mut count: U64 = 0
     for left in 0..limit:
         for right in 0..limit:
             if right > left:
@@ -31,7 +31,7 @@ fn pairs(limit: U64) -> U64:
 
 // Stop at the first zero, skipping odd values, without taking anything out.
 fn even_prefix(values: &Vec<U64>) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for value in values:
         if *value == 0:
             break
@@ -41,7 +41,7 @@ fn even_prefix(values: &Vec<U64>) -> U64:
     return sum
 
 fn drain(values: &mut Vec<U64>) -> U64:
-    var taken: U64 = 0
+    let mut taken: U64 = 0
     while true:
         match values.take_last_mut():
             Ok(value):
@@ -51,32 +51,32 @@ fn drain(values: &mut Vec<U64>) -> U64:
     return taken
 
 fn fill(console: &Console<Write>, allocator: &Allocator, input: Vec<U64>) -> Vec<U64>:
-    var values = move input
+    let mut values = input
     for value in 0..7:
         // 2, 4, 5, 8, 0, 12, 14
-        var item = 2 * value + 2
+        let mut item = 2 * value + 2
         if value == 2:
             item = 5
         if value == 4:
             item = 0
         match values.push(allocator, item):
             Ok(grown):
-                values = move grown
+                values = grown
             Err(back):
                 console.print_int(900)
-                let VecPushError(vector, lost) = move back
-                values = move vector
+                let VecPushError(vector, lost) = back
+                values = vector
                 break
-    return move values
+    return values
 
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(first_multiple(7, 30))
     console.print_int(odd_sum(10))
     console.print_int(pairs(4))
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(empty):
-            var values = fill(&console, &allocator, move empty)
+            let mut values = fill(&console, &allocator, empty)
             console.print_int(even_prefix(&values))
             console.print_int(drain(&mut values))
             values.close()

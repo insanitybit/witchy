@@ -46,9 +46,9 @@ fn total(accounts: [Account; 3]) -> I64:
     return accounts[0].balance + accounts[1].balance + accounts[2].balance
 
 fn main(console: Console<Write>):
-    var alice = Account(id: 1, balance: 500)
-    var bob = Account(id: 2, balance: -200)
-    var carol = Account(id: 3, balance: 0)
+    let mut alice = Account(id: 1, balance: 500)
+    let mut bob = Account(id: 2, balance: -200)
+    let mut carol = Account(id: 3, balance: 0)
     transfer(&mut alice, &mut bob, 300)
     transfer(&mut bob, &mut carol, 50)
     let paid = interest(bob.balance, 250)

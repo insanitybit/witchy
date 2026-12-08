@@ -5,6 +5,6 @@ sealed type Log:
 fn main(dir: Dir<Write>):
     match dir.create("log.txt"):
         Ok(file):
-            let log = Log(move file)
+            let log = Log(file)
         Err(e):
             return

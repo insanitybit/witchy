@@ -9,11 +9,11 @@ fn show(s: &String) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(k): Vec<String> = Vec.with_capacity(&allocator, 2) else Err(c):
         return
-    var keys = move k
+    let mut keys = k
     let Ok(made): String = String.new(&allocator) else Err(c):
         keys.discard()
         return
-    match keys.push_mut(&allocator, move made):
+    match keys.push_mut(&allocator, made):
         Ok:
             ()
         Err(back):

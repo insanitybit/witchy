@@ -17,11 +17,11 @@ fn widen(shape: &mut Shape):
             *width += *height
 
 fn step(light: &mut Light):
-    var shape = Rect(1, 2)
+    let mut shape = Rect(1, 2)
     widen(&mut shape)
 
 fn main(console: Console<Write>):
-    var light = Green(3)
+    let mut light = Green(3)
     step(&mut light)
     match light:
         Red:

@@ -6,14 +6,14 @@ fn bad(a: &Allocator) -> U64:
     proof:
         auto
     let made: Result<Box<Item>, Item> = memory.try_box(a, Item(0))
-    match move made:
+    match made:
         Ok(box):
-            var owner = move box
+            let mut owner = box
             let writing = memory.box_mut(&mut owner)
             (*writing).value = 17
             let again = memory.box_ref(&owner)
             let observed = (*again).value
-            let _ = memory.unbox(move owner)
+            let _ = memory.unbox(owner)
             return observed
         Err(original):
             return 0

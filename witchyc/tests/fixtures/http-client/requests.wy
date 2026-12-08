@@ -9,7 +9,7 @@ import rand
 import http_client
 
 fn kind(outcome: Result<String, ClientError>) -> U64:
-    match move outcome:
+    match outcome:
         Ok(text):
             text.close()
             return 0
@@ -42,9 +42,9 @@ fn kind(outcome: Result<String, ClientError>) -> U64:
 
 fn work(console: Console<Write>, net: Net, rand: Rand, clock: Clock, allocator: Allocator) suspends:
     let roots: Vec<U8> = Vec.new()
-    match HttpClient.new(&net, "https://localhost:47999", move roots, &rand, &clock, &allocator, client_config()):
+    match HttpClient.new(&net, "https://localhost:47999", roots, &rand, &clock, &allocator, client_config()):
         Ok(made):
-            var api = move made
+            let mut api = made
             let id: U64 = 7
             let dots: Text = ".."
             let dot: Text = "."
@@ -65,7 +65,7 @@ fn work(console: Console<Write>, net: Net, rand: Rand, clock: Clock, allocator: 
 
 fn setup(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, allocator: &Allocator, origin: Text, config: ClientConfig):
     let roots: Vec<U8> = Vec.new()
-    match HttpClient.new(net, origin, move roots, rand, clock, allocator, config):
+    match HttpClient.new(net, origin, roots, rand, clock, allocator, config):
         Ok(made):
             made.close()
             console.print("${origin}: made")
@@ -87,7 +87,7 @@ fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator
     setup(&console, &net, &random, &clock, &allocator, "http://localhost:47999", client_config())
     setup(&console, &net, &random, &clock, &allocator, "https://localhost:47999/api", client_config())
     setup(&console, &net, &random, &clock, &allocator, "https://elsewhere.test", client_config())
-    var none = client_config()
+    let mut none = client_config()
     none.body_bytes = 0
     setup(&console, &net, &random, &clock, &allocator, "https://localhost:47999", none)
     let Ok(own): Net = net.only("localhost:47999") else Err(error):
@@ -95,7 +95,7 @@ fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator
     let dice: Rand = random.share()
     let timer: Clock = clock.share()
     let shared: Allocator = allocator.share()
-    match run_task_net(&allocator, &net, 262144, fn() -> (): work(move console, move own, move dice, move timer, move shared)):
+    match run_task_net(&allocator, &net, 262144, fn() -> (): work(console, own, dice, timer, shared)):
         Ok(reported):
             return
         Err(code):

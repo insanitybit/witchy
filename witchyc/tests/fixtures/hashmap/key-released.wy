@@ -6,20 +6,20 @@ import hashmap
 fn word(allocator: &Allocator, c: U64) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var s = move made
+    let mut s = made
     if let Err(_) = s.push(allocator, c):
         unreachable
-    return move s
+    return s
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<HashMap<String, U64>, U64> = HashMap.new(&allocator, 4)
-    match move made:
+    match made:
         Ok(start):
-            var map = move start
+            let mut map = start
             match map.insert(word(&allocator, 104), 7):
                 Ok:
                     console.print_int(1)
                 Err(back):
-                    let Entry(k, v) = move back
+                    let Entry(k, v) = back
                     k.close()
             let key = word(&allocator, 104)
             match map.get(&key):
@@ -31,7 +31,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             while map.len() > 0:
                 match map.take_any():
                     Ok(entry):
-                        let Entry(k, v) = move entry
+                        let Entry(k, v) = entry
                         k.close()
                     Err(code):
                         console.print_int(code)

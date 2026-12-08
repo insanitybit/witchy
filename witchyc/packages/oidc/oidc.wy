@@ -21,11 +21,11 @@ pub fn read_rs256_jwks(input: &String, allocator: &Allocator) -> Result<Rs256Key
     if let Err(code) = validate_rs256_keys(&keys, allocator):
         keys.discard()
         return Err(code)
-    return Ok(Rs256Keys(move keys))
+    return Ok(Rs256Keys(keys))
 
 impl Rs256Keys:
     pub fn close(self: Rs256Keys):
-        let Rs256Keys(document) = move self
+        let Rs256Keys(document) = self
         document.discard()
 
 // Grant the caller access to claims only after checking signature, issuer,
@@ -35,7 +35,7 @@ pub fn verify_rs256_id_token(token: &String, keys: &Rs256Keys, issuer: Text, aud
     let Ok(expiration) = checked_expiration(&claims, issuer, audience, now, maximum_lifetime) else Err(code):
         claims.discard()
         return Err(code)
-    return Ok(VerifiedIdToken(move claims, expiration))
+    return Ok(VerifiedIdToken(claims, expiration))
 
 impl VerifiedIdToken:
     pub fn claims(self: &VerifiedIdToken) -> &Json:
@@ -45,7 +45,7 @@ impl VerifiedIdToken:
         return (*self).expiration
 
     pub fn close(self: VerifiedIdToken):
-        let VerifiedIdToken(document, expiration) = move self
+        let VerifiedIdToken(document, expiration) = self
         document.discard()
 
 fn checked_expiration(claims: &Json, issuer: Text, audience: &String, now: U64, maximum_lifetime: U64) -> Result<U64, U64>:

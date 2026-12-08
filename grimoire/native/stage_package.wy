@@ -69,7 +69,7 @@ fn write_files(folder: &Dir<Write>, release: &ReleaseFiles) -> Result<(), U64>:
 fn remove_path(folder: &Dir<Write>, path: Span):
     send_path(folder, path)
     let removed = folder.raw_remove()
-    var length = path.len()
+    let mut length = path.len()
     while length != 0:
         length -= 1
         if path.byte_or_end(length) == '/':
@@ -78,7 +78,7 @@ fn remove_path(folder: &Dir<Write>, path: Span):
 
 fn publish(root: &Dir<Write>, output: &Console<Write>, allocator: &Allocator, release: &ReleaseFiles) -> Result<(), U64>:
     let entry = release.entry()?
-    using var stage: String = String.with_capacity(allocator, 32)?:
+    using mut stage: String = String.with_capacity(allocator, 32)?:
         stage_dir(root, allocator, &mut stage)?
         send_path(root, stage.span())
         let folder = root.raw_open_dir()
@@ -108,24 +108,24 @@ fn publish(root: &Dir<Write>, output: &Console<Write>, allocator: &Allocator, re
         return Err(3)
 
 fn stage(args: &Args, output: &Console<Write>, folder: &Dir<Write>, payload: Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
-    using bytes: Vec<U8> = move payload:
+    using bytes: Vec<U8> = payload:
         if args.count() != 4:
             return Err(2)
         let Ok(name): String = args.get(allocator, 0) else Err(_):
             return Err(2)
-        using package: String = move name:
+        using package: String = name:
             let Ok(version): String = args.get(allocator, 1) else Err(_):
                 return Err(2)
-            using exact: String = move version:
+            using exact: String = version:
                 let Ok(pin): String = args.get(allocator, 2) else Err(_):
                     return Err(2)
-                using locked: String = move pin:
+                using locked: String = pin:
                     if !matches_pin(Span.of(bytes.as_slice()), &locked, allocator):
                         return Err(1)
                     let Ok(requirements): String = args.get(allocator, 3) else Err(_):
                         return Err(2)
-                    using edge_pin: String = move requirements:
-                        let Ok(release): ReleaseFiles = release_files(move bytes, package.span(), exact.span(), allocator) else Err(_):
+                    using edge_pin: String = requirements:
+                        let Ok(release): ReleaseFiles = release_files(bytes, package.span(), exact.span(), allocator) else Err(_):
                             return Err(1)
                         if edge_pin.span().equals_text("--requirements"):
                             output.write_bytes(release.requirements().as_bytes())
@@ -146,17 +146,17 @@ fn capture(input: File<Read>, args: &Args, output: &Console<Write>, folder: &Dir
     let Ok(empty): Vec<U8> = Vec.filled(allocator, size, 0) else Err(_):
         input.close()
         return Err(1)
-    using var bytes: Vec<U8> = move empty:
+    using mut bytes: Vec<U8> = empty:
         let read = input.read_to_end_into(bytes.as_mut_slice())
         input.close()
         let Ok(length) = read else Err(_):
             return Err(1)
         if length != size:
             return Err(1)
-        return stage(args, output, folder, move bytes, allocator)
+        return stage(args, output, folder, bytes, allocator)
 
 fn main(args: Args, payload: File<Read>, folder: Dir<Write>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
-    let result = capture(move payload, &args, &out, &folder, &allocator)
+    let result = capture(payload, &args, &out, &folder, &allocator)
     if let Err(code) = result:
         if code == 2:
             err.line("expected locked package name, version, payload pin, and requirements pin")

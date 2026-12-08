@@ -73,7 +73,7 @@ fn write_file(project: &Dir<Write>, allocator: &Allocator, name: &String, module
 
 // The attempted count excludes the file whose publication failed.
 fn populate(project: &Dir<Write>, allocator: &Allocator, name: &String, module: &String, path: &mut String, shape: Shape) -> Result<U64, U64>:
-    var written: U64 = 0
+    let mut written: U64 = 0
     while file_name(shape, written) != "":
         if let Err(_) = file_path(path, allocator, shape, written, module):
             return Err(written)
@@ -90,7 +90,7 @@ fn remove_empty_dir(root: &Dir<Write>, name: &String) -> Bool:
     return root.raw_remove_empty_dir() == 0
 
 fn clear_stage(project: &Dir<Write>, allocator: &Allocator, module: &String, path: &mut String, shape: Shape, written: U64, data: Bool) -> Bool:
-    var clean = true
+    let mut clean = true
     for index in 0..written:
         if let Err(_) = file_path(path, allocator, shape, index, module):
             clean = false
@@ -134,8 +134,8 @@ fn publish(workspace: &Dir<Write>, allocator: &Allocator, name: &String, module:
             return 7
         return 1
     let result = populate(&project, allocator, name, module, path, shape)
-    var clean = true
-    var result_code: U64 = 1
+    let mut clean = true
+    let mut result_code: U64 = 1
     match result:
         Ok(written):
             send(workspace, stage)
@@ -156,7 +156,7 @@ fn show_created(out: &Console<Write>, name: &String, module: &String, shape: Sha
     out.write("created ")
     out.write_string(name)
     out.write("/: ")
-    var index: U64 = 0
+    let mut index: U64 = 0
     while file_name(shape, index) != "":
         if index != 0:
             out.write(", ")
@@ -179,9 +179,9 @@ pub fn create(workspace: &Dir<Write>, allocator: &Allocator, out: &Console<Write
     if !valid_name(name):
         err.line("a project name is a lowercase letter, then up to 63 lowercase letters, digits or `-`")
         return Err(1)
-    using var module: String = String.with_capacity(allocator, 64)?:
-        using var stage: String = String.with_capacity(allocator, 80)?:
-            using var path: String = String.with_capacity(allocator, 68)?:
+    using mut module: String = String.with_capacity(allocator, 64)?:
+        using mut stage: String = String.with_capacity(allocator, 80)?:
+            using mut path: String = String.with_capacity(allocator, 68)?:
                 build_module(&mut module, allocator, name)?
                 if let Err(_) = make_stage(workspace, allocator, name, &mut stage):
                     err.line("could not prepare the project directory")

@@ -3,10 +3,10 @@ import encoding
 import string
 
 pub fn sha384_pin(bytes: &[U8], allocator: &Allocator) -> Result<String, U64>:
-    var hash: [U8; 48] = [0; 48]
+    let mut hash: [U8; 48] = [0; 48]
     if let Err(_) = sha384(bytes, hash.slice_mut()):
         return Err(1)
-    using var output: String = String.with_capacity(allocator, 103)?:
+    using mut output: String = String.with_capacity(allocator, 103)?:
         output.push_text(allocator, "sha384:")?
         push_hex(&mut output, allocator, hash.slice())?
-        return Ok(move output)
+        return Ok(output)

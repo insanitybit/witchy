@@ -40,7 +40,7 @@ impl Equivalent<Key> for Key:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): KeyMap<Key, U64> = KeyMap.new(&allocator, 64, Reference(1)) else Err(code):
         return
-    var map = move made
+    let mut map = made
     match map.put(&allocator, Key(id: 7), 70):
         Ok:
             ()

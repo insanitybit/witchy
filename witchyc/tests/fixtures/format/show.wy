@@ -3,16 +3,16 @@ import "../../../library/wasm-format.wy"
 import "../../../library/wasm-string.wy"
 
 fn add<T: Any + Render>(console: &Console<Write>, allocator: &Allocator, out: String, value: &T) -> String:
-    match value.show(move out, allocator):
+    match value.show(out, allocator):
         Ok(grown):
-            return move grown
+            return grown
         Err(back):
             console.print_int(900)
-            return move back
+            return back
 
 fn dump(console: &Console<Write>, text: &String):
     console.print_int(text.byte_len())
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < text.byte_len():
         match text.byte_at(index):
             Ok(byte):
@@ -23,26 +23,26 @@ fn dump(console: &Console<Write>, text: &String):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<String, U64> = String.new(&allocator)
-    match move made:
+    match made:
         Ok(empty):
-            var text = move empty
+            let mut text = empty
             let count: U64 = 1205
             let zero: U64 = 0
             let yes = true
             let label: Text = "n="
-            text = add(&console, &allocator, move text, &label)
-            text = add(&console, &allocator, move text, &count)
+            text = add(&console, &allocator, text, &label)
+            text = add(&console, &allocator, text, &count)
             let comma: Text = ", é "
-            text = add(&console, &allocator, move text, &comma)
-            text = add(&console, &allocator, move text, &zero)
-            text = add(&console, &allocator, move text, &yes)
+            text = add(&console, &allocator, text, &comma)
+            text = add(&console, &allocator, text, &zero)
+            text = add(&console, &allocator, text, &yes)
             dump(&console, &text)
             // A String shows itself too; the copy doubles the length.
             let copied: Result<String, U64> = String.new(&allocator)
-            match move copied:
+            match copied:
                 Ok(start):
-                    var copy = add(&console, &allocator, move start, &text)
-                    copy = add(&console, &allocator, move copy, &text)
+                    let mut copy = add(&console, &allocator, start, &text)
+                    copy = add(&console, &allocator, copy, &text)
                     console.print_int(copy.byte_len())
                     // Cutting inside the two-byte scalar is refused; at its start it is not.
                     copy = copy.truncate(9)

@@ -12,7 +12,7 @@ pub derive Key:
 
     impl Hash for Self:
         fn hash(self: &Self) -> U64:
-            var folded: U64 = 0
+            let mut folded: U64 = 0
             static for f in fields:
                 folded = folded.fold_hash((*self).f.hash())
             return folded

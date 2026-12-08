@@ -2,10 +2,10 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         console.print_int(0)
         return
-    var vector = move empty
+    let mut vector = empty
     if let Err(_) = vector.push_spare_mut(73):
         unreachable
     let view = vector.as_slice()

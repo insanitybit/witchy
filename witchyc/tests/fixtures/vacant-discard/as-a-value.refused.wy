@@ -8,7 +8,7 @@ type Shelf<T>:
     slot: Slot<T>
 
 nopanic fn end<T: Any>(slot: Slot<T>) -> U64:
-    let nothing = memory.vacant(move slot)
+    let nothing = memory.vacant(slot)
     return 0
 
 fn main(out: Console<Write>):

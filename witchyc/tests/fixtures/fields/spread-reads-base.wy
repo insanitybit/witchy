@@ -6,6 +6,6 @@ type S:
     b: U64
 
 fn main(console: Console<Write>):
-    var s = S(a: 1, b: 2)
+    let mut s = S(a: 1, b: 2)
     s = S(..s, a: s.a + s.b)
     console.print_int(s.a * 10 + s.b)

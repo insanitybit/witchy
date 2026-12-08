@@ -1403,7 +1403,7 @@ mod refusal_sites {
             assert!(!what.is_empty() && next.len() > 20 && next == kind.next(), "{kind:?}: {}", refusal.message);
         }
         // Each way `point` places a part: a place in the source, something said, a next step.
-        let source = "sealed type Counter:\n    count: U64\n    limit: U64\n    invariant count <= limit\n\nfn f(c: &mut Counter, n: U64) -> U64:\n    requires n < 10\n    ensures result == n\n    proof:\n        auto\n    var i = 0\n    while i < n:\n        i = i + 1\n    let t = n * 2\n    if n == 3:\n        unreachable\n    return i\n\nfn main():\n    return\n";
+        let source = "sealed type Counter:\n    count: U64\n    limit: U64\n    invariant count <= limit\n\nfn f(c: &mut Counter, n: U64) -> U64:\n    requires n < 10\n    ensures result == n\n    proof:\n        auto\n    let mut i = 0\n    while i < n:\n        i = i + 1\n    let t = n * 2\n    if n == 3:\n        unreachable\n    return i\n\nfn main():\n    return\n";
         let program = crate::compiler::parse(source).unwrap();
         let span = |text: &str| { let at = source.find(text).unwrap(); at..at + text.len() };
         let returned = Some(span("i\n\nfn main").start..span("i\n\nfn main").start + 1);

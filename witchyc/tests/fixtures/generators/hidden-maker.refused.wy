@@ -2,7 +2,7 @@
 import console
 
 gen fn count(limit: U64) -> U64:
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < limit:
         yield i
         i += 1
@@ -11,7 +11,7 @@ fn make(n: U64) -> Count:
     return count(n)
 
 gen fn g(count: U64) -> U64:
-    var c: Count = make(count)
+    let mut c: Count = make(count)
     for x in c:
         yield x
 

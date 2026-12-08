@@ -8,14 +8,14 @@ fn show_empty(console: &Console<Write>, input: Vec<U8>):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let zero: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(zero_capacity) = move zero else Err(_):
+    let Ok(zero_capacity) = zero else Err(_):
         unreachable
-    show_empty(&console, move zero_capacity)
+    show_empty(&console, zero_capacity)
 
     let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     let first: U8 = 11
     let last: U8 = 37
     let Ok(_) = vector.push_spare_mut(first) else Err(_):
@@ -25,7 +25,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(popped) = vector.take_last() else Err(kept):
         kept.close()
         unreachable
-    let VecTaken(rest, item) = move popped
+    let VecTaken(rest, item) = popped
     console.print_int(U8.to_u64(item))
     console.print_int(rest.len())
     console.print_int(rest.capacity())
@@ -45,6 +45,6 @@ fn main(console: Console<Write>, allocator: Allocator):
     reused.close()
 
     let spare: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(with_capacity) = move spare else Err(_):
+    let Ok(with_capacity) = spare else Err(_):
         unreachable
-    show_empty(&console, move with_capacity)
+    show_empty(&console, with_capacity)

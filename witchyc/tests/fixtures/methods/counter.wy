@@ -45,7 +45,7 @@ impl<T> Option<T>:
                 return otherwise
 
 fn main(console: Console<Write>):
-    var counter = Counter.new(3)
+    let mut counter = Counter.new(3)
     counter.bump()
     console.print_int(counter.value())
     counter.bump_twice()

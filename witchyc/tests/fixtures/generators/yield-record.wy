@@ -10,7 +10,7 @@ gen fn diagonal(n: U64) -> Point:
         yield Point(i, i * 2)
 
 fn main(console: Console<Write>):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for p in diagonal(4):
         total += p.x * 10 + p.y
     console.print_int(total)

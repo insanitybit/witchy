@@ -19,7 +19,7 @@ fn over(x: U64) -> U64:
     ensures true
     proof:
         auto
-    var q = Pair(0, 0)
+    let mut q = Pair(0, 0)
     q = Pair(x, reset(&mut q.left))
     return q.left + 1
 

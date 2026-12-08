@@ -8,7 +8,7 @@ type Shelf<T>:
     slot: Slot<T>
 
 nopanic fn clobber<T: Any>(shelf: &mut Shelf<T>, item: T):
-    (*shelf).slot = Full(move item)
+    (*shelf).slot = Full(item)
 
 fn main(out: Console<Write>):
     out.print_int(1)

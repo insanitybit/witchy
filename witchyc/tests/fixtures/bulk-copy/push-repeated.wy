@@ -9,19 +9,19 @@ import text
 fn run(console: &Console<Write>, allocator: &Allocator, prefix: U64, count: U64) -> U64:
     let Ok(made): String = String.new(allocator) else Err(code):
         return 1000000
-    var text = move made
+    let mut text = made
     for i in 0..prefix:
         let _ = text.push(allocator, 48 + i)
     if let Err(_) = text.push_repeated(allocator, 122, count):
         text.close()
         return 1000000
     let _ = text.push(allocator, 33)
-    var wrong: U64 = 0
+    let mut wrong: U64 = 0
     if text.byte_len() != prefix + count + 1:
         wrong += 1
     let bytes = text.as_bytes()
     for i in 0..bytes.len():
-        var want: U64 = 122
+        let mut want: U64 = 122
         if i < prefix:
             want = 48 + i
         if i == prefix + count:
@@ -33,8 +33,8 @@ fn run(console: &Console<Write>, allocator: &Allocator, prefix: U64, count: U64)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let counts: [U64; 20] = [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 127, 128, 129, 200, 4095, 4096, 4097, 8192, 9000]
-    var wrong: U64 = 0
-    var runs: U64 = 0
+    let mut wrong: U64 = 0
+    let mut runs: U64 = 0
     for prefix in 0..10:
         for which in 0..20:
             wrong += run(&console, &allocator, prefix, counts[which])
@@ -43,7 +43,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(wrong)
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_repeated(&allocator, 233, 100)
     console.print_int(text.byte_len())
     console.print_int(text.scalar_count())

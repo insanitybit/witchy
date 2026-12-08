@@ -10,7 +10,7 @@ import vec
 
 fn main(input: Console<Read>, output: Console<Write>, destination: File<Write>, allocator: Allocator):
     let staged = stage_root(&input, &destination, &allocator)
-    finish_checkpoint(move destination, &output, staged)
+    finish_checkpoint(destination, &output, staged)
 
 fn stage_root(input: &Console<Read>, destination: &File<Write>, allocator: &Allocator) -> Result<Bool, U64>:
     let Ok(line): String = input.read_text_frame(allocator, 6) else Err(error):

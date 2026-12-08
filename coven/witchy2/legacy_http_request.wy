@@ -31,9 +31,9 @@ fn main(input: Console<Read>, output: Console<Write>, net: Net, upload: File<Rea
 
 fn line(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.new(allocator)?
-    var value = move empty
+    let mut value = empty
     if let .Line = input.read_line(allocator, &mut value):
-        return Ok(move value)
+        return Ok(value)
     value.close()
     return Err(1)
 
@@ -96,12 +96,12 @@ fn exchange(head: &String, allocator: &Allocator, authority: Span, length: U64, 
 fn request_head(allocator: &Allocator, authority: Span, target: &String, kind: RequestKind) -> Result<String, U64>:
     let Ok(empty): RequestHeaders = http.request_headers(allocator) else Err(reason):
         return Err(1)
-    var fields = move empty
+    let mut fields = empty
     let result = encode_request(allocator, authority, target, kind, &mut fields)
     fields.close()
-    let Ok(head): String = move result else Err(reason):
+    let Ok(head): String = result else Err(reason):
         return Err(1)
-    return Ok(move head)
+    return Ok(head)
 
 fn encode_request(allocator: &Allocator, authority: Span, target: &String, kind: RequestKind, fields: &mut RequestHeaders) -> Result<String, HttpError>:
     fields.add_str(allocator, "Accept-Encoding", "identity")?
@@ -111,7 +111,7 @@ fn encode_request(allocator: &Allocator, authority: Span, target: &String, kind:
 
 fn transfer(socket: &Socket, request: &[U8], upload: &File<Read>, length: U64, reply: &File<Write>, allocator: &Allocator) -> Result<U64, U64>:
     let empty: Vec<U8> = Vec.filled(allocator, 8192, 0)?
-    var input = move empty
+    let mut input = empty
     let result = exchange_body(socket, request, upload, length, reply, allocator, input.as_mut_slice())
     input.close()
     return result
@@ -123,7 +123,7 @@ fn exchange_body(socket: &Socket, request: &[U8], upload: &File<Read>, length: U
     return receive(socket, reply, scratch, allocator)
 
 fn send_body(socket: &Socket, upload: &File<Read>, length: U64, buffer: &mut [U8]) -> Result<(), U64>:
-    var remaining = length
+    let mut remaining = length
     while remaining > 0:
         let limit = if remaining < buffer.len(): remaining else: buffer.len()
         let count = upload.read_some(buffer.part(0, limit))
@@ -138,19 +138,19 @@ fn send_body(socket: &Socket, upload: &File<Read>, length: U64, buffer: &mut [U8
 
 fn receive(socket: &Socket, reply: &File<Write>, input: &mut [U8], allocator: &Allocator) -> Result<U64, U64>:
     let empty_head: Vec<U8> = Vec.filled(allocator, 16384, 0)?
-    var head = move empty_head
+    let mut head = empty_head
     let Ok(empty_body): Vec<U8> = Vec.filled(allocator, input.len(), 0) else Err(reason):
         head.close()
         return Err(4)
-    var body = move empty_body
+    let mut body = empty_body
     let result = read_reply(socket, reply, input, head.as_mut_slice(), body.as_mut_slice())
     body.close()
     head.close()
     return result
 
 fn read_reply(socket: &Socket, reply: &File<Write>, input: &mut [U8], head: &mut [U8], body: &mut [U8]) -> Result<U64, U64>:
-    var chunk_line: [U8; 256] = [0; 256]
-    var decoder = http_framing.response_decoder()
+    let mut chunk_line: [U8; 256] = [0; 256]
+    let mut decoder = http_framing.response_decoder()
     while !decoder.complete():
         let Ok(count): U64 = socket.read_some(input) else Err(failure):
             return Err(2)

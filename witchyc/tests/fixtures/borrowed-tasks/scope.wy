@@ -36,9 +36,9 @@ fn wait_forever(limit: &U64) -> U64 suspends:
     return *limit
 
 fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
-    match move ended:
+    match ended:
         Ok(how):
-            match move how:
+            match how:
                 Completed(value):
                     return value
                 Unstarted:
@@ -55,9 +55,9 @@ fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
 // 1 and 2.
 fn three(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?
-    var sum: U64 = 0
-    brand borrowing(move group) as opened:
-        using var scope = move opened:
+    let mut sum: U64 = 0
+    brand borrowing(group) as opened:
+        using mut scope = opened:
             for k in 1..4:
                 let Ok(child) = scope.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, k)) else Err(refused):
                     refused.work.discard()
@@ -74,10 +74,10 @@ fn three(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
 // 3.
 fn left_waiting(own: &Allocator) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
-    var limit: U64 = 40
+    let mut limit: U64 = 40
     let lent: &U64 = &limit
-    brand borrowing(move group) as opened:
-        using var scope = move opened:
+    brand borrowing(group) as opened:
+        using mut scope = opened:
             let Ok(child) = scope.spawn(lent, once fn(limit: &U64) -> U64: wait_forever(limit)) else Err(refused):
                 refused.work.discard()
                 return Err(3)
@@ -88,16 +88,16 @@ fn left_waiting(own: &Allocator) -> Result<U64, U64> suspends:
 // 4.
 fn nested(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
     let outer_group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
-    var sum: U64 = 0
-    brand borrowing(move outer_group) as outer_opened:
-        using var outer = move outer_opened:
+    let mut sum: U64 = 0
+    brand borrowing(outer_group) as outer_opened:
+        using mut outer = outer_opened:
             let Ok(first) = outer.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 100)) else Err(refused):
                 refused.work.discard()
                 return Err(4)
             let Ok(inner_group): TaskGroup<U64> = TaskGroup.new(own, 2, 8192) else Err(code):
                 return Err(4)
-            brand borrowing(move inner_group) as inner_opened:
-                using var inner = move inner_opened:
+            brand borrowing(inner_group) as inner_opened:
+                using mut inner = inner_opened:
                     let Ok(second) = inner.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 200)) else Err(refused):
                         refused.work.discard()
                         return Err(4)
@@ -107,7 +107,7 @@ fn nested(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
 
 // 5.
 fn rounds(own: &Allocator) -> Result<U64, U64> suspends:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for round in 1..4:
         let Ok(cell): Shared<U64> = Shared.new(own, round * 1000) else Err(back):
             return Err(5)
@@ -115,9 +115,9 @@ fn rounds(own: &Allocator) -> Result<U64, U64> suspends:
         let Ok(group): TaskGroup<U64> = TaskGroup.new(own, 1, 8192) else Err(code):
             cell.discard()
             return Err(5)
-        var failed = false
-        brand borrowing(move group) as opened:
-            using var scope = move opened:
+        let mut failed = false
+        brand borrowing(group) as opened:
+            using mut scope = opened:
                 match scope.spawn(count, once fn(count: &Shared<U64>) -> U64: twice(count, 1)):
                     Ok(child):
                         sum += value_of(scope.join(child))
@@ -141,9 +141,9 @@ fn start_for<G: Brand>(scope: &mut Scope<G, U64>, count: &Shared<U64>, by: U64) 
 
 fn helped(own: &Allocator, count: &Shared<U64>) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
-    var sum: U64 = 0
-    brand borrowing(move group) as opened:
-        using var scope = move opened:
+    let mut sum: U64 = 0
+    brand borrowing(group) as opened:
+        using mut scope = opened:
             if !start_for(&mut scope, count, 3000):
                 return Err(6)
             sum += value_of(scope.next())
@@ -168,7 +168,7 @@ fn all(own: Allocator, console: Console<Write>) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 65536, 16, fn() -> (): all(move own, move console)):
+    match run_local(&allocator, 65536, 16, fn() -> (): all(own, console)):
         Ok(reported):
             return
         Err(why):

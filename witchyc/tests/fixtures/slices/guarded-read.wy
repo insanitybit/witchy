@@ -3,13 +3,13 @@
 import console
 
 fn spaces(s: &[U8], from: U64) -> U64:
-    var at = from
+    let mut at = from
     while at < s.len() && s[at] == 32:
         at += 1
     return at
 
 fn last_nonzero(s: &[U64]) -> U64:
-    var at = s.len()
+    let mut at = s.len()
     while at > 0 && s.len() > at - 1 && s[at - 1] == 0:
         at -= 1
     return at

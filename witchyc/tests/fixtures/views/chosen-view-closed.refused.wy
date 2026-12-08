@@ -4,7 +4,7 @@ import "../../../library/wasm-span.wy"
 import "../../../library/wasm-string.wy"
 
 fn head(allocator: &Allocator, pick: Bool) -> Result<Span, U64>:
-    var text = String.new(allocator)?
+    let mut text = String.new(allocator)?
     let whole = text.span()
     let first = if pick:
         whole

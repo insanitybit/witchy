@@ -8,7 +8,7 @@ type Seen:
 fn pick(seen: &Seen) -> &Point:
     return (*seen).point
 fn main():
-    var p = Point(3)
+    let mut p = Point(3)
     let s = Seen(&p, 5)
     let q = pick(&s)
     p.x = 10

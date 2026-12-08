@@ -9,7 +9,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     // A table whose key had an escape keeps that key when a header later names it.
     let Ok(text): String = String.from_str(&allocator, "x = 123e-5\n[\"\\u0061\".b]\n[\"a\"]\ny = 1\n") else Err(code):
         return
-    let Ok(tree): Toml = Toml.parse(&allocator, move text) else Err(error):
+    let Ok(tree): Toml = Toml.parse(&allocator, text) else Err(error):
         console.line("refused")
         return
     brand tree.doc() as doc:
@@ -27,7 +27,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     // A `\` ends a line before LF or CR LF, not before a CR alone.
     let Ok(lone): String = String.from_str(&allocator, "a = \"\"\"a\\\rb\"\"\"\n") else Err(code):
         return
-    match Toml.parse(&allocator, move lone):
+    match Toml.parse(&allocator, lone):
         Ok(read):
             console.line("read")
             read.close()
@@ -35,7 +35,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.line("refused")
     let Ok(pair): String = String.from_str(&allocator, "a = \"\"\"a\\\r\n  b\"\"\"\n") else Err(code):
         return
-    match Toml.parse(&allocator, move pair):
+    match Toml.parse(&allocator, pair):
         Ok(read):
             console.print_int(read.count())
             read.close()
@@ -44,7 +44,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     // Digits too large for a finite number are not infinity.
     let Ok(huge): String = String.from_str(&allocator, "a = 1e500\nb = inf\n") else Err(code):
         return
-    match Toml.parse(&allocator, move huge):
+    match Toml.parse(&allocator, huge):
         Ok(read):
             console.line("read")
             read.close()
@@ -52,7 +52,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.line("refused")
     let Ok(most): String = String.from_str(&allocator, "a = 12345678901234567890e30\nb = inf\n") else Err(code):
         return
-    match Toml.parse(&allocator, move most):
+    match Toml.parse(&allocator, most):
         Ok(read):
             console.print_int(read.count())
             read.close()
@@ -61,7 +61,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     // A power of a million or more is refused, never cut to its first six digits.
     let Ok(deep): String = String.from_str(&allocator, "a = 1e-1000000\n") else Err(code):
         return
-    match Toml.parse(&allocator, move deep):
+    match Toml.parse(&allocator, deep):
         Ok(read):
             console.line("read")
             read.close()
@@ -71,14 +71,14 @@ fn main(console: Console<Write>, allocator: Allocator):
     // the table the value is in.
     let Ok(nested): String = String.from_str(&allocator, "b = 2\n[t]\nx = 1\ny = 3\nz = 4\n") else Err(code):
         return
-    let Ok(parsed): Toml = Toml.parse(&allocator, move nested) else Err(error):
+    let Ok(parsed): Toml = Toml.parse(&allocator, nested) else Err(error):
         return
-    var walked = move parsed
+    let mut walked = parsed
     brand walked.doc() as doc:
         if let Some(item) = doc.get(doc.root(), "t"):
             if let Some(t) = doc.table(item):
-                var entry = doc.first(t)
-                var steps: U64 = 0
+                let mut entry = doc.first(t)
+                let mut steps: U64 = 0
                 while let Some(child) = entry:
                     steps += 1
                     if steps > 50:

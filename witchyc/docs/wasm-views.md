@@ -6,7 +6,7 @@ sealed type Span:
     from: U64
     to: U64
 
-var rest = text.span()
+let mut rest = text.span()
 match rest.split(59):
     Ok(halves):
         report(&console, halves.head)

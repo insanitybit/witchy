@@ -21,9 +21,9 @@ impl Table:
             auto
         let bytes: Vec<U8> = Vec.with_capacity(allocator, 0)?
         let made: Result<Vec<Entry>, U64> = Vec.with_capacity(allocator, 0)
-        match move made:
+        match made:
             Ok(entries):
-                return Ok(Table(move bytes, move entries))
+                return Ok(Table(bytes, entries))
             Err(code):
                 bytes.release_empty()
                 return Err(code)
@@ -45,14 +45,14 @@ impl Table:
                 return false
 
     pub fn close(table: Table):
-        let Table(bytes, entries) = move table
+        let Table(bytes, entries) = table
         bytes.close()
         entries.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
     match Table.new(&allocator):
         Ok(made):
-            var table = move made
+            let mut table = made
             let ok = table.add(&allocator, 0, 0, 9, 9)
             table.close()
         Err(code):

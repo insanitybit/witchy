@@ -7,7 +7,7 @@ import tasks
 import vec
 
 fn slow(n: U64) suspends:
-    var k: U64 = 0
+    let mut k: U64 = 0
     while k < n:
         if pause_for(n * 256 + 1) == CANCELLED:
             report(100 + n)
@@ -16,7 +16,7 @@ fn slow(n: U64) suspends:
     report(n)
 
 fn close_tasks(tasks: Vec<Task>):
-    var left = move tasks
+    let mut left = tasks
     while left.len() > 0:
         match left.take_last_mut():
             Ok(task):
@@ -26,9 +26,9 @@ fn close_tasks(tasks: Vec<Task>):
     left.release_empty()
 
 fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
-    match move made:
+    match made:
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     return
                 Err(back):
@@ -39,7 +39,7 @@ fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
 fn parent(allocator: Allocator) suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 3) else Err(code):
         return
-    var tasks = move made
+    let mut tasks = made
     keep(&mut tasks, Task.spawn(&allocator, 1024, slow, 3))
     keep(&mut tasks, Task.spawn(&allocator, 1024, slow, 1))
     keep(&mut tasks, Task.spawn(&allocator, 1024, slow, 2))
@@ -48,13 +48,13 @@ fn parent(allocator: Allocator) suspends:
             report(50 + winner)
         Err(why):
             report(99)
-    close_tasks(move tasks)
+    close_tasks(tasks)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 4096, parent, move allocator) else Err(given):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, parent, allocator) else Err(given):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

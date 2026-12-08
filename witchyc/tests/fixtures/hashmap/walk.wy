@@ -6,9 +6,9 @@ import "../../../library/wasm-hashmap.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<HashMap<U64, U64>, U64> = HashMap.new(&allocator, 8)
-    var map = match move made:
+    let mut map = match made:
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             return
     for number in 1..6:
@@ -17,14 +17,14 @@ fn main(console: Console<Write>, allocator: Allocator):
                 continue
             Err(entry):
                 break
-    var total: U64 = 0
-    var count: U64 = 0
+    let mut total: U64 = 0
+    let mut count: U64 = 0
     for entry in &map:
         total += entry.key * entry.value
         count += 1
     console.print_int(count)
     console.print_int(total)
-    var wanted: U64 = 3
+    let mut wanted: U64 = 3
     match map.get(&wanted):
         Ok(value):
             wanted = 0
@@ -33,7 +33,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(0)
     // Once the entry is no longer in use the map may change; the walk goes on over
     // the cells as they then are.
-    var seen: U64 = 0
+    let mut seen: U64 = 0
     for entry in &map:
         let key = entry.key
         seen += 1

@@ -6,7 +6,7 @@ written as ordinary Witchy code. It uses the vector library for storage.
 ```
 let made: Result<HashMap<String, U64>, U64> = HashMap.new(&allocator, 4)
 ...
-map.insert(move key, 3)          // Result<(), Entry<K, V>>: a present key or a full table hands the entry back
+map.insert(key, 3)          // Result<(), Entry<K, V>>: a present key or a full table hands the entry back
 map.get(&key)                    // Result<&V, U64>: the map stays lent while the reference is used
 map.contains(&key)
 map.remove(&key)                 // Result<Entry<K, V>, U64>

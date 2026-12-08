@@ -1,1 +1,1 @@
-declare it with `var`
+declare it with `let mut`

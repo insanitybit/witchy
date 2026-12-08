@@ -13,20 +13,20 @@ fn relay(input: Mixed) -> Mixed:
     ensures result.half == old(input.half)
     ensures result.quarter == old(input.quarter)
     ensures result.word == old(input.word)
-    return move input
+    return input
 
 fn main(console: Console<Write>, allocator: Allocator):
     let octet: U8 = 255
     let half: U16 = 65535
     let quarter: U32 = 4294967295
     let made: Result<Box<Mixed>, Mixed> = memory.try_box(&allocator, Mixed(octet, half, quarter, 4294967297))
-    let Ok(data) = move made else Err(_):
+    let Ok(data) = made else Err(_):
         unreachable
-    let taken = memory.unbox(move data)
-    let relayed = relay(move taken)
+    let taken = memory.unbox(data)
+    let relayed = relay(taken)
     console.print_int(U8.to_u64(relayed.octet))
     console.print_int(U16.to_u64(relayed.half))
     console.print_int(U32.to_u64(relayed.quarter))
     console.print_int(relayed.word)
-    discard(move relayed)
+    discard(relayed)
     console.print_int(42)

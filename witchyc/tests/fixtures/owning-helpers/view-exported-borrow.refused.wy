@@ -27,7 +27,7 @@ impl<T: Any> Holder<T>:
     nopanic fn pull(holder: &mut Holder<T>) -> Option<OccupiedCell<T>>:
         let cell = inside(&mut (*holder).held).take()
         (*holder).mark = memory.null_ptr()
-        return move cell
+        return cell
 
 nopanic fn main(a: Allocator, out: Console<Write>):
     out.print_int(1)

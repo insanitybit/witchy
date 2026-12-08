@@ -22,7 +22,7 @@ fn word(what: TomlProblem) -> Text:
 fn report(console: &Console<Write>, allocator: &Allocator, source: Text):
     let Ok(text): String = String.from_str(allocator, source.as_str()) else Err(code):
         return
-    match Toml.parse(allocator, move text):
+    match Toml.parse(allocator, text):
         Ok(tree):
             console.write("read ")
             console.print_int(tree.count())

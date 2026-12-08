@@ -14,7 +14,7 @@ fn unused_branches(flag: Bool) -> Bool:
 fn checked_loop(limit: U64) -> U64:
     requires limit == 2
     ensures result <= old(limit)
-    var counter: U64 = 0
+    let mut counter: U64 = 0
     assert counter == 0
     while counter < limit:
         invariant counter <= limit

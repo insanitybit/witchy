@@ -60,10 +60,10 @@ A trait method called through a bound takes the trait's arguments from that boun
   `()`. A bare integer (`fn(): 7`), a call, or a block ending in a value states it
   (`closures/inferred-*.wy`).
 - What a closure captures has a declared type: a parameter,
-  a typed `let`/`var`, or one whose value plainly says its type (a number, a decimal, a
+  a typed `let`/`let mut`, or one whose value plainly says its type (a number, a decimal, a
   comparison, arithmetic of a typed name: `let by = 3`, `closures/captures-inferred.wy`; a call
 of a plain function whose signature names a number, Bool or F64: `closures/captures-calls.wy`), `let shared =
-  allocator.share()` (also on a clock or random source) and `let b = move a` or `let b = a` of a
+  allocator.share()` (also on a clock or random source) and `let b = a` or `let b = a` of a
   typed variable (`packages/httpd-app.wy`); anything else needs `let name: Type = ...`
   (`untyped-capture.refused.wy`).
 - A function type is a parameter's or a result's own type, not inside `&` or another
@@ -76,7 +76,7 @@ of a plain function whose signature names a number, Bool or F64: `closures/captu
   `add10.call(5)` when `add10` is a local (`src/compiler/check/methods.rs`, `method_call`).
 - A closure of another shape is refused where one is expected (`wrong-shape.refused.wy`).
 - What is captured is what is in scope where the closure is made: parameters, typed
-  `let`/`var` bindings, a typed `let Ok(x): T = ... else` (`closures/guard-capture.wy`)
+  `let`/`let mut` bindings, a typed `let Ok(x): T = ... else` (`closures/guard-capture.wy`)
   and a counted loop's counter (`closures/scopes.wy`); a name a finished block bound is
   not. A `match` arm's or container `for`'s binding is not captured yet (refused; copy it
   into a typed `let`).
@@ -88,18 +88,18 @@ of a plain function whose signature names a number, Bool or F64: `closures/captu
 ## Work run once: closures that take over what they capture
 
 ```
-match race(&allocator, 2048, fn() -> (): listen(move reader), fn() -> (): nap(move clock)):
+match race(&allocator, 2048, fn() -> (): listen(reader), fn() -> (): nap(clock)):
     Ok(winner): ...
 ```
 
-A closure whose body moves something it captured (`move reader`) takes it over: owners
+A closure whose body moves something it captured (`reader`) takes it over: owners
 (a `Socket`, a `Vec`, a record holding them) and capabilities alike are moved into its
 record, and it is run once. It implements `WitchyOnce0<R>`: `call_once(self)` takes the
 record apart into locals of the captured names and runs the body; `discard(self)` gives up
 what it took over without running it, calling each owner's own `discard` (`impl Discard`, or
 a method of that name, as `Socket` has), so each owner it takes over must have one
 (`once-no-discard.refused.wy`). It holds no reference in this first version. It may take
-arguments: `fn(extra: U64) -> U64: total(move numbers, extra)` is `WitchyOnce1<U64, U64>`, called
+arguments: `fn(extra: U64) -> U64: total(numbers, extra)` is `WitchyOnce1<U64, U64>`, called
 `work.call_once(100)` (`once-argument.wy`); only one with none can be a task's work.
 One with no arguments may give back any owned type, not only a number: a
 [task group](wasm-task-groups.md)'s work is `fn() -> R` for the group's result type.
@@ -140,7 +140,7 @@ fn main(console: Console<Write>):
 
 A closure may capture a capability that needs no finishing (`Console`, `Dir`, `File<Read>`,
 `Clock`, `Rand`, `Env`, `Net`, `Listener`, `Exec`, `SecretStore`): it takes it over, as
-`move` does, and `main` no longer has it (`authority-moved.refused.wy`). Inside the closure
+a use by value does, and `main` no longer has it (`authority-moved.refused.wy`). Inside the closure
 it is reached where it is held, never copied (book: capabilities-narrowing.md, "an
 ordinary callback may exercise authority captured by its creator, while exposing only its
 narrower callable interface to the receiver"). Design: docs/design-closure-authority.md.

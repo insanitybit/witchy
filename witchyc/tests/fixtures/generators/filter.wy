@@ -10,7 +10,7 @@ gen fn evens(v: &Vec<U64>) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 3) else Err(e):
         return
-    var v = move made
+    let mut v = made
     let a = v.push_mut(&allocator, 4)
     let b = v.push_mut(&allocator, 7)
     let c = v.push_mut(&allocator, 8)

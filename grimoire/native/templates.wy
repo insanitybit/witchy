@@ -414,7 +414,7 @@ pub fn tool_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &
             return Err(1)
 
 fn render(file: &File<Write>, allocator: &Allocator, name: &String, module: &String, parts: &[Text]) -> Result<(), U64>:
-    using var text: String = String.new(allocator)?:
+    using mut text: String = String.new(allocator)?:
         for element in parts:
             let part = *element
             if part == "@name@":

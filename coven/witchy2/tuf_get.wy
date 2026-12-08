@@ -17,16 +17,16 @@ import time
 import vec
 
 fn main(output: Console<Write>, input: Console<Read>, net: Net, roots: File<Read>, file: File<Write>, clock: Clock, rng: Rand, allocator: Allocator):
-    let result = download(&input, &net, move roots, &file, &clock, &rng, &allocator)
-    finish_download(move file, &output, result)
+    let result = download(&input, &net, roots, &file, &clock, &rng, &allocator)
+    finish_download(file, &output, result)
 
 fn download(input: &Console<Read>, net: &Net, roots: File<Read>, file: &File<Write>, clock: &Clock, rng: &Rand, allocator: &Allocator) -> Result<(), U64>:
-    let Ok(pem): String = read_trust_pem(move roots, allocator) else Err(reason):
+    let Ok(pem): String = read_trust_pem(roots, allocator) else Err(reason):
         return Err(5)
     let Ok(request): Json = read_download_request(input, allocator) else Err(reason):
         pem.close()
         return Err(reason)
-    let result = fetch_with_roots(&request, net, file, clock, rng, move pem, allocator)
+    let result = fetch_with_roots(&request, net, file, clock, rng, pem, allocator)
     request.discard()
     return result
 
@@ -37,7 +37,7 @@ fn fetch_with_roots(request: &Json, net: &Net, file: &File<Write>, clock: &Clock
         return Err(reason)
     let parsed = trust_bundle(pem.span(), allocator)
     pem.close()
-    let Ok(anchors): Vec<U8> = move parsed else Err(reason):
+    let Ok(anchors): Vec<U8> = parsed else Err(reason):
         return Err(5)
     let result = send(request, net, file, clock, rng, anchors.as_slice(), bounds, allocator)
     anchors.close()
@@ -68,16 +68,16 @@ fn send(request: &Json, net: &Net, file: &File<Write>, clock: &Clock, rng: &Rand
 
 fn prepare(head: &String, net: &Net, file: &File<Write>, clock: &Clock, rng: &Rand, endpoint: HttpOrigin, roots: &[U8], bounds: DownloadBounds, allocator: &Allocator) -> Result<(), U64>:
     let empty: Vec<U8> = Vec.filled(allocator, 72704, 0)?
-    var buffer = move empty
+    let mut buffer = empty
     let Ok(clear): Vec<U8> = Vec.filled(allocator, 16385, 0) else Err(code):
         buffer.close()
         return Err(code)
-    var plaintext = move clear
+    let mut plaintext = clear
     let Ok(ciphertext): Vec<U8> = Vec.filled(allocator, 16406, 0) else Err(code):
         plaintext.close()
         buffer.close()
         return Err(code)
-    var wire = move ciphertext
+    let mut wire = ciphertext
     let result = exchange(head, net, file, clock, rng, endpoint, roots, bounds, allocator, buffer.as_mut_slice(), plaintext.as_mut_slice(), wire.as_mut_slice())
     wire.close()
     plaintext.close()
@@ -86,7 +86,7 @@ fn prepare(head: &String, net: &Net, file: &File<Write>, clock: &Clock, rng: &Ra
 
 fn exchange(head: &String, net: &Net, file: &File<Write>, clock: &Clock, rng: &Rand, endpoint: HttpOrigin, roots: &[U8], bounds: DownloadBounds, allocator: &Allocator, buffer: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), U64>:
     let accepted = connect_https(net, endpoint, roots, rng, clock, allocator, buffer, plaintext, wire)?
-    var stream = move accepted
+    let mut stream = accepted
     if let Err(reason) = stream.write(head.as_bytes(), plaintext, wire):
         stream.close()
         return Err(2)

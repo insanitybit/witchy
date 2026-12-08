@@ -25,7 +25,7 @@ pub fn read_staged_release(db: &Sqlite, output: &Console<Write>, digest: &String
 
 fn read_challenge(db: &Sqlite, output: &Console<Write>, digest: Option<&String>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 768)?
-    var plan = move empty
+    let mut plan = empty
     let prepared = challenge_read_plan(&mut plan, digest, allocator)
     let checked = query_challenge(db, output, &plan, digest, prepared, allocator)
     plan.close()
@@ -41,7 +41,7 @@ fn challenge_read_plan(plan: &mut String, digest: Option<&String>, allocator: &A
 fn query_challenge(db: &Sqlite, output: &Console<Write>, plan: &String, digest: Option<&String>, prepared: Result<(), U64>, allocator: &Allocator) -> Result<(), U64>:
     prepared?
     let empty = String.with_capacity(allocator, 128)?
-    var bindings = move empty
+    let mut bindings = empty
     let bound = if let Some(reference) = digest:
         text_binding(&mut bindings, "digest", reference, allocator)
     else:
@@ -57,7 +57,7 @@ fn fetch_challenge(db: &Sqlite, output: &Console<Write>, plan: &String, bindings
     else:
         65537
     let empty: Vec<U8> = Vec.filled(allocator, capacity, 0)?
-    var reply = move empty
+    let mut reply = empty
     let bytes = bindings.as_bytes()
     let size = db.transact(plan.as_bytes(), bytes, bytes.part(0, 0), reply.as_mut_slice())
     let checked = emit_challenge_read(size, reply.as_slice(), digest, output, allocator)
@@ -93,13 +93,13 @@ fn parse_document(record: Span, allocator: &Allocator) -> Result<Json, U64>:
     let raw = record.to_string(allocator)?
     let parsed = parse_release_json(&raw, allocator)
     raw.close()
-    return move parsed
+    return parsed
 
 fn parse_policy(record: Span, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let policy = parse_document(record, allocator)?
     let checked = encode_policy(&policy, allocator)
     policy.discard()
-    let Ok(encoded): String = move checked else Err(code):
+    let Ok(encoded): String = checked else Err(code):
         return Err(code)
     emit_line(output, "committed", &encoded)
     encoded.close()
@@ -138,7 +138,7 @@ fn check_candidate(header: &Json, payload: Span, digest: &String, output: &Conso
 fn emit_candidate(header: &Json, policy: &Json, name: &String, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     validate_policy(policy, allocator)?
     let prepared = candidate_wire(header, policy, name, allocator)
-    let Ok(wire): String = move prepared else Err(code):
+    let Ok(wire): String = prepared else Err(code):
         return Err(code)
     emit_line(output, "committed", &wire)
     wire.close()
@@ -146,12 +146,12 @@ fn emit_candidate(header: &Json, policy: &Json, name: &String, output: &Console<
 
 fn candidate_wire(header: &Json, policy: &Json, name: &String, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.new(allocator)?
-    var wire = move empty
+    let mut wire = empty
     let checked = write_candidate(&mut wire, header, policy, name, allocator)
     if let Err(code) = checked:
         wire.close()
         return Err(code)
-    return Ok(move wire)
+    return Ok(wire)
 
 fn write_candidate(wire: &mut String, header: &Json, policy: &Json, name: &String, allocator: &Allocator) -> Result<(), U64>:
     wire.push_text(allocator, "{\"policy\":")?
@@ -166,7 +166,7 @@ fn write_candidate(wire: &mut String, header: &Json, policy: &Json, name: &Strin
     let credentials = policy.field("credentials")?
     match credentials:
         Object(entries):
-            var first = true
+            let mut first = true
             for entry in entries:
                 if has_scope(&entry.value, name):
                     if !first:

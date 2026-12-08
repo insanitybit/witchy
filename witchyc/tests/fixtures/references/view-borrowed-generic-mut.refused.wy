@@ -8,7 +8,7 @@ type Seen:
     n: U64
 
 fn inner<T>(x: T) -> U64:
-    var y = x
+    let mut y = x
     let r = &mut y
     return 1
 

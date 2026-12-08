@@ -30,8 +30,8 @@ impl Property<Interval> for BelowTwo:
         return testing.ok(value.high < (*self).bound)
 
 test fn derived_draw() -> Result<(), Failure>:
-    var first = Trial(42)
-    var replay = Trial(42)
+    let mut first = Trial(42)
+    let mut replay = Trial(42)
     let value = Sample.arbitrary(&mut first)
     let again = Sample.arbitrary(&mut replay)
     testing.eq_u64(value.weight, again.weight)?

@@ -11,7 +11,7 @@ fn poke(slot: &mut U64):
 fn f(p: &mut Pair, n: U64) -> U64:
     ensures result == 5
     (*p).a = 5
-    var i = 0
+    let mut i = 0
     while i < n:
         let r = &mut (*p).a
         *r = 6

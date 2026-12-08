@@ -21,6 +21,6 @@ impl HashKey for Key:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): KeyMap<Key, U64> = KeyMap.new(&allocator, 4, Fast(1)) else Err(code):
         return
-    var map = move made
+    let mut map = made
     console.print_int(map.len())
     map.discard()

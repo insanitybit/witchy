@@ -18,8 +18,8 @@ fn main(source: Dir<Read>, spool: Dir<Write>, args: Args, out: Console<Write>, e
     return prepared
 
 fn prepare(source: &Dir<Read>, spool: &Dir<Write>, args: &Args, out: &Console<Write>, err: &Stderr, now: U64, allocator: &Allocator) -> Result<(), U64>:
-    var root_pin: [U8; 48] = [0; 48]
-    var trust_pin: [U8; 48] = [0; 48]
+    let mut root_pin: [U8; 48] = [0; 48]
+    let mut trust_pin: [U8; 48] = [0; 48]
     parse_pin(args, 0, root_pin.slice_mut(), allocator)?
     parse_pin(args, 1, trust_pin.slice_mut(), allocator)?
     using observed: String = baseline(source, allocator)?:
@@ -44,7 +44,7 @@ fn prepare(source: &Dir<Read>, spool: &Dir<Write>, args: &Args, out: &Console<Wr
 fn parse_pin(args: &Args, at: U64, destination: &mut [U8], allocator: &Allocator) -> Result<(), U64>:
     let Ok(pin) = args.get(allocator, at) else Err(_):
         return Err(1)
-    using text: String = move pin:
+    using text: String = pin:
         if !text.span().starts_with_text("sha384:") || !hex_digest(text.span().part(7, text.byte_len())):
             return Err(1)
         using bytes: Vec<U8> = decode_hex(allocator, text.as_bytes().part(7, text.byte_len()))?:
@@ -56,16 +56,16 @@ fn baseline(source: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>:
         return Err(1)
     let opened = published.open("metadata/timestamp.json")
     published.close()
-    match move opened:
+    match opened:
         Ok(file):
             let Ok(text) = file.read_text_bounded(allocator, metadata_limit(Timestamp)) else Err(_):
                 return Err(1)
-            using old: String = move text:
+            using old: String = text:
                 return digest_text(old.as_bytes(), allocator)
         Err(NotFound):
-            using var missing: String = String.with_capacity(allocator, 1)?:
+            using mut missing: String = String.with_capacity(allocator, 1)?:
                 missing.push_text(allocator, "-")?
-                return Ok(move missing)
+                return Ok(missing)
         Err(_):
             return Err(1)
 

@@ -6,9 +6,9 @@ type Slot<T>:
 impl<T: Any> Slot<T>:
     // Empty the slot and hand back what was in it.
     pub nopanic fn drain(slot: &mut Slot<T>) -> Slot<T>:
-        var previous: Slot<T> = Vacant
+        let mut previous: Slot<T> = Vacant
         memory.exchange(&mut *slot, &mut previous)
-        return move previous
+        return previous
 
 // A vacant shelf counts nothing: the two fields are linked.
 sealed type Shelf<T>:
@@ -35,8 +35,8 @@ impl<T: Any> Shelf<T>:
     nopanic fn swap_in(shelf: &mut Shelf<T>, item: T) -> Both<T>:
         let held = (*shelf).slot.drain()
         (*shelf).count = 1
-        (*shelf).slot = Full(move item)
-        return Both(move held, move held)
+        (*shelf).slot = Full(item)
+        return Both(held, held)
 
 fn main(out: Console<Write>):
     out.print_int(1)

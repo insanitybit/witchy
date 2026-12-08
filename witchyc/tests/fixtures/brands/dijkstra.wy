@@ -28,8 +28,8 @@ fn relax<G: Brand>(queue: &mut Heap<Visit<G>>, allocator: &Allocator, cost: &mut
 // The search, over the rows of one opening: `G` names its brand, so the queue's type can be written.
 fn search<G: Brand>(cells: &Nodes<G>, n: U64, allocator: &Allocator, console: &Console<Write>) -> Result<(), U64>:
     let infinite: U64 = 1000000000000000000
-    var weight = cells.distances(allocator, 0)?
-    var seed: U64 = 7
+    let mut weight = cells.distances(allocator, 0)?
+    let mut seed: U64 = 7
     for i in 0..n * n:
         seed = seed * 48271 % 2147483647
         if let Some(cell) = cells.node(i):
@@ -37,13 +37,13 @@ fn search<G: Brand>(cells: &Nodes<G>, n: U64, allocator: &Allocator, console: &C
     let Ok(made_c) = cells.distances(allocator, infinite) else Err(code):
         weight.close()
         return Err(code)
-    var cost = move made_c
+    let mut cost = made_c
     let Ok(made_q): Heap<Visit<G>> = Heap.new(allocator) else Err(code):
         weight.close()
         cost.close()
         return Err(code)
-    var queue = move made_q
-    var ok = true
+    let mut queue = made_q
+    let mut ok = true
     if let Some(start) = cells.first():
         cost.set(start, weight.get(start))
         match queue.push(allocator, Visit(weight.get(start), start)):
@@ -75,7 +75,7 @@ fn search<G: Brand>(cells: &Nodes<G>, n: U64, allocator: &Allocator, console: &C
                 ok = false
     if let Some(last) = cells.node(n * n - 1):
         console.print_int(cost.get(last))
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for i in 0..n * n:
         if let Some(cell) = cells.node(i):
             sum = (sum + cost.get(cell)) % 1000000007
@@ -93,7 +93,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let n: U64 = 60
     let Ok(made): Graph = Graph.new(&allocator, n * n) else Err(code):
         return
-    var grid = move made
+    let mut grid = made
     match shortest(&grid, n, &allocator, &console):
         Ok:
             ()

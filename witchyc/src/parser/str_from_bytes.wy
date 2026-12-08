@@ -48,7 +48,7 @@ nopanic fn str_from_bytes(bytes: &[U8]) -> Result<&str, U64>:
     proof:
         auto
     let length = bytes.len()
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < length:
         invariant index <= length
         if length - index >= 8:

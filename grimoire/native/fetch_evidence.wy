@@ -12,7 +12,7 @@ pub type FetchEvidence:
 
 impl FetchEvidence:
     pub fn discard(self: FetchEvidence):
-        let FetchEvidence(snapshot, ca, version, source, publisher, target) = move self
+        let FetchEvidence(snapshot, ca, version, source, publisher, target) = self
         snapshot.close()
         ca.close()
         source.close()
@@ -32,12 +32,12 @@ fn take_pin(receipt: &String, at: &mut U64, field: &str, allocator: &Allocator) 
     return wire.to_string(allocator)
 
 pub fn fetch_evidence(receipt: &String, allocator: &Allocator) -> Result<FetchEvidence, U64>:
-    var at = json_expect(receipt, 0, 123)?
+    let mut at = json_expect(receipt, 0, 123)?
     let has_ca = receipt.span().starts_with_text("{\"ca_pin\":")
     let ca = if has_ca: take_pin(receipt, &mut at, "\"ca_pin\":\"", allocator) else: String.new(allocator)
-    let Ok(pin): String = move ca else Err(code):
+    let Ok(pin): String = ca else Err(code):
         return Err(code)
-    using anchor: String = move pin:
+    using anchor: String = pin:
         if has_ca:
             at = json_expect(receipt, at, 44)?
         using digest: String = take_pin(receipt, &mut at, "\"digest\":\"", allocator)?:
@@ -51,4 +51,4 @@ pub fn fetch_evidence(receipt: &String, allocator: &Allocator) -> Result<FetchEv
                         let closing = json_expect(receipt, at, 125)?
                         if version == 0 || version >= 9007199254740992 || json_space(receipt, closing) != receipt.byte_len():
                             return Err(5)
-                        return Ok(FetchEvidence(move snapshot, move anchor, version, move digest, move owner, move object))
+                        return Ok(FetchEvidence(snapshot, anchor, version, digest, owner, object))

@@ -9,14 +9,14 @@ fn print_string(out: &Console<Write>, value: String):
     value.close()
 
 fn run(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<String>, original: String):
-    match list.push_back(a, move original):
+    match list.push_back(a, original):
         Some(back):
-            print_string(out, move back)
+            print_string(out, back)
         None:
             out.print_int(1)
     match list.pop_back():
         Some(previous):
-            print_string(out, move previous)
+            print_string(out, previous)
         None:
             unreachable
 
@@ -24,33 +24,33 @@ fn run(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<String>,
 // fills the remaining byte budget in at most one step per size on either target.
 fn fill(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<String>, original: String, count: U64):
     if count == 0:
-        return run(a, out, list, move original)
+        return run(a, out, list, original)
     let reserve: Result<Vec<U8>, U64> = Vec.with_capacity(a, count)
-    match move reserve:
+    match reserve:
         Ok(held):
-            fill(a, out, list, move original, count / 2)
+            fill(a, out, list, original, count / 2)
             held.close()
         Err(code):
-            fill(a, out, list, move original, count / 2)
+            fill(a, out, list, original, count / 2)
 
 fn exercise(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<String>):
     let Ok(buffer): String = String.with_capacity(a, 9) else Err(code):
         return
-    var original = move buffer
+    let mut original = buffer
     if let Ok(_) = original.push_text(a, "return-me"):
-        fill(a, out, list, move original, 536870912)
+        fill(a, out, list, original, 536870912)
     else:
         original.close()
 
 fn main(out: Console<Write>, a: Allocator):
     let Ok(buffer): String = String.with_capacity(&a, 4) else Err(code):
         return
-    var first = move buffer
+    let mut first = buffer
     if let Err(_) = first.push_text(&a, "seed"):
         first.close()
         return
-    var list: DoublyLinkedList<String> = DoublyLinkedList.new()
-    match list.push_back(&a, move first):
+    let mut list: DoublyLinkedList<String> = DoublyLinkedList.new()
+    match list.push_back(&a, first):
         Some(back):
             back.close()
         None:

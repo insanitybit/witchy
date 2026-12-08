@@ -69,7 +69,7 @@ struct Flattener {
     /// The record's locals: each binding at a level the body is cut at, in order.
     locals: Vec<(String, Type)>,
     parameters: Vec<String>,
-    /// Each parameter's type, for a local whose type its value shows (`var x = start`).
+    /// Each parameter's type, for a local whose type its value shows (`let mut x = start`).
     parameter_types: Vec<(String, Type)>,
     /// Plain functions' result types (`Parser::results`).
     results: std::collections::BTreeMap<String, Option<Type>>,
@@ -148,7 +148,7 @@ impl Flattener {
             match statement {
                 Statement::Bind { name, ty, value, .. } => {
                     let shown = if ty.is_none() { self.evident(value) } else { None };
-                    let Some(ty) = ty.as_ref().or(shown.as_ref()) else { return Err(refuse(&value.span, "a local of a `gen fn` names its type unless its value shows it: `var n: U64 = start * 2`")) };
+                    let Some(ty) = ty.as_ref().or(shown.as_ref()) else { return Err(refuse(&value.span, "a local of a `gen fn` names its type unless its value shows it: `let mut n: U64 = start * 2`")) };
                     // A generator of numbers is a record of numbers: kept between steps as they are.
                     let generator = matches!(ty, Type::Named(n, args) if args.is_empty() && self.results.contains_key(&format!("#generator {n}")));
                     // The local starts as a generator made by its function (`default`), so that name must
@@ -476,7 +476,7 @@ fn fields_names(parameters: &[(String, Type)], locals: &[(String, Type)]) -> Vec
 /// (so copied into a typed local before a `yield` that it must outlive), and `break` on
 /// `Err`. The index moves on before the body, so `continue` takes the next element. The
 /// container is a name, read again at each step.
-/// `generators`: the locals that hold a generator of numbers (`var numbers = fibonacci(n)`),
+/// `generators`: the locals that hold a generator of numbers (`let mut numbers = fibonacci(n)`),
 /// stepped by their `next_mut` rather than walked by position.
 fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std::collections::BTreeSet<String>) -> Result<Vec<Statement>, Diagnostic> {
     let mut out = Vec::with_capacity(statements.len());
@@ -647,12 +647,12 @@ mod tests {
     }
 }
 
-/// The body's `let` and `var` locals as plain code has them, checked before they become the
+/// The body's `let` and `let mut` locals as plain code has them, checked before they become the
 /// record's fields (live from the first step, so the checker no longer sees their scope; review
 /// of nested generators: a local read after its block ended read the record's start value, and a
 /// generator so read was a placeholder never asked for; a `let` could be assigned). A `gen fn`
 /// names each local once, so a use is in scope when it follows the binding within its block.
-/// A `let` is not assigned, and a generator stepped by `for` is a `var`, as in plain code.
+/// A `let` is not assigned, and a generator stepped by `for` is a `let mut`, as in plain code.
 fn scoped(body: &[Statement], generators: &std::collections::BTreeSet<String>) -> Result<(), Diagnostic> {
     use std::collections::{BTreeMap, BTreeSet};
     fn binds(statements: &[Statement], out: &mut BTreeMap<String, (usize, bool)>) {
@@ -695,7 +695,7 @@ fn scoped(body: &[Statement], generators: &std::collections::BTreeSet<String>) -
                         self.uses(start, &scope)?;
                         if let Some(end) = end { self.uses(end, &scope)?; }
                         if let Expression::Name(name) = &start.kind && self.generators.contains(name) && self.tracked.get(name) == Some(&false) {
-                            return Err(refuse(&start.span, &format!("`for` steps the generator `{name}`, which changes it: bind it with `var {name}`")));
+                            return Err(refuse(&start.span, &format!("`for` steps the generator `{name}`, which changes it: bind it with `let mut {name}`")));
                         }
                         self.statements(body, &scope)?;
                     }
@@ -709,7 +709,7 @@ fn scoped(body: &[Statement], generators: &std::collections::BTreeSet<String>) -
                             let mut root = target;
                             while let Expression::Field(inner, _) | Expression::Index(inner, _) = &root.kind { root = inner; }
                             if let Expression::Name(name) = &root.kind && self.tracked.get(name) == Some(&false) {
-                                return Err(refuse(&target.span, &format!("`{name}` is bound by `let` and is not assigned: write `var {name}`")));
+                                return Err(refuse(&target.span, &format!("`{name}` is bound by `let` and is not assigned: write `let mut {name}`")));
                             }
                         }
                         let mut failure = Ok(());

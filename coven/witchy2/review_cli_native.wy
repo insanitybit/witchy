@@ -21,10 +21,10 @@ fn main(spool: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocato
 fn run(spool: &Dir<Read>, args: &Args, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     let Ok(operation) = args.get(allocator, 0) else Err(reason):
         return Err(1)
-    using mode: String = move operation:
+    using mode: String = operation:
         let Ok(argument) = args.get(allocator, 1) else Err(reason):
             return Err(1)
-        using selected: String = move argument:
+        using selected: String = argument:
             if mode.span().starts_with_text("approve-"):
                 return approve_command(spool, &mode, &selected, out, err, allocator)
             if !valid_digest(&selected):
@@ -77,7 +77,7 @@ fn staged(spool: &Dir<Read>, mode: &String, digest: &String, release: &Json, out
 fn issue_request(policy: &Json, digest: &String, release: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let name = string_field(release, "name")?
     let version = string_field(release, "version")?
-    using var request: String = String.new(allocator)?:
+    using mut request: String = String.new(allocator)?:
         request.push_text(allocator, "{\"digest\":")?
         quote(&mut request, digest, allocator)?
         request.push_text(allocator, ",\"name\":")?
@@ -98,7 +98,7 @@ fn challenge_result(origin: &String, issued: &Json, release: &Json, out: &Consol
     let envelope = issued.field("envelope")?
     let allowed = release.field("allowed")?
     let hostname = relying_party(origin.span())?
-    using var response: String = String.new(allocator)?:
+    using mut response: String = String.new(allocator)?:
         response.push_text(allocator, "{\"envelope\":")?
         append_json(&mut response, envelope, allocator)?
         response.push_text(allocator, ",\"origin\":")?
@@ -117,7 +117,7 @@ fn challenge_result(origin: &String, issued: &Json, release: &Json, out: &Consol
 fn credentials(allowed: &Json, response: &mut String, allocator: &Allocator) -> Result<(), U64>:
     match allowed:
         Array(items):
-            var first = true
+            let mut first = true
             for item in items:
                 if !first:
                     response.push_text(allocator, ",")?
@@ -150,7 +150,7 @@ fn approve_assertion(spool: &Dir<Read>, mode: &String, token: &String, assertion
         let alias = string_field(assertion, "id")?
         if !ident.eq(alias):
             return Err(1)
-        using var request: String = String.new(allocator)?:
+        using mut request: String = String.new(allocator)?:
             request.push_text(allocator, "{\"credential\":")?
             quote(&mut request, ident, allocator)?
             request.push_text(allocator, ",\"mode\":\"snapshot\",\"token\":")?
@@ -180,7 +180,7 @@ fn approve_checked(spool: &Dir<Read>, mode: &String, token: &String, assertion: 
     return Err(1)
 
 fn frame_approval(token: &String, assertion: &Json, envelope: &Json, policy: &Json, previous: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var request: String = String.new(allocator)?:
+    using mut request: String = String.new(allocator)?:
         request.push_text(allocator, "{\"assertion\":")?
         append_json(&mut request, assertion, allocator)?
         request.push_text(allocator, ",\"browser\":false,\"envelope\":")?

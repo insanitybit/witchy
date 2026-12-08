@@ -35,7 +35,7 @@ fn main(console: Console<Write>):
     console.print_int(max8.high)
     console.print_int(U8.to_u64(a8.reverse_lanes().lane(0)))
     console.print_int(U8.to_u64(a8.reduce_sum()))
-    var dst8: [U8; 17] = [0; 17]
+    let mut dst8: [U8; 17] = [0; 17]
     a8.store(dst8.slice_mut(), 1)
     let loaded8 = U8x16.load(dst8.slice(), 1)
     console.print_int(loaded8.low)
@@ -75,7 +75,7 @@ fn main(console: Console<Write>):
     console.print_int(max16.high)
     console.print_int(U16.to_u64(a16.reverse_lanes().lane(0)))
     console.print_int(U16.to_u64(a16.reduce_sum()))
-    var dst16: [U16; 9] = [0; 9]
+    let mut dst16: [U16; 9] = [0; 9]
     a16.store(dst16.slice_mut(), 1)
     let loaded16 = U16x8.load(dst16.slice(), 1)
     console.print_int(loaded16.low)
@@ -114,7 +114,7 @@ fn main(console: Console<Write>):
     console.print_int(max32.high)
     console.print_int(U32.to_u64(a32.reverse_lanes().lane(0)))
     console.print_int(U32.to_u64(a32.reduce_sum()))
-    var dst32: [U32; 5] = [0; 5]
+    let mut dst32: [U32; 5] = [0; 5]
     a32.store(dst32.slice_mut(), 1)
     let loaded32 = U32x4.load(dst32.slice(), 1)
     console.print_int(loaded32.low)
@@ -153,7 +153,7 @@ fn main(console: Console<Write>):
     console.print_int(max64.high)
     console.print_int(a64.reverse_lanes().lane(0))
     console.print_int(a64.reduce_sum())
-    var dst64: [U64; 3] = [0; 3]
+    let mut dst64: [U64; 3] = [0; 3]
     a64.store(dst64.slice_mut(), 1)
     let loaded64 = U64x2.load(dst64.slice(), 1)
     console.print_int(loaded64.low)

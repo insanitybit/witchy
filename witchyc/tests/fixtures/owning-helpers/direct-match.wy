@@ -5,15 +5,15 @@ type Slot<T>:
     Full(T)
 
 nopanic fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
-    var previous: Slot<T> = Vacant
+    let mut previous: Slot<T> = Vacant
     memory.exchange(&mut *slot, &mut previous)
-    return move previous
+    return previous
 
 // Puts `next` in the slot and hands back what was there, wrapped.
 nopanic fn wrap(slot: &mut Slot<U64>, next: Slot<U64>) -> Slot<Slot<U64>>:
-    var previous: Slot<U64> = next
+    let mut previous: Slot<U64> = next
     memory.exchange(&mut *slot, &mut previous)
-    var wrapped: Slot<Slot<U64>> = Full(previous)
+    let mut wrapped: Slot<Slot<U64>> = Full(previous)
     return wrapped
 
 // The result is the slot's old value: `Full(a)`.
@@ -22,7 +22,7 @@ fn drained(a: U64) -> U64:
     ensures result == a
     proof:
         auto
-    var slot: Slot<U64> = Full(a)
+    let mut slot: Slot<U64> = Full(a)
     match drain(&mut slot):
         Vacant:
             return 7777
@@ -35,7 +35,7 @@ fn drained_bound(a: U64) -> U64:
     ensures result == a
     proof:
         auto
-    var slot: Slot<U64> = Full(a)
+    let mut slot: Slot<U64> = Full(a)
     let old = drain(&mut slot)
     match old:
         Vacant:
@@ -50,7 +50,7 @@ fn wrapped(a: U64, b: U64) -> U64:
     ensures result == a * 1000 + b
     proof:
         auto
-    var slot: Slot<U64> = Full(a)
+    let mut slot: Slot<U64> = Full(a)
     match wrap(&mut slot, Full(b)):
         Vacant:
             return 7777
@@ -68,11 +68,11 @@ fn wrapped(a: U64, b: U64) -> U64:
 // An owner: the arm that cannot be taken is `unreachable`, and proved so.
 nopanic fn swap_out<T: Any>(slot: &mut Slot<T>, item: T) -> T:
     let emptied = drain(&mut *slot)
-    *slot = Full(move item)
+    *slot = Full(item)
     match drain(&mut *slot):
         Full(back):
-            *slot = move emptied
-            return move back
+            *slot = emptied
+            return back
         Vacant:
             unreachable
 
@@ -80,7 +80,7 @@ fn main(out: Console<Write>):
     out.print_int(drained(3))
     out.print_int(drained_bound(4))
     out.print_int(wrapped(5, 6))
-    var slot: Slot<U64> = Full(8)
+    let mut slot: Slot<U64> = Full(8)
     out.print_int(swap_out(&mut slot, 9))
     match slot:
         Vacant:

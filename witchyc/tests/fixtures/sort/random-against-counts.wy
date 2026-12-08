@@ -5,21 +5,21 @@ import vec
 import sort
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 11
-    var wrong: U64 = 0
-    var sorted: U64 = 0
+    let mut seed: U64 = 11
+    let mut wrong: U64 = 0
+    let mut sorted: U64 = 0
     for round in 0..120:
         seed = seed * 48271 % 2147483647
         let n = seed % 301
         let range = if round % 3 == 0: 4 else: if round % 3 == 1: 64 else: 1000000
         let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, n + 1) else Err(c):
             return
-        var v = move made
-        var counts: [U64; 64] = [0; 64]
-        var sum: U64 = 0
+        let mut v = made
+        let mut counts: [U64; 64] = [0; 64]
+        let mut sum: U64 = 0
         for k in 0..n:
             seed = seed * 48271 % 2147483647
-            var x = seed % range
+            let mut x = seed % range
             // Every fifth round in order, every fifth reversed: the inputs a quicksort is weakest on.
             if round % 5 == 3:
                 x = k
@@ -29,8 +29,8 @@ fn main(console: Console<Write>, allocator: Allocator):
             counts[x % 64] += 1
             sum += x
         sort(&mut v)
-        var after: [U64; 64] = [0; 64]
-        var total: U64 = 0
+        let mut after: [U64; 64] = [0; 64]
+        let mut total: U64 = 0
         for i in 0..v.len():
             if i > 0 && v[i - 1] > v[i]:
                 wrong += 1

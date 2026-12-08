@@ -11,8 +11,8 @@ fn more(left: &mut U64) -> Result<Bool, U64>:
     return Ok(true)
 
 fn count(from: U64) -> Result<U64, U64>:
-    var left = from
-    var passes: U64 = 0
+    let mut left = from
+    let mut passes: U64 = 0
     while more(&mut left)?:
         if left == 2:
             continue

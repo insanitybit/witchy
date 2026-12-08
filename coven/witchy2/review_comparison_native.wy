@@ -32,7 +32,7 @@ type ReviewPackage:
 
 impl ReviewPackage:
     fn discard(self: ReviewPackage):
-        let ReviewPackage(present, entry_index, requires_start, requires_end, body_start, files) = move self
+        let ReviewPackage(present, entry_index, requires_start, requires_end, body_start, files) = self
         files.close()
 
     fn count(self: &ReviewPackage) -> U64:
@@ -117,7 +117,7 @@ fn compare_baseline(bytes: Span, status: Span, length: U64, candidate: &ReviewPa
 fn first_release(candidate: &ReviewPackage, current: Span, details: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = Span.of("".as_str().as_bytes())
     let files: Vec<PackageFile> = Vec.new()
-    using absent: ReviewPackage = ReviewPackage(false, 0, 0, 0, 0, move files):
+    using absent: ReviewPackage = ReviewPackage(false, 0, 0, 0, 0, files):
         return response(&absent, empty, candidate, current, details, empty, empty, out, allocator)
 
 fn package(raw: Span, name: &String, version: Span, digest: Span, allocator: &Allocator) -> Result<ReviewPackage, U64>:
@@ -134,16 +134,16 @@ fn package(raw: Span, name: &String, version: Span, digest: Span, allocator: &Al
         if !header.after_requires.starts_with_text("\n"):
             return Err(1)
         let files: Vec<PackageFile> = Vec.new()
-        return Ok(ReviewPackage(true, 0, requires_start, requires_end, requires_end + 1, move files))
+        return Ok(ReviewPackage(true, 0, requires_start, requires_end, requires_end + 1, files))
     let allocated: Vec<PackageFile> = Vec.with_capacity(allocator, 4)?
-    var files = move allocated
+    let mut files = allocated
     let Ok(index) = package_files(raw, header.after_requires, &mut files, allocator) else Err(reason):
         files.close()
         return Err(1)
-    return Ok(ReviewPackage(true, index, requires_start, requires_end, 0, move files))
+    return Ok(ReviewPackage(true, index, requires_start, requires_end, 0, files))
 
 fn response(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Span, details: &Json, previous: Span, digest: Span, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var wire: String = String.new(allocator)?:
+    using mut wire: String = String.new(allocator)?:
         wire.push_text(allocator, "{\"approval\":")?
         field(&mut wire, details, "approval", allocator)?
         wire.push_text(allocator, ",\"approved\":")?
@@ -178,9 +178,9 @@ fn response(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Sp
 
 fn changes(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Span, wire: &mut String, allocator: &Allocator) -> Result<(), U64>:
     let empty = Span.of("".as_str().as_bytes())
-    var left: U64 = 0
-    var right: U64 = 0
-    var comma = false
+    let mut left: U64 = 0
+    let mut right: U64 = 0
+    let mut comma = false
     while left < old.count() || right < new.count():
         let a = if left < old.count(): old.file(old_raw, left)? else: SourceFile(empty, empty)
         let b = if right < new.count(): new.file(new_raw, right)? else: SourceFile(empty, empty)
@@ -212,8 +212,8 @@ fn change(wire: &mut String, path: Span, before: Span, after: Span, state: Text,
         return wire.push_text(allocator, "\"}")
 
 fn requirements(raw: Span, wire: &mut String, allocator: &Allocator) -> Result<(), U64>:
-    var rest = raw
-    var comma = false
+    let mut rest = raw
+    let mut comma = false
     while !rest.is_empty():
         let line = next(rest)?
         let value = line.head.part(9, line.head.len())
@@ -250,7 +250,7 @@ fn next(raw: Span) -> Result<Halves, U64>:
     return Ok(parts)
 
 fn read_bytes(spool: &Dir<Read>, name: Text, limit: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
-    using var bytes: Vec<U8> = Vec.filled(allocator, limit, 0)?:
+    using mut bytes: Vec<U8> = Vec.filled(allocator, limit, 0)?:
         let Ok(file) = spool.open(name) else Err(reason):
             return Err(1)
         let result = file.read_to_end_into(bytes.as_mut_slice())
@@ -258,4 +258,4 @@ fn read_bytes(spool: &Dir<Read>, name: Text, limit: U64, allocator: &Allocator) 
         let Ok(size) = result else Err(reason):
             return Err(1)
         bytes.truncate_mut(size)
-        return Ok(move bytes)
+        return Ok(bytes)

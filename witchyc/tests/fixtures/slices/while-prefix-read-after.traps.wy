@@ -3,8 +3,8 @@
 import console
 
 fn skip(s: &[U64]) -> U64:
-    var t: U64 = 0
-    var i: U64 = 0
+    let mut t: U64 = 0
+    let mut i: U64 = 0
     while i < s.len():
         if s[i] == 0:
             i += 1

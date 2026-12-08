@@ -5,7 +5,7 @@ import console
 fn main(console: Console<Write>):
     for i in 18446744073709551613..18446744073709551615:
         console.print_int(i)
-    var empty: U64 = 0
+    let mut empty: U64 = 0
     for i in 5..3:
         empty += 1
     console.print_int(empty)

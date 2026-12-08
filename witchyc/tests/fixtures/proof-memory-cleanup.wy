@@ -32,9 +32,9 @@ fn memory_clear<T>(input: Scratch<T>) -> Scratch<T>:
         auto
     let used = input.used
     let limit = input.limit
-    var backing = move input.backing
+    let mut backing = input.backing
     clear_prefix(&mut backing, used, limit)
-    return Scratch(move backing, 0, limit)
+    return Scratch(backing, 0, limit)
 
 fn seed<T>(allocator: &Allocator, first: T, second: T) -> Result<Scratch<T>, U64>:
     ensures match result:
@@ -46,12 +46,12 @@ fn seed<T>(allocator: &Allocator, first: T, second: T) -> Result<Scratch<T>, U64
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 3)
-    let Ok(input) = move made else Err(code):
+    let Ok(input) = made else Err(code):
         return Err(code)
-    var backing = move input
+    let mut backing = input
     memory.init_unchecked(&mut backing, 0, first)
     memory.init_unchecked(&mut backing, 1, second)
-    return Ok(Scratch(move backing, 2, 3))
+    return Ok(Scratch(backing, 2, 3))
 
 fn release<T>(input: Scratch<T>):
     ensures memory.released(old(input.backing))
@@ -59,15 +59,15 @@ fn release<T>(input: Scratch<T>):
         auto
     let used = input.used
     let limit = input.limit
-    var backing = move input.backing
+    let mut backing = input.backing
     clear_prefix(&mut backing, used, limit)
-    memory.release_allocation(move backing, limit)
+    memory.release_allocation(backing, limit)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let seven: U8 = 7
     let nine: U8 = 9
     let made = seed(&allocator, seven, nine)
-    let Ok(full) = move made else Err(_):
+    let Ok(full) = made else Err(_):
         console.print_int(995)
         return
     match memory_check_empty_from(&full, 1):
@@ -80,11 +80,11 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(0)
         Err(code):
             console.print_int(992)
-    let empty = memory_clear(move full)
+    let empty = memory_clear(full)
     match memory_check_empty_from(&empty, 0):
         Ok:
             console.print_int(0)
         Err(code):
             console.print_int(993)
-    release(move empty)
+    release(empty)
     console.print_int(1)

@@ -54,8 +54,8 @@ mod tests {
         let (signature, body) = body.split_once('\n').unwrap();
         let (_, body) = body.split_once("        auto\n").unwrap();
         let clauses = "    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures match result:\n        Ok(out):\n            true\n        Err(back):\n            true\n    proof:\n        auto\n";
-        let path = if dead { "    if false:\n        return vec_push_spare(move input, item)\n    return Err(VecPushError(move input, item))\n" }
-            else { "    return vec_push_spare(move input, item)\n" };
+        let path = if dead { "    if false:\n        return vec_push_spare(input, item)\n    return Err(VecPushError(input, item))\n" }
+            else { "    return vec_push_spare(input, item)\n" };
         let source = format!("{declarations}{signature}\n{clauses}{body}fn helper<T>(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:\n{path}fn main():\n    return\n");
         let syntax = crate::compiler::parse(&source).unwrap();
         let logical = super::super::check::program(&syntax).unwrap();

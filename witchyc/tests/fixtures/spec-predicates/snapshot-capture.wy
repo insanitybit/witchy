@@ -49,11 +49,11 @@ fn initialize<T>(allocator: &Allocator, item: T) -> Result<Initialized<T>, U64>:
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
-    let Ok(input) = move made else Err(code):
+    let Ok(input) = made else Err(code):
         return Err(code)
-    var backing = move input
+    let mut backing = input
     init_with_snapshot(&mut backing, 1, item)
-    return Ok(Initialized(move backing, 1, 1))
+    return Ok(Initialized(backing, 1, 1))
 
 fn clear<T>(backing: &mut Allocation<T>, used: U64, limit: U64):
     requires memory.prefix(backing, used, limit)
@@ -68,13 +68,13 @@ fn close<T>(input: Initialized<T>):
         auto
     let used = input.used
     let limit = input.limit
-    var backing = move input.backing
+    let mut backing = input.backing
     clear(&mut backing, used, limit)
-    memory.release_allocation(move backing, limit)
+    memory.release_allocation(backing, limit)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made = initialize(&allocator, 77)
-    let Ok(storage) = move made else Err(_):
+    let Ok(storage) = made else Err(_):
         console.print_int(997)
         return
     match safe_snapshot(&storage, 0):
@@ -87,4 +87,4 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(998)
         Err(code):
             console.print_int(code)
-    close(move storage)
+    close(storage)

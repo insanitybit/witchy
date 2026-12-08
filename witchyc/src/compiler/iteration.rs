@@ -198,7 +198,7 @@ pub(super) enum Way {
     /// The cursor starts at zero and means what the type says it means.
     Next,
     /// `next_mut(&mut cursor)` on a value that changes as it goes, as a generator does: the
-    /// container is held as a `var` (or must be one, when it is a named place).
+    /// container is held as a `let mut` (or must be one, when it is a named place).
     NextMut,
     /// A shared slice (`&[T]`): bound once to a hidden `let`, its length read once, and each
     /// element reached at the counter, which counts below that length (`Reach::Walk`: no test,

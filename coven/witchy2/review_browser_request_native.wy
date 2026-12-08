@@ -23,7 +23,7 @@ fn main(spool: Dir<Read>, args: Args, input: Console<Read>, out: Console<Write>,
 fn run(spool: &Dir<Read>, args: &Args, input: &Console<Read>, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
     let Ok(operation) = args.get(allocator, 0) else Err(reason):
         return Err(1)
-    using mode: String = move operation:
+    using mode: String = operation:
         if mode.equals_text("frame"):
             return receive(input, out, allocator)
         using wire: String = read_text(spool, "action", 65536, allocator)?:
@@ -42,7 +42,7 @@ fn receive(input: &Console<Read>, out: &Console<Write>, allocator: &Allocator) -
     let route = input.next_byte()
     if route < 3 || route > 5:
         return Err(1)
-    using var raw: Vec<U8> = Vec.filled(allocator, size - 1, 0)?:
+    using mut raw: Vec<U8> = Vec.filled(allocator, size - 1, 0)?:
         if let Err(reason) = input.read_exact_to_end(raw.as_mut_slice()):
             return Err(1)
         using wire: String = Span.of(raw.as_slice()).to_string(allocator)?:
@@ -52,7 +52,7 @@ fn receive(input: &Console<Read>, out: &Console<Write>, allocator: &Allocator) -
             return result
 
 fn frame(route: U64, action: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var code: U8 = 'C'
+    let mut code: U8 = 'C'
     if route == 3:
         let digest = string_field(action, "digest")?
         if !count_fields(action, 1) || !valid_digest(digest):
@@ -123,7 +123,7 @@ fn challenge(spool: &Dir<Read>, mode: &String, action: &Json, policy: &Json, out
         issued.discard()
         return result
     let digest = string_field(action, "digest")?
-    using var request: String = String.new(allocator)?:
+    using mut request: String = String.new(allocator)?:
         request.push_text(allocator, "{\"digest\":")?
         quote(&mut request, digest, allocator)?
         request.push_text(allocator, ",\"operation\":\"inspect\",\"policy\":")?
@@ -147,7 +147,7 @@ fn show_challenge(host: Span, issued: &Json, out: &Console<Write>) -> Result<(),
 
 fn snapshot_request(token: &String, assertion: &Json, purpose: Text, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let credential = credential_id(assertion)?
-    using var request: String = String.new(allocator)?:
+    using mut request: String = String.new(allocator)?:
         request.push_text(allocator, "{\"credential\":")?
         quote(&mut request, credential, allocator)?
         request.push_text(allocator, ",\"mode\":\"")?
@@ -161,7 +161,7 @@ fn verify_request(token: &String, assertion: &Json, snapshot: &Json, approve: Bo
     let policy = snapshot.field("policy")?
     let envelope = snapshot.field("envelope")?
     let previous = snapshot.field("previous")?
-    using var request: String = String.new(allocator)?:
+    using mut request: String = String.new(allocator)?:
         request.push_text(allocator, "{\"assertion\":")?
         append_json(&mut request, assertion, allocator)?
         if approve:
@@ -188,10 +188,10 @@ fn inspect_snapshot(spool: &Dir<Read>, mode: &String, token: &String, assertion:
     let Ok(file) = spool.open_snapshot("snapshot") else Err(reason):
         return Err(1)
     let allocated: Result<Vec<U8>, U64> = Vec.filled(allocator, 1327114, 0)
-    let Ok(buffer) = move allocated else Err(code):
+    let Ok(buffer) = allocated else Err(code):
         file.close()
         return Err(code)
-    using var wire: Vec<U8> = move buffer:
+    using mut wire: Vec<U8> = buffer:
         let read = file.read_to_end_into(wire.as_mut_slice())
         file.close()
         let Ok(length) = read else Err(reason):
@@ -233,7 +233,7 @@ fn show_inspection(snapshot: &Json, assertion: &Json, response: &Json, out: &Con
     let intent = envelope.field("intent")?
     let digest = string_field(intent, "digest")?
     let previous = response.field("previous")?
-    using var result: String = String.new(allocator)?:
+    using mut result: String = String.new(allocator)?:
         result.push_text(allocator, "{\"approval\":")?
         let approved = if let Null = previous:
             let credential = credential_id(assertion)?

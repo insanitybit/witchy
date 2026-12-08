@@ -5,8 +5,8 @@ import string
 import text
 
 pub fn display_source_line(out: &mut String, raw: Span, newline: Bool, allocator: &Allocator) -> Result<(), U64>:
-    var at: U64 = 0
-    var start: U64 = 0
+    let mut at: U64 = 0
+    let mut start: U64 = 0
     while at < raw.len():
         let byte = raw.byte_or_end(at)
         if byte == 9 || (byte >= 32 && byte <= 126 && byte != 92):
@@ -56,7 +56,7 @@ fn continuation(byte: U64) -> Bool:
 
 fn show_escape(out: &mut String, value: U64, allocator: &Allocator) -> Result<(), U64>:
     out.push_text(allocator, "\\u{")?
-    var divisor: U64 = 1
+    let mut divisor: U64 = 1
     while value / divisor >= 16:
         divisor *= 16
     while divisor != 0:

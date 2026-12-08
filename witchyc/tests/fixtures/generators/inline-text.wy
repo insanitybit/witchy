@@ -3,8 +3,8 @@
 import console
 
 fn main(console: Console<Write>):
-    var all: U64 = 0
-    var wide: U64 = 0
+    let mut all: U64 = 0
+    let mut wide: U64 = 0
     for c in "héllo wörld, ünïcode ✓ ok".chars():
         all += 1
         if c == 10003:

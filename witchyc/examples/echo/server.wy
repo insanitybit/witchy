@@ -15,32 +15,32 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load:
     let Ok(made): Vec<U8> = Vec.filled(&allocator, 16384, zero) else Err(code):
         group.close()
         return
-    var buffer = move made
+    let mut buffer = made
     let Ok(first): Vec<U64> = Vec.filled(&allocator, 1, wait_entry(LISTENER_SLOT, true, false)) else Err(code):
         buffer.close()
         group.close()
         return
-    var entries = move first
-    var accepted: U64 = 0
-    var total: U64 = 0
-    var running = true
+    let mut entries = first
+    let mut accepted: U64 = 0
+    let mut total: U64 = 0
+    let mut running = true
     while running:
         let ready = group.wait(entries.as_mut_slice())
         if ready == 0:
             running = false
-        var i: U64 = 0
+        let mut i: U64 = 0
         while i < entries.len():
             let entry = entries[i]
             let slot = entry_slot(entry)
-            var removed = false
+            let mut removed = false
             if entry_readable(entry) || entry_closed(entry):
                 if slot == LISTENER_SLOT:
-                    var more = true
+                    let mut more = true
                     while more:
                         match listener.try_accept():
                             Ok(socket):
                                 accepted += 1
-                                let at = group.add(move socket)
+                                let at = group.add(socket)
                                 match entries.push_mut(&allocator, wait_entry(at, true, false)):
                                     Ok:
                                         continue
@@ -60,14 +60,14 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load:
                                 match socket.write_all(echo.part(0, count)):
                                     Ok:
                                         total += count
-                                        let _ = entries.set(i, wait_entry(group.add(move socket), true, false))
+                                        let _ = entries.set(i, wait_entry(group.add(socket), true, false))
                                     Err(failure):
                                         socket.close()
                                         removed = true
                         Err(error):
                             match error:
                                 WouldBlock:
-                                    let _ = entries.set(i, wait_entry(group.add(move socket), true, false))
+                                    let _ = entries.set(i, wait_entry(group.add(socket), true, false))
                                 _:
                                     socket.close()
                                     removed = true

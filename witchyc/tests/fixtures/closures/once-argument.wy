@@ -3,7 +3,7 @@ import console
 import vec
 
 fn total(numbers: Vec<U64>, extra: U64) -> U64:
-    var sum: U64 = extra
+    let mut sum: U64 = extra
     for n in numbers.as_slice():
         sum += *n
     numbers.close()
@@ -15,5 +15,5 @@ fn run_with<W: Any + WitchyOnce1<U64, U64>>(work: W, given: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(numbers): Vec<U64> = Vec.filled(&allocator, 3, 7) else Err(code):
         return
-    let once = fn(extra: U64) -> U64: total(move numbers, extra)
-    console.print_int(run_with(move once, 100))
+    let once = fn(extra: U64) -> U64: total(numbers, extra)
+    console.print_int(run_with(once, 100))

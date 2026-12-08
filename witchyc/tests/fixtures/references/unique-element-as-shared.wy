@@ -9,6 +9,6 @@ fn pick(x: &U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): Vec<U64> = Vec.filled(&allocator, 3, 7) else Err(c):
         return
-    var v = move m
+    let mut v = m
     console.print_int(pick(v.cell_mut(0)))
     v.close()

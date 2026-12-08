@@ -10,16 +10,16 @@ fn read(limit: &U64) -> U64 suspends:
     return *limit
 
 fn open<G: Brand>(scope: Scope<G, U64>) -> Scope<G, U64>:
-    return move scope
+    return scope
 
 fn work(own: &Allocator) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
     let other: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
-    var limit: U64 = 40
-    brand borrowing(move other) as outer_opened:
-        using var outer = move outer_opened:
-            brand borrowing(move group) as opened:
-                outer = open(move opened)
+    let mut limit: U64 = 40
+    brand borrowing(other) as outer_opened:
+        using mut outer = outer_opened:
+            brand borrowing(group) as opened:
+                outer = open(opened)
     return Ok(limit)
 
 fn all(own: Allocator, console: Console<Write>) suspends:
@@ -31,7 +31,7 @@ fn all(own: Allocator, console: Console<Write>) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 65536, 16, fn() -> (): all(move own, move console)):
+    match run_local(&allocator, 65536, 16, fn() -> (): all(own, console)):
         Ok(reported):
             return
         Err(why):

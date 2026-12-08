@@ -11,6 +11,6 @@ type T derive(rs.ByMethod):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var x = T(s: move made, n: 2)
+    let mut x = T(s: made, n: 2)
     console.print("${x.size()}")
     x.s.close()

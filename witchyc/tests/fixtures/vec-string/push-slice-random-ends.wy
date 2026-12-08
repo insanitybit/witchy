@@ -16,28 +16,28 @@ fn width(c: U64) -> U64:
     return 4
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 41
-    var wrong: U64 = 0
-    var copied: U64 = 0
+    let mut seed: U64 = 41
+    let mut wrong: U64 = 0
+    let mut copied: U64 = 0
     for round in 0..400:
         let Ok(a): String = String.new(&allocator) else Err(c):
             return
-        var source = move a
+        let mut source = a
         let Ok(b): String = String.new(&allocator) else Err(c):
             source.close()
             return
-        var out = move b
+        let mut out = b
         let _ = out.push_text(&allocator, "x")
         let _ = out.push(&allocator, 233)
         let Ok(o): Vec<Bool> = Vec.filled(&allocator, 64, false) else Err(c):
             source.close()
             out.close()
             return
-        var boundary = move o
-        var total: U64 = 0
+        let mut boundary = o
+        let mut total: U64 = 0
         for k in 0..12:
             seed = seed * 48271 % 2147483647
-            var c = 32 + seed % 95
+            let mut c = 32 + seed % 95
             let kind = seed % 4
             if kind == 1:
                 c = 128 + seed % 1920

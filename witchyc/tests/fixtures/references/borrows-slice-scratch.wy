@@ -25,6 +25,6 @@ fn run(console: &Console<Write>, sl: &mut [U64]):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 1, 1) else Err(code):
         return
-    var v = move made
+    let mut v = made
     run(&console, v.as_mut_slice())
     v.close()

@@ -9,10 +9,10 @@ fn work(n: U64) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
-    var tasks = move made
+    let mut tasks = made
     match Task.spawn(&allocator, 1024, work, 3):
         Ok(task):
-            match tasks.push_mut(&allocator, move task):
+            match tasks.push_mut(&allocator, task):
                 Ok:
                     console.print_int(0)
                 Err(back):

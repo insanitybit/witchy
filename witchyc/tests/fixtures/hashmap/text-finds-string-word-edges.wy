@@ -9,9 +9,9 @@ import hashmap
 fn add(map: &mut HashMap<String, U64>, allocator: &Allocator, key: Text, value: U64):
     let Ok(made): String = String.new(allocator) else Err(e):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(allocator, key)
-    match map.put(allocator, move s, value):
+    match map.put(allocator, s, value):
         Ok:
             ()
         Err(entry):
@@ -27,7 +27,7 @@ fn look(console: &Console<Write>, map: &HashMap<String, U64>, key: Text):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<String, U64> = HashMap.new(&allocator, 64) else Err(e):
         return
-    var map = move made
+    let mut map = made
     add(&mut map, &allocator, "", 0)
     add(&mut map, &allocator, "a", 1)
     add(&mut map, &allocator, "abcdefg", 2)

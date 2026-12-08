@@ -3,9 +3,9 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var counts: Vec<U64> = match Vec.filled(&allocator, 256, 0):
+    let mut counts: Vec<U64> = match Vec.filled(&allocator, 256, 0):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     for step in 0..1000:
@@ -15,7 +15,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 let _ = counts.set(slot, seen + 1)
             Err(code):
                 break
-    var most: U64 = 0
+    let mut most: U64 = 0
     for count in &counts:
         if *count > most:
             most = *count
@@ -24,7 +24,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     counts.close()
     let none: Vec<Bool> = match Vec.filled(&allocator, 0, true):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     console.print_int(none.len())

@@ -7,9 +7,9 @@ fn make(a: &Allocator, label: Text) -> Option<String>:
         Err(code):
             return None
         Ok(blank):
-            var s = move blank
+            let mut s = blank
             if let Ok(_) = s.push_text(a, label):
-                return Some(move s)
+                return Some(s)
             s.close()
             return None
 
@@ -18,7 +18,7 @@ fn add(list: &mut DoublyLinkedList<String>, a: &Allocator, label: Text) -> Bool:
         None:
             return false
         Some(value):
-            match list.push_back(a, move value):
+            match list.push_back(a, value):
                 Some(original):
                     original.close()
                     return false
@@ -26,7 +26,7 @@ fn add(list: &mut DoublyLinkedList<String>, a: &Allocator, label: Text) -> Bool:
                     return true
 
 fn show(value: Option<String>, out: &Console<Write>):
-    match move value:
+    match value:
         Some(text):
             for byte in text.as_bytes():
                 out.print_byte(*byte)
@@ -44,16 +44,16 @@ fn reuse(list: &mut DoublyLinkedList<String>, a: &Allocator, out: &Console<Write
         Some(replacement):
             let old = list.tail_address()
             let removed = list.pop_back()
-            match list.push_back(a, move replacement):
+            match list.push_back(a, replacement):
                 Some(original):
                     original.close()
                 None:
                     out.print_int(old)
                     out.print_int(list.tail_address())
-            show(move removed, out)
+            show(removed, out)
 
 fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<String> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<String> = DoublyLinkedList.new()
     if add(&mut list, &a, "first") && add(&mut list, &a, "second"):
         show(list.pop_back(), &out)
         show(list.pop_back(), &out)

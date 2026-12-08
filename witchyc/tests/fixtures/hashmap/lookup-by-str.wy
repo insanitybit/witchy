@@ -7,11 +7,11 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(c):
         return
-    var map = move m
+    let mut map = m
     let Ok(pen): String = String.from_str(&allocator, "pen") else Err(c):
         map.discard()
         return
-    match map.put(&allocator, move pen, 7):
+    match map.put(&allocator, pen, 7):
         Ok:
             ()
         Err(back):

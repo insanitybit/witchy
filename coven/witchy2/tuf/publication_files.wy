@@ -34,11 +34,11 @@ pub fn stage_object(spool: &Dir<Write>, path: &String, wire: &String) -> Result<
 
 pub fn read_text_object(dir: &Dir<Read>, path: &String, limit: U64, allocator: &Allocator) -> Result<String, PublicationError>:
     let file = dir.open_path(path)
-    match move file:
+    match file:
         Ok(opened):
             match opened.read_text_bounded(allocator, limit):
                 Ok(wire):
-                    return Ok(move wire)
+                    return Ok(wire)
                 Err(_):
                     return Err(InvalidObject)
         Err(NotFound):
@@ -48,12 +48,12 @@ pub fn read_text_object(dir: &Dir<Read>, path: &String, limit: U64, allocator: &
 
 pub fn read_immutable(repo: Repository, path: &String, limit: U64, allocator: &Allocator) -> Result<String, PublicationError>:
     let supplied = read_text_object(repo.incoming, path, limit, allocator)
-    match move supplied:
+    match supplied:
         Ok(bytes):
             if let Err(error) = compare_published(repo.published, path, &bytes, limit, allocator):
                 bytes.close()
                 return Err(error)
-            return Ok(move bytes)
+            return Ok(bytes)
         Err(MissingObject):
             return read_text_object(repo.published, path, limit, allocator)
         Err(_):
@@ -61,7 +61,7 @@ pub fn read_immutable(repo: Repository, path: &String, limit: U64, allocator: &A
 
 pub fn compare_published(dir: &Dir<Read>, path: &String, candidate: &String, limit: U64, allocator: &Allocator) -> Result<(), PublicationError>:
     let existing = read_text_object(dir, path, limit, allocator)
-    match move existing:
+    match existing:
         Ok(bytes):
             let equal = bytes.eq(candidate)
             bytes.close()
@@ -76,20 +76,20 @@ pub fn compare_published(dir: &Dir<Read>, path: &String, candidate: &String, lim
 pub fn literal_path(allocator: &Allocator, name: Text) -> Result<String, PublicationError>:
     let Ok(empty): String = String.with_capacity(allocator, name.byte_len()) else Err(code):
         return Err(InvalidObject)
-    var path = move empty
+    let mut path = empty
     if let Err(code) = path.push_text(allocator, name):
         path.close()
         return Err(InvalidObject)
-    return Ok(move path)
+    return Ok(path)
 
 pub fn metadata_path(allocator: &Allocator, version: U64, name: Text) -> Result<String, PublicationError>:
     let Ok(empty): String = String.with_capacity(allocator, 96) else Err(code):
         return Err(InvalidObject)
-    var path = move empty
+    let mut path = empty
     if let Err(code) = append_metadata_path(&mut path, allocator, version, name):
         path.close()
         return Err(InvalidObject)
-    return Ok(move path)
+    return Ok(path)
 
 fn append_metadata_path(path: &mut String, allocator: &Allocator, version: U64, name: Text) -> Result<(), U64>:
     path.push_text(allocator, "metadata/")?
@@ -101,11 +101,11 @@ fn append_metadata_path(path: &mut String, allocator: &Allocator, version: U64, 
 pub fn delegated_path(allocator: &Allocator, version: U64, name: &String) -> Result<String, PublicationError>:
     let Ok(empty): String = String.with_capacity(allocator, 96) else Err(code):
         return Err(InvalidObject)
-    var path = move empty
+    let mut path = empty
     if let Err(code) = append_delegated_path(&mut path, allocator, version, name):
         path.close()
         return Err(InvalidObject)
-    return Ok(move path)
+    return Ok(path)
 
 fn append_delegated_path(path: &mut String, allocator: &Allocator, version: U64, name: &String) -> Result<(), U64>:
     path.push_text(allocator, "metadata/")?

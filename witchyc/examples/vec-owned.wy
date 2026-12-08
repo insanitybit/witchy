@@ -2,28 +2,28 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
-    var vector = move empty
+    let mut vector = empty
     for index in 0..8:
         if let Err(rejected) = vector.push_mut(&allocator, boxed(&allocator, index)):
-            let _ = memory.unbox(move rejected)
+            let _ = memory.unbox(rejected)
     let replacement = boxed(&allocator, 100)
-    match vector.replace_mut(3, move replacement):
+    match vector.replace_mut(3, replacement):
         Ok(previous):
-            console.print_int(memory.unbox(move previous))
+            console.print_int(memory.unbox(previous))
         Err(unused):
-            let _ = memory.unbox(move unused)
-    var total: U64 = 0
+            let _ = memory.unbox(unused)
+    let mut total: U64 = 0
     while vector.len() > 0:
         let Ok(child) = vector.take_last_mut() else Err(_):
             unreachable
-        total += memory.unbox(move child)
+        total += memory.unbox(child)
     vector.release_empty()
     console.print_int(total)

@@ -23,18 +23,18 @@ fn record(index: &mut HashMap<String, Vec<U64>>, allocator: &Allocator, word: &S
             ()
     let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 1) else Err(e):
         return false
-    var lines = move made
+    let mut lines = made
     let pushed = lines.push_mut(allocator, line)
     let Ok(key): String = String.new(allocator) else Err(e):
         lines.close()
         return false
-    var owned = move key
+    let mut owned = key
     let _ = owned.push_string(allocator, word)
-    match index.put(allocator, move owned, move lines):
+    match index.put(allocator, owned, lines):
         Ok:
             return true
         Err(back):
-            let Entry(k, v) = move back
+            let Entry(k, v) = back
             k.close()
             v.close()
             return false
@@ -44,7 +44,7 @@ fn show(console: &Console<Write>, allocator: &Allocator, index: &HashMap<String,
         Ok(lines):
             let Ok(made): String = String.new(allocator) else Err(e):
                 return
-            var out = move made
+            let mut out = made
             for n in lines:
                 let _ = out.push_format(allocator, " ${*n}")
             console.write_format("${word}:")
@@ -57,13 +57,13 @@ fn show(console: &Console<Write>, allocator: &Allocator, index: &HashMap<String,
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<String, Vec<U64>> = HashMap.new(&allocator, 16) else Err(c):
         return
-    var index = move made
+    let mut index = made
     let Ok(w): String = String.new(&allocator) else Err(c):
         index.release()
         return
-    var word = move w
+    let mut word = w
     let text: &str = "the cat sat\non the mat\nthe cat ran the race\n"
-    var line: U64 = 1
+    let mut line: U64 = 1
     for byte in text.as_bytes():
         let b = U8.to_u64(*byte)
         if b == 32 || b == 10:

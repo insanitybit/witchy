@@ -22,7 +22,7 @@ fn halved(n: U64) -> Result<U64, U64>:
             code == n
     proof:
         auto
-    var answer = half(n)
+    let mut answer = half(n)
     answer = Ok(1)
     return answer
 

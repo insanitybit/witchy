@@ -14,14 +14,14 @@ exposing only its narrower callable interface to the receiver").
    holding `Console<Write>` would be such a type argument. The rule exists so that
    `wasm-caps` and `pure fn`, which read signatures, see all authority.
 2. **A non-`Any` type parameter is copied and dropped freely.** Capabilities here are moved,
-   not copied (`Holder(move console)`), so a closure holding one is an owner and its
+   not copied (`Holder(console)`), so a closure holding one is an owner and its
    parameter would need `Any`, which makes `f` something the callee must hand on or drop
    explicitly.
 
 ## Decisions
 
 - **Capture by move.** A captured capability is named in the closure's body and the
-  closure takes it as `move` does: the enclosing function no longer has it. No new
+  closure takes it as any use by value does: the enclosing function no longer has it. No new
   syntax; a capability is never copied.
 - **A closure holding authority is lent.** (As built; the first plan made it an owner
   handed over.) A parameter `f: &fn(U64) -> ()` is `&F` with `F: Any`: the callee calls it

@@ -149,17 +149,17 @@ impl String:
     // Err(1): no digits, or a byte that is not one. Err(2): it does not fit in an I64.
     pub fn parse_i64(self: &String) -> Result<I64, U64>:
         let count = self.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         let negative = self.byte_or_end(0) == 45
         if negative:
             index = 1
         if index == count:
             return Err(1)
         // One past the greatest I64 is the magnitude of the least.
-        var limit: U64 = 9223372036854775807
+        let mut limit: U64 = 9223372036854775807
         if negative:
             limit = 9223372036854775808
-        var magnitude: U64 = 0
+        let mut magnitude: U64 = 0
         while index < count:
             let byte = self.byte_or_end(index)
             if byte < 48 || byte > 57:
@@ -205,8 +205,8 @@ impl U64:
 
     // How many decimal digits it is written with (1 for zero): its width in a column.
     pub fn digit_count(self: U64) -> U64:
-        var count: U64 = 1
-        var left = self
+        let mut count: U64 = 1
+        let mut left = self
         while left >= 10:
             left = left / 10
             count += 1

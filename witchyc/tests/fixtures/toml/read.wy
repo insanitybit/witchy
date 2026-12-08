@@ -8,7 +8,7 @@ import "@toml"
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(text): String = String.from_str(&allocator, "title = \"Witchy\"\nescaped = \"a\\tb\"\n[owner]\nage = -42\nratio = 2.5\nok = true\nborn = 1979-05-27T07:32:00-08:00\ntags = [\"x\", \"yz\"]\n") else Err(code):
         return
-    let Ok(tree): Toml = Toml.parse(&allocator, move text) else Err(error):
+    let Ok(tree): Toml = Toml.parse(&allocator, text) else Err(error):
         console.print_int(error.line)
         return
     brand tree.doc() as doc:
@@ -37,12 +37,12 @@ fn main(console: Console<Write>, allocator: Allocator):
                 if let Some(tags) = doc.get(owner, "tags"):
                     if let Some(array) = doc.array(tags):
                         console.print_int(doc.array_len(array))
-                        var entry = doc.first_element(array)
+                        let mut entry = doc.first_element(array)
                         while let Some(tag) = entry:
                             if let Some(found) = doc.str(tag):
                                 console.line(found)
                             entry = doc.next(tag)
-                var entry = doc.first(owner)
+                let mut entry = doc.first(owner)
                 while let Some(child) = entry:
                     console.line(doc.key(child))
                     entry = doc.next(child)

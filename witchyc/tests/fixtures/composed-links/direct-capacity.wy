@@ -1,7 +1,7 @@
 import cell_list
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var list: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<U64> = DoublyLinkedList.new()
     for i in 0..70:
         match list.push_back(&allocator, i):
             Some(failed):
@@ -10,7 +10,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 return
             None:
                 continue
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..70:
         match list.pop_back():
             Some(value):

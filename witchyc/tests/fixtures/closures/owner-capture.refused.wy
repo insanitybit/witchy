@@ -3,6 +3,6 @@ import string
 fn main(allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    let text: String = move made
+    let text: String = made
     let size = fn() -> U64: text.byte_len()
     text.close()

@@ -1,7 +1,7 @@
 //! `using name = value:` binds an owner for the indented block and discards it on every way
 //! out of the block: falling off its end, `return` (a `?` that hands back an error is one),
 //! and `break` or `continue` of a loop outside it. An exit that moves the owner away
-//! (`return Ok(move name)`) hands it on instead. Witchy 1's structured resource (RFC 0167,
+//! (`return Ok(name)`) hands it on instead. Witchy 1's structured resource (RFC 0167,
 //! section 8), with `Discard` as the disposer.
 //!
 //! This is a rewrite of the source before checking: the block becomes a scope holding
@@ -193,7 +193,7 @@ impl Walk<'_> {
 }
 
 /// The name a statement binds for the rest of its block, when the end of that scope disposes
-/// of it: a `let`, a `var`, or a `let Ok(name) = value else`. Hidden names are the rewrites' own.
+/// of it: a `let`, a `let mut`, or a `let Ok(name) = value else`. Hidden names are the rewrites' own.
 fn scoped(statement: &a::Statement) -> Option<Bound<'_>> {
     match statement {
         a::Statement::Bind { name, value, .. } | a::Statement::Guard { binding: name, value, .. } if !name.starts_with('?') && !name.contains('#') => Some((name, value.span.clone())),
@@ -356,9 +356,27 @@ fn statement_moves(statement: &a::Statement, name: &str) -> bool {
     }
 }
 
-/// Whether the expression contains `move name`.
+/// Whether the expression names `name` by value somewhere, which moves an owner: not where
+/// it is only lent (`&name`), read through (`*name`), compared, or the value a field, an
+/// element or a method is taken of.
 fn moves(e: &a::Expr, name: &str) -> bool {
-    super::lending::any(e, &mut |part| matches!(&part.kind, a::Expression::Unary("move", inner) if matches!(&inner.kind, a::Expression::Name(n) if n == name)))
+    use a::Expression as E;
+    let named = |e: &a::Expr| matches!(&e.kind, E::Name(n) if n == name);
+    match &e.kind {
+        E::Name(n) => n == name,
+        E::Unary("move", inner) if named(inner) => true,
+        E::Unary("&" | "&mut" | "*", inner) | E::Field(inner, _) | E::Matches(inner, _) if named(inner) => false,
+        E::Index(base, at) => (!named(base) && moves(base, name)) || moves(at, name),
+        E::Binary(_, left, right) => (!named(left) && moves(left, name)) || (!named(right) && moves(right, name)),
+        E::Forall { .. } | E::SpecCase { .. } => false,
+        E::Array(items) => items.iter().any(|e| moves(e, name)),
+        E::Repeat(e, _) | E::Unary(_, e) | E::Try(e) | E::Field(e, _) | E::Labelled(_, e) | E::Matches(e, _) => moves(e, name),
+        E::Conditional(c, a, b) => moves(c, name) || moves(a, name) || moves(b, name),
+        E::Call(callee, args) => moves(callee, name) || args.iter().any(|e| moves(e, name)),
+        E::Record(fields) => fields.iter().any(|(_, e)| moves(e, name)),
+        E::Inject(_, Some(inner)) => moves(inner, name),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -405,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_return_that_moves_the_owner_hands_it_on() {
-        let source = "fn work(a: U64) -> T:\n    using t = make():\n        return move t\n";
+        let source = "fn work(a: U64) -> T:\n    using t = make():\n        return t\n";
         assert_eq!(shape(source), "block\n  let t\n  return\n");
     }
 
@@ -429,4 +447,48 @@ mod tests {
         assert!(matches!(&inner[3], a::Statement::Break));
         assert_eq!(inner.len(), 4);
     }
+}
+
+/// `Ok(mut items)`, `let Ok(mut items) = ... else` and `let Record(mut a, b) = value`: the
+/// pattern binds a hidden name, and `let mut items` takes it over as the next statement.
+pub(super) fn mutable_patterns(body: Vec<a::Statement>) -> Vec<a::Statement> {
+    fn taken(name: &mut String, after: &mut Vec<a::Statement>) {
+        let Some(written) = name.strip_prefix("mut ").map(str::to_string) else { return };
+        let hidden = format!("?mut.{written}");
+        let held = a::Expr { kind: a::Expression::Unary("move", Box::new(a::Expr { kind: a::Expression::Name(hidden.clone()), span: 0..0 })), span: 0..0 };
+        after.push(a::Statement::Bind { mutable: true, name: written, ty: None, value: held, proof: None });
+        *name = hidden;
+    }
+    fn arm(arm: &mut a::MatchArm) {
+        let mut first = Vec::new();
+        if let Some(binding) = &mut arm.binding { taken(binding, &mut first); }
+        for name in &mut arm.open { taken(name, &mut first); }
+        let mut nested = arm.nested.as_deref_mut();
+        while let Some(pattern) = nested {
+            if let Some(binding) = &mut pattern.binding { taken(binding, &mut first); }
+            for name in &mut pattern.open { taken(name, &mut first); }
+            nested = pattern.nested.as_deref_mut();
+        }
+        first.extend(mutable_patterns(std::mem::take(&mut arm.body)));
+        arm.body = first;
+    }
+    let mut out = Vec::with_capacity(body.len());
+    for mut statement in body {
+        let mut after = Vec::new();
+        match &mut statement {
+            a::Statement::Guard { binding, failure, .. } => { taken(binding, &mut after); failure.body = mutable_patterns(std::mem::take(&mut failure.body)); }
+            a::Statement::Open { names, .. } => for name in names { taken(name, &mut after); },
+            a::Statement::If { yes, no, .. } => { *yes = mutable_patterns(std::mem::take(yes)); *no = mutable_patterns(std::mem::take(no)); }
+            a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => *body = mutable_patterns(std::mem::take(body)),
+            a::Statement::Match { arms, .. } => for one in arms { arm(one); },
+            a::Statement::Choose { inner, .. } => {
+                let mut inside = mutable_patterns(vec![(**inner).clone()]);
+                if inside.len() == 1 { **inner = inside.remove(0); }
+            }
+            _ => {}
+        }
+        out.push(statement);
+        out.extend(after);
+    }
+    out
 }

@@ -5,13 +5,13 @@ import "../../../library/wasm-vec.wy"
 
 fn text(allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
     let made: Result<String, U64> = String.new(allocator)
-    match move made:
+    match made:
         Ok(empty):
             match empty.push_scalar(allocator, first):
                 Ok(one):
                     match one.push_scalar(allocator, second):
                         Ok(two):
-                            return Ok(move two)
+                            return Ok(two)
                         Err(back):
                             back.close()
                             return Err(902)
@@ -24,17 +24,17 @@ fn text(allocator: &Allocator, first: U64, second: U64) -> Result<String, U64>:
 fn add(console: &Console<Write>, allocator: &Allocator, names: Vec<String>, first: U64, second: U64) -> Vec<String>:
     match text(allocator, first, second):
         Ok(name):
-            match names.push(allocator, move name):
+            match names.push(allocator, name):
                 Ok(grown):
-                    return move grown
+                    return grown
                 Err(back):
                     console.print_int(903)
-                    let VecPushError(vector, item) = move back
+                    let VecPushError(vector, item) = back
                     item.close()
-                    return move vector
+                    return vector
         Err(code):
             console.print_int(code)
-            return move names
+            return names
 
 fn drain(console: &Console<Write>, names: &mut Vec<String>):
     while names.len() > 0:
@@ -52,29 +52,29 @@ fn drain(console: &Console<Write>, names: &mut Vec<String>):
                 return
 
 fn finish(console: &Console<Write>, names: Vec<String>):
-    var rest = move names
+    let mut rest = names
     drain(console, &mut rest)
     match rest.try_release():
         Ok:
             console.print_int(1)
         Err(stuck):
             console.print_int(907)
-            finish(console, move stuck)
+            finish(console, stuck)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<String>, U64> = Vec.with_capacity(&allocator, 0)
-    match move made:
+    match made:
         Ok(empty):
-            var names = move empty
-            names = add(&console, &allocator, move names, 104, 105)
+            let mut names = empty
+            names = add(&console, &allocator, names, 104, 105)
             console.print_int(names.capacity())
-            names = add(&console, &allocator, move names, 233, 10003)
+            names = add(&console, &allocator, names, 233, 10003)
             console.print_int(names.capacity())
-            names = add(&console, &allocator, move names, 65, 66)
-            names = add(&console, &allocator, move names, 67, 68)
-            names = add(&console, &allocator, move names, 128512, 33)
+            names = add(&console, &allocator, names, 65, 66)
+            names = add(&console, &allocator, names, 67, 68)
+            names = add(&console, &allocator, names, 128512, 33)
             console.print_int(names.len())
             console.print_int(names.capacity())
-            finish(&console, move names)
+            finish(&console, names)
         Err(code):
             console.print_int(code)

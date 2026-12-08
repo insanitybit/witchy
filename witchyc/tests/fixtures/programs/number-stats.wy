@@ -11,11 +11,11 @@ import vec
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(v): Vec<I64> = Vec.with_capacity(&allocator, 64) else Err(e):
         return
-    var values = move v
+    let mut values = v
     let Ok(l): String = String.new(&allocator) else Err(e):
         values.close()
         return
-    var line = move l
+    let mut line = l
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -35,15 +35,15 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 break
     line.close()
     let n = values.len()
-    var least: I64 = 0
-    var greatest: I64 = 0
+    let mut least: I64 = 0
+    let mut greatest: I64 = 0
     match values.get(0):
         Ok(first):
             least = first
             greatest = first
         Err(e):
             ()
-    var sum: I64 = 0
+    let mut sum: I64 = 0
     for index in 0..n:
         let Ok(x) = values.get(index) else Err(e):
             continue
@@ -51,7 +51,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         greatest = greatest.max(x)
         sum = sum + x
     let mean = F64.from_i64(sum) / F64.from_u64(n)
-    var squares = 0.0
+    let mut squares = 0.0
     for index in 0..n:
         let Ok(x) = values.get(index) else Err(e):
             continue

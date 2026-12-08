@@ -89,7 +89,7 @@ fn blocked(outcome: &Result<U64, NetError>) -> Bool:
 
 // An entry for `wait`: this slot, ready to read, to write, or both.
 pub fn wait_entry(slot: U64, read: Bool, write: Bool) -> U64:
-    var wanted: U64 = 0
+    let mut wanted: U64 = 0
     if read:
         wanted += 1
     if write:
@@ -143,7 +143,7 @@ impl Clock:
         return clock.sleep(length.ms())
 
     pub fn sleep(clock: &Clock, ms: U64) -> Result<(), NetError> suspends:
-        var wait = ms
+        let mut wait = ms
         if wait > 1099511627776:
             wait = 1099511627776
         let due = clock.now_ms() + wait
@@ -158,7 +158,7 @@ impl Clock:
 impl Net:
     fn send_address(net: &Net, address: &str):
         let count = address.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match address.byte_at(index):
                 Ok(byte):
@@ -175,7 +175,7 @@ impl Net:
         if code != 0:
             let closed = narrowed.raw_close()
             return Err(net_error(code))
-        return Ok(move narrowed)
+        return Ok(narrowed)
 
     // A connection to `address`, written `host:port` exactly as granted.
     pub fn connect(net: &Net, address: &str) -> Result<Socket, NetError>:
@@ -185,7 +185,7 @@ impl Net:
         if code != 0:
             let closed = socket.raw_close()
             return Err(net_error(code))
-        return Ok(move socket)
+        return Ok(socket)
 
 // A `Listener` is the one address the run lets the program listen on (`--listen=HOST:PORT`).
 // It accepts connections and does nothing else: it cannot dial out, and it is not a `Net`.
@@ -236,7 +236,7 @@ impl Listener:
         if code != 0:
             let closed = socket.raw_close()
             return Err(net_error(code))
-        return Ok(move socket)
+        return Ok(socket)
 
     // The next connection. Err(TimedOut): no one connected within the host's wait.
     pub fn accept(listener: &Listener) -> Result<Socket, NetError>:
@@ -245,7 +245,7 @@ impl Listener:
         if code != 0:
             let closed = socket.raw_close()
             return Err(net_error(code))
-        return Ok(move socket)
+        return Ok(socket)
 
 impl Socket:
     // As many of `bytes` as the connection takes now: Ok(count), or the failure and how many
@@ -260,7 +260,7 @@ impl Socket:
 
     // All of `bytes`, or the failure and how many went out before it (they are not resent).
     pub fn write_all(socket: &Socket, bytes: &[U8]) -> Result<(), NetFailure>:
-        var done: U64 = 0
+        let mut done: U64 = 0
         while done < bytes.len():
             match socket.write_some(bytes.part(done, bytes.len())):
                 Ok(count):
@@ -292,7 +292,7 @@ impl Socket:
     // has finished. The task pauses until there are some, waiting on this socket;
     // Err(Cancelled) when it is cancelled meanwhile.
     pub fn read(socket: &Socket, buffer: &mut [U8]) -> Result<U64, NetError> suspends:
-        var outcome = socket.try_read(buffer)
+        let mut outcome = socket.try_read(buffer)
         while blocked(&outcome):
             if pause_for(wait_entry(socket.raw_handle(), true, false)) == CANCELLED:
                 return Err(Cancelled)
@@ -302,7 +302,7 @@ impl Socket:
     // Fill the slice, waiting on the socket when the next bytes are unavailable.
     pub fn read_exact_async(socket: &Socket, bytes: &mut [U8]) -> Result<(), ExactReadError> suspends:
         let size = bytes.len()
-        var done: U64 = 0
+        let mut done: U64 = 0
         while done < size:
             match socket.read(bytes.part(done, size)):
                 Ok(count):
@@ -316,7 +316,7 @@ impl Socket:
     // All of `bytes`, the task pausing while the socket takes no more: Ok, or Err with how
     // far it got (Cancelled when the task was cancelled meanwhile).
     pub fn write(socket: &Socket, bytes: &[U8]) -> Result<(), NetFailure> suspends:
-        var done: U64 = 0
+        let mut done: U64 = 0
         while done < bytes.len():
             let rest = bytes.part(done, bytes.len())
             match socket.try_write(rest):
@@ -351,7 +351,7 @@ impl Socket:
     // Fill the slice without reading ahead, or report the initialized prefix.
     pub fn read_exact(socket: &Socket, bytes: &mut [U8]) -> Result<(), ExactReadError>:
         let size = bytes.len()
-        var done: U64 = 0
+        let mut done: U64 = 0
         while done < size:
             match socket.read_some(bytes.part(done, size)):
                 Ok(count):
@@ -364,7 +364,7 @@ impl Socket:
 
     pub fn send(socket: &Socket, text: &str) -> Result<(), NetError>:
         let count = text.byte_len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < count:
             match text.byte_at(index):
                 Ok(byte):
@@ -402,15 +402,15 @@ impl Socket:
         let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 64) else Err(code):
             let closed = socket.raw_close()
             return Err(OutOfMemory)
-        var bytes = move made
+        let mut bytes = made
         let zero: U8 = 0
         let Ok(chunk_made): Vec<U8> = Vec.filled(allocator, 256, zero) else Err(code):
             bytes.close()
             let closed = socket.raw_close()
             return Err(OutOfMemory)
-        var chunk = move chunk_made
-        var failed = false
-        var more = true
+        let mut chunk = chunk_made
+        let mut failed = false
+        let mut more = true
         while more:
             match socket.read_some(chunk.as_mut_slice()):
                 Ok(count):
@@ -430,9 +430,9 @@ impl Socket:
         if failed:
             bytes.close()
             return Err(Io)
-        match String.from_utf8(move bytes):
+        match String.from_utf8(bytes):
             Ok(text):
-                return Ok(move text)
+                return Ok(text)
             Err(raw):
                 raw.close()
                 return Err(NotText)
@@ -493,7 +493,7 @@ impl Waiting:
             counts.close()
             entries.close()
             return Err(code)
-        return Ok(Waiting(move tasks, move entries, move owners, move counts))
+        return Ok(Waiting(tasks, entries, owners, counts))
 
     // Tasks still waiting.
     pub fn len(waiting: &Waiting) -> U64:
@@ -504,12 +504,12 @@ impl Waiting:
     // record what a kept task waits for: nothing could ever step it again.
     pub fn start(waiting: &mut Waiting, allocator: &Allocator, task: Task) -> Result<Stepped, Task>:
         let index = (*waiting).tasks.len()
-        match (*waiting).tasks.push_mut(allocator, move task):
+        match (*waiting).tasks.push_mut(allocator, task):
             Ok:
                 match (*waiting).counts.push_mut(allocator, 1):
                     Ok:
                         let outcome = (*waiting).advance(allocator, index, 0, false)
-                        var stepped = Stepped(false, 0, outcome.reported, true)
+                        let mut stepped = Stepped(false, 0, outcome.reported, true)
                         if outcome.finished:
                             stepped.finished = 1
                             if outcome.extras > 0:
@@ -522,7 +522,7 @@ impl Waiting:
                                 Err(code):
                                     unreachable
                         else:
-                            var counted = outcome.extras + 1
+                            let mut counted = outcome.extras + 1
                             if outcome.parked:
                                 counted += PARKED
                             let set = (*waiting).counts.set(index, counted)
@@ -531,11 +531,11 @@ impl Waiting:
                     Err(lost):
                         match (*waiting).tasks.take_last_mut():
                             Ok(back):
-                                return Err(move back)
+                                return Err(back)
                             Err(code):
                                 unreachable
             Err(back):
-                return Err(move back)
+                return Err(back)
 
     // Waits until the listener or something a task waits for is ready, or the run's deadline,
     // and steps every task that is ready; finished tasks are closed. Traps as `start` does.
@@ -550,13 +550,13 @@ impl Waiting:
 
     // Steps the tasks a poll that found `ready` entries marked ready.
     fn round(waiting: &mut Waiting, allocator: &Allocator, ready: U64) -> Stepped:
-        var stepped = Stepped(false, 0, 0, true)
+        let mut stepped = Stepped(false, 0, 0, true)
         if ready == 0:
             stepped.ready = false
             return stepped
         stepped.connections = entry_readable((*waiting).entries[0])
-        var gone = false
-        var k: U64 = 1
+        let mut gone = false
+        let mut k: U64 = 1
         while k < (*waiting).entries.len():
             let entry = (*waiting).entries[k]
             let owner = (*waiting).owners[k]
@@ -568,7 +568,7 @@ impl Waiting:
                 let parked = (*waiting).counts[owner] >= PARKED
                 let count = (*waiting).counts[owner] % PARKED
                 let alone = count == 1 && !parked
-                var kept: U64 = 0
+                let mut kept: U64 = 0
                 if alone:
                     let marked = (*waiting).owners.set(k, GONE)
                 else:
@@ -585,7 +585,7 @@ impl Waiting:
                     (*waiting).forget(owner)
                     gone = true
                 else:
-                    var counted = kept + outcome.extras + 1
+                    let mut counted = kept + outcome.extras + 1
                     if outcome.parked:
                         counted += PARKED
                     let set_count = (*waiting).counts.set(owner, counted)
@@ -607,12 +607,12 @@ impl Waiting:
     // or has waited three times regardless; one that still waits is kept, waiting on what it
     // last asked for.
     pub fn cancel_all(waiting: &mut Waiting, allocator: &Allocator) -> U64:
-        var reported: U64 = 0
-        var finished: U64 = 0
-        var t: U64 = 0
+        let mut reported: U64 = 0
+        let mut finished: U64 = 0
+        let mut t: U64 = 0
         while t < (*waiting).tasks.len():
-            var waits: U64 = 0
-            var going = true
+            let mut waits: U64 = 0
+            let mut going = true
             while going:
                 (*waiting).forget(t)
                 let outcome = (*waiting).advance(allocator, t, CANCELLED, true)
@@ -635,7 +635,7 @@ impl Waiting:
 
     // Gives back the set's memory; every task must have finished (`cancel_all` first).
     pub fn close(waiting: Waiting):
-        let Waiting(tasks, entries, owners, counts) = move waiting
+        let Waiting(tasks, entries, owners, counts) = waiting
         tasks.release_empty()
         entries.close()
         owners.close()
@@ -647,10 +647,10 @@ impl Waiting:
     // one when `cancelling`. A task that reports 1024 times is parked (`parked`): it waits on
     // YIELDED in the middle of its step, and goes on from its report when stepped again.
     fn advance(waiting: &mut Waiting, allocator: &Allocator, index: U64, woke: U64, cancelling: Bool) -> Advanced:
-        var outcome = Advanced(false, 0, 0, 0, false)
-        var going = true
-        var word = woke
-        var reports: U64 = 0
+        let mut outcome = Advanced(false, 0, 0, 0, false)
+        let mut going = true
+        let mut word = woke
+        let mut reports: U64 = 0
         while going:
             let tasks = (*waiting).tasks.as_mut_slice()
             let task = tasks.cell(index)
@@ -700,7 +700,7 @@ impl Waiting:
 
     // Marks task `owner`'s parking entry as no longer waited for, keeping the others.
     fn unpark(waiting: &mut Waiting, owner: U64):
-        var j: U64 = 1
+        let mut j: U64 = 1
         while j < (*waiting).owners.len():
             if (*waiting).owners[j] == owner && entry_slot((*waiting).entries[j]) == entry_slot(YIELDED):
                 let marked = (*waiting).owners.set(j, GONE)
@@ -708,7 +708,7 @@ impl Waiting:
 
     // Marks every entry of task `owner` as no longer waited for.
     fn forget(waiting: &mut Waiting, owner: U64):
-        var j: U64 = 1
+        let mut j: U64 = 1
         while j < (*waiting).owners.len():
             if (*waiting).owners[j] == owner:
                 let marked = (*waiting).owners.set(j, GONE)
@@ -716,8 +716,8 @@ impl Waiting:
 
     // Removes the entries no task waits for, keeping the others in order.
     fn compact(waiting: &mut Waiting):
-        var kept: U64 = 1
-        var j: U64 = 1
+        let mut kept: U64 = 1
+        let mut j: U64 = 1
         while j < (*waiting).owners.len():
             let owner = (*waiting).owners[j]
             if owner != GONE:
@@ -731,7 +731,7 @@ impl Waiting:
 
     // Closes the tasks that finished (count 0), the last task taking each one's place.
     fn close_finished(waiting: &mut Waiting):
-        var t = (*waiting).tasks.len()
+        let mut t = (*waiting).tasks.len()
         while t > 0:
             t -= 1
             if (*waiting).counts[t] == 0:
@@ -739,7 +739,7 @@ impl Waiting:
                 if t != last:
                     let moved = (*waiting).tasks.exchange(t, last)
                     let swapped = (*waiting).counts.swap(t, last)
-                    var j: U64 = 1
+                    let mut j: U64 = 1
                     while j < (*waiting).owners.len():
                         if (*waiting).owners[j] == last:
                             let renamed = (*waiting).owners.set(j, t)
@@ -775,19 +775,19 @@ pub fn run_task<W: Any + WitchyOnce0<()>>(allocator: &Allocator, listener: &List
     let Ok(made): Waiting = Waiting.new(allocator, listener) else Err(code):
         work.discard()
         return Err(1)
-    var waiting = move made
-    let Ok(task): Task = Task.spawn(allocator, bytes, move work) else Err(back):
+    let mut waiting = made
+    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
         back.discard()
         waiting.close()
         return Err(1)
-    var reported: U64 = 0
-    var finished: U64 = 0
-    match waiting.start(allocator, move task):
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
+    match waiting.start(allocator, task):
         Ok(stepped):
             reported += stepped.reported
             finished += stepped.finished
         Err(back):
-            var lost = move back
+            let mut lost = back
             let cancelled = lost.cancel()
             lost.close()
             waiting.close()
@@ -809,19 +809,19 @@ pub fn run_task_net<W: Any + WitchyOnce0<()>>(allocator: &Allocator, net: &Net, 
     let Ok(made): Waiting = Waiting.empty(allocator) else Err(code):
         work.discard()
         return Err(1)
-    var waiting = move made
-    let Ok(task): Task = Task.spawn(allocator, bytes, move work) else Err(back):
+    let mut waiting = made
+    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
         back.discard()
         waiting.close()
         return Err(1)
-    var reported: U64 = 0
-    var finished: U64 = 0
-    match waiting.start(allocator, move task):
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
+    match waiting.start(allocator, task):
         Ok(stepped):
             reported += stepped.reported
             finished += stepped.finished
         Err(back):
-            var lost = move back
+            let mut lost = back
             let cancelled = lost.cancel()
             lost.close()
             waiting.close()

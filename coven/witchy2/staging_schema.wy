@@ -11,7 +11,7 @@ fn main(db: Sqlite, output: Console<Write>, allocator: Allocator):
 
 fn initialize(db: &Sqlite, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 2048)?
-    var plan = move empty
+    let mut plan = empty
     let written = statements(&mut plan, allocator)
     let result = apply(db, &plan, written)
     plan.close()
@@ -21,7 +21,7 @@ fn apply(db: &Sqlite, plan: &String, written: Result<(), U64>) -> Result<(), U64
     written?
     let bytes = plan.as_bytes()
     let empty = bytes.part(0, 0)
-    var reply: [U8; 3] = [0; 3]
+    let mut reply: [U8; 3] = [0; 3]
     let size = db.transact(bytes, empty, empty, reply.slice_mut())?
     if size != 3 || reply[0] != 0 || reply[1] != 'o' || reply[2] != 'k':
         return Err(1)

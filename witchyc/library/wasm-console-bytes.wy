@@ -27,7 +27,7 @@ impl Console<Read>:
     // A sequence of LF frames can end between frames, even with an empty
     // destination. LineFrame(0) denotes an empty frame and EndOfFrames denotes clean EOF.
     pub fn read_optional_line_bytes(input: &Console<Read>, destination: &mut [U8]) -> Result<ConsoleFrame, ConsoleFrameError>:
-        var at: U64 = 0
+        let mut at: U64 = 0
         while destination.len() - at >= 7:
             let run = input.next_run()
             let count = run >> 56
@@ -65,14 +65,14 @@ impl Console<Read>:
     pub fn read_text_frame(input: &Console<Read>, allocator: &Allocator, limit: U64) -> Result<String, ConsoleFrameError>:
         let Ok(storage): Vec<U8> = Vec.filled(allocator, limit, 0) else Err(code):
             return Err(LineAllocationFailed)
-        var bytes = move storage
+        let mut bytes = storage
         let Ok(length): U64 = input.read_line_bytes(bytes.as_mut_slice()) else Err(reason):
             bytes.close()
             return Err(reason)
         bytes.truncate_mut(length)
-        match String.from_utf8(move bytes):
+        match String.from_utf8(bytes):
             Ok(line):
-                return Ok(move line)
+                return Ok(line)
             Err(invalid):
                 invalid.close()
                 return Err(InvalidLineText)
@@ -81,7 +81,7 @@ impl Console<Read>:
     // EOF, the error carries the length of the prefix already filled.
     pub fn read_exact(input: &Console<Read>, destination: &mut [U8]) -> Result<(), ConsoleReadError>:
         let length = destination.len()
-        var at: U64 = 0
+        let mut at: U64 = 0
         while length - at >= 7:
             let run = input.next_run()
             let count = run >> 56
@@ -100,7 +100,7 @@ impl Console<Read>:
 
     // Read an unsigned 24-bit big-endian value and leave the following byte unread.
     pub fn read_u24_be(input: &Console<Read>) -> Result<U64, ConsoleReadError>:
-        var bytes: [U8; 3] = [0; 3]
+        let mut bytes: [U8; 3] = [0; 3]
         input.read_exact(bytes.slice_mut())?
         return Ok(U8.to_u64(bytes[0]) * 65536 + U8.to_u64(bytes[1]) * 256 + U8.to_u64(bytes[2]))
 

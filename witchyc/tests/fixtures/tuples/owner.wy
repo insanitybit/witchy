@@ -6,19 +6,19 @@ import vec
 fn labelled(allocator: &Allocator, n: U64) -> Result<(String, U64), U64>:
     let Ok(made): String = String.new(allocator) else Err(code):
         return Err(code)
-    var text = move made
+    let mut text = made
     let _ = text.push_text(allocator, "item")
-    Ok((move text, n))
+    Ok((text, n))
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(pair): (String, U64) = labelled(&allocator, 3) else Err(code):
         return
-    let (text, n) = move pair
+    let (text, n) = pair
     console.print_int(text.byte_len() + n)
     text.close()
     let Ok(made): Vec<(U64, U64)> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var points = move made
+    let mut points = made
     match points.push_mut(&allocator, (1, 2)):
         Ok:
             ()

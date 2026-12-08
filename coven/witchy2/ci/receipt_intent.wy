@@ -15,7 +15,7 @@ pub fn receipt_bindings(request: &Json, enrollment: &Json, claims: &Json, versio
     let workload = workload_key(registry, enrollment, allocator)?
     let built = bindings(request, enrollment, claims, version, &workload, nonce_expiry, token_expiry, allocator)
     workload.close()
-    return move built
+    return built
 
 // Preserve the SQLite key of existing receipts, including its issuer domain
 // and the complete, normalized enrollment.
@@ -23,17 +23,17 @@ fn workload_key(registry: &String, enrollment: &Json, allocator: &Allocator) -> 
     let encoded = release_json(enrollment, allocator)?
     let hashed = digest_workload(registry, &encoded, allocator)
     encoded.close()
-    return move hashed
+    return hashed
 
 fn digest_workload(registry: &String, enrollment: &String, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, enrollment.byte_len() + registry.byte_len() + 64)?
-    var encoded = move empty
+    let mut encoded = empty
     if let Err(code) = append_workload(&mut encoded, registry, enrollment, allocator):
         encoded.close()
         return Err(code)
     let hashed = digest_text(encoded.as_bytes(), allocator)
     encoded.close()
-    return move hashed
+    return hashed
 
 fn append_workload(out: &mut String, registry: &String, enrollment: &String, allocator: &Allocator) -> Result<(), U64>:
     out.push_text(allocator, "[\"")?
@@ -46,11 +46,11 @@ fn append_workload(out: &mut String, registry: &String, enrollment: &String, all
 
 fn bindings(request: &Json, enrollment: &Json, claims: &Json, version: Span, workload: &String, nonce_expiry: U64, token_expiry: U64, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 1200)?
-    var parameters = move empty
+    let mut parameters = empty
     if let Err(code) = append_bindings(&mut parameters, request, enrollment, claims, version, workload, nonce_expiry, token_expiry, allocator):
         parameters.close()
         return Err(code)
-    return Ok(move parameters)
+    return Ok(parameters)
 
 fn append_bindings(out: &mut String, request: &Json, enrollment: &Json, claims: &Json, version: Span, workload: &String, nonce_expiry: U64, token_expiry: U64, allocator: &Allocator) -> Result<(), U64>:
     let digest = string_field(request, "digest")?

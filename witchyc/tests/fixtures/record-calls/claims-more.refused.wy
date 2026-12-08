@@ -26,9 +26,9 @@ fn recount<T>(allocator: &Allocator, n: U64) -> Result<Pack<T>, U64>:
         return Err(1)
     let adjusted = plus_one(n)
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 2)
-    match move made:
+    match made:
         Ok(data):
-            return Ok(Pack(move data, adjusted))
+            return Ok(Pack(data, adjusted))
         Err(code):
             return Err(code)
 
@@ -37,7 +37,7 @@ impl<T: Any> Pack<T>:
         ensures memory.released(old(pack.data))
         proof:
             auto
-        memory.release_allocation(move pack.data, 2)
+        memory.release_allocation(pack.data, 2)
 
 fn main():
     return

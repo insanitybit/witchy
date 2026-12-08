@@ -11,13 +11,13 @@ impl Meter:
         return (*meter).base * at
 
 pub gen fn readings(meter: &Meter, count: U64) -> U64:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < count:
         yield meter.reading(at)
         at += 1
 
 pub gen fn secrets(meter: &Meter, count: U64) -> U64:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < count:
         yield meter.secret(at)
         at += 1

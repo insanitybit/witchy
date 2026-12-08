@@ -13,8 +13,8 @@ fn g<T>(b: &mut Box<T>, x: T):
     (*b).item = x
 fn main(console: Console<Write>):
     let p = Point(1)
-    var q = Point(2)
-    var b = Box(Seen(&p, 1), 0)
+    let mut q = Point(2)
+    let mut b = Box(Seen(&p, 1), 0)
     g(&mut b, Seen(&q, 2))
     q.x = 99
     let s = b.item

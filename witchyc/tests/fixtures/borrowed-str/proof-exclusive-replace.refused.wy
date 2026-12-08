@@ -7,11 +7,11 @@ fn replace_empty(input: &mut Allocation<U8>, allocator: &Allocator, capacity: U6
     if capacity == 1:
         return
     let made: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, 1)
-    match move made:
+    match made:
         Ok(fresh):
-            var replacement = move fresh
+            let mut replacement = fresh
             memory.exchange(input, &mut replacement)
-            memory.release_allocation(move replacement, capacity)
+            memory.release_allocation(replacement, capacity)
         Err(code):
             return
 

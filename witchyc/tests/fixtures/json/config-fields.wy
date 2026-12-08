@@ -18,7 +18,7 @@ fn port_of(doc: &Json) -> U64:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(l): String = String.new(&allocator) else Err(e):
         return
-    var text = move l
+    let mut text = l
     match input.read_line(&allocator, &mut text):
         .Line:
             ()
@@ -86,5 +86,5 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                     console.line("no burst")
         Err(code):
             console.line("no limits")
-    json_close(move doc)
+    json_close(doc)
     text.close()

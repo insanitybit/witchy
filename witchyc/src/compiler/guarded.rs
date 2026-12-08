@@ -136,28 +136,28 @@ mod tests {
     }
     #[test]
     fn a_while_counter_bounded_by_its_condition() {
-        assert_eq!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        i += 1\n    return i\n"), ["i"]);
-        assert_eq!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while n > i:\n        i += 1\n    return i\n"), ["i"]);
+        assert_eq!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        i += 1\n    return i\n"), ["i"]);
+        assert_eq!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while n > i:\n        i += 1\n    return i\n"), ["i"]);
         // `i > n` bounds nothing above.
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = n\n    while i > n:\n        i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = n\n    while i > n:\n        i += 1\n    return i\n").is_empty());
         // Any conjunct of the condition.
-        assert_eq!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while n > 3 && i < 50:\n        if n > 4:\n            i += 1\n        else:\n            i += 1\n    return i\n"), Vec::<String>::new(), "two writes");
-        assert_eq!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while n > 3 && i < 50:\n        if n > 4:\n            i += 1\n    return i\n"), ["i"]);
+        assert_eq!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while n > 3 && i < 50:\n        if n > 4:\n            i += 1\n        else:\n            i += 1\n    return i\n"), Vec::<String>::new(), "two writes");
+        assert_eq!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while n > 3 && i < 50:\n        if n > 4:\n            i += 1\n    return i\n"), ["i"]);
     }
     #[test]
     fn anything_else_that_could_change_it_disqualifies() {
         // Incremented twice a pass, inside a nested loop, or set as well.
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        i += 1\n        i += 1\n    return i\n").is_empty());
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        while n > 1:\n            i += 1\n    return i\n").is_empty());
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        i = n\n        i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        i += 1\n        i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        while n > 1:\n            i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        i = n\n        i += 1\n    return i\n").is_empty());
         // Lent mutably, in the body or the condition.
-        assert!(of("fn g(x: &mut U64):\n    *x = 7\nfn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        g(&mut i)\n        i += 1\n    return i\n").is_empty());
+        assert!(of("fn g(x: &mut U64):\n    *x = 7\nfn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        g(&mut i)\n        i += 1\n    return i\n").is_empty());
         // Not guarded: an `||`, or `<=`, or an increment outside the loop as well.
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n || n > 9:\n        i += 1\n    return i\n").is_empty());
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i <= n:\n        i += 1\n    return i\n").is_empty());
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        i += 1\n    i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n || n > 9:\n        i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i <= n:\n        i += 1\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        i += 1\n    i += 1\n    return i\n").is_empty());
         // Any other `+=` of the name, even one whose value is 1 once checked.
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        i += 1\n    i += n / n\n    return i\n").is_empty());
-        assert!(of("fn f(n: U64) -> U64:\n    var i: U64 = 0\n    while i < n:\n        i += 1\n    i += (2 - 1)\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        i += 1\n    i += n / n\n    return i\n").is_empty());
+        assert!(of("fn f(n: U64) -> U64:\n    let mut i: U64 = 0\n    while i < n:\n        i += 1\n    i += (2 - 1)\n    return i\n").is_empty());
     }
 }

@@ -10,7 +10,7 @@ pub fn valid(value: &String) -> Bool:
         return false
     if first != 47:
         return false
-    var start = true
+    let mut start = true
     for index in 1..length:
         let Ok(byte): U8 = value.byte_at(index) else Err(code):
             return false

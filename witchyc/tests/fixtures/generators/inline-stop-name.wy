@@ -2,8 +2,8 @@
 import console
 
 gen fn g(n: U64) -> U64:
-    var stop = false
-    var i: U64 = 0
+    let mut stop = false
+    let mut i: U64 = 0
     while i < n:
         yield i
         i += 1

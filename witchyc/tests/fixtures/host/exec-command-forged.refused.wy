@@ -4,8 +4,8 @@ import exec
 
 fn main(exec: Exec):
     let other = exec.only("answer")
-    match move other:
+    match other:
         Ok(narrowed):
-            let command = Command(&exec, move narrowed, 0)
+            let command = Command(&exec, narrowed, 0)
         Err(e):
             return

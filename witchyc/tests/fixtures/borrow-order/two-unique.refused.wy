@@ -7,5 +7,5 @@ fn both(left: &mut Counter, right: &mut Counter) -> U64:
     return (*right).count
 
 fn main(console: Console<Write>):
-    var counter = Counter(1)
+    let mut counter = Counter(1)
     console.print_int(both(&mut counter, &mut counter))

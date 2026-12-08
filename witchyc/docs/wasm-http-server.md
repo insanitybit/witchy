@@ -21,12 +21,12 @@ impl Extract<Command> for Routes:            // in the connection's task
             return Ok(Show(id))
         if (*self).add.matches(request):
             let new: NewUser = request.json(allocator)?
-            return Ok(Add(move new))
+            return Ok(Add(new))
         return Err(not_found())
 
 impl Apply<Command> for Store:               // in `serve`, with the state lent
     fn apply(self: &mut Store, command: Command, reply: &mut Reply, allocator: &Allocator):
-        match move command:
+        match command:
             Show(id):
                 match find(&(*self).users, id):      // Result<&User, NotFound>
                     Ok(user):
@@ -37,7 +37,7 @@ impl Apply<Command> for Store:               // in `serve`, with the state lent
 
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
     ...
-    var state = Store.new(&allocator)?               // made once
+    let mut state = Store.new(&allocator)?               // made once
     let served = serve(&listener, &allocator, &clock, routes, &mut state, limits())
 ```
 

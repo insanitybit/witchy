@@ -7,25 +7,25 @@ import hashmap
 fn run(console: &Console<Write>, allocator: &Allocator, cells: U64, keys: U64):
     let Ok(m): HashMap<U64, U64> = HashMap.new(allocator, cells) else Err(e):
         return
-    var map = move m
+    let mut map = m
     for k in 0..keys:
         match map.put(allocator, k * 7919, k):
             Ok:
                 ()
             Err(entry):
                 console.line("full")
-    var seen: U64 = 0
-    var sum: U64 = 0
-    var lost: U64 = 0
-    var cursor: U64 = 0
+    let mut seen: U64 = 0
+    let mut sum: U64 = 0
+    let mut lost: U64 = 0
+    let mut cursor: U64 = 0
     while true:
         match map.take_next(&mut cursor):
             Ok(entry):
-                let Entry(key, value) = move entry
+                let Entry(key, value) = entry
                 seen += 1
                 sum += value
                 // Every key not yet taken is still found.
-                var left: U64 = 0
+                let mut left: U64 = 0
                 for k in 0..keys:
                     if map.contains(&(k * 7919)):
                         left += 1

@@ -21,28 +21,28 @@ fn digit(byte: U64) -> Bool:
 
 // Without the spaces in front.
 fn skip(input: Span) -> Span:
-    var index: U64 = 0
+    let mut index: U64 = 0
     while input.byte_or_end(index) == 32:
         index += 1
     return input.part(index, input.len())
 
 // How many letters the Span begins with.
 fn word(input: Span) -> U64:
-    var index: U64 = 0
+    let mut index: U64 = 0
     while letter(input.byte_or_end(index)):
         index += 1
     return index
 
 fn digits(input: Span) -> U64:
-    var index: U64 = 0
+    let mut index: U64 = 0
     while digit(input.byte_or_end(index)):
         index += 1
     return index
 
 fn lookup(names: &HashMap<String, I64>, allocator: &Allocator, name: Span) -> Result<I64, U64>:
-    var key = match name.to_string(allocator):
+    let mut key = match name.to_string(allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             return Err(4)
     match names.get(&key):
@@ -114,8 +114,8 @@ fn combine(sign: U64, left: I64, right: I64) -> Result<I64, U64>:
 
 fn term(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Result<Read, U64>:
     let first = unary(names, allocator, input)?
-    var rest = first.rest
-    var value = first.value
+    let mut rest = first.rest
+    let mut value = first.value
     while true:
         let next = skip(rest)
         let sign = next.byte_or_end(0)
@@ -128,8 +128,8 @@ fn term(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Res
 
 fn expression(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Result<Read, U64>:
     let first = term(names, allocator, input)?
-    var rest = first.rest
-    var value = first.value
+    let mut rest = first.rest
+    let mut value = first.value
     while true:
         let next = skip(rest)
         let sign = next.byte_or_end(0)
@@ -148,9 +148,9 @@ fn evaluate(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) ->
     return Ok(read.value)
 
 fn store(names: &mut HashMap<String, I64>, allocator: &Allocator, name: Span, value: I64) -> Result<(), U64>:
-    var key = match name.to_string(allocator):
+    let mut key = match name.to_string(allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             return Err(4)
     match names.get_mut(&key):
@@ -159,7 +159,7 @@ fn store(names: &mut HashMap<String, I64>, allocator: &Allocator, name: Span, va
             key.close()
             return Ok(())
         Err(code):
-            match names.put(allocator, move key, value):
+            match names.put(allocator, key, value):
                 Ok:
                     return Ok(())
                 Err(back):
@@ -198,14 +198,14 @@ fn run(console: &Console<Write>, allocator: &Allocator, names: &mut HashMap<Stri
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let made: Result<HashMap<String, I64>, U64> = HashMap.new(&allocator, 0)
-    var names = match move made:
+    let mut names = match made:
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             names.discard()
             return

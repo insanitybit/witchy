@@ -7,13 +7,13 @@ import console
 import rand
 
 fn main(console: Console<Write>, rand: Rand):
-    var first: [U64; 52] = [0; 52]
-    var broken: U64 = 0
+    let mut first: [U64; 52] = [0; 52]
+    let mut broken: U64 = 0
     for round in 0..20000:
-        var deck: [U64; 52] = [0; 52]
+        let mut deck: [U64; 52] = [0; 52]
         for i in 0..52:
             deck[i] = i
-        var i: U64 = 51
+        let mut i: U64 = 51
         while i > 0:
             match rand.below(i + 1):
                 Ok(j):
@@ -23,7 +23,7 @@ fn main(console: Console<Write>, rand: Rand):
                 Err(none):
                     broken += 1
             i -= 1
-        var seen: [Bool; 52] = [false; 52]
+        let mut seen: [Bool; 52] = [false; 52]
         for c in deck:
             let card = *c
             if card >= 52 || seen[card]:
@@ -32,7 +32,7 @@ fn main(console: Console<Write>, rand: Rand):
                 seen[card] = true
         first[deck[0]] += 1
     // 52 * sum((count - E)^2) / 20000, E = 20000 / 52, kept in whole numbers: sum((52 count - 20000)^2) / (52 * 20000).
-    var spread: U64 = 0
+    let mut spread: U64 = 0
     for counted in first:
         let count = *counted
         let d = if 52 * count > 20000: 52 * count - 20000 else: 20000 - 52 * count

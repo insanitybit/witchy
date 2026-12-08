@@ -11,7 +11,7 @@ fn main(transaction: File<Read>, out: Console<Write>, allocator: Allocator):
     let Ok(record) = transaction.read_text_bounded(&allocator, 16400) else Err(reason):
         out.print_byte(2)
         return
-    using wire: String = move record:
+    using wire: String = record:
         if let Err(status) = reply(wire.span(), &out, &allocator):
             out.print_byte(U8.truncate(status))
 
@@ -38,7 +38,7 @@ fn emit(receipt: &Json, out: &Console<Write>, allocator: &Allocator) -> Result<(
         Object(fields):
             let Ok(payload) = release_json(receipt, allocator) else Err(reason):
                 return Err(2)
-            using canonical: String = move payload:
+            using canonical: String = payload:
                 if canonical.byte_len() > 16383:
                     return Err(2)
                 out.print_byte(0)

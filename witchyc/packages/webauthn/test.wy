@@ -3,7 +3,7 @@ import testing
 
 // The signature covers authenticatorData followed by SHA-256(clientDataJSON).
 test fn accepts_the_assertion_and_refuses_changed_inputs() -> Result<(), Failure>:
-    var key: [U8; 77] = [
+    let mut key: [U8; 77] = [
         165, 1, 2, 3, 38, 32, 1, 33, 88, 32, 136, 197, 49, 241, 4, 83,
         250, 37, 140, 160, 8, 181, 246, 165, 184, 124, 53, 128, 211, 162, 76, 197,
         235, 222, 224, 67, 110, 89, 162, 234, 239, 246, 34, 88, 32, 176, 128, 93,
@@ -18,7 +18,7 @@ test fn accepts_the_assertion_and_refuses_changed_inputs() -> Result<(), Failure
         103, 105, 110, 34, 58, 34, 104, 116, 116, 112, 115, 58, 47, 47, 101, 120,
         97, 109, 112, 108, 101, 46, 116, 101, 115, 116, 34, 125,
     ]
-    var auth: [U8; 37] = [
+    let mut auth: [U8; 37] = [
         155, 38, 63, 188, 181, 137, 133, 49, 55, 179, 61, 220, 175, 165, 188, 197,
         64, 52, 100, 234, 212, 218, 118, 109, 15, 129, 147, 72, 191, 141, 71, 44,
         5, 0, 0, 0, 7,

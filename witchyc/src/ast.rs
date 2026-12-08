@@ -140,8 +140,8 @@ pub enum Statement {
     /// `let Record(a, b) = value`: take a whole record apart, binding every field.
     Open { record: String, names: Vec<String>, value: Expr },
     /// `let .{label: name, ...} = value`: the same for an anonymous record, by label.
-    /// `let .{a, b} = v`, `let (a, b) = v`, `var (a, b): (U64, U64) = v`: each label's value
-    /// bound to its name, mutable for `var`, the value checked against the type when one is given.
+    /// `let .{a, b} = v`, `let (a, b) = v`, `let mut (a, b): (U64, U64) = v`: each label's value
+    /// bound to its name, mutable for `let mut`, the value checked against the type when one is given.
     OpenFields { fields: Vec<(String, String)>, value: Expr, mutable: bool, ty: Option<Type> },
     /// Refutable binding; the failure arm must exit with explicit disposition.
     /// `let Ok(name): Type = value else Err(e): ...`; the written type says what `name` is.

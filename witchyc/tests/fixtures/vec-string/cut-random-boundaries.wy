@@ -14,27 +14,27 @@ fn width(c: U64) -> U64:
     return 4
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 77
-    var wrong: U64 = 0
-    var cuts: U64 = 0
+    let mut seed: U64 = 77
+    let mut wrong: U64 = 0
+    let mut cuts: U64 = 0
     for round in 0..200:
         let Ok(made): String = String.new(&allocator) else Err(c):
             return
-        var s = move made
+        let mut s = made
         let Ok(w): Vec<U64> = Vec.with_capacity(&allocator, 16) else Err(c):
             s.close()
             return
-        var want = move w
+        let mut want = w
         // The byte offset where each scalar starts, and the total.
         let Ok(o): Vec<U64> = Vec.with_capacity(&allocator, 16) else Err(c):
             s.close()
             want.close()
             return
-        var starts = move o
-        var total: U64 = 0
+        let mut starts = o
+        let mut total: U64 = 0
         for k in 0..12:
             seed = seed * 48271 % 2147483647
-            var c = 32 + seed % 95
+            let mut c = 32 + seed % 95
             let kind = seed % 4
             if kind == 1:
                 c = 128 + seed % 1920
@@ -51,8 +51,8 @@ fn main(console: Console<Write>, allocator: Allocator):
         seed = seed * 48271 % 2147483647
         let at = seed % (total + 3)
         // A boundary below the length: the first scalar starting there.
-        var boundary = false
-        var keep: U64 = 0
+        let mut boundary = false
+        let mut keep: U64 = 0
         for i in 0..starts.len():
             if starts[i] == at:
                 boundary = true
@@ -62,7 +62,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             cuts += 1
             if s.byte_len() != at:
                 wrong += 1
-            var i: U64 = 0
+            let mut i: U64 = 0
             for c in s.chars():
                 if i >= keep || c != want[i]:
                     wrong += 1

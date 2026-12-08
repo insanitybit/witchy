@@ -33,13 +33,13 @@ fn capture(state: &Dir<Read>, destination: &File<Write>, tools: &Exec, args: &Ar
 fn backup_database(tools: &Exec, args: &Args, allocator: &Allocator) -> Result<(), U64>:
     let Ok(source) = args.get(allocator, 0) else Err(reason):
         return Err(1)
-    using input: String = move source:
+    using input: String = source:
         let Ok(destination) = args.get(allocator, 1) else Err(reason):
             return Err(1)
-        using output: String = move destination:
+        using output: String = destination:
             let command = tools.command("witchy-staging-sqlite").arg("snapshot").arg_string(&input).arg_string(&output)
             let executed = command.output_limit(512).run()
-            let Ok(run) = move executed else Err(reason):
+            let Ok(run) = executed else Err(reason):
                 return Err(1)
             if run.code() != 0 || run.raw_err_byte() != 256:
                 return Err(1)

@@ -16,11 +16,11 @@ pub fn chain(allocator: &Allocator, capacity: U64) -> Result<CertificateChain, C
     if capacity < 6 || capacity > 65536:
         return Err(InvalidCertificateLength)
     let allocated: Result<Vec<U8>, U64> = Vec.filled(allocator, capacity, 0)
-    match move allocated:
+    match allocated:
         Err(reason):
             return Err(CertificateNoRoom)
         Ok(bytes):
-            return Ok(CertificateChain(move bytes, 0))
+            return Ok(CertificateChain(bytes, 0))
 
 impl CertificateChain:
     pub fn add(self: &mut CertificateChain, der: &[U8]) -> Result<(), CertificateError>:
@@ -55,7 +55,7 @@ impl CertificateChain:
         return Ok(length)
 
     pub fn close(self: CertificateChain):
-        let CertificateChain(entries, count) = move self
+        let CertificateChain(entries, count) = self
         entries.close()
 
 fn word24(output: &mut [U8], value: U64):
@@ -69,17 +69,17 @@ pub fn from_der_list(allocator: &Allocator, bundle: &[U8]) -> Result<Certificate
     if bundle.len() == 0 || bundle.len() > 65536:
         return Err(InvalidCertificateLength)
     let made = chain(allocator, 65536)?
-    var ready = move made
+    let mut ready = made
     let added = add_der_list(&mut ready, bundle)
     match added:
         Err(reason):
             ready.close()
             return Err(reason)
         Ok:
-            return Ok(move ready)
+            return Ok(ready)
 
 fn add_der_list(chain: &mut CertificateChain, bundle: &[U8]) -> Result<(), CertificateError>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < bundle.len():
         if bundle.len() - at < 3:
             return Err(InvalidCertificateLength)

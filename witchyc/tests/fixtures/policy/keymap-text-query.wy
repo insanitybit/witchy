@@ -11,7 +11,7 @@ import string
 fn check(console: &Console<Write>, allocator: &Allocator, literal: Text):
     let Ok(made): String = String.new(allocator) else Err(code):
         return
-    var owned = move made
+    let mut owned = made
     let _ = owned.push_text(allocator, literal)
     if hash_key(&owned, Reference(1)) == hash_key(&literal, Reference(1)):
         console.print_int(owned.byte_len())
@@ -24,13 +24,13 @@ fn main(console: Console<Write>, allocator: Allocator):
     check(&console, &allocator, "héllo, wörld")
     let Ok(made): KeyMap<String, U64> = KeyMap.new(&allocator, 4, Reference(1)) else Err(code):
         return
-    var map = move made
+    let mut map = made
     let Ok(key_made): String = String.new(&allocator) else Err(code):
         map.discard()
         return
-    var key = move key_made
+    let mut key = key_made
     let _ = key.push_text(&allocator, "beta")
-    match map.put(&allocator, move key, 7):
+    match map.put(&allocator, key, 7):
         Ok:
             ()
         Err(entry):

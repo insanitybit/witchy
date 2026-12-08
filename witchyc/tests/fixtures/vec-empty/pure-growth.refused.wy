@@ -3,7 +3,7 @@
 import vec
 
 pure fn grown(allocator: &Allocator) -> U64:
-    var numbers: Vec<U64> = Vec.new()
+    let mut numbers: Vec<U64> = Vec.new()
     let pushed = numbers.push_mut(allocator, 1)
     let count = numbers.len()
     numbers.close()

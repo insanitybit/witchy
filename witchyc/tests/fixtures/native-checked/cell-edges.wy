@@ -9,16 +9,16 @@ import "../../../library/wasm-string.wy"
 fn word(allocator: &Allocator, text: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var owned = move made
+    let mut owned = made
     if let Err(_) = owned.push_text(allocator, text):
         unreachable
-    return move owned
+    return owned
 
 fn numbers(console: &Console<Write>, allocator: &Allocator):
     // No room at all: no element, an empty slice, nothing to take.
     let Ok(none): Vec<U64> = Vec.with_capacity(allocator, 0) else Err(code):
         unreachable
-    var empty = move none
+    let mut empty = none
     console.print_int(empty.as_slice().len())
     match empty.get(0):
         Ok(value):
@@ -39,7 +39,7 @@ fn numbers(console: &Console<Write>, allocator: &Allocator):
     // Filled to the last cell: the first, the last, one past it, and back down to empty.
     let Ok(three): Vec<U64> = Vec.with_capacity(allocator, 3) else Err(code):
         unreachable
-    var full = move three
+    let mut full = three
     for value in 10..13:
         if let Err(_) = full.push_spare_mut(value):
             unreachable
@@ -55,7 +55,7 @@ fn numbers(console: &Console<Write>, allocator: &Allocator):
             console.print_int(904)
         Err(code):
             console.print_int(code)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for value in &full:
         total = total + *value
     console.print_int(total)
@@ -72,14 +72,14 @@ fn owners(console: &Console<Write>, allocator: &Allocator):
     // Owners moved between cells: taken from the front, put in the middle, turned around.
     let Ok(made): Vec<String> = Vec.with_capacity(allocator, 2) else Err(code):
         unreachable
-    var words = move made
+    let mut words = made
     for text in ["ash", "birch", "cedar"]:
         if let Err(back) = words.push_mut(allocator, word(allocator, *text)):
             back.discard()
     match words.remove_at(0):
         Ok(first):
             console.write_string(&first)
-            if let Err(back) = words.insert_at(allocator, 1, move first):
+            if let Err(back) = words.insert_at(allocator, 1, first):
                 back.discard()
         Err(code):
             console.print_int(905)
@@ -98,7 +98,7 @@ fn ends(console: &Console<Write>, allocator: &Allocator):
     // Push and pop on both ends of a deque.
     let Ok(made): Deque<String> = Deque.new(allocator, 4) else Err(code):
         unreachable
-    var line = move made
+    let mut line = made
     for text in ["one", "two"]:
         if let Err(back) = line.push_front_mut(word(allocator, *text)):
             back.discard()
@@ -134,7 +134,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     owners(&console, &allocator)
     ends(&console, &allocator)
     // An empty text appended: a range of no cells.
-    var text = word(&allocator, "")
+    let mut text = word(&allocator, "")
     if let Err(_) = text.push_text(&allocator, ""):
         unreachable
     console.print_int(text.byte_len())

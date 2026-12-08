@@ -23,14 +23,14 @@ fn main(staging: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocato
 fn prepare(staging: &Dir<Read>, args: &Args, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(mode): String = args.get(allocator, 0) else Err(_):
         return Err(1)
-    using selected: String = move mode:
+    using selected: String = mode:
         using snapshot_file: Vec<U8> = read(staging, "snapshot", 1573129, allocator)?:
             if selected.span().equals_text("receipt") && args.count() == 1:
                 return write_receipt(staging, Span.of(snapshot_file.as_slice()), out, allocator)
             if selected.span().equals_text("request") && args.count() == 2:
                 let Ok(expected): String = args.get(allocator, 1) else Err(_):
                     return Err(1)
-                using digest: String = move expected:
+                using digest: String = expected:
                     return write_request(staging, Span.of(snapshot_file.as_slice()), &digest, out, allocator)
             return Err(1)
 
@@ -40,14 +40,14 @@ fn read(staging: &Dir<Read>, name: &str, limit: U64, allocator: &Allocator) -> R
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, limit, 0) else Err(code):
         file.close()
         return Err(code)
-    var bytes = move buffer
+    let mut bytes = buffer
     let result = file.read_to_end_into(bytes.as_mut_slice())
     file.close()
     let Ok(length) = result else Err(_):
         bytes.close()
         return Err(1)
     bytes.truncate_mut(length)
-    return Ok(move bytes)
+    return Ok(bytes)
 
 fn decode(wire: Span) -> Result<StagedRelease, U64>:
     if !wire.starts_with_text("snapshot\n"):

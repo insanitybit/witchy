@@ -20,9 +20,9 @@ impl<T> V<T>:
         proof:
             auto
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-        match move allocation:
+        match allocation:
             Ok(buffer):
-                return Ok(V(move buffer, 0, requested))
+                return Ok(V(buffer, 0, requested))
             Err(allocation_error):
                 return Err(allocation_error)
 
@@ -42,10 +42,10 @@ impl<T> V<T>:
             auto
         let index = (*vector).length
         if index < (*vector).capacity:
-            memory.init_unchecked(&mut (*vector).data, index, move item)
+            memory.init_unchecked(&mut (*vector).data, index, item)
             (*vector).length = index + 1
             return Ok(())
-        return Err(move item)
+        return Err(item)
 
     pub fn get(value: &V<T>, index: U64) -> Result<T, U64>:
         ensures memory.unchanged(value.data, old(value.data))
@@ -96,9 +96,9 @@ impl<T> V<T>:
             auto
         let length = input.length
         let capacity = input.capacity
-        var buffer = move input.data
+        let mut buffer = input.data
         take_prefix(&mut buffer, length)
-        return V(move buffer, 0, capacity)
+        return V(buffer, 0, capacity)
 
     pub fn try_release(input: V<T>) -> Result<(), V<T>>:
         ensures match result:
@@ -111,9 +111,9 @@ impl<T> V<T>:
         proof:
             auto
         if input.length != 0:
-            return Err(move input)
+            return Err(input)
         let capacity = input.capacity
-        memory.release_allocation(move input.data, capacity)
+        memory.release_allocation(input.data, capacity)
         return Ok(())
 
 fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
@@ -123,7 +123,7 @@ fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     ensures memory.unchanged_from(buffer, old(buffer), count)
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < count:
         invariant index <= count
         invariant memory.empty_range(buffer, 0, index)
@@ -143,11 +143,11 @@ fn show(console: &Console<Write>, v: &V<U64>):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(a_made): V<U64> = V.new(&allocator, 9) else Err(code):
         return
-    var a = move a_made
+    let mut a = a_made
     let Ok(b_made): V<U64> = V.new(&allocator, 3) else Err(code):
-        finish(move a)
+        finish(a)
         return
-    var b = move b_made
+    let mut b = b_made
     let p1 = a.push_mut(1)
     let p2 = b.push_mut(70000000000)
     let p3 = b.push_mut(8)
@@ -158,25 +158,25 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(if a.extend_copy_mut(&b).is_ok(): 1 else: 0)
     console.print_int(a.len())
     show(&console, &a)
-    finish(move a)
-    finish(move b)
+    finish(a)
+    finish(b)
     bytes(&console, &allocator)
 
 // Single-byte elements: the copy's byte-by-byte tail (three bytes, then six).
 fn bytes(console: &Console<Write>, allocator: &Allocator):
     let Ok(x_made): V<U8> = V.new(allocator, 9) else Err(code):
         return
-    var x = move x_made
+    let mut x = x_made
     let Ok(y_made): V<U8> = V.new(allocator, 3) else Err(code):
-        finish_bytes(move x)
+        finish_bytes(x)
         return
-    var y = move y_made
+    let mut y = y_made
     let q1 = y.push_mut(65)
     let q2 = y.push_mut(66)
     let q3 = y.push_mut(67)
     let r1 = x.extend_copy_mut(&y)
     let r2 = x.extend_copy_mut(&y)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..x.len():
         match x.get(i):
             Ok(byte):
@@ -184,19 +184,19 @@ fn bytes(console: &Console<Write>, allocator: &Allocator):
             Err(code):
                 total = 0
     console.print_int(total)
-    finish_bytes(move x)
-    finish_bytes(move y)
+    finish_bytes(x)
+    finish_bytes(y)
 
 fn finish_bytes(v: V<U8>):
-    match V.emptied(move v).try_release():
+    match V.emptied(v).try_release():
         Ok:
             return
         Err(stuck):
-            finish_bytes(move stuck)
+            finish_bytes(stuck)
 
 fn finish(v: V<U64>):
-    match V.emptied(move v).try_release():
+    match V.emptied(v).try_release():
         Ok:
             return
         Err(stuck):
-            finish(move stuck)
+            finish(stuck)

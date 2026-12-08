@@ -2,10 +2,10 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let allocated: Result<Vec<Bool>, U64> = Vec.with_capacity(&allocator, 3)
-    let Ok(initial) = move allocated else Err(_):
+    let Ok(initial) = allocated else Err(_):
         unreachable
     match initial.try_release():
         Ok:
@@ -13,4 +13,4 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(kept):
             console.print_int(kept.len())
             kept.close()
-    console.print_int(memory.unbox(move owner))
+    console.print_int(memory.unbox(owner))

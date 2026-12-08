@@ -17,14 +17,14 @@ fn main(console: Console<Write>):
     console.print_i64(F64.to_i64(c * 1000.0))
     console.print_i64(F64.to_i64(F64.sqrt(2.0) * 1000000.0))
     console.print_i64(F64.to_i64(-c))
-    var arr: [F64; 3] = [0.5, 1.5, 2.5]
-    var sum = 0.0
-    var i: U64 = 0
+    let mut arr: [F64; 3] = [0.5, 1.5, 2.5]
+    let mut sum = 0.0
+    let mut i: U64 = 0
     while i < 3:
         sum += arr[i]
         i += 1
     console.print_i64(F64.to_i64(sum))
-    var body = Body(0.0, 3.0)
+    let mut body = Body(0.0, 3.0)
     step(&mut body, 0.5)
     step(&mut body, 0.5)
     console.print_i64(F64.to_i64(body.x))

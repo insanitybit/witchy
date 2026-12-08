@@ -3,11 +3,11 @@ import span
 import vec
 
 pub fn check_import_closure(payload: Span, requirements: Span, files: &Vec<PackageFile>, entry: U64, allocator: &Allocator) -> Result<(), PackageError>:
-    var queue: [U64; 64] = [0; 64]
+    let mut queue: [U64; 64] = [0; 64]
     queue[0] = entry
-    var known: U64 = 1 << entry
-    var count: U64 = 1
-    var cursor: U64 = 0
+    let mut known: U64 = 1 << entry
+    let mut count: U64 = 1
+    let mut cursor: U64 = 0
     while cursor < count:
         let Ok(file): &PackageFile = files.at(queue[cursor]) else Err(code):
             return Err(InvalidImports)
@@ -28,8 +28,8 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
     let body = file_content(payload, file)
     if !body.is_utf8():
         return Err(InvalidImports)
-    var imports: U64 = 0
-    var cursor: U64 = 0
+    let mut imports: U64 = 0
+    let mut cursor: U64 = 0
     while let Ok(written) = next_quoted_import(body, &mut cursor):
         if written.starts_with_text("@"):
             if !declares_dependency(requirements, written.part(1, written.len())):
@@ -63,7 +63,7 @@ fn imported_file(payload: Span, files: &Vec<PackageFile>, importer: Span, writte
         return Err(InvalidImports)
     let Ok(empty): Vec<U8> = Vec.filled(allocator, importer.len() + written.len() + 1, 0) else Err(code):
         return Err(PackageResourceFailure)
-    var resolved = move empty
+    let mut resolved = empty
     let checked = resolve_import(importer, written, resolved.as_mut_slice())
     let found = match checked:
         Ok(length):
@@ -78,11 +78,11 @@ fn imported_file(payload: Span, files: &Vec<PackageFile>, importer: Span, writte
 pub fn resolve_import(importer: Span, written: Span, output: &mut [U8]) -> Result<U64, PackageError>:
     if written.is_empty() || written.starts_with_text("/") || output.len() <= importer.len() + written.len():
         return Err(InvalidImports)
-    var used = importer.len()
+    let mut used = importer.len()
     while used > 0 && importer.byte_or_end(used - 1) != 47:
         used -= 1
     output.part(0, used).copy_from(importer.part(0, used).as_bytes())
-    var input = written
+    let mut input = written
     while true:
         match input.split(47):
             Ok(parts):
@@ -101,7 +101,7 @@ fn append_part(output: &mut [U8], used: U64, part: Span) -> Result<U64, PackageE
     if part.equals_text(".."):
         if used == 0:
             return Err(InvalidImports)
-        var end = used - 1
+        let mut end = used - 1
         while end > 0 && output[end - 1] != '/':
             end -= 1
         return Ok(end)
@@ -113,7 +113,7 @@ fn append_part(output: &mut [U8], used: U64, part: Span) -> Result<U64, PackageE
 // Match the compiler's Unicode trim_end on already validated source text.
 fn trim_end(source: Span) -> Span:
     let bytes = source.as_bytes()
-    var end = bytes.len()
+    let mut end = bytes.len()
     while end > 0:
         let width = whitespace_width(bytes, end)
         if width == 0:

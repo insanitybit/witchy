@@ -9,12 +9,12 @@ import float
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
-    var number: U64 = 0
-    var count: U64 = 0
-    var total = 0.0
-    var least = 0.0
-    var most = 0.0
+    let mut line = made
+    let mut number: U64 = 0
+    let mut count: U64 = 0
+    let mut total = 0.0
+    let mut least = 0.0
+    let mut most = 0.0
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):

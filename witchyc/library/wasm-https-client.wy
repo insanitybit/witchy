@@ -28,7 +28,7 @@ pub fn connect(net: &Net, origin: HttpOrigin, roots: &[U8], rng: &Rand, clock: &
     if status != 0:
         socket.close()
         return Err(TcpConnectFailed(status))
-    let session = tls.connect(move socket, allocator, rng, origin.hostname(), roots, clock.now_ms() / 1000, transcript, plaintext, wire)
-    let Ok(accepted): SecureSession = move session else Err(reason):
+    let session = tls.connect(socket, allocator, rng, origin.hostname(), roots, clock.now_ms() / 1000, transcript, plaintext, wire)
+    let Ok(accepted): SecureSession = session else Err(reason):
         return Err(TlsHandshakeFailed(reason))
-    return Ok(move accepted)
+    return Ok(accepted)

@@ -17,8 +17,8 @@ nopanic fn third(list: &DoublyLinkedList<U64>, other: &DoublyLinkedList<U64>) ->
             return 0
 
 nopanic fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<U64> = DoublyLinkedList.new()
-    var other: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<U64> = DoublyLinkedList.new()
+    let mut other: DoublyLinkedList<U64> = DoublyLinkedList.new()
     let miss_a = list.push_back(&a, 11)
     if miss_a.is_some():
         other.close()

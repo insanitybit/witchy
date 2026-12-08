@@ -39,7 +39,7 @@ fn main(args: Args, out: Console<Write>, err: Stderr, workspace: Dir<Write>, all
         return args_error(&err)
     let Ok(saved_first): String = args.get(&allocator, 1) else Err(_):
         return args_error(&err)
-    using first: String = move saved_first:
+    using first: String = saved_first:
         if first.span().equals_text("--help") || first.span().equals_text("-h"):
             out.line(usage())
             return Ok(())
@@ -47,7 +47,7 @@ fn main(args: Args, out: Console<Write>, err: Stderr, workspace: Dir<Write>, all
             return scaffold.create(&workspace, &allocator, &out, &err, &first, App)
         let Ok(saved_second): String = args.get(&allocator, 2) else Err(_):
             return args_error(&err)
-        using second: String = move saved_second:
+        using second: String = saved_second:
             if second.span().equals_text("--help") || second.span().equals_text("-h"):
                 out.line(usage())
                 return Ok(())

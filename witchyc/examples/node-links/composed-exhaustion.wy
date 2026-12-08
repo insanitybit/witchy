@@ -4,11 +4,11 @@ import vec
 import option
 
 nopanic fn try_owned(list: &mut DoublyLinkedList<String>, a: &Allocator, value: String) -> Option<String>:
-    return list.push_back(a, move value)
+    return list.push_back(a, value)
 
 fn run(a: &Allocator, out: &Console<Write>, original: String):
-    var pending: DoublyLinkedList<String> = DoublyLinkedList.new()
-    match try_owned(&mut pending, a, move original):
+    let mut pending: DoublyLinkedList<String> = DoublyLinkedList.new()
+    match try_owned(&mut pending, a, original):
         Some(back):
             for byte in back.as_bytes():
                 out.print_byte(*byte)
@@ -22,21 +22,21 @@ fn run(a: &Allocator, out: &Console<Write>, original: String):
 // fills the remaining byte budget in at most one step per size on either target.
 fn fill(a: &Allocator, out: &Console<Write>, original: String, count: U64):
     if count == 0:
-        return run(a, out, move original)
+        return run(a, out, original)
     let reserve: Result<Vec<U8>, U64> = Vec.with_capacity(a, count)
-    match move reserve:
+    match reserve:
         Ok(held):
-            fill(a, out, move original, count / 2)
+            fill(a, out, original, count / 2)
             held.close()
         Err(code):
-            fill(a, out, move original, count / 2)
+            fill(a, out, original, count / 2)
 
 fn main(out: Console<Write>, a: Allocator):
     match String.with_capacity(&a, 9):
         Ok(blank):
-            var original = move blank
+            let mut original = blank
             if let Ok(_) = original.push_text(&a, "return-me"):
-                fill(&a, &out, move original, 536870912)
+                fill(&a, &out, original, 536870912)
             else:
                 original.close()
         Err(code):

@@ -13,7 +13,7 @@ import time
 import vec
 
 fn main(input: Console<Read>, output: Console<Write>, target: File<Read>, destination: File<Write>, clock: Clock, allocator: Allocator):
-    let result = verify(&input, move target, &destination, &output, clock.now_ms(), &allocator)
+    let result = verify(&input, target, &destination, &output, clock.now_ms(), &allocator)
     if let Err(reason) = result:
         destination.abandon()
         if reason == 2:
@@ -30,24 +30,24 @@ fn main(input: Console<Read>, output: Console<Write>, target: File<Read>, destin
 
 fn verify(input: &Console<Read>, target: File<Read>, destination: &File<Write>, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let read = read_signing_request(input, allocator)
-    let Ok(request): Json = move read else Err(code):
+    let Ok(request): Json = read else Err(code):
         target.close()
         return Err(code)
-    let result = verify_request(&request, input, move target, destination, output, now, allocator)
+    let result = verify_request(&request, input, target, destination, output, now, allocator)
     request.discard()
     return result
 
 fn verify_request(request: &Json, input: &Console<Read>, target: File<Read>, destination: &File<Write>, output: &Console<Write>, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let parsed = verify_trust(request, input, allocator)
-    let Ok(trust): ReleaseTrust = move parsed else Err(code):
+    let Ok(trust): ReleaseTrust = parsed else Err(code):
         target.close()
         return Err(code)
-    let checked = with_trust(request, &trust, move target, destination, output, now, allocator)
+    let checked = with_trust(request, &trust, target, destination, output, now, allocator)
     trust.close()
     return checked
 
 fn verify_trust(request: &Json, input: &Console<Read>, allocator: &Allocator) -> Result<ReleaseTrust, U64>:
-    var pin: [U8; 48] = [0; 48]
+    let mut pin: [U8; 48] = [0; 48]
     let expected = string_field(request, "trust")?
     if !read_pin(expected, &mut pin, allocator):
         return Err(1)
@@ -55,15 +55,15 @@ fn verify_trust(request: &Json, input: &Console<Read>, allocator: &Allocator) ->
     if size == 0 || size > 262144:
         return Err(1)
     let bytes = read_signing_bytes(size, input, allocator)?
-    let checked = String.from_utf8(move bytes)
-    let Ok(wire): String = move checked else Err(invalid):
+    let checked = String.from_utf8(bytes)
+    let Ok(wire): String = checked else Err(invalid):
         invalid.close()
         return Err(1)
     let parsed = read_release_trust(&wire, &pin, allocator)
     wire.close()
-    let Ok(trust): ReleaseTrust = move parsed else Err(reason):
+    let Ok(trust): ReleaseTrust = parsed else Err(reason):
         return Err(1)
-    return Ok(move trust)
+    return Ok(trust)
 
 fn read_pin(text: &String, pin: &mut [U8; 48], allocator: &Allocator) -> Bool:
     if text.byte_len() != 103 || !text.span().starts_with_text("sha384:"):
@@ -87,7 +87,7 @@ fn with_trust(request: &Json, trust: &ReleaseTrust, target: File<Read>, destinat
         target.close()
         return Err(code)
     let read = target.read_text_bounded(allocator, 2097152)
-    let Ok(bundle): String = move read else Err(reason):
+    let Ok(bundle): String = read else Err(reason):
         return Err(1)
     let checked = with_bundle(request, trust, &bundle, destination, output, now, allocator)
     bundle.close()
@@ -103,7 +103,7 @@ fn with_bundle(request: &Json, trust: &ReleaseTrust, bundle: &String, destinatio
     let name = string_field(request, "name")?
     let version = string_field(request, "version")?
     let verified = verify_release_package(bundle, trust, name, version, now, allocator)
-    let Ok(package): VerifiedPackage = move verified else Err(reason):
+    let Ok(package): VerifiedPackage = verified else Err(reason):
         return Err(1)
     let result = emit_package(&package, request, trust, destination, output, allocator)
     package.close()
@@ -116,7 +116,7 @@ fn emit_package(package: &VerifiedPackage, request: &Json, trust: &ReleaseTrust,
     let key = trust.publisher(package.name(), allocator)?
     let result = digest_text(key.as_slice(), allocator)
     key.close()
-    let Ok(publisher): String = move result else Err(code):
+    let Ok(publisher): String = result else Err(code):
         return Err(code)
     if let Err(reason) = destination.write_bytes(package.bytes()):
         publisher.close()

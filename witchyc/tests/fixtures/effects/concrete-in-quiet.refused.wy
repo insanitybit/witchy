@@ -28,6 +28,6 @@ fn two<R: Read>(reader: &mut R) -> U64:
     return reader.byte() + reader.byte()
 
 fn main(console: Console<Write>):
-    var remote = Remote(0)
+    let mut remote = Remote(0)
     nosuspend:
         console.print_int(two(&mut remote))

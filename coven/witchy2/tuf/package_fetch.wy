@@ -19,7 +19,7 @@ pub type PackageOutput:
 
 impl PackageOutput:
     pub fn discard(self: PackageOutput):
-        let PackageOutput(path, snapshot, target, source) = move self
+        let PackageOutput(path, snapshot, target, source) = self
         path.close()
         snapshot.close()
         target.close()
@@ -28,21 +28,21 @@ impl PackageOutput:
 pub fn package_output(args: &Args, allocator: &Allocator) -> Result<PackageOutput, U64>:
     let Ok(path): String = args.get(allocator, 3) else Err(error):
         return Err(1)
-    using output: String = move path:
+    using output: String = path:
         if !output.span().starts_with_text("/"):
             return Err(1)
         using snapshot: String = lock_pin(args, 4, allocator)?:
             using target: String = lock_pin(args, 5, allocator)?:
                 let source = lock_pin(args, 6, allocator)?
-                return Ok(PackageOutput(move output, move snapshot, move target, move source))
+                return Ok(PackageOutput(output, snapshot, target, source))
 
 fn lock_pin(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
     let Ok(value): String = args.get(allocator, index) else Err(error):
         return Err(1)
-    using text: String = move value:
+    using text: String = value:
         if text.byte_len() != 0:
             receipt_pin(text.span())?
-        return Ok(move text)
+        return Ok(text)
 
 pub fn target_pins_match(selected: SelectedTarget, config: &PackageOutput) -> Bool:
     let snapshot = (*config).snapshot.span()
@@ -56,7 +56,7 @@ pub type TargetStage:
 
 impl TargetStage:
     pub fn discard(self: TargetStage):
-        let TargetStage(download, extract, cleanup) = move self
+        let TargetStage(download, extract, cleanup) = self
         download.close()
         extract.close()
         cleanup.close()
@@ -71,32 +71,32 @@ pub fn target_stage(cache: &Dir<Write>) -> Result<TargetStage, U64>:
         download.close()
         extract.close()
         return Err(1)
-    return Ok(TargetStage(move download, move extract, move cleanup))
+    return Ok(TargetStage(download, extract, cleanup))
 
 pub fn fetch_target(tools: &Exec, args: &Args, stage: TargetStage, selected: SelectedTarget, config: &PackageOutput, header: &String, trust: &[U8], allocator: &Allocator) -> Result<String, U64>:
     let Ok(parsed): Json = parse_release_json(header, allocator) else Err(error):
         stage.discard()
         return Err(1)
-    using request: Json = move parsed:
-        return with_request(tools, args, move stage, selected, config, &request, trust, allocator)
+    using request: Json = parsed:
+        return with_request(tools, args, stage, selected, config, &request, trust, allocator)
 
 fn with_request(tools: &Exec, args: &Args, stage: TargetStage, selected: SelectedTarget, config: &PackageOutput, request: &Json, trust: &[U8], allocator: &Allocator) -> Result<String, U64>:
     let Ok(extraction): String = extraction_frame(request, selected, &(*config).source, trust.len(), allocator) else Err(error):
         stage.discard()
         return Err(1)
-    using frame: String = move extraction:
-        let TargetStage(download, extract, cleanup) = move stage
+    using frame: String = extraction:
+        let TargetStage(download, extract, cleanup) = stage
         if let Err(code) = remove_target(&cleanup):
             download.close()
             extract.close()
             cleanup.close()
             return Err(code)
-        let result = download_and_extract(tools, args, move download, move extract, selected, &(*config).path, &frame, trust, allocator)
+        let result = download_and_extract(tools, args, download, extract, selected, &(*config).path, &frame, trust, allocator)
         let removed = remove_target(&cleanup)
         cleanup.close()
-        let Ok(reply): String = move result else Err(code):
+        let Ok(reply): String = result else Err(code):
             return Err(code)
-        using receipt: String = move reply:
+        using receipt: String = reply:
             removed?
             return render_receipt(request, &receipt, selected, args, allocator)
 
@@ -117,29 +117,29 @@ fn download_and_extract(tools: &Exec, args: &Args, download: Dir<Write>, extract
         download.close()
         extract.close()
         return Err(code)
-    using transfer: Download = move request:
+    using transfer: Download = request:
         let filename = Span.of("selected-target.coven".as_bytes()).to_string(allocator)
-        let Ok(name): String = move filename else Err(code):
+        let Ok(name): String = filename else Err(code):
             download.close()
             extract.close()
             return Err(code)
-        using leaf: String = move name:
-            let received = run_download(tools, move download, &transfer, &leaf, allocator)
+        using leaf: String = name:
+            let received = run_download(tools, download, &transfer, &leaf, allocator)
             let Ok(found): Bool = received else Err(code):
                 extract.close()
                 return Err(code)
             if !found:
                 extract.close()
                 return Err(1)
-            let command = tools.command("tuf_extract").cwd_writable(move extract)
+            let command = tools.command("tuf_extract").cwd_writable(extract)
             let result = command.arg("--target-file").arg_string(&leaf).arg("--destination-file").arg_string(output).input(frame.as_bytes()).input(trust).deadline_ms(12000).run()
-            let Ok(run): Run = move result else Err(error):
+            let Ok(run): Run = result else Err(error):
                 return Err(1)
             if run.code() != 0 || run.raw_err_byte() != 256:
                 return Err(1)
             let Ok(reply): String = run.read_text(allocator) else Err(error):
                 return Err(1)
-            return Ok(move reply)
+            return Ok(reply)
 
 type ReleaseCoordinate:
     head: Span
@@ -158,7 +158,7 @@ fn extraction_frame(request: &Json, selected: SelectedTarget, source: &String, s
     let registry = string_field(request, "registry")?
     let trust = string_field(request, "trust")?
     let trust_pin = receipt_pin(trust.span())?
-    using var frame: String = String.with_capacity(allocator, 768)?:
+    using mut frame: String = String.with_capacity(allocator, 768)?:
         frame.push_text(allocator, "{\"name\":\"")?
         frame.push_utf8_slice(allocator, coordinate.head.as_bytes())?
         frame.push_text(allocator, "\",\"version\":\"")?
@@ -174,13 +174,13 @@ fn extraction_frame(request: &Json, selected: SelectedTarget, source: &String, s
         frame.push_text(allocator, "\",\"source\":\"")?
         frame.push_part(allocator, source, 0, source.byte_len())?
         frame.push_text(allocator, "\"}\n")?
-        return Ok(move frame)
+        return Ok(frame)
 
 fn package_receipt(extracted: ExtractedTarget, selected: SelectedTarget, args: &Args, allocator: &Allocator) -> Result<String, U64>:
     let Ok(pin): String = args.get(allocator, 2) else Err(error):
         return Err(1)
-    using ca: String = move pin:
-        using var result: String = String.with_capacity(allocator, 640)?:
+    using ca: String = pin:
+        using mut result: String = String.with_capacity(allocator, 640)?:
             result.push_text(allocator, "{")?
             if ca.byte_len() != 0:
                 result.push_text(allocator, "\"ca_pin\":\"")?
@@ -197,4 +197,4 @@ fn package_receipt(extracted: ExtractedTarget, selected: SelectedTarget, args: &
             result.push_text(allocator, ",\"target\":\"")?
             result.push_utf8_slice(allocator, selected.target.as_bytes())?
             result.push_text(allocator, "\"}\n")?
-            return Ok(move result)
+            return Ok(result)

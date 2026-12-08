@@ -105,9 +105,9 @@ fn sort_swap<T: Any>(items: &mut [T], hand: &mut T, first: U64, second: U64):
 // Elements `base + root + 1 .. base + end` are a heap with the greatest first; let the one at
 // `base + root` sink to its place.
 fn sort_sink<T: Any + Before>(items: &mut [T], hand: &mut T, base: U64, root: U64, end: U64):
-    var at = root
+    let mut at = root
     while at * 2 + 1 < end:
-        var child = at * 2 + 1
+        let mut child = at * 2 + 1
         if child + 1 < end && slice_precedes(items, base + child, base + child + 1):
             child += 1
         if !slice_precedes(items, base + at, base + child):
@@ -118,11 +118,11 @@ fn sort_sink<T: Any + Before>(items: &mut [T], hand: &mut T, base: U64, root: U6
 // Heap sort of `low .. high`: what introsort falls back to, so no input takes more than n log n.
 fn sort_heap<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64):
     let count = high - low
-    var start = count / 2
+    let mut start = count / 2
     while start > 0:
         start -= 1
         sort_sink(items, hand, low, start, count)
-    var last = count
+    let mut last = count
     while last > 1:
         last -= 1
         sort_swap(items, hand, low, low + last)
@@ -131,7 +131,7 @@ fn sort_heap<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64
 // Insertion sort of `low .. high`, for short ranges.
 fn sort_insert<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64):
     for next in low + 1..high:
-        var at = next
+        let mut at = next
         while at > low && slice_precedes(items, at, at - 1):
             sort_swap(items, hand, at, at - 1)
             at -= 1
@@ -140,9 +140,9 @@ fn sort_insert<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U
 // partition, insertion sort below 17 elements, heap sort once `depth` levels are used up. The
 // smaller side is sorted by a call and the larger by the loop, so calls nest at most log n deep.
 fn sort_range<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64, depth: U64):
-    var from = low
-    var to = high
-    var budget = depth
+    let mut from = low
+    let mut to = high
+    let mut budget = depth
     while to - from > 16:
         if budget == 0:
             sort_heap(items, hand, from, to)
@@ -158,9 +158,9 @@ fn sort_range<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U6
             if slice_precedes(items, middle, from):
                 sort_swap(items, hand, middle, from)
         sort_swap(items, hand, from, middle)
-        var up = from + 1
-        var down = to - 1
-        var going = true
+        let mut up = from + 1
+        let mut down = to - 1
+        let mut going = true
         while going:
             while slice_precedes(items, up, from):
                 up += 1
@@ -192,25 +192,25 @@ pub fn sort<T: Any + Before>(items: &mut Vec<T>):
     let count = items.len()
     if count < 2:
         return
-    var hand = match items.take_last_mut():
+    let mut hand = match items.take_last_mut():
         Ok(item):
-            move item
+            item
         Err(code):
             return
     let rest = count - 1
     // Twice the number of halvings to one.
-    var depth: U64 = 0
-    var size = rest
+    let mut depth: U64 = 0
+    let mut size = rest
     while size > 1:
         size = size / 2
         depth += 2
     sort_range(items.as_mut_slice(), &mut hand, 0, rest, depth)
     // Where the held element belongs: after every element it is not before.
-    var low: U64 = 0
-    var high = rest
+    let mut low: U64 = 0
+    let mut high = rest
     while low < high:
         let middle = low + (high - low) / 2
-        var earlier = true
+        let mut earlier = true
         match items.at(middle):
             Ok(other):
                 earlier = hand.before(other)
@@ -223,7 +223,7 @@ pub fn sort<T: Any + Before>(items: &mut Vec<T>):
     // Each element from there moves up one place, through the hand.
     for at in low..rest:
         items.trade(at, &mut hand)
-    items.put_back(move hand)
+    items.put_back(hand)
 
 // Whether each element is not before the one ahead of it.
 pub fn is_sorted<T: Any + Before>(items: &Vec<T>) -> Bool:
@@ -235,8 +235,8 @@ pub fn is_sorted<T: Any + Before>(items: &Vec<T>) -> Bool:
 // Where `key` is in `items`, which are sorted least first: Ok(an index holding an element
 // neither before nor after it), or Err(where it would go to keep them sorted). Binary search.
 pub fn search<T: Any + Before>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
-    var low: U64 = 0
-    var high = items.len()
+    let mut low: U64 = 0
+    let mut high = items.len()
     while low < high:
         let middle = low + (high - low) / 2
         match items.at(middle):

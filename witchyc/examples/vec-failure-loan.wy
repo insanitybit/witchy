@@ -2,26 +2,26 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let proposed: Result<Box<U64>, U64> = memory.try_box(&allocator, 37)
-    let Ok(item) = move proposed else Err(_):
+    let Ok(item) = proposed else Err(_):
         unreachable
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let created: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move created else Err(_):
+    let Ok(empty) = created else Err(_):
         unreachable
     let live = memory.box_ref(&owner)
     // The empty vector has no spare capacity, so the rejected item still has an owner.
-    let result = empty.push_spare(move item)
+    let result = empty.push_spare(item)
     let witness_value = *live
-    let _ = memory.unbox(move owner)
-    match move result:
+    let _ = memory.unbox(owner)
+    match result:
         Ok(unexpected):
             unreachable
         Err(failed):
-            let VecPushError(vector, recovered) = move failed
+            let VecPushError(vector, recovered) = failed
             console.print_int(1)
             console.print_int(vector.len())
             console.print_int(witness_value)
-            console.print_int(memory.unbox(move recovered))
+            console.print_int(memory.unbox(recovered))
             vector.release_empty()

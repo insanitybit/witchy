@@ -14,7 +14,7 @@ impl Counter:
     fn finish(self: Counter) -> U64:
         return self.count * 10
 
-var counter = Counter.new(3)
+let mut counter = Counter.new(3)
 counter.bump()
 console.print_int(counter.value())
 console.print_int(counter.finish())
@@ -38,7 +38,7 @@ console.print_int(counter.finish())
   | `&Type` | `&value` |
   | `&mut Type` | `&mut value` |
   | `Type`, a Copy type | a copy |
-  | `Type`, an owning type | `move value`; the name is gone afterwards |
+  | `Type`, an owning type | `value`; the name is gone afterwards |
 
   A receiver that is already a reference is passed as it is.
 - `Type.function(args)` calls a function of the block that takes no receiver.
@@ -49,7 +49,7 @@ console.print_int(counter.finish())
 
 ## Not yet
 
-The Vec library is written as methods: `names.push(&allocator, move name)`, `names.len()`,
+The Vec library is written as methods: `names.push(&allocator, name)`, `names.len()`,
 `Vec.with_capacity(&allocator, 0)`. Its buffer helpers (`memory_*`) stay plain
 functions because they are not operations on a declared type. The String library is the same:
 `text.push_scalar(&allocator, 233)`, `text.byte_len()`, with `utf8_valid` and `utf8_push`

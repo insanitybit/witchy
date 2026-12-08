@@ -8,8 +8,8 @@ import time
 // are supplied on the input console, separately from the repository.
 fn main(console: Console<Write>, pins: Console<Read>, source: Dir<Read>, spool: Dir<Write>, clock: Clock, allocator: Allocator):
     let now = clock.now_ms()
-    var root_pin: [U8; 48] = [0; 48]
-    var release_pin: [U8; 48] = [0; 48]
+    let mut root_pin: [U8; 48] = [0; 48]
+    let mut release_pin: [U8; 48] = [0; 48]
     if !read_pin(&pins, root_pin.slice_mut()) || !read_pin(&pins, release_pin.slice_mut()):
         console.line("refused: invalid pin input")
         return

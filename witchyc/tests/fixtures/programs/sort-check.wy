@@ -6,14 +6,14 @@ import "../../../library/wasm-vec.wy"
 // Sorts `count` numbers made from `seed`; answers 1 when the result is in order and
 // has the same sum and the same sum of squares modulo a prime.
 fn trial(allocator: &Allocator, count: U64, seed: U64, spread: U64) -> U64:
-    var numbers: Vec<U64> = match Vec.with_capacity(allocator, count):
+    let mut numbers: Vec<U64> = match Vec.with_capacity(allocator, count):
         Ok(made):
-            move made
+            made
         Err(code):
             return 0
-    var state = seed
-    var sum: U64 = 0
-    var squares: U64 = 0
+    let mut state = seed
+    let mut sum: U64 = 0
+    let mut squares: U64 = 0
     for step in 0..count:
         state = (state * 1103515245 + 12345) % 2147483648
         let value = state % spread
@@ -21,8 +21,8 @@ fn trial(allocator: &Allocator, count: U64, seed: U64, spread: U64) -> U64:
         squares = (squares + value * value) % 1000003
         numbers.put_back(value)
     sort(&mut numbers)
-    var after: U64 = 0
-    var after_squares: U64 = 0
+    let mut after: U64 = 0
+    let mut after_squares: U64 = 0
     for value in &numbers:
         after += *value
         after_squares = (after_squares + *value * *value) % 1000003
@@ -33,8 +33,8 @@ fn trial(allocator: &Allocator, count: U64, seed: U64, spread: U64) -> U64:
     return 0
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var passed: U64 = 0
-    var trials: U64 = 0
+    let mut passed: U64 = 0
+    let mut trials: U64 = 0
     for count in 0..40:
         for seed in 1..6:
             trials += 1

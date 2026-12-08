@@ -10,6 +10,6 @@ fn two(left: &mut U64, right: &mut U64):
     *left += *right
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
+    let mut pair = Pair(1, 2)
     let r = first(&mut pair)
     two(r, r)

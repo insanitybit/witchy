@@ -31,7 +31,7 @@ fn prepare(source: &Dir<Read>, output: &Console<Write>, now: U64, allocator: &Al
     let wire = read_delegated_input(source, "request.json", 1024, allocator)?
     let parsed = parse_release_json(&wire, allocator)
     wire.close()
-    let Ok(request): Json = move parsed else Err(code):
+    let Ok(request): Json = parsed else Err(code):
         return Err(1)
     let prepared = with_request(&request, source, output, now, allocator)
     request.discard()
@@ -62,7 +62,7 @@ fn with_trust(request: &Json, parent: &Metadata, trust: &ReleaseTrust, source: &
     let role = string_field(request, "role")?
     let count = declared_integer(request, "count")?
     let empty: Vec<String> = Vec.with_capacity(allocator, 4)?
-    var offers = move empty
+    let mut offers = empty
     let collected = collect_offers(source, trust, &mut offers, count, now, allocator)
     let result = render(parent, role, &mut offers, collected, now, days, version, output, allocator)
     offers.discard()
@@ -72,7 +72,7 @@ fn render(parent: &Metadata, role: &String, offers: &mut Vec<String>, collected:
     collected?
     sort(offers)
     let empty = String.with_capacity(allocator, 1024)?
-    var child = move empty
+    let mut child = empty
     let written = write_child(&mut child, offers, now / 1000 + days * 86400, version, allocator)
     let result = verify_and_emit(parent, role, &child, written, now, output, allocator)
     child.close()

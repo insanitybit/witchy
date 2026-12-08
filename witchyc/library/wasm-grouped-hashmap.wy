@@ -15,15 +15,15 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // fingerprint group can pay for the extra memory access. Sampling only chooses
     // the lookup implementation, so missing a cluster cannot change a result.
     fn benefits_from_groups(map: &HashMap<K, V>, capacity: U64) -> Bool:
-        var stride = capacity / 64
+        let mut stride = capacity / 64
         if stride == 0:
             stride = 1
-        var index: U64 = 0
+        let mut index: U64 = 0
         while index < capacity:
             match map.entry(index):
                 Ok(entry):
                     let home = (*entry).key.hash() % capacity
-                    var distance: U64 = 0
+                    let mut distance: U64 = 0
                     if index >= home:
                         distance = index - home
                     else:
@@ -38,18 +38,18 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     pub fn into_grouped(input: HashMap<K, V>, allocator: &Allocator) -> Result<GroupedHashMap<K, V>, HashMap<K, V>>:
         let capacity = input.capacity()
         let indexed = input.benefits_from_groups(capacity)
-        var groups: U64 = 0
+        let mut groups: U64 = 0
         if indexed:
             groups = capacity / 16 + (capacity % 16 + 15) / 16
         let allocation: Result<Vec<U8x16>, U64> = Vec.with_capacity(allocator, groups)
-        match move allocation:
+        match allocation:
             Err(code):
-                return Err(move input)
+                return Err(input)
             Ok(storage):
-                var controls = move storage
+                let mut controls = storage
                 for g in 0..groups:
-                    var low: U64 = 0
-                    var high: U64 = 0
+                    let mut low: U64 = 0
+                    let mut high: U64 = 0
                     for lane in 0..16:
                         let index = g * 16 + lane
                         if index >= capacity:
@@ -69,7 +69,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                             continue
                         Err(back):
                             unreachable
-                return Ok(GroupedHashMap(move input, move controls, indexed))
+                return Ok(GroupedHashMap(input, controls, indexed))
 
 impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
     pub fn get<Q: Any + Hash + Equivalent<K>>(map: &GroupedHashMap<K, V>, key: &Q) -> Result<&V, U64>:
@@ -80,15 +80,15 @@ impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
             return Err(0)
         let hash = key.hash()
         let wanted = U8x16.splat(U8.truncate(1 + ((hash >> 17) & 127)))
-        var index = hash % capacity
-        var remaining = capacity
+        let mut index = hash % capacity
+        let mut remaining = capacity
         while remaining > 0:
             match (*map).controls.at(index / 16):
                 Ok(group):
                     let lanes = U8x16((*group).low, (*group).high)
-                    var matches = lanes.cmp_eq(wanted).bitmask() >> (index % 16)
-                    var empty = lanes.cmp_eq(U8x16(0, 0)).bitmask() >> (index % 16)
-                    var count = 16 - index % 16
+                    let mut matches = lanes.cmp_eq(wanted).bitmask() >> (index % 16)
+                    let mut empty = lanes.cmp_eq(U8x16(0, 0)).bitmask() >> (index % 16)
+                    let mut count = 16 - index % 16
                     if count > remaining:
                         count = remaining
                     if count > capacity - index:
@@ -112,6 +112,6 @@ impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
         return Err(capacity)
 
     pub fn into_map(input: GroupedHashMap<K, V>) -> HashMap<K, V>:
-        let GroupedHashMap(table, storage, indexed) = move input
+        let GroupedHashMap(table, storage, indexed) = input
         storage.close()
-        return move table
+        return table

@@ -3,7 +3,7 @@ import console
 import string
 
 fn spaces(bytes: &[U8]) -> U64:
-    var count: U64 = 0
+    let mut count: U64 = 0
     for byte in bytes:
         if *byte == 32:
             count += 1
@@ -12,7 +12,7 @@ fn spaces(bytes: &[U8]) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     if let Err(_) = text.push_text(&allocator, "a b c d"):
         text.close()
         return

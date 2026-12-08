@@ -11,7 +11,7 @@ import sort
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<F64> = Vec.with_capacity(&allocator, 16) else Err(e):
         return
-    var values = move made
+    let mut values = made
     let zero = 0.0
     let nan = zero / zero
     let negative_nan = F64.from_bits(F64.bits(nan) + 9223372036854775808)
@@ -28,10 +28,10 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.write(" ")
     console.line("")
     // The numbers lie between the NaNs.
-    var first: U64 = 0
+    let mut first: U64 = 0
     while first < values.len() && values[first] != values[first]:
         first += 1
-    var end = values.len()
+    let mut end = values.len()
     while end > first && values[end - 1] != values[end - 1]:
         end -= 1
     console.print("numbers ${end - first}, least ${values[first]}, greatest ${values[end - 1]}, median ${values[first + (end - first) / 2]}")

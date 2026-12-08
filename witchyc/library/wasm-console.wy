@@ -54,7 +54,7 @@ impl Console<Write>:
     // `byte` `count` times, eight to a word: spaces before a right-aligned column.
     pub fn write_repeated(console: &Console<Write>, byte: U8, count: U64):
         let word = U8.to_u64(byte) * 72340172838076673
-        var left = count
+        let mut left = count
         while left >= 8:
             console.print_word(word)
             left -= 8
@@ -74,16 +74,16 @@ impl Console<Write>:
     pub fn write_u64(console: &Console<Write>, number: U64):
         // The digits off the low end into at most three words in written order, as
         // `String.push_decimal`; a whole word in one call, the rest a byte at a time.
-        var length: U64 = 1
-        var rest = number / 10
+        let mut length: U64 = 1
+        let mut rest = number / 10
         while rest > 0:
             length += 1
             rest = rest / 10
-        var low: U64 = 0
-        var middle: U64 = 0
-        var high: U64 = 0
-        var left = number
-        var position = length
+        let mut low: U64 = 0
+        let mut middle: U64 = 0
+        let mut high: U64 = 0
+        let mut left = number
+        let mut position = length
         while position > 0:
             position -= 1
             let shifted = (48 + left % 10) << (position % 8 * 8)
@@ -115,8 +115,8 @@ impl Console<Write>:
         ensures true
         proof:
             auto
-        var digits: U64 = 1
-        var rest = number
+        let mut digits: U64 = 1
+        let mut rest = number
         // A U64 has at most twenty digits.
         for step in 0..19:
             invariant digits <= step + 1
@@ -172,7 +172,7 @@ impl Console<Read>:
     // a good line). .NoRoom: the allocator had no room; `line` holds what was read before it.
     pub fn read_line(input: &Console<Read>, allocator: &Allocator, line: &mut String) -> .[Line | End | NotText | NoRoom]:
         let start = line.byte_len()
-        var any = false
+        let mut any = false
         // Bytes come seven at a time (`next_run`, one host call): `run` holds those not yet taken,
         // lowest first, and `left` how many. A run ends after a newline or a byte of 128 or more,
         // so only its last byte can be one; the bytes before it, and the last when it is plain
@@ -183,12 +183,12 @@ impl Console<Read>:
         // fits the room left is still read whole (review of 00ba4181). The last byte, when it
         // ends the line or starts a longer scalar, is read below; a scalar's continuation bytes
         // come through `continuation`.
-        var run: U64 = 0
-        var left: U64 = 0
+        let mut run: U64 = 0
+        let mut left: U64 = 0
         while true:
-            var single: U64 = 257
+            let mut single: U64 = 257
             // A match on `reserve`, not `.is_err()`: this is every run of every line.
-            var room = true
+            let mut room = true
             if left == 0:
                 if let Err(_) = line.reserve(allocator, 10):
                     room = false
@@ -200,11 +200,11 @@ impl Console<Read>:
                 run = fetched % 72057594037927936
                 if left > 0:
                     let last = (run >> ((left - 1) * 8)) % 256
-                    var plain = left - 1
+                    let mut plain = left - 1
                     if last != 10 && last < 128:
                         plain = left
                     if plain > 0:
-                        var chunk = run
+                        let mut chunk = run
                         if plain < 8:
                             chunk = run % (1 << (plain * 8))
                         if let Err(_) = line.push_ascii(allocator, chunk, plain):
@@ -219,7 +219,7 @@ impl Console<Read>:
                         left -= plain
                         if left == 0:
                             continue
-            var lead: U64 = 256
+            let mut lead: U64 = 256
             if single < 257:
                 lead = single
             else if left > 0:
@@ -240,10 +240,10 @@ impl Console<Read>:
             any = true
             if lead == 10:
                 return .Line
-            var scalar = lead
+            let mut scalar = lead
             if lead >= 128:
-                var more: U64 = 0
-                var least: U64 = 0
+                let mut more: U64 = 0
+                let mut least: U64 = 0
                 if lead >= 240 && lead <= 244:
                     scalar = lead - 240
                     more = 3
@@ -327,7 +327,7 @@ pub type Char:
 
 impl Show for Char:
     fn show_on(self: Char, console: &Console<Write>):
-        var scalar = self.scalar
+        let mut scalar = self.scalar
         // Not a scalar (a surrogate, or past U+10FFFF): the replacement character.
         if (scalar >= 55296 && scalar <= 57343) || scalar > 1114111:
             scalar = 65533

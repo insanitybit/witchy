@@ -20,18 +20,18 @@ impl Before for Count:
 
 impl Discard for Count:
     fn discard(self: Count):
-        let Count(times, word) = move self
+        let Count(times, word) = self
         word.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "the cat and the hat and the bat sat on the mat with a cat and a hat")
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 64) else Err(c):
         text.close()
         return
-    var counts = move m
+    let mut counts = m
     for w in text.span().words():
         match counts.get_mut(&w):
             Ok(n):
@@ -39,7 +39,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(missing):
                 let Ok(key): String = w.to_string(&allocator) else Err(c):
                     break
-                match counts.put(&allocator, move key, 1):
+                match counts.put(&allocator, key, 1):
                     Ok:
                         ()
                     Err(back):
@@ -48,12 +48,12 @@ fn main(console: Console<Write>, allocator: Allocator):
         counts.discard()
         text.close()
         return
-    var ranked = move v
+    let mut ranked = v
     while true:
         match counts.take_any():
             Ok(entry):
-                let Entry(word, times) = move entry
-                match ranked.push_mut(&allocator, Count(times: times, word: move word)):
+                let Entry(word, times) = entry
+                match ranked.push_mut(&allocator, Count(times: times, word: word)):
                     Ok:
                         ()
                     Err(back):

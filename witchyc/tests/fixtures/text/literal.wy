@@ -1,7 +1,7 @@
 // Text literals: static bytes read by length and index.
 fn show(console: &Console<Write>, text: Text):
     console.print_int(text.byte_len())
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < text.byte_len():
         match text.byte_at(index):
             Ok(byte):

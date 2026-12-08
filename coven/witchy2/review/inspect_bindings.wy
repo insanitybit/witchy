@@ -42,7 +42,7 @@ fn prepare_review(coordinate: ReviewCoordinate, policy: &Json, envelope: &Json, 
     integer_binding(bindings, "expires", expires, allocator)?
     integer_binding(bindings, "next_expiry", next_expiry, allocator)?
     let empty = String.with_capacity(allocator, 512)?
-    var next = move empty
+    let mut next = empty
     let built = approval_envelope(coordinate, pin, next_expiry, &mut next, random, allocator)
     let checked = bind_snapshot(built, policy, envelope, &next, bindings, blob, allocator)
     next.close()

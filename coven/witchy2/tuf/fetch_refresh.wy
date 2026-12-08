@@ -29,7 +29,7 @@ pub fn plan_fetch(source: &Dir<Read>, cache: &Dir<Read>, root: &TrustedRoot, res
         output.line("timestamp")
         return Ok(true)
     let parsed = parse_metadata(&wire, allocator, Timestamp)
-    let Ok(timestamp): Metadata = move parsed else Err(error):
+    let Ok(timestamp): Metadata = parsed else Err(error):
         wire.close()
         return Err(1)
     let result = with_timestamp(source, cache, root, reserved, &timestamp, &wire, scope, window, output, now, allocator)
@@ -42,12 +42,12 @@ pub fn optional_file(source: &Dir<Read>, name: Text, limit: U64, allocator: &All
         return Err(1)
     let read = read_text_object(source, &path, limit, allocator)
     path.close()
-    match move read:
+    match read:
         Ok(wire):
             if wire.byte_len() == 0:
                 wire.close()
                 return Err(1)
-            return Ok(move wire)
+            return Ok(wire)
         Err(MissingObject):
             return String.new(allocator)
         Err(_):
@@ -67,7 +67,7 @@ fn with_timestamp(source: &Dir<Read>, cache: &Dir<Read>, root: &TrustedRoot, res
         return Ok(true)
     let parsed = reference.open(Snapshot, &wire, allocator)
     wire.close()
-    let Ok(snapshot): Metadata = move parsed else Err(error):
+    let Ok(snapshot): Metadata = parsed else Err(error):
         return Err(1)
     let result = with_snapshot(source, root, reserved, timestamp, raw, &snapshot, &reference, scope, window, output, now, allocator)
     snapshot.close()
@@ -137,7 +137,7 @@ fn with_snapshot(source: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], timest
         return Ok(true)
     let parsed = reference.open(Targets, &wire, allocator)
     wire.close()
-    let Ok(parent): Metadata = move parsed else Err(error):
+    let Ok(parent): Metadata = parsed else Err(error):
         return Err(1)
     let result = with_parent(source, root, reserved, snapshot, &parent, scope, output, now, allocator)
     parent.close()
@@ -170,7 +170,7 @@ fn missing_roles(source: &Dir<Read>, snapshot: &Metadata, parent: &Metadata, out
     let count = roles.len()?
     if count > 64:
         return Err(1)
-    var planned = false
+    let mut planned = false
     for i in 0..count:
         let name = delegated_role_name(parent, i)?
         if !role_exists(source, name, allocator)?:
@@ -191,7 +191,7 @@ fn role_exists(source: &Dir<Read>, name: &String, allocator: &Allocator) -> Resu
     let path = fetch_role_filename(name, allocator)?
     let opened = source.open_path(&path)
     path.close()
-    match move opened:
+    match opened:
         Ok(file):
             file.close()
             return Ok(true)
@@ -220,7 +220,7 @@ fn emit_reference(output: &Console<Write>, reference: &MetadataReference, alloca
 
 fn write_reference_pin(reference: &MetadataReference, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 96)?
-    var digest = move empty
+    let mut digest = empty
     if let Err(code) = reference.append_sha384(&mut digest, allocator):
         digest.close()
         return Err(code)

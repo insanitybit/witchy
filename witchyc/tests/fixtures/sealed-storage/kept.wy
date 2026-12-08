@@ -21,7 +21,7 @@ fn poke(slot: &mut U64):
 impl Bag:
     fn new(items: Vec<U64>) -> Bag:
         ensures result.count == 0
-        return Bag(move items, None, 0, 0, 4)
+        return Bag(items, None, 0, 0, 4)
 
     // The element reference is bound by the match and written through.
     fn set(bag: &mut Bag, index: U64, value: U64) -> Bool:
@@ -66,7 +66,7 @@ impl Bag:
                 return 0
 
     fn close(bag: Bag) -> U64:
-        let Bag(items, held, spare, count, limit) = move bag
+        let Bag(items, held, spare, count, limit) = bag
         items.close()
         return spare
 
@@ -86,9 +86,9 @@ fn sibling(pair: &mut Pair) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     match Vec.with_capacity(&allocator, 2):
         Ok(made):
-            var items: Vec<U64> = move made
+            let mut items: Vec<U64> = made
             let _ = items.push_mut(&allocator, 1)
-            var bag = Bag.new(move items)
+            let mut bag = Bag.new(items)
             if bag.set(0, 41):
                 console.print_int(bag.first())
             if !bag.set(7, 1):
@@ -99,6 +99,6 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(bag.close())
         Err(code):
             console.print_int(code)
-    var pair = Pair(1, 2)
+    let mut pair = Pair(1, 2)
     console.print_int(sibling(&mut pair))
     console.print_int(pair.a + pair.b)

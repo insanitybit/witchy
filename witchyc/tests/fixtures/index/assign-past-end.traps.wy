@@ -2,9 +2,9 @@
 import "../../../library/wasm-vec.wy"
 
 fn main(allocator: Allocator):
-    var items: Vec<U64> = match Vec.filled(&allocator, 2, 0):
+    let mut items: Vec<U64> = match Vec.filled(&allocator, 2, 0):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     items[2] = 1

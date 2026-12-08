@@ -10,8 +10,8 @@ fn main(spool: Dir<Read>, out: Console<Write>, allocator: Allocator) -> Result<(
     return result
 
 fn frame(spool: &Dir<Read>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var previous: Vec<U8> = Vec.filled(allocator, 65546, 0)?:
-        using var proposed: Vec<U8> = Vec.filled(allocator, 65536, 0)?:
+    using mut previous: Vec<U8> = Vec.filled(allocator, 65546, 0)?:
+        using mut proposed: Vec<U8> = Vec.filled(allocator, 65536, 0)?:
             let saved_length = read(spool, "snapshot", previous.as_mut_slice())?
             let next_length = read(spool, "policy", proposed.as_mut_slice())?
             let saved = Span.of(previous.as_slice().part(0, saved_length))

@@ -15,50 +15,50 @@ type Both<T>:
     second: Slot<T>
 
 nopanic fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
-    var previous: Slot<T> = Vacant
+    let mut previous: Slot<T> = Vacant
     memory.exchange(&mut *slot, &mut previous)
-    return move previous
+    return previous
 
 nopanic fn put<T: Any>(slot: &mut T, next: T) -> T:
-    var held = move next
+    let mut held = next
     memory.exchange(slot, &mut held)
-    return move held
+    return held
 
 // Helpers of helpers: each body is a call of one that only moves values.
 nopanic fn empty<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
     return drain(&mut *slot)
 
 nopanic fn stuff<T: Any>(slot: &mut Slot<T>, item: T) -> Slot<T>:
-    let previous = put(&mut *slot, Full(move item))
-    return move previous
+    let previous = put(&mut *slot, Full(item))
+    return previous
 
 // The slot is proved vacant at the assignment through `empty`, which only calls `drain`.
 nopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
     let held = empty(&mut (*shelf).slot)
-    (*shelf).slot = Full(move item)
-    return move held
+    (*shelf).slot = Full(item)
+    return held
 
 // What `stuff` hands back from an emptied slot is vacant; what `empty` then takes is `a`.
 nopanic fn swap_twice<T: Any>(shelf: &mut Shelf<T>, a: T, b: T) -> Both<T>:
     let first = empty(&mut (*shelf).slot)
-    memory.vacant(stuff(&mut (*shelf).slot, move a))
+    memory.vacant(stuff(&mut (*shelf).slot, a))
     let second = empty(&mut (*shelf).slot)
-    (*shelf).slot = Full(move b)
-    return Both(move first, move second)
+    (*shelf).slot = Full(b)
+    return Both(first, second)
 
 fn word(allocator: &Allocator, count: U64) -> Result<String, U64>:
-    var out = String.new(allocator)?
+    let mut out = String.new(allocator)?
     for index in 0..count:
         match out.push_scalar(allocator, 97):
             Ok(grown):
-                out = move grown
+                out = grown
             Err(original):
                 original.close()
                 return Err(900)
-    return Ok(move out)
+    return Ok(out)
 
 fn show(out: &Console<Write>, slot: Slot<String>):
-    match move slot:
+    match slot:
         Vacant:
             out.print_int(0)
         Full(text):
@@ -66,26 +66,26 @@ fn show(out: &Console<Write>, slot: Slot<String>):
             text.close()
 
 fn run(out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var shelf: Shelf<String> = Shelf(0, Vacant)
+    let mut shelf: Shelf<String> = Shelf(0, Vacant)
     match word(allocator, 3):
         Ok(text):
-            show(out, swap_in(&mut shelf, move text))
+            show(out, swap_in(&mut shelf, text))
         Err(code):
             out.print_int(code)
     match word(allocator, 4):
         Ok(a):
             match word(allocator, 5):
                 Ok(b):
-                    let Both(first, second) = swap_twice(&mut shelf, move a, move b)
-                    show(out, move first)
-                    show(out, move second)
+                    let Both(first, second) = swap_twice(&mut shelf, a, b)
+                    show(out, first)
+                    show(out, second)
                 Err(code):
                     a.close()
                     out.print_int(code)
         Err(code):
             out.print_int(code)
-    let Shelf(count, slot) = move shelf
-    show(out, move slot)
+    let Shelf(count, slot) = shelf
+    show(out, slot)
     return Ok(())
 
 fn main(out: Console<Write>, allocator: Allocator):

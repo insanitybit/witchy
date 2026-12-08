@@ -18,11 +18,11 @@ fn show(console: &Console<Write>, allocator: &Allocator, text: &String, from: U6
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(a): String = String.new(&allocator) else Err(e):
         return
-    var plain = move a
+    let mut plain = a
     let Ok(b): String = String.new(&allocator) else Err(e):
         plain.close()
         return
-    var wide = move b
+    let mut wide = b
     let _ = plain.push_text(&allocator, "abcdefghijklmnopq")
     let _ = wide.push_text(&allocator, "aé€😀bcdefghé€😀xyzé")
     show(&console, &allocator, &plain, 0, 0)

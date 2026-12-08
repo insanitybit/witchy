@@ -37,15 +37,15 @@ fn by_value(e: Entry) -> U64:
             return n
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var p = packet(100000)
+    let mut p = packet(100000)
     set_middle(p.bytes.slice_mut())
     let e = entry(p)
     console.print_int(by_ref(&e))
     console.print_int(by_value(e))
     let allocation: Result<Vec<Packet>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(raw): Vec<Packet> = move allocation else Err(code):
+    let Ok(raw): Vec<Packet> = allocation else Err(code):
         return
-    var packets = move raw
+    let mut packets = raw
     let _ = packets.push_spare_mut(packet(10))
     let _ = packets.push_spare_mut(p)
     match packets.at(1):

@@ -9,7 +9,7 @@ fn set(n: &mut U64):
     *n = 41
 fn main(console: Console<Write>):
     let p = Point(1)
-    var seen = Seen(&p, 1)
+    let mut seen = Seen(&p, 1)
     set(&mut seen.n)
     let q = seen.point
     console.print_int(seen.n + q.x)

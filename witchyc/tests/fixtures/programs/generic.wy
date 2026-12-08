@@ -33,10 +33,10 @@ sealed type Stack<T>:
 impl<T: Any> Stack<T>:
     fn new(allocator: &Allocator) -> Result<Stack<T>, U64>:
         let items: Vec<T> = Vec.with_capacity(allocator, 4)?
-        return Ok(Stack(move items))
+        return Ok(Stack(items))
 
     fn push(self: &mut Stack<T>, allocator: &Allocator, item: T) -> Result<(), T>:
-        return self.items.push_mut(allocator, move item)
+        return self.items.push_mut(allocator, item)
 
     fn pop(self: &mut Stack<T>) -> Result<T, U64>:
         return self.items.take_last_mut()
@@ -51,28 +51,28 @@ impl<T: Any> Stack<T>:
 
 impl<T: Any + Discard> Stack<T>:
     fn close(self: Stack<T>):
-        let Stack(items) = move self
+        let Stack(items) = self
         items.discard()
 
 // The greatest element, by the type's own order.
 fn greatest<T: Any + Before>(items: &Vec<T>) -> Result<&T, U64>:
-    var best: U64 = 0
+    let mut best: U64 = 0
     for index in 1..items.len():
         if precedes(items, best, index):
             best = index
     return items.at(best)
 
 fn total<T: Any + Area>(items: &Vec<T>) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for item in items:
         sum += item.area()
     return sum
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Stack<Shape>, U64> = Stack.new(&allocator)
-    var shapes = match move made:
+    let mut shapes = match made:
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             return
     let _ = shapes.push(&allocator, Square(3))
@@ -92,9 +92,9 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.line(" popped")
         Err(code):
             console.line("empty")
-    var plain: Vec<Shape> = match Vec.with_capacity(&allocator, 4):
+    let mut plain: Vec<Shape> = match Vec.with_capacity(&allocator, 4):
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             shapes.close()
             return

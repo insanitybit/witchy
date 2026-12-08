@@ -18,17 +18,17 @@ impl Before for Total:
         return self.amount > other.amount
 
 fn write_input(dir: &Dir<Write>, allocator: &Allocator) -> Result<(), FsError>:
-    using var text: String = String.new(allocator)?:
+    using mut text: String = String.new(allocator)?:
         let _ = text.push_text(allocator, "region,amount\nnorth,120\nsouth,80\nnorth,30\neast,200\nsouth,15\n")
         dir.write_text("sales.csv", &text)?
     return Ok(())
 
 fn totals(dir: &Dir<Read>, allocator: &Allocator, map: &mut HashMap<String, U64>) -> Result<U64, FsError>:
-    var rows: U64 = 0
-    using var text: String = dir.read_text(allocator, "sales.csv")?:
-        var rest = text.span()
-        var first = true
-        var more = true
+    let mut rows: U64 = 0
+    using mut text: String = dir.read_text(allocator, "sales.csv")?:
+        let mut rest = text.span()
+        let mut first = true
+        let mut more = true
         while more:
             let line = match rest.split(10):
                 Ok(halves):
@@ -47,22 +47,22 @@ fn totals(dir: &Dir<Read>, allocator: &Allocator, map: &mut HashMap<String, U64>
                 *sum += amount
             else:
                 let key = fields.head.to_string(allocator)?
-                match map.put(allocator, move key, amount):
+                match map.put(allocator, key, amount):
                     Ok:
                         ()
                     Err(back):
-                        let Entry(k, v) = move back
+                        let Entry(k, v) = back
                         k.close()
             rows += 1
     return Ok(rows)
 
 fn report(console: &Console<Write>, dir: &Dir, allocator: &Allocator) -> Result<(), FsError>:
     write_input(dir, allocator)?
-    using var map: HashMap<String, U64> = HashMap.new(allocator, 8)?:
+    using mut map: HashMap<String, U64> = HashMap.new(allocator, 8)?:
         let rows = totals(dir, allocator, &mut map)?
-        using var order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
-            var cursor: U64 = 0
-            var walking = true
+        using mut order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
+            let mut cursor: U64 = 0
+            let mut walking = true
             while walking:
                 match map.next(&mut cursor):
                     Ok(entry):
@@ -74,7 +74,7 @@ fn report(console: &Console<Write>, dir: &Dir, allocator: &Allocator) -> Result<
                     Err(end):
                         walking = false
             sort(&mut order)
-            using var out: String = String.new(allocator)?:
+            using mut out: String = String.new(allocator)?:
                 if let Err(_) = out.push_format(allocator, "${rows} rows\n"):
                     return Err(TooLarge)
                 for total in &order:

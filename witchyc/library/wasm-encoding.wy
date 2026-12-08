@@ -51,7 +51,7 @@ pub fn push_base64url(text: &mut String, allocator: &Allocator, bytes: &[U8]) ->
 
 fn push_base64_form(text: &mut String, allocator: &Allocator, bytes: &[U8], url: Bool) -> Result<(), U64>:
     let length = bytes.len()
-    var at: U64 = 0
+    let mut at: U64 = 0
     while length - at >= 6:
         let first = (U8.to_u64(bytes[at]) << 16) + (U8.to_u64(bytes[at + 1]) << 8) + U8.to_u64(bytes[at + 2])
         let second = (U8.to_u64(bytes[at + 3]) << 16) + (U8.to_u64(bytes[at + 4]) << 8) + U8.to_u64(bytes[at + 5])
@@ -63,10 +63,10 @@ fn push_base64_form(text: &mut String, allocator: &Allocator, bytes: &[U8], url:
         at += 3
     let left = length - at
     if left > 0:
-        var group = U8.to_u64(bytes[at]) << 16
+        let mut group = U8.to_u64(bytes[at]) << 16
         if left == 2:
             group += U8.to_u64(bytes[at + 1]) << 8
-        var third: U64 = 61
+        let mut third: U64 = 61
         if left == 2:
             third = base64_char((group >> 6) % 64, url)
         let word = base64_char(group >> 18, url) | (base64_char((group >> 12) % 64, url) << 8) | (third << 16) | (61 << 24)
@@ -83,7 +83,7 @@ fn push_base64_form(text: &mut String, allocator: &Allocator, bytes: &[U8], url:
 pub fn decode_base64(allocator: &Allocator, text: &[U8]) -> Result<Vec<U8>, U64>:
     match decode_base64_without_limit(allocator, text, false):
         Ok(bytes):
-            return Ok(move bytes)
+            return Ok(bytes)
         Err(InvalidBase64(position)):
             return Err(position)
         Err(Base64Allocation(code)):
@@ -104,7 +104,7 @@ pub fn decode_base64url(allocator: &Allocator, text: &[U8]) -> Result<Vec<U8>, B
 fn decode_base64_without_limit(allocator: &Allocator, text: &[U8], url: Bool) -> Result<Vec<U8>, Base64Error>:
     match decode_base64_form(allocator, text, url, 18446744073709551615):
         Ok(bytes):
-            return Ok(move bytes)
+            return Ok(bytes)
         Err(Base64Decode(error)):
             return Err(error)
         Err(Base64Limit(size)):
@@ -120,22 +120,22 @@ fn decode_base64_form(allocator: &Allocator, text: &[U8], url: Bool, max_bytes: 
     let tail = length % 4
     if tail == 1 || (!url && tail != 0):
         return Err(Base64Decode(InvalidBase64(length)))
-    var padding: U64 = 0
+    let mut padding: U64 = 0
     if !url && length > 0 && text[length - 1] == '=':
         padding = 1
         if text[length - 2] == '=':
             padding = 2
-    var size = length / 4 * 3 - padding
+    let mut size = length / 4 * 3 - padding
     if tail != 0:
         size += tail - 1
     if size > max_bytes:
         return Err(Base64Limit(size))
     let Ok(room): Vec<U8> = Vec.filled(allocator, size, 0) else Err(code):
         return Err(Base64Decode(Base64Allocation(code)))
-    var made = move room
+    let mut made = room
     match base64_into(made.as_mut_slice(), text, padding, url):
         Ok:
-            return Ok(move made)
+            return Ok(made)
         Err(position):
             made.close()
             return Err(Base64Decode(InvalidBase64(position)))
@@ -145,13 +145,13 @@ fn decode_base64_form(allocator: &Allocator, text: &[U8], url: Bool, max_bytes: 
 fn base64_into(out: &mut [U8], text: &[U8], padding: U64, url: Bool) -> Result<(), U64>:
     let length = text.len()
     let size = out.len()
-    var at: U64 = 0
-    var to: U64 = 0
+    let mut at: U64 = 0
+    let mut to: U64 = 0
     while length - at >= 4:
-        var group: U64 = 0
+        let mut group: U64 = 0
         for k in 0..4:
             let byte = U8.to_u64(text[at + k])
-            var value = base64_value(byte, url)
+            let mut value = base64_value(byte, url)
             // `=` only as the padding counted above.
             if byte == 61 && at + k >= length - padding:
                 value = 0
@@ -191,17 +191,17 @@ fn base64url_tail(out: &mut [U8], to: U64, text: &[U8], at: U64) -> Result<(), U
 // Append `bytes` as hex, two lowercase digits each. Err(1): no room (part may have been added).
 pub fn push_hex(text: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
     let length = bytes.len()
-    var at: U64 = 0
+    let mut at: U64 = 0
     // Four bytes are eight digits: one word, one write.
     while length - at >= 4:
-        var word: U64 = 0
+        let mut word: U64 = 0
         for k in 0..4:
             let byte = U8.to_u64(bytes[at + k])
             word = word | (hex_digit(byte / 16) << (k * 16)) | (hex_digit(byte % 16) << (k * 16 + 8))
         text.push_ascii(allocator, word, 8)?
         at += 4
-    var rest: U64 = 0
-    var digits: U64 = 0
+    let mut rest: U64 = 0
+    let mut digits: U64 = 0
     while at < length:
         let byte = U8.to_u64(bytes[at])
         rest = rest | (hex_digit(byte / 16) << (digits * 8)) | (hex_digit(byte % 16) << (digits * 8 + 8))
@@ -234,10 +234,10 @@ pub fn decode_hex(allocator: &Allocator, text: &[U8]) -> Result<Vec<U8>, U64>:
         return Err(length)
     let Ok(room): Vec<U8> = Vec.filled(allocator, length / 2, 0) else Err(code):
         return Err(code)
-    var made = move room
+    let mut made = room
     match hex_into(made.as_mut_slice(), text):
         Ok:
-            return Ok(move made)
+            return Ok(made)
         Err(position):
             made.close()
             return Err(position)

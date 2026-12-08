@@ -4,8 +4,8 @@ import console
 import tasks
 
 fn count(from: U64) suspends:
-    var n = from
-    var i: U64 = 0
+    let mut n = from
+    let mut i: U64 = 0
     while i < 3:
         pause(n)
         n += 10
@@ -16,8 +16,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(one): Task = Task.spawn(&allocator, 1024, count, 5) else Err(input):
         return
     let Ok(two): Task = Task.spawn(&allocator, 1024, count, 7) else Err(input):
-        var first = move one
-        var going = true
+        let mut first = one
+        let mut going = true
         while going:
             match first.step():
                 Ok:
@@ -26,9 +26,9 @@ fn main(console: Console<Write>, allocator: Allocator):
                     continue
         first.close()
         return
-    var a = move one
-    var b = move two
-    var running = true
+    let mut a = one
+    let mut b = two
+    let mut running = true
     while running:
         running = false
         match a.step():

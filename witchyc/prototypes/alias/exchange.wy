@@ -17,8 +17,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(two): Vec<U64> = Vec.filled(&allocator, 4, 2) else Err(code):
         one.close()
         return
-    var a = move one
-    var b = move two
+    let mut a = one
+    let mut b = two
     console.write_u64(trade(&mut a, &mut b))
     console.line("")
     a.close()

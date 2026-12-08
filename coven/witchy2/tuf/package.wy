@@ -18,7 +18,7 @@ pub fn validate_package_contents(payload: Span, header: PackageHeader, allocator
         return Ok(())
     let Ok(empty): Vec<PackageFile> = Vec.with_capacity(allocator, 4) else Err(code):
         return Err(PackageResourceFailure)
-    var files = move empty
+    let mut files = empty
     let checked = validate_multi(payload, header, &mut files, allocator)
     files.close()
     return checked

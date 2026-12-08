@@ -33,7 +33,7 @@ pub fn json_byte(input: &String, at: U64) -> U64:
 pub fn json_space(input: &String, at: U64) -> U64:
     // Over the byte slice, taken once (`json_byte` took it for each byte).
     let bytes = input.as_bytes()
-    var index = at
+    let mut index = at
     while index < bytes.len() && (bytes[index] == 32 || bytes[index] == 9 || bytes[index] == 10 || bytes[index] == 13):
         index += 1
     return index
@@ -49,15 +49,15 @@ pub fn json_expect(input: &String, at: U64, byte: U64) -> Result<U64, U64>:
 
 fn json_digits(input: &String, at: U64) -> U64:
     let bytes = input.as_bytes()
-    var index = at
+    let mut index = at
     while index < bytes.len() && bytes[index] >= 48 && bytes[index] <= 57:
         index += 1
     return index
 
 // The value of a run of decimal digits, as far as it fits in U64.
 pub fn json_u64(input: &String, start: U64, end: U64) -> Result<U64, U64>:
-    var value: U64 = 0
-    var index = start
+    let mut value: U64 = 0
+    let mut index = start
     if start >= end:
         return Err(2)
     while index < end:
@@ -74,7 +74,7 @@ pub fn json_u64(input: &String, start: U64, end: U64) -> Result<U64, U64>:
     return Ok(value)
 
 pub fn json_number(input: &String, at: U64) -> Result<U64, U64>:
-    var index = at
+    let mut index = at
     if json_byte(input, index) == 45:
         index += 1
     let first = json_byte(input, index)
@@ -102,7 +102,7 @@ pub fn json_number(input: &String, at: U64) -> Result<U64, U64>:
     return Ok(index)
 
 pub fn json_word(input: &String, at: U64, word: &str) -> Result<U64, U64>:
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < word.byte_len():
         match word.byte_at(index):
             Ok(byte):
@@ -114,11 +114,11 @@ pub fn json_word(input: &String, at: U64, word: &str) -> Result<U64, U64>:
     return Ok(at + index)
 
 fn json_hex4(input: &String, at: U64) -> Result<U64, U64>:
-    var value: U64 = 0
-    var index: U64 = 0
+    let mut value: U64 = 0
+    let mut index: U64 = 0
     while index < 4:
         let byte = json_byte(input, at + index)
-        var digit: U64 = 16
+        let mut digit: U64 = 16
         if byte >= 48 && byte <= 57:
             digit = byte - 48
         if byte >= 65 && byte <= 70:
@@ -170,21 +170,21 @@ pub fn json_string(input: &String, at: U64, allocator: &Allocator) -> Result<Jso
     // Room for the bytes up to the first `"`, `\` or control byte: a string with no escape (most)
     // is one allocation (it was an empty String and a second allocation on the first append).
     let scan = input.as_bytes()
-    var first = at
+    let mut first = at
     while first < scan.len() && scan[first] != 34 && scan[first] != 92 && scan[first] >= 32:
         first += 1
     let made: Result<String, U64> = String.with_capacity(allocator, first - at)
-    match move made:
+    match made:
         Ok(empty):
-            var text = move empty
-            var index = at
+            let mut text = empty
+            let mut index = at
             let bytes = input.as_bytes()
             let length = bytes.len()
             while index < length:
                 // A run of bytes that are neither `"`, `\` nor a control byte, copied as they are:
                 // both ends are ASCII bytes or the end, so whole scalars (it decoded each scalar
                 // and encoded it again, a String at a time).
-                var end = index
+                let mut end = index
                 while end < bytes.len() && bytes[end] != 34 && bytes[end] != 92 && bytes[end] >= 32:
                     end += 1
                 if end > index:
@@ -194,7 +194,7 @@ pub fn json_string(input: &String, at: U64, allocator: &Allocator) -> Result<Jso
                     index = end
                 let byte = json_byte(input, index)
                 if byte == 34:
-                    return Ok(JsonText(move text, index + 1))
+                    return Ok(JsonText(text, index + 1))
                 if byte == 92:
                     match json_escape(input, index + 1):
                         Ok(escape):
@@ -218,7 +218,7 @@ fn json_array<S: Any + JsonSink>(input: &String, at: U64, sink: &mut S, allocato
     if depth == 0:
         return Err(4)
     sink.begin_array()
-    var index = json_space(input, at)
+    let mut index = json_space(input, at)
     if json_byte(input, index) == 93:
         sink.end_array()
         return Ok(index + 1)
@@ -241,7 +241,7 @@ fn json_object<S: Any + JsonSink>(input: &String, at: U64, sink: &mut S, allocat
     if depth == 0:
         return Err(4)
     sink.begin_object()
-    var index = json_space(input, at)
+    let mut index = json_space(input, at)
     if json_byte(input, index) == 125:
         sink.end_object()
         return Ok(index + 1)
@@ -250,7 +250,7 @@ fn json_object<S: Any + JsonSink>(input: &String, at: U64, sink: &mut S, allocat
         let quote = json_expect(input, index, 34)?
         match json_string(input, quote, allocator):
             Ok(parsed):
-                let JsonText(name, next) = move parsed
+                let JsonText(name, next) = parsed
                 sink.key(&name)
                 name.close()
                 index = json_space(input, next)
@@ -290,7 +290,7 @@ fn json_value<S: Any + JsonSink>(input: &String, at: U64, sink: &mut S, allocato
     if byte == 34:
         match json_string(input, start + 1, allocator):
             Ok(parsed):
-                let JsonText(text, next) = move parsed
+                let JsonText(text, next) = parsed
                 sink.string(&text)
                 text.close()
                 return Ok(next)

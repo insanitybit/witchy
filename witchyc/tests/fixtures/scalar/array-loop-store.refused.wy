@@ -6,7 +6,7 @@ fn keep(xs: [U64; 3]) -> U64:
     ensures result < 1001
     proof:
         auto
-    var ys = xs
+    let mut ys = xs
     for i in 0..3:
         ys[i] = 5000
     ys[0] + 1

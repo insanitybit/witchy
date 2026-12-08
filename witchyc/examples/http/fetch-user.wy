@@ -23,7 +23,7 @@ fn load_user(api: &mut HttpClient, id: U64) -> Result<User, ClientError> suspend
     return api.json(api.get("/users/{id}").path("id", &id))
 
 fn show(console: &Console<Write>, id: U64, loaded: Result<User, ClientError>):
-    match move loaded:
+    match loaded:
         Ok(user):
             console.println(&user)
             user.discard()
@@ -41,9 +41,9 @@ fn show(console: &Console<Write>, id: U64, loaded: Result<User, ClientError>):
                     console.print("user ${id}: the request could not be made")
 
 fn fetch(console: Console<Write>, net: Net, rand: Rand, clock: Clock, allocator: Allocator, roots: Vec<U8>) suspends:
-    match HttpClient.new(&net, "https://localhost:8443", move roots, &rand, &clock, &allocator, client_config()):
+    match HttpClient.new(&net, "https://localhost:8443", roots, &rand, &clock, &allocator, client_config()):
         Ok(made):
-            var api = move made
+            let mut api = made
             show(&console, 1, load_user(&mut api, 1))
             show(&console, 99, load_user(&mut api, 99))
             api.close()
@@ -55,7 +55,7 @@ fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, roots_dir
     let Ok(file): File<Read> = roots_dir.open("root.pem") else Err(reason):
         console.line("fetch-user: no root.pem")
         return
-    let Ok(roots): Vec<U8> = tls_trust_pem.read_trust_bundle(move file, &allocator) else Err(code):
+    let Ok(roots): Vec<U8> = tls_trust_pem.read_trust_bundle(file, &allocator) else Err(code):
         console.line("fetch-user: root.pem is not a trust bundle")
         return
     let Ok(own): Net = net.only("localhost:8443") else Err(error):
@@ -65,7 +65,7 @@ fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, roots_dir
     let dice: Rand = random.share()
     let timer: Clock = clock.share()
     let memory_for_task: Allocator = allocator.share()
-    match run_task_net(&allocator, &net, 524288, fn() -> (): fetch(move console, move own, move dice, move timer, move memory_for_task, move roots)):
+    match run_task_net(&allocator, &net, 524288, fn() -> (): fetch(console, own, dice, timer, memory_for_task, roots)):
         Ok(reported):
             return
         Err(code):

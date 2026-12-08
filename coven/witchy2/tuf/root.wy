@@ -20,23 +20,23 @@ pub sealed type TrustedRoot:
 pub fn bootstrap_root(input: &String, expected: &[U8; 48], allocator: &Allocator) -> Result<TrustedRoot, RootError>:
     if input.byte_len() > metadata_limit(Root):
         return Err(RootPolicyInvalid)
-    var actual: [U8; 48] = [0; 48]
+    let mut actual: [U8; 48] = [0; 48]
     if let Err(error) = crypto.sha384(input.as_bytes(), actual.slice_mut()):
         return Err(RootPinMismatch)
     for i in 0..48:
         if actual[i] != (*expected)[i]:
             return Err(RootPinMismatch)
     let root = load_root(input, allocator, 1)?
-    return establish_root(move root, allocator)
+    return establish_root(root, allocator)
 
 impl TrustedRoot:
     pub fn check_reserved(self: &TrustedRoot, reserved: &[U8], allocator: &Allocator) -> Result<(), RootError>:
         let count = self.key_count()?
         let Ok(empty): Vec<U8> = Vec.filled(allocator, reserved.len() + count * 48, 0) else Err(code):
             return Err(RootPolicyInvalid)
-        var seen = move empty
+        let mut seen = empty
         seen.as_mut_slice().part(0, reserved.len()).copy_from(reserved)
-        var used = reserved.len()
+        let mut used = reserved.len()
         let checked = self.record_authority_keys(seen.as_mut_slice(), &mut used, allocator)
         seen.close()
         return checked
@@ -81,10 +81,10 @@ impl TrustedRoot:
         if let Err(error) = self.verify(&root, allocator):
             root.close()
             return Err(error)
-        return establish_root(move root, allocator)
+        return establish_root(root, allocator)
 
     pub fn close(self: TrustedRoot):
-        let TrustedRoot(metadata) = move self
+        let TrustedRoot(metadata) = self
         metadata.close()
 
 fn load_root(input: &String, allocator: &Allocator, version: U64) -> Result<Metadata, RootError>:
@@ -94,7 +94,7 @@ fn load_root(input: &String, allocator: &Allocator, version: U64) -> Result<Meta
     if let Err(error) = result:
         root.close()
         return Err(error)
-    return Ok(move root)
+    return Ok(root)
 
 fn check_root(root: &Metadata, expected: U64) -> Result<(), RootError>:
     let Ok(version): U64 = root.version() else Err(error):
@@ -128,7 +128,7 @@ fn establish_root(root: Metadata, allocator: &Allocator) -> Result<TrustedRoot, 
     if let Err(error) = check_authorities(&root, allocator):
         root.close()
         return Err(error)
-    return Ok(TrustedRoot(move root))
+    return Ok(TrustedRoot(root))
 
 fn check_authorities(root: &Metadata, allocator: &Allocator) -> Result<(), RootError>:
     let Ok(body): &Json = root.signed() else Err(code):
@@ -141,8 +141,8 @@ fn check_authorities(root: &Metadata, allocator: &Allocator) -> Result<(), RootE
         Object(entries):
             let Ok(empty): Vec<U8> = Vec.filled(allocator, entries.len() * 48, 0) else Err(code):
                 return Err(RootPolicyInvalid)
-            var fingerprints = move empty
-            var used: U64 = 0
+            let mut fingerprints = empty
+            let mut used: U64 = 0
             let checked = check_roles(roles, keys, fingerprints.as_mut_slice(), &mut used, allocator)
             fingerprints.close()
             return checked

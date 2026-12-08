@@ -25,7 +25,7 @@ impl<T: Any + Discard> Ring<T>:
             auto
         if capacity == 0 || capacity > 65536:
             return Err(1)
-        var slots: Vec<Option<T>> = Vec.with_capacity(allocator, capacity)?
+        let mut slots: Vec<Option<T>> = Vec.with_capacity(allocator, capacity)?
         for index in 0..capacity:
             invariant index <= capacity
             invariant slots.len() == index
@@ -36,7 +36,7 @@ impl<T: Any + Discard> Ring<T>:
                     back.discard()
                     slots.discard()
                     return Err(2)
-        return Ok(Ring(move slots, 0, 0, capacity))
+        return Ok(Ring(slots, 0, 0, capacity))
 
     pub fn len(ring: &Ring<T>) -> U64:
         ensures result <= ring.capacity
@@ -49,17 +49,17 @@ impl<T: Any + Discard> Ring<T>:
             Err(back):
                 ring.count == old(ring.count)
         if (*ring).count == (*ring).capacity:
-            return Err(move item)
+            return Err(item)
         let tail = ((*ring).head + (*ring).count) % (*ring).capacity
         match (*ring).slots.at_mut(tail):
             Ok(slot):
-                match slot.replace(Some(move item)):
+                match slot.replace(Some(item)):
                     Some(lost):
                         lost.discard()
                     None:
                         ()
             Err(code):
-                return Err(move item)
+                return Err(item)
         (*ring).count = (*ring).count + 1
         return Ok(())
 
@@ -78,20 +78,20 @@ impl<T: Any + Discard> Ring<T>:
                     Some(item):
                         (*ring).head = ((*ring).head + 1) % (*ring).capacity
                         (*ring).count = (*ring).count - 1
-                        return Some(move item)
+                        return Some(item)
                     None:
                         return None
             Err(code):
                 return None
 
     pub fn close(ring: Ring<T>):
-        let Ring(slots, head, count, capacity) = move ring
+        let Ring(slots, head, count, capacity) = ring
         slots.discard()
 
 fn main(console: Console<Write>, allocator: Allocator):
     match Ring.new(&allocator, 3):
         Ok(made):
-            var ring: Ring<U64> = move made
+            let mut ring: Ring<U64> = made
             for i in 0..5:
                 match ring.push(i + 10):
                     Ok:
@@ -110,13 +110,13 @@ fn main(console: Console<Write>, allocator: Allocator):
     // The same with owners: each String is moved in, moved out or discarded with the ring.
     match Ring.new(&allocator, 2):
         Ok(made):
-            var words: Ring<String> = move made
+            let mut words: Ring<String> = made
             for i in 0..3:
                 match String.new(&allocator):
                     Ok(text):
-                        var word = move text
+                        let mut word = text
                         let _ = word.push_u64(&allocator, i + 7)
-                        match words.push(move word):
+                        match words.push(word):
                             Ok:
                                 console.print_int(words.len())
                             Err(back):

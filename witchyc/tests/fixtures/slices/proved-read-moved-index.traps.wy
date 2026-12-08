@@ -6,7 +6,7 @@ fn read(bytes: &[U8], index: U64) -> U64:
     ensures true
     proof:
         auto
-    var i = index
+    let mut i = index
     if i >= bytes.len():
         return 256
     i += 1

@@ -10,12 +10,12 @@ type Shelf<T>:
     right: Slot<T>
 
 nopanic fn refill<T: Any>(shelf: &mut Shelf<T>, a: T, b: T, c: T) -> Slot<T>:
-    var held: Slot<T> = Vacant
+    let mut held: Slot<T> = Vacant
     memory.exchange(&mut (*shelf).left, &mut held)
-    (*shelf).left = Full(move a)
-    (*shelf).right = Full(move b)
-    (*shelf).left = Full(move c)
-    return move held
+    (*shelf).left = Full(a)
+    (*shelf).right = Full(b)
+    (*shelf).left = Full(c)
+    return held
 
 fn main(out: Console<Write>):
     out.print_int(1)

@@ -29,13 +29,13 @@ fn vec_push_spare<T>(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
             memory.unchanged(back.vector.data, old(input.data))
     proof:
         auto
-    var vector = move input
+    let mut vector = input
     let index = vector.length
     if index < vector.capacity:
         memory.init_unchecked(&mut vector.data, index, item)
         vector.length = index + 1
-        return Ok(move vector)
-    return Err(VecPushError(move vector, item))
+        return Ok(vector)
+    return Err(VecPushError(vector, item))
 
 fn close<T>(input: Vec<T>):
     requires memory.prefix(input.data, input.length, input.capacity)
@@ -44,9 +44,9 @@ fn close<T>(input: Vec<T>):
         auto
     let length = input.length
     let capacity = input.capacity
-    var data = move input.data
+    let mut data = input.data
     memory.take_prefix_unchecked(&mut data, length)
-    memory.release_allocation(move data, capacity)
+    memory.release_allocation(data, capacity)
 
 fn report(console: &Console<Write>, first_refused: U64, second_refused: U64, length: U64, capacity: U64):
     console.print_int(first_refused)
@@ -68,44 +68,44 @@ type Selected<T>:
 
 fn exercise_twice<T>(console: &Console<Write>, allocator: &Allocator, first: T, second: T, requested: U64):
     let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-    match move allocation:
+    match allocation:
         Ok(buffer):
-            let empty: Vec<T> = Vec(move buffer, 0, requested)
-            var first_refused: U64 = 0
-            var second_refused: U64 = 0
-            var carried: Selected<Vec<T>> = Empty
-            match vec_push_spare(move empty, first):
+            let empty: Vec<T> = Vec(buffer, 0, requested)
+            let mut first_refused: U64 = 0
+            let mut second_refused: U64 = 0
+            let mut carried: Selected<Vec<T>> = Empty
+            match vec_push_spare(empty, first):
                 Ok(once):
-                    var next: Selected<Vec<T>> = Present(move once)
+                    let mut next: Selected<Vec<T>> = Present(once)
                     memory.exchange(&mut carried, &mut next)
-                    if let Present(unexpected) = move next:
+                    if let Present(unexpected) = next:
                         unreachable
                 Err(rejected):
                     first_refused = 1
-                    var next: Selected<Vec<T>> = Present(move rejected.vector)
+                    let mut next: Selected<Vec<T>> = Present(rejected.vector)
                     memory.exchange(&mut carried, &mut next)
-                    if let Present(unexpected) = move next:
+                    if let Present(unexpected) = next:
                         unreachable
-            let Present(once) = move carried else Empty:
+            let Present(once) = carried else Empty:
                 unreachable
-            var finished: Selected<Vec<T>> = Empty
-            match vec_push_spare(move once, second):
+            let mut finished: Selected<Vec<T>> = Empty
+            match vec_push_spare(once, second):
                 Ok(output):
-                    var next: Selected<Vec<T>> = Present(move output)
+                    let mut next: Selected<Vec<T>> = Present(output)
                     memory.exchange(&mut finished, &mut next)
-                    if let Present(unexpected) = move next:
+                    if let Present(unexpected) = next:
                         unreachable
                 Err(rejected):
                     second_refused = 1
-                    var next: Selected<Vec<T>> = Present(move rejected.vector)
+                    let mut next: Selected<Vec<T>> = Present(rejected.vector)
                     memory.exchange(&mut finished, &mut next)
-                    if let Present(unexpected) = move next:
+                    if let Present(unexpected) = next:
                         unreachable
-            let Present(output) = move finished else Empty:
+            let Present(output) = finished else Empty:
                 unreachable
             let length = output.length
             let capacity = output.capacity
-            close(move output)
+            close(output)
             report(console, first_refused, second_refused, length, capacity)
         Err(allocation_error):
             console.print_int(999)

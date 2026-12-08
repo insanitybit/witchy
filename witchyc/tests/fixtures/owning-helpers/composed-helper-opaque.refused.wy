@@ -13,29 +13,29 @@ type Both<T>:
     second: Slot<T>
 
 nopanic fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
-    var previous: Slot<T> = Vacant
+    let mut previous: Slot<T> = Vacant
     if true:
         memory.exchange(&mut *slot, &mut previous)
-    return move previous
+    return previous
 
 nopanic fn put<T: Any>(slot: &mut T, next: T) -> T:
-    var held = move next
+    let mut held = next
     memory.exchange(slot, &mut held)
-    return move held
+    return held
 
 // Helpers of helpers: each body is a call of one that only moves values.
 nopanic fn empty<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
     return drain(&mut *slot)
 
 nopanic fn stuff<T: Any>(slot: &mut Slot<T>, item: T) -> Slot<T>:
-    let previous = put(&mut *slot, Full(move item))
-    return move previous
+    let previous = put(&mut *slot, Full(item))
+    return previous
 
 // The slot is proved vacant at the assignment through `empty`, which only calls `drain`.
 nopanic fn swap_in<T: Any>(shelf: &mut Shelf<T>, item: T) -> Slot<T>:
     let held = empty(&mut (*shelf).slot)
-    (*shelf).slot = Full(move item)
-    return move held
+    (*shelf).slot = Full(item)
+    return held
 
 fn main(out: Console<Write>):
     out.print_int(1)

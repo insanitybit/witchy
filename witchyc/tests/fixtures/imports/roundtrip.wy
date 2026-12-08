@@ -8,25 +8,25 @@ type Padded:
 
 fn roundtrip<T>(allocator: &Allocator, item: T) -> Result<T, U64>:
     let allocation: Result<Vec<T>, U64> = Vec.with_capacity(allocator, 0)
-    match move allocation:
+    match allocation:
         Ok(empty):
-            match Vec.push(move empty, allocator, item):
+            match Vec.push(empty, allocator, item):
                 Ok(vector):
                     match Vec.get(&vector, 0):
                         Ok(stored):
-                            match Vec.take_last(move vector):
+                            match Vec.take_last(vector):
                                 Ok(taken):
                                     let result = taken.item
-                                    Vec.close(move taken.vector)
+                                    Vec.close(taken.vector)
                                     return Ok(result)
                                 Err(back):
-                                    Vec.close(move back)
+                                    Vec.close(back)
                                     return Err(902)
                         Err(code):
-                            Vec.close(move vector)
+                            Vec.close(vector)
                             return Err(903)
                 Err(back):
-                    Vec.close(move back.vector)
+                    Vec.close(back.vector)
                     return Err(904)
         Err(code):
             return Err(code)
@@ -59,14 +59,14 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.print_int(901)
     let impossible: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 18446744073709551615)
-    match move impossible:
+    match impossible:
         Ok(vector):
             console.print_int(905)
-            Vec.close(move vector)
+            Vec.close(vector)
         Err(code):
             console.print_int(2)
     let storage: Result<VacantCell<U64>, U64> = VacantCell.new(&allocator)
-    match move storage:
+    match storage:
         Ok(empty):
             let full = empty.fill(0)
             let TakenCell(spare, value) = full.extract()
@@ -74,12 +74,12 @@ fn main(console: Console<Write>, allocator: Allocator):
             spare.close()
         Err(code):
             console.print_int(906)
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < 80:
         let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 1)
-        match move made:
+        match made:
             Ok(vector):
-                Vec.close(move vector)
+                Vec.close(vector)
             Err(code):
                 console.print_int(907)
         index += 1

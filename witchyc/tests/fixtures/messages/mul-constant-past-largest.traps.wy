@@ -2,5 +2,5 @@
 import console
 
 fn main(console: Console<Write>):
-    var x: U64 = 595056260442243601
+    let mut x: U64 = 595056260442243601
     console.print_int(31 * x)

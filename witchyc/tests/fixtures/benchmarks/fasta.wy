@@ -10,10 +10,10 @@ fn random(seed: &mut U64) -> F64:
 
 fn repeat(console: &Console<Write>, text: Text, total: U64):
     let length = text.byte_len()
-    var at: U64 = 0
-    var left = total
+    let mut at: U64 = 0
+    let mut left = total
     while left > 0:
-        var line: U64 = 60
+        let mut line: U64 = 60
         if left < 60:
             line = left
         for j in 0..line:
@@ -28,15 +28,15 @@ fn repeat(console: &Console<Write>, text: Text, total: U64):
 
 // `count` letters with their cumulative probabilities.
 fn draw(console: &Console<Write>, letters: &[U8; 15], cumulative: &[F64; 15], count: U64, total: U64, seed: &mut U64):
-    var left = total
+    let mut left = total
     while left > 0:
-        var line: U64 = 60
+        let mut line: U64 = 60
         if left < 60:
             line = left
         for j in 0..line:
             let r = random(seed)
-            var pick = count - 1
-            var k: U64 = 0
+            let mut pick = count - 1
+            let mut k: U64 = 0
             while k < count:
                 if r < (*cumulative)[k]:
                     pick = k
@@ -49,14 +49,14 @@ fn draw(console: &Console<Write>, letters: &[U8; 15], cumulative: &[F64; 15], co
 
 fn main(console: Console<Write>):
     let n: U64 = 1000
-    var seed: U64 = 42
+    let mut seed: U64 = 42
     console.line(">ONE Homo sapiens alu")
     repeat(&console, "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA", 2 * n)
     console.line(">TWO IUB ambiguity codes")
     let iub_letters: [U8; 15] = ['a', 'c', 'g', 't', 'B', 'D', 'H', 'K', 'M', 'N', 'R', 'S', 'V', 'W', 'Y']
     let iub: [F64; 15] = [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02]
-    var cumulative: [F64; 15] = [0.0; 15]
-    var sum = 0.0
+    let mut cumulative: [F64; 15] = [0.0; 15]
+    let mut sum = 0.0
     for i in 0..15:
         sum += iub[i]
         cumulative[i] = sum

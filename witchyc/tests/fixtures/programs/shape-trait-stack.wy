@@ -26,13 +26,13 @@ impl Shape for Rect:
         return "rect"
 
 fn total<S: Shape>(items: &[S]) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for item in items:
         sum += item.area()
     return sum
 
 fn largest<S: Shape>(items: &[S]) -> U64:
-    var best: U64 = 0
+    let mut best: U64 = 0
     for item in items:
         if item.area() > best:
             best = item.area()
@@ -44,10 +44,10 @@ type Stack<T>:
 impl<T: Any + Discard> Stack<T>:
     fn new(allocator: &Allocator) -> Result<Stack<T>, U64>:
         let items: Vec<T> = Vec.with_capacity(allocator, 4)?
-        return Ok(Stack(move items))
+        return Ok(Stack(items))
 
     fn push(self: &mut Stack<T>, allocator: &Allocator, item: T) -> Bool:
-        match (*self).items.push_mut(allocator, move item):
+        match (*self).items.push_mut(allocator, item):
             Ok:
                 return true
             Err(back):
@@ -66,10 +66,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print("${total(squares.slice())} ${largest(squares.slice())} ${total(rects.slice())} ${squares[0].name()}")
     let Ok(made): Stack<U64> = Stack.new(&allocator) else Err(c):
         return
-    var stack = move made
+    let mut stack = made
     for x in [1, 2, 3]:
         let pushed = stack.push(&allocator, *x)
-    var popped: U64 = 0
+    let mut popped: U64 = 0
     while stack.depth() > 0:
         match stack.pop():
             Ok(v):
@@ -77,5 +77,5 @@ fn main(console: Console<Write>, allocator: Allocator):
             Err(e):
                 break
     console.print_int(popped)
-    let Stack(items) = move stack
+    let Stack(items) = stack
     items.close()

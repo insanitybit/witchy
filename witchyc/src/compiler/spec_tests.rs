@@ -46,7 +46,7 @@ fn snapshot_paths_are_substituted_without_dropping_old(){
 }
 #[test]
 fn runtime_and_named_loop_invariant_uses_refuse_explicitly(){
-    for body in ["    if p(0):\n        return\n", "    var i: U64 = 0\n    while i < 1:\n        invariant p(i)\n        i += 1\n"]{
+    for body in ["    if p(0):\n        return\n", "    let mut i: U64 = 0\n    while i < 1:\n        invariant p(i)\n        i += 1\n"]{
         let s=format!("predicate p(x: U64):\n    x < 2\nfn main():\n{body}");assert!(failure(&s).contains("specification-only"));
     }
 }

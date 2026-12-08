@@ -15,9 +15,9 @@ fn name(allocator: &Allocator, wanted: Bool) -> Option<String>:
         return None
     let Ok(made): String = String.new(allocator) else Err(code):
         return None
-    var text = move made
+    let mut text = made
     let _ = text.push(allocator, 65)
-    return Some(move text)
+    return Some(text)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let values = [5, 7, 9, 11]

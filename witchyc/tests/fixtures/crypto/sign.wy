@@ -38,10 +38,10 @@ fn refusal(console: &Console<Write>, what: Text, result: Result<(), CryptoError>
 // Key 0..1952, first signature 1952..5261, second 5261..8570.
 fn exercise(console: &Console<Write>, signer: &Signer, all: &mut Vec<U8>):
     // `witchy/v2/targets\0release 1\n`
-    var message: [U8; 28] = [119, 105, 116, 99, 104, 121, 47, 118, 50, 47, 116, 97, 114, 103, 101, 116, 115, 0, 114, 101, 108, 101, 97, 115, 101, 32, 49, 10]
+    let mut message: [U8; 28] = [119, 105, 116, 99, 104, 121, 47, 118, 50, 47, 116, 97, 114, 103, 101, 116, 115, 0, 114, 101, 108, 101, 97, 115, 101, 32, 49, 10]
     match signer.public_key(all.as_mut_slice().part(0, 1952)):
         Ok:
-            var digest: [U8; 48] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            let mut digest: [U8; 48] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
             match sha384(all.as_slice().part(0, 1952), digest.slice_mut()):
                 Ok:
                     hex(console, digest.slice())
@@ -53,7 +53,7 @@ fn exercise(console: &Console<Write>, signer: &Signer, all: &mut Vec<U8>):
     refusal(console, "second", signer.sign(message.slice(), all.as_mut_slice().part(5261, 8570)))
     say(console, "first", witchy2_verify(all.as_slice().part(0, 1952), "targets", message.slice(), all.as_slice().part(1952, 5261)))
     say(console, "second", witchy2_verify(all.as_slice().part(0, 1952), "targets", message.slice(), all.as_slice().part(5261, 8570)))
-    var same = true
+    let mut same = true
     for index in 0..3309:
         if all.index(1952 + index) != all.index(5261 + index):
             same = false
@@ -81,6 +81,6 @@ fn exercise(console: &Console<Write>, signer: &Signer, all: &mut Vec<U8>):
 fn main(console: Console<Write>, allocator: Allocator, targets: Signer):
     let Ok(made): Vec<U8> = Vec.filled(&allocator, 8570, 0) else Err(code):
         return
-    var all = move made
+    let mut all = made
     exercise(&console, &targets, &mut all)
     all.close()

@@ -13,9 +13,9 @@ fn empty<T>(allocator: &Allocator, limit: U64) -> Result<EmptyStorage<T>, U64>:
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, limit)
-    match move made:
+    match made:
         Ok(backing):
-            return Ok(EmptyStorage(move backing, limit))
+            return Ok(EmptyStorage(backing, limit))
         Err(code):
             return Err(code)
 
@@ -24,18 +24,18 @@ fn keep<T>(input: EmptyStorage<T>) -> EmptyStorage<T>:
     ensures memory.unchanged(result.backing, old(input.backing))
     proof:
         auto
-    return move input
+    return input
 
 fn close<T>(input: EmptyStorage<T>):
     ensures memory.released(old(input.backing))
     proof:
         auto
     let limit = input.limit
-    memory.release_allocation(move input.backing, limit)
+    memory.release_allocation(input.backing, limit)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<EmptyStorage<U64>, U64> = empty(&allocator, 1)
-    let Ok(storage) = move made else Err(_):
+    let Ok(storage) = made else Err(_):
         return
-    close(keep(move storage))
+    close(keep(storage))
     console.print_int(73)

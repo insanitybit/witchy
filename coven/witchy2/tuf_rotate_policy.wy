@@ -42,7 +42,7 @@ fn prepare(request: &Json, source: &Dir<Read>, output: &Console<Write>, now: U64
     let wire = read_object(source, "trust.json", 262144, allocator)?
     let parsed = pinned_trust(&wire, pin, allocator)
     wire.close()
-    let Ok(trust): ReleaseTrust = move parsed else Err(code):
+    let Ok(trust): ReleaseTrust = parsed else Err(code):
         return Err(code)
     let result = with_trust(source, output, &trust, count, now, allocator)
     trust.close()
@@ -53,9 +53,9 @@ fn read_object(source: &Dir<Read>, name: Text, limit: U64, allocator: &Allocator
         return Err(1)
     let read = read_text_object(source, &path, limit, allocator)
     path.close()
-    let Ok(wire): String = move read else Err(error):
+    let Ok(wire): String = read else Err(error):
         return Err(1)
-    return Ok(move wire)
+    return Ok(wire)
 
 fn pinned_trust(wire: &String, pin: &String, allocator: &Allocator) -> Result<ReleaseTrust, U64>:
     let actual = digest_text(wire.as_bytes(), allocator)?
@@ -65,13 +65,13 @@ fn pinned_trust(wire: &String, pin: &String, allocator: &Allocator) -> Result<Re
         return Err(20)
     let Ok(trust): ReleaseTrust = parse_release_trust(wire, allocator) else Err(error):
         return Err(1)
-    return Ok(move trust)
+    return Ok(trust)
 
 fn with_trust(source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, count: U64, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let wire = read_object(source, "policy.json", 65536, allocator)?
     let parsed = parse_release_json(&wire, allocator)
     wire.close()
-    let Ok(policy): Json = move parsed else Err(code):
+    let Ok(policy): Json = parsed else Err(code):
         return Err(code)
     let result = update(source, output, trust, &policy, count, now, allocator)
     policy.discard()
@@ -81,7 +81,7 @@ fn update(source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, nex
     let active = trust.policy()?
     let revision = check_rotation(active, next, allocator)?
     let empty: Vec<String> = Vec.with_capacity(allocator, 4)?
-    var archived = move empty
+    let mut archived = empty
     let collected = existing_archive(trust, &mut archived, allocator)
     let result = with_archive(collected, source, output, trust, next, &archived, count, revision, now, allocator)
     archived.discard()
@@ -90,7 +90,7 @@ fn update(source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, nex
 fn with_archive(collected: Result<(), U64>, source: &Dir<Read>, output: &Console<Write>, trust: &ReleaseTrust, next: &Json, archived: &Vec<String>, count: U64, revision: U64, now: U64, allocator: &Allocator) -> Result<(), U64>:
     collected?
     let empty: Vec<String> = Vec.with_capacity(allocator, 4)?
-    var fresh = move empty
+    let mut fresh = empty
     let retained = retain_targets(source, trust, archived, &mut fresh, count, now, allocator)
     let result = emit_update(retained, output, trust, next, &mut fresh, archived.len(), revision, allocator)
     fresh.discard()

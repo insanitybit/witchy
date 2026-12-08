@@ -7,7 +7,7 @@ import "../../../library/wasm-string.wy"
 fn length_of(allocator: &Allocator, number: U64) -> U64:
     let length = match String.new(allocator):
         Ok(made):
-            using var text = move made:
+            using mut text = made:
                 if let Err(_) = text.push_u64(allocator, number):
                     return 0
                 let count = text.byte_len()
@@ -17,7 +17,7 @@ fn length_of(allocator: &Allocator, number: U64) -> U64:
     return length
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for n in 0..100:
         total += length_of(&allocator, n)
     console.print_int(total)

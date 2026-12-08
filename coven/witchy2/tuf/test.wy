@@ -15,19 +15,19 @@ import testing
 
 fn literal(allocator: &Allocator, text: Text, site: U64 = source_site()) -> Result<String, Failure>:
     let made = testing.set_up(String.new(allocator))?
-    var output = move made
+    let mut output = made
     if let Err(code) = output.push_text(allocator, text):
         output.close()
         return Err(Failure(7, site, code, 0))
-    return Ok(move output)
+    return Ok(output)
 
 test fn canonical_signed_bytes_sort_keys_and_preserve_extensions(allocator: &Allocator) -> Result<(), Failure>:
     let input = literal(allocator, "{\"signatures\":[],\"signed\":{\"version\":1,\"é\":\"\\u000a\\\"\\\\\",\"_type\":\"timestamp\",\"z\":[null,true,false,-0,-123,18446744073709551616,{\"b\":0,\"a\":1}]}}")?
     let parsed = parse_metadata(&input, allocator, Timestamp)
     input.close()
-    let document = checked_metadata(move parsed)?
+    let document = checked_metadata(parsed)?
     let expected = literal(allocator, "{\"_type\":\"timestamp\",\"version\":1,\"z\":[null,true,false,0,-123,18446744073709551616,{\"a\":1,\"b\":0}],\"é\":\"\n\\\"\\\\\"}")
-    match move expected:
+    match expected:
         Ok(text):
             let checked = testing.eq_bytes(document.signature_message(), text.as_bytes())
             text.close()
@@ -41,7 +41,7 @@ fn rejected(allocator: &Allocator, text: Text) -> Result<(), Failure>:
     let input = literal(allocator, text)?
     let parsed = parse_metadata(&input, allocator, Timestamp)
     input.close()
-    match move parsed:
+    match parsed:
         Err(error):
             if let InvalidMetadata = error:
                 return testing.ok(true)
@@ -60,7 +60,7 @@ fn make_reference(allocator: &Allocator, text: Text) -> Result<MetadataReference
     let input = literal(allocator, text)?
     let parsed = json_tree(&input, allocator)
     input.close()
-    let node = testing.set_up(move parsed)?
+    let node = testing.set_up(parsed)?
     let reference = parse_metadata_reference(&node, allocator, 100)
     node.discard()
     return checked_metadata(reference)
@@ -69,7 +69,7 @@ fn same_reference_open(allocator: &Allocator, reference: &MetadataReference, con
     let input = literal(allocator, contents)?
     let checked = reference.open(Snapshot, &input, allocator)
     input.close()
-    return checked_metadata(move checked)
+    return checked_metadata(checked)
 
 test fn metadata_link_checks_wire_length_hash_and_version(allocator: &Allocator) -> Result<(), Failure>:
     let reference = make_reference(allocator, "{\"version\":3,\"length\":59,\"hashes\":{\"sha384\":\"6cfa014810b804a5e25aefccbb57c96e1b7221f6360278c6aa1b5a807943855de9fc0cbd80f672bb26e7e696d5d32f1f\"}}")?
@@ -87,7 +87,7 @@ fn refuse_link(allocator: &Allocator, reference: &MetadataReference, text: Text,
     let input = literal(allocator, text)?
     let checked = reference.open(Snapshot, &input, allocator)
     input.close()
-    match move checked:
+    match checked:
         Err(found):
             match expected:
                 WrongLength:
@@ -118,9 +118,9 @@ fn is_wrong_version(error: MetadataError) -> Bool:
     return false
 
 fn checked_metadata<T: Any>(result: Result<T, MetadataError>, site: U64 = source_site()) -> Result<T, Failure>:
-    match move result:
+    match result:
         Ok(value):
-            return Ok(move value)
+            return Ok(value)
         Err(error):
             return Err(Failure(7, site, 0, 0))
 
@@ -151,7 +151,7 @@ test fn expiry_requires_utc_and_a_valid_gregorian_date(allocator: &Allocator) ->
     verify_date(allocator, "2026-01-01T00:00:60Z", 0, 1)?
     verify_date(allocator, "2026-01-01T00:00:00+00:00", 0, 1)?
     let empty = testing.set_up(String.new(allocator))?
-    var formatted = move empty
+    let mut formatted = empty
     let written = time.append_utc_seconds(&mut formatted, 951782401, allocator)
     let matches = formatted.span().equals_text("2000-02-29T00:00:01Z")
     formatted.close()
@@ -162,12 +162,12 @@ test fn release_canonical_json_escapes_unicode_and_control_bytes(allocator: &All
     let input = literal(allocator, "{\"z\":\"\\u007f\\n😀\",\"a\":-0,\"é\":\"\\b\\t\\u0000\"}")?
     let parsed = parse_release_json(&input, allocator)
     input.close()
-    let document = testing.set_up(move parsed)?
+    let document = testing.set_up(parsed)?
     let serialized = release_json(&document, allocator)
     document.discard()
-    let encoded = testing.set_up(move serialized)?
+    let encoded = testing.set_up(serialized)?
     let wanted = literal(allocator, "{\"a\":0,\"z\":\"\\u007f\\n\\ud83d\\ude00\",\"\\u00e9\":\"\\b\\t\\u0000\"}")
-    match move wanted:
+    match wanted:
         Ok(expected):
             let result = testing.eq_bytes(encoded.as_bytes(), expected.as_bytes())
             expected.close()
@@ -181,7 +181,7 @@ fn check_b64url(allocator: &Allocator, source: Text, expected: &[U8], wanted: Bo
     let input = literal(allocator, source)?
     let result = unpadded_base64url(input.as_bytes(), allocator, 4)
     input.close()
-    match move result:
+    match result:
         Ok(bytes):
             let checked = testing.eq_bytes(bytes.as_slice(), expected)
             bytes.close()
@@ -229,7 +229,7 @@ test fn approval_origin_requires_an_exact_hostname_and_canonical_port(allocator:
 fn check_bundle(allocator: &Allocator, text: Text, valid: Bool) -> Result<(), Failure>:
     let input = literal(allocator, text)?
     let coordinate = literal(allocator, "demo1.0.0")
-    let Ok(expected): String = move coordinate else Err(error):
+    let Ok(expected): String = coordinate else Err(error):
         input.close()
         return Err(error)
     let span = expected.span()

@@ -21,7 +21,7 @@ fn drive(console: &Console<Write>, state: &mut State)  suspends:
     console.print_int(2)
 
 fn run(console: &Console<Write>, allocator: &Allocator)  suspends:
-    var s = Idle
+    let mut s = Idle
     drive(console, &mut s)
     drive(console, &mut s)
 
@@ -33,10 +33,10 @@ fn work(env: TaskEnvZ) suspends:
     run(&env.console, &env.allocator)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 4096, work, TaskEnvZ(move console, move allocator)) else Err(back):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, work, TaskEnvZ(console, allocator)) else Err(back):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

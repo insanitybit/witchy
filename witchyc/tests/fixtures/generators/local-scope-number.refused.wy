@@ -3,7 +3,7 @@ import console
 
 gen fn g(n: U64, b: Bool) -> U64:
     if b:
-        var k: U64 = n
+        let mut k: U64 = n
         yield 100
     yield k
 

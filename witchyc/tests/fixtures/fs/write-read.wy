@@ -8,7 +8,7 @@ import string
 fn main(console: Console<Write>, read: Dir<Read>, write: Dir<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     if let Err(_) = text.push_text(&allocator, "saved line\n"):
         text.close()
         return

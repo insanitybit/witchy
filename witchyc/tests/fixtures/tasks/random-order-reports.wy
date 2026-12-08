@@ -8,15 +8,15 @@ import vec
 fn work(seed: U64) suspends:
     let k = seed % 8
     let length = 20 + seed % 37
-    var kept: [U64; 16] = [0; 16]
-    var weight: F64 = 0.5
+    let mut kept: [U64; 16] = [0; 16]
+    let mut weight: F64 = 0.5
     for i in 0..length:
         kept[i % 16] += i
         weight = weight * 2.0
         if weight > 1000.0:
             weight = 0.5
         report(k * 1000 + i)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for v in kept:
         total += *v
     // Last report: the sum of 0..length, kept across every pause in the array.
@@ -25,26 +25,26 @@ fn work(seed: U64) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(v): Vec<Task> = Vec.with_capacity(&allocator, 8) else Err(c):
         return
-    var running = move v
-    var lengths: [U64; 8] = [0; 8]
+    let mut running = v
+    let mut lengths: [U64; 8] = [0; 8]
     for k in 0..8:
         let seed = k + 8 * (k * 7 % 5)
         lengths[k] = 20 + seed % 37
         let Ok(t): Task = Task.spawn(&allocator, 4096, work, seed) else Err(given):
             // Tasks already made have not finished, so cannot be closed: stop the run.
             unreachable
-        match running.push_mut(&allocator, move t):
+        match running.push_mut(&allocator, t):
             Ok:
                 continue
             Err(back):
                 unreachable
-    var next: [U64; 8] = [0; 8]
-    var done: [Bool; 8] = [false; 8]
-    var sums: [Bool; 8] = [false; 8]
-    var wrong: U64 = 0
-    var left: U64 = 8
-    var seed: U64 = 4242
-    var steps: U64 = 0
+    let mut next: [U64; 8] = [0; 8]
+    let mut done: [Bool; 8] = [false; 8]
+    let mut sums: [Bool; 8] = [false; 8]
+    let mut wrong: U64 = 0
+    let mut left: U64 = 8
+    let mut seed: U64 = 4242
+    let mut steps: U64 = 0
     while left > 0:
         seed = seed * 48271 % 2147483647
         let k = seed % 8

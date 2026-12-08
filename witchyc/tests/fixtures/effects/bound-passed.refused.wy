@@ -31,5 +31,5 @@ fn relay<R: Read>(reader: &mut R) -> U64:
     return quiet_sum(reader)
 
 fn main(console: Console<Write>):
-    var memory = Memory(0)
+    let mut memory = Memory(0)
     console.print_int(relay(&mut memory))

@@ -21,7 +21,7 @@ pub fn head(response: Span) -> Result<ParsedResponseHead, HeadError>:
     let after = response.byte_or_end(12)
     if after != 32 && after != 13:
         return Err(MalformedHead)
-    var status: U64 = 0
+    let mut status: U64 = 0
     for index in 9..12:
         let digit = response.byte_or_end(index)
         if digit < 48 || digit > 57:
@@ -29,10 +29,10 @@ pub fn head(response: Span) -> Result<ParsedResponseHead, HeadError>:
         status = status * 10 + (digit - 48)
     // The header lines start after the status line's CRLF and end at the blank line.
     let length = response.len()
-    var start: U64 = 12
+    let mut start: U64 = 12
     while start + 1 < length && !(response.byte_or_end(start) == 13 && response.byte_or_end(start + 1) == 10):
         start += 1
-    var at = start
+    let mut at = start
     while at + 3 < length:
         if response.byte_or_end(at) == 13 && response.byte_or_end(at + 1) == 10 && response.byte_or_end(at + 2) == 13 && response.byte_or_end(at + 3) == 10:
             let headers = response.part(start + 2, at + 2)
@@ -61,7 +61,7 @@ pub fn head_end(text: Span, previous: U64) -> U64:
 // scan read four at every position: 40 instructions a byte, a third of a request, 2026-11-22).
 fn blank_line(bytes: &[U8], from: U64) -> U64:
     let length = bytes.len()
-    var at = from
+    let mut at = from
     while at + 3 < length:
         let last = bytes[at + 3]
         if last == 10:
@@ -84,7 +84,7 @@ pub type ParsedRequestHead = .{method: Span, target: Span, headers: Span, body: 
 pub fn request(text: Span) -> Result<ParsedRequestHead, HeadError>:
     let length = text.len()
     let bytes = text.as_bytes()
-    var end: U64 = 0
+    let mut end: U64 = 0
     while end + 1 < length && !(bytes[end] == 13 && bytes[end + 1] == 10):
         end += 1
     if end + 1 >= length:

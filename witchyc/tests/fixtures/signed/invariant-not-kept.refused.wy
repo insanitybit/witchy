@@ -4,8 +4,8 @@ fn down(n: I64) -> I64:
     ensures result == 0 - n
     proof:
         auto
-    var left = n
-    var total: I64 = 0
+    let mut left = n
+    let mut total: I64 = 0
     while left > 0:
         invariant left >= 0
         invariant total == left - n

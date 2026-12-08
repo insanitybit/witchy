@@ -6,7 +6,7 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "pen")
     let r = &s
     console.print("${s == \"pen\"} ${\"pen\" == s} ${s != \"pad\"} ${*r == \"pe\"} ${r == \"pen\"}")

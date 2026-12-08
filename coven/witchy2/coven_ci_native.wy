@@ -20,7 +20,7 @@ import vec
 fn main(bundle: File<Read>, input: Console<Read>, tools: Exec, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
     let result = run(&bundle, &input, &tools, &args, &allocator)
     bundle.close()
-    let Ok(receipt) = move result else Err(code):
+    let Ok(receipt) = result else Err(code):
         report(&err, code, &allocator)
         return Err(1)
     out.write_string(&receipt)
@@ -59,11 +59,11 @@ fn write_error(err: &Stderr, text: Span):
         err.print_byte(*byte)
 
 fn http_error(code: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var message: String = String.with_capacity(allocator, 64)?:
+    using mut message: String = String.with_capacity(allocator, 64)?:
         message.push_text(allocator, "coven: private CI service returned HTTP ")?
         message.push_u64(allocator, code)?
         message.push_text(allocator, "\n")?
-        return Ok(move message)
+        return Ok(message)
 
 fn run(bundle: &File<Read>, input: &Console<Read>, tools: &Exec, args: &Args, allocator: &Allocator) -> Result<String, U64>:
     if args.count() != 7:
@@ -74,7 +74,7 @@ fn run(bundle: &File<Read>, input: &Console<Read>, tools: &Exec, args: &Args, al
             return Err(1)
         using token: String = read_token(input, allocator)?:
             let capacity: U64 = if stage: 1048576 else: 0
-            using var bytes: Vec<U8> = Vec.filled(allocator, capacity, 0)?:
+            using mut bytes: Vec<U8> = Vec.filled(allocator, capacity, 0)?:
                 let Ok(length) = bundle.read_to_end_into(bytes.as_mut_slice()) else Err(reason):
                     return Err(1)
                 return with_bundle(tools, args, &token, stage, bytes.as_slice().part(0, length), allocator)
@@ -91,15 +91,15 @@ fn with_bundle(tools: &Exec, args: &Args, token: &String, stage: Bool, body: &[U
 fn argument(args: &Args, index: U64, allocator: &Allocator) -> Result<String, U64>:
     let Ok(value): String = args.get(allocator, index) else Err(reason):
         return Err(1)
-    return Ok(move value)
+    return Ok(value)
 
 fn read_token(input: &Console<Read>, allocator: &Allocator) -> Result<String, U64>:
-    using var bytes: Vec<U8> = Vec.filled(allocator, 8194, 0)?:
+    using mut bytes: Vec<U8> = Vec.filled(allocator, 8194, 0)?:
         return capture_token(input, bytes.as_mut_slice(), allocator)
 
 fn capture_token(input: &Console<Read>, bytes: &mut [U8], allocator: &Allocator) -> Result<String, U64>:
-    var length: U64 = 0
-    var next = input.next_byte()
+    let mut length: U64 = 0
+    let mut next = input.next_byte()
     while next <= 255:
         if length == 8194:
             return Err(1)
@@ -161,7 +161,7 @@ fn exchange(tools: &Exec, args: &Args, token: &String, name: Span, digest: &Stri
             return Err(1)
         if !parsed.is_https():
             return Err(1)
-        using var endpoint: String = String.with_capacity(allocator, 259)?:
+        using mut endpoint: String = String.with_capacity(allocator, 259)?:
             endpoint.push_utf8_slice(allocator, parsed.hostname().as_bytes())?
             endpoint.push_text(allocator, ":")?
             endpoint.push_u64(allocator, parsed.port())?
@@ -177,15 +177,15 @@ fn request_to(tools: &Exec, origin: &String, endpoint: &String, ca: &String, pin
     return request(tools, &server, key, token, name, digest, route, body, allocator)
 
 fn request(tools: &Exec, server: &Server, key: &String, token: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
-    using var challenge: String = request_prefix(server, "/v1/ci/challenge", 0, allocator)?:
+    using mut challenge: String = request_prefix(server, "/v1/ci/challenge", 0, allocator)?:
         challenge.push_text(allocator, "}\n")?
         using response: String = post(tools, server, &challenge, body.part(0, 0), allocator)?:
             let parsed = parse_release_json(&response, allocator)?
             let found = nonce_from(&parsed, allocator)
             parsed.discard()
-            let Ok(nonce): String = move found else Err(reason):
+            let Ok(nonce): String = found else Err(reason):
                 return Err(reason)
-            using captured: String = move nonce:
+            using captured: String = nonce:
                 return signed_request(tools, server, key, token, &captured, name, digest, route, body, allocator)
 
 fn nonce_from(reply: &Json, allocator: &Allocator) -> Result<String, U64>:
@@ -198,7 +198,7 @@ fn nonce_from(reply: &Json, allocator: &Allocator) -> Result<String, U64>:
     return Err(1)
 
 fn request_prefix(server: &Server, route: Text, size: U64, allocator: &Allocator) -> Result<String, U64>:
-    using var header: String = String.with_capacity(allocator, 512)?:
+    using mut header: String = String.with_capacity(allocator, 512)?:
         header.push_text(allocator, "{\"ca_pin\":\"")?
         header.push_string(allocator, server.pin)?
         header.push_text(allocator, "\",\"origin\":\"")?
@@ -207,10 +207,10 @@ fn request_prefix(server: &Server, route: Text, size: U64, allocator: &Allocator
         header.push_text(allocator, route)?
         header.push_text(allocator, "\",\"body_size\":")?
         header.push_u64(allocator, size)?
-        return Ok(move header)
+        return Ok(header)
 
 fn signed_request(tools: &Exec, server: &Server, key: &String, token: &String, nonce: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
-    using var header: String = request_prefix(server, route, body.len(), allocator)?:
+    using mut header: String = request_prefix(server, route, body.len(), allocator)?:
         header.push_text(allocator, ",\"token\":\"")?
         header.push_string(allocator, token)?
         header.push_text(allocator, "\",\"nonce\":\"")?
@@ -235,7 +235,7 @@ fn signed_request(tools: &Exec, server: &Server, key: &String, token: &String, n
                 let parsed = parse_release_json(&reply, allocator)?
                 let result = release_json(&parsed, allocator)
                 parsed.discard()
-                return move result
+                return result
 
 fn post(tools: &Exec, server: &Server, request: &String, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
     let transport = tools.command("ci-post-native").arg("--ca-file").arg_string(server.ca)
@@ -253,10 +253,10 @@ fn verified_reply(wire: Span, pin: Span, allocator: &Allocator) -> Result<String
     return frame.tail.to_string(allocator)
 
 fn read_worker(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
-    let Ok(run): Run = move result else Err(reason):
+    let Ok(run): Run = result else Err(reason):
         return Err(1)
     if run.code() != 0 || run.raw_err_byte() != 256:
         return Err(1)
     let Ok(reply): String = run.read_text(allocator) else Err(reason):
         return Err(1)
-    return Ok(move reply)
+    return Ok(reply)

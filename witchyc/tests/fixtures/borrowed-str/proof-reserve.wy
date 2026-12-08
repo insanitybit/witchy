@@ -13,9 +13,9 @@ fn rebuild(allocator: &Allocator, requested: U64) -> Result<Vec<U8>, U64>:
         auto
     match Vec.with_capacity(allocator, 0):
         Ok(empty):
-            var vector = move empty
+            let mut vector = empty
             let _ = vector.reserve_utf8_mut(allocator, requested)
-            return Ok(move vector)
+            return Ok(vector)
         Err(code):
             return Err(code)
 

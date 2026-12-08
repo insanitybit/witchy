@@ -23,7 +23,7 @@ fn mud(at: U64) -> Bool:
 fn relax(distance: &mut Vec<U64>, queue: &mut Deque<U64>, allocator: &Allocator, from: U64, to: U64) -> Bool:
     if wall(to):
         return true
-    var cost: U64 = 0
+    let mut cost: U64 = 0
     if mud(to):
         cost = 1
     let reached = distance[from] + cost
@@ -56,16 +56,16 @@ fn main(console: Console<Write>, allocator: Allocator):
     let cells = CELLS
     let table: Result<Vec<U64>, U64> = Vec.filled(&allocator, cells, FAR)
     let made: Result<Deque<U64>, U64> = Deque.new(&allocator, 0)
-    match move table:
+    match table:
         Ok(filled):
-            var distance = move filled
-            match move made:
+            let mut distance = filled
+            match made:
                 Ok(empty):
-                    var queue = move empty
+                    let mut queue = empty
                     distance[0] = 0
                     if queue.push_back(&allocator, 0).is_ok() && search(&mut distance, &mut queue, &allocator):
                         console.print_int(distance[cells - 1])
-                        var reached: U64 = 0
+                        let mut reached: U64 = 0
                         for at in 0..cells:
                             if distance[at] < FAR:
                                 reached += 1
@@ -79,7 +79,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             distance.close()
         Err(code):
             console.print_int(902)
-            match move made:
+            match made:
                 Ok(spare):
                     spare.close()
                 Err(other):

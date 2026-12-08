@@ -17,7 +17,7 @@ type Reply:
 
 impl Discard for Command:
     fn discard(self: Command):
-        match move self:
+        match self:
             Add(amount):
                 return
             Read:
@@ -25,16 +25,16 @@ impl Discard for Command:
 
 impl Discard for Reply:
     fn discard(self: Reply):
-        match move self:
+        match self:
             Total(now):
                 return
 
 fn client(port: Port<Command, Reply>, amount: U64) -> U64 suspends:
-    var mine = move port
-    var seen: U64 = 0
+    let mut mine = port
+    let mut seen: U64 = 0
     match mine.call(Add(amount)):
         Ok(reply):
-            match move reply:
+            match reply:
                 Total(now):
                     seen = now
         Err(why):
@@ -43,32 +43,32 @@ fn client(port: Port<Command, Reply>, amount: U64) -> U64 suspends:
     return seen
 
 fn serve(own: &Allocator) -> Result<U64, U64> suspends:
-    var world: U64 = 0
-    using var desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
-        using var group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
+    let mut world: U64 = 0
+    using mut desk: Exchange<Command, Reply> = Exchange.new(own, 2)?:
+        using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
             for k in 1..5:
                 let Ok(port): Port<Command, Reply> = desk.port(own) else Err(code):
                     return Err(2)
-                let Ok(child): Handle = group.spawn(fn() -> U64: client(move port, k)) else Err(refused):
+                let Ok(child): Handle = group.spawn(fn() -> U64: client(port, k)) else Err(refused):
                     return Err(3)
-            var served: U64 = 0
+            let mut served: U64 = 0
             while served < 4:
                 let Ok(pair): (Ticket, Command) = desk.next() else Err(why):
                     return Err(4)
-                let (ticket, command) = move pair
-                match move command:
+                let (ticket, command) = pair
+                match command:
                     Add(amount):
                         world += amount
                     Read:
                         world = world
                 desk.reply(ticket, Total(world))
                 served += 1
-            var sum: U64 = 0
+            let mut sum: U64 = 0
             while group.len() > 0:
                 match group.next():
                     Ok(pair):
-                        let (handle, ended) = move pair
-                        match move ended:
+                        let (handle, ended) = pair
+                        match ended:
                             Completed(value):
                                 sum += value
                             Unstarted:
@@ -86,7 +86,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 16384, 16, fn() -> (): all(move own)):
+    match run_local(&allocator, 16384, 16, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

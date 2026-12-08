@@ -9,12 +9,12 @@ sealed type Matrix:
 impl Matrix:
     // `height` rows of `width` zeros. Err(1): no room.
     fn zero(allocator: &Allocator, height: U64, width: U64) -> Result<Matrix, U64>:
-        var rows: Vec<Vec<U64>> = Vec.with_capacity(allocator, height)?
+        let mut rows: Vec<Vec<U64>> = Vec.with_capacity(allocator, height)?
         for step in 0..height:
             let made: Result<Vec<U64>, U64> = Vec.filled(allocator, width, 0)
-            match move made:
+            match made:
                 Ok(row):
-                    match rows.push_mut(allocator, move row):
+                    match rows.push_mut(allocator, row):
                         Ok(done):
                             continue
                         Err(back):
@@ -24,7 +24,7 @@ impl Matrix:
                 Err(reason):
                     rows.discard()
                     return Err(1)
-        return Ok(Matrix(move rows, width))
+        return Ok(Matrix(rows, width))
 
     fn height(self: &Matrix) -> U64:
         return self.rows.len()
@@ -50,14 +50,14 @@ impl Matrix:
     fn times(self: &Matrix, other: &Matrix, allocator: &Allocator) -> Result<Matrix, U64>:
         if self.width != other.height():
             return Err(2)
-        var out = Matrix.zero(allocator, self.height(), other.width)?
+        let mut out = Matrix.zero(allocator, self.height(), other.width)?
         for row in 0..self.height():
             for column in 0..other.width:
-                var sum: U64 = 0
+                let mut sum: U64 = 0
                 for step in 0..self.width:
                     sum += self.get(row, step) * other.get(step, column)
                 out.set(row, column, sum)
-        return Ok(move out)
+        return Ok(out)
 
     fn print(self: &Matrix, console: &Console<Write>):
         for cells in &self.rows:
@@ -66,20 +66,20 @@ impl Matrix:
             console.line("")
 
     fn close(self: Matrix):
-        let Matrix(rows, width) = move self
+        let Matrix(rows, width) = self
         rows.discard()
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Matrix, U64> = Matrix.zero(&allocator, 2, 3)
-    var left = match move made:
+    let mut left = match made:
         Ok(matrix):
-            move matrix
+            matrix
         Err(reason):
             return
     let again: Result<Matrix, U64> = Matrix.zero(&allocator, 3, 2)
-    var right = match move again:
+    let mut right = match again:
         Ok(matrix):
-            move matrix
+            matrix
         Err(reason):
             left.close()
             return

@@ -13,11 +13,11 @@ type Label:
 
 fn letter(allocator: &Allocator, scalar: U64) -> Option<String>:
     let made: Result<String, U64> = String.new(allocator)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         return None
     match empty.push_scalar(allocator, scalar):
         Ok(text):
-            return Some(move text)
+            return Some(text)
         Err(back):
             back.close()
             return None
@@ -29,12 +29,12 @@ fn label(allocator: &Allocator, scalar: U64) -> Label:
         return Numbered(scalar)
     match letter(allocator, scalar):
         Some(text):
-            return Named(move text)
+            return Named(text)
         None:
             return Blank
 
 fn show(console: &Console<Write>, value: Label):
-    match move value:
+    match value:
         Named(text):
             console.print_int(text.byte_len())
             text.close()

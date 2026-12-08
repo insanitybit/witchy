@@ -24,7 +24,7 @@ fn main(console: Console<Write>):
     console.print_int(product(18446744073709551615, 1))
     console.print_int(U8.to_u64(bytes(200, 55)))
     console.print_int(nested(5, 6, 9, 2))
-    var total: U64 = 10
+    let mut total: U64 = 10
     total += 5
     total -= 15
     total = total * 3

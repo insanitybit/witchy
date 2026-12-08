@@ -8,7 +8,7 @@ fn requested_capacity(size: U64) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         unreachable
     let Ok(spare) = empty.reserve(&allocator, 2) else Err(kept):
         kept.close()

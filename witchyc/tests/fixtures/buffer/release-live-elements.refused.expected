@@ -1,1 +1,1 @@
-this function's proof did not go through: what `memory.release_allocation(move storage, capacity)` requires
+this function's proof did not go through: what `memory.release_allocation(storage, capacity)` requires

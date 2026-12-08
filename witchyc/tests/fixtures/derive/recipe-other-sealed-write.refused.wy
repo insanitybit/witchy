@@ -14,6 +14,6 @@ type T derive(stale.Idx):
     s: Vault
 
 fn main(console: Console<Write>):
-    var t = T(s: Vault(xs: [1, 2], n: 0))
+    let mut t = T(s: Vault(xs: [1, 2], n: 0))
     t.poke()
     console.print("${reveal(&t.s)}")

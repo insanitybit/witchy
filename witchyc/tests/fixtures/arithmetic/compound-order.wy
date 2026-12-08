@@ -16,7 +16,7 @@ fn bumped(x: U64) -> U64:
     ensures result == x + 1
     proof:
         auto
-    var n = x
+    let mut n = x
     n += reset(&mut n)
     return n
 

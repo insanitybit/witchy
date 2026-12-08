@@ -7,7 +7,7 @@ type W:
 fn main(console: Console<Write>):
     let a: [U64; 4] = [1, 2, 3, 4]
     let whole = a.slice()
-    var w = W(whole)
+    let mut w = W(whole)
     for x in w.s:
         console.print_int(*x)
         w = W(whole.part(2, 4))

@@ -4,10 +4,10 @@ import simd
 import console
 
 fn main(console: Console<Write>):
-    var errors: U64 = 0
+    let mut errors: U64 = 0
     for mask in 0..65536:
-        var low: U64 = 0
-        var high: U64 = 0
+        let mut low: U64 = 0
+        let mut high: U64 = 0
         for lane in 0..8:
             if (mask & (1 << lane)) != 0:
                 low = low | (165 << (lane * 8))

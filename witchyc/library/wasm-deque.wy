@@ -40,15 +40,15 @@ impl<T: Any> Deque<T>:
         let capacity = (*deque).capacity
         if length < capacity:
             let room: U64 = capacity - (*deque).head
-            var at: U64 = 0
+            let mut at: U64 = 0
             if length < room:
                 at = (*deque).head + length
             else:
                 at = length - room
-            memory.init_unchecked(&mut (*deque).data, at, move item)
+            memory.init_unchecked(&mut (*deque).data, at, item)
             (*deque).length = Usize.checked(length + 1)
             return Ok(())
-        return Err(move item)
+        return Err(item)
 
     // Put in at the front. Err: no room, and the item comes back.
     pub fn push_front_mut(deque: &mut Deque<T>, item: T) -> Result<(), T>:
@@ -65,16 +65,16 @@ impl<T: Any> Deque<T>:
         let length: U64 = (*deque).length
         let capacity = (*deque).capacity
         if length < capacity:
-            var at: U64 = 0
+            let mut at: U64 = 0
             if (*deque).head == 0:
                 at = capacity - 1
             else:
                 at = (*deque).head - 1
-            memory.init_unchecked(&mut (*deque).data, at, move item)
+            memory.init_unchecked(&mut (*deque).data, at, item)
             (*deque).head = Usize.checked(at)
             (*deque).length = Usize.checked(length + 1)
             return Ok(())
-        return Err(move item)
+        return Err(item)
 
     // Take the front element out. Err(2): the deque is empty.
     pub fn pop_front_mut(deque: &mut Deque<T>) -> Result<T, U64>:
@@ -98,7 +98,7 @@ impl<T: Any> Deque<T>:
         else:
             (*deque).head = 0
         (*deque).length = Usize.checked(length - 1)
-        return Ok(move item)
+        return Ok(item)
 
     // Take the back element out. Err(2): the deque is empty.
     pub fn pop_back_mut(deque: &mut Deque<T>) -> Result<T, U64>:
@@ -117,14 +117,14 @@ impl<T: Any> Deque<T>:
             return Err(2)
         let last = length - 1
         let room: U64 = (*deque).capacity - (*deque).head
-        var at: U64 = 0
+        let mut at: U64 = 0
         if last < room:
             at = (*deque).head + last
         else:
             at = last - room
         let item = memory.take_unchecked(&mut (*deque).data, at)
         (*deque).length = Usize.checked(last)
-        return Ok(move item)
+        return Ok(item)
 
 impl<T> Deque<T>:
     // A copy of the element `index` places from the front. Err(1): there is none.
@@ -140,7 +140,7 @@ impl<T> Deque<T>:
             auto
         if index < (*deque).length:
             let room: U64 = (*deque).capacity - (*deque).head
-            var at: U64 = 0
+            let mut at: U64 = 0
             if index < room:
                 at = (*deque).head + index
             else:
@@ -162,7 +162,7 @@ impl<T: Any> Deque<T>:
             auto
         if index < (*deque).length:
             let room: U64 = (*deque).capacity - (*deque).head
-            var at: U64 = 0
+            let mut at: U64 = 0
             if index < room:
                 at = (*deque).head + index
             else:
@@ -182,9 +182,9 @@ impl<T: Any> Deque<T>:
         proof:
             auto
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
-        match move allocation:
+        match allocation:
             Ok(buffer):
-                return Ok(Deque(move buffer, 0, 0, Usize.checked(requested)))
+                return Ok(Deque(buffer, 0, 0, Usize.checked(requested)))
             Err(allocation_error):
                 return Err(allocation_error)
 
@@ -202,9 +202,9 @@ impl<T: Any> Deque<T>:
         proof:
             auto
         if input.length != 0:
-            return Err(move input)
+            return Err(input)
         let capacity = input.capacity
-        memory.release_allocation(move input.data, capacity)
+        memory.release_allocation(input.data, capacity)
         return Ok(())
 
     // Room for at least `requested` values, in a new allocation if this one is smaller.
@@ -212,32 +212,32 @@ impl<T: Any> Deque<T>:
     // Err: no allocation; the deque comes back as it was.
     pub fn reserve(input: Deque<T>, allocator: &Allocator, requested: U64) -> Result<Deque<T>, Deque<T>>:
         if requested <= input.capacity():
-            return Ok(move input)
+            return Ok(input)
         let allocation: Result<Deque<T>, U64> = Deque.new(allocator, requested)
-        match move allocation:
+        match allocation:
             Ok(made):
-                return Ok(Deque.refill(move input, move made))
+                return Ok(Deque.refill(input, made))
             Err(code):
-                return Err(move input)
+                return Err(input)
 
     // Move every value of `from` to the back of `into`, which has room for them, and
     // release `from`.
     pub fn refill(from: Deque<T>, into: Deque<T>) -> Deque<T>:
-        var grown = move into
-        var previous = move from
+        let mut grown = into
+        let mut previous = from
         while true:
             match previous.pop_front_mut():
                 Ok(item):
-                    match grown.push_back_mut(move item):
+                    match grown.push_back_mut(item):
                         Ok:
                             continue
                         Err(back):
                             unreachable
                 Err(code):
                     break
-        match Deque.try_release(move previous):
+        match Deque.try_release(previous):
             Ok:
-                return move grown
+                return grown
             Err(back):
                 unreachable
 
@@ -245,7 +245,7 @@ impl<T: Any> Deque<T>:
     // Release a deque that holds nothing. One that holds something is a mistake in the
     // program, and the run stops with a trap; `close` is the call for a full one.
     pub fn release_empty(input: Deque<T>):
-        match Deque.try_release(move input):
+        match Deque.try_release(input):
             Ok:
                 return
             Err(back):
@@ -258,18 +258,18 @@ impl<T: Any> Deque<T>:
             return Ok(())
         // An empty deque stands where the real one was while `reserve` holds it by value.
         let made: Result<Deque<T>, U64> = Deque.new(allocator, 0)
-        match move made:
+        match made:
             Ok(empty):
-                var held = move empty
+                let mut held = empty
                 memory.exchange(deque, &mut held)
                 match held.reserve(allocator, requested):
                     Ok(grown):
-                        var back = move grown
+                        let mut back = grown
                         memory.exchange(deque, &mut back)
                         back.release_empty()
                         return Ok(())
                     Err(original):
-                        var back = move original
+                        let mut back = original
                         memory.exchange(deque, &mut back)
                         back.release_empty()
                         return Err(1)
@@ -289,14 +289,14 @@ impl<T: Any> Deque<T>:
     // Add `item` at the back, growing if full. Err: no room, and the item comes back.
     pub fn push_back(deque: &mut Deque<T>, allocator: &Allocator, item: T) -> Result<(), T>:
         if let Err(_) = deque.room_mut(allocator):
-            return Err(move item)
-        return deque.push_back_mut(move item)
+            return Err(item)
+        return deque.push_back_mut(item)
 
     // Add `item` at the front, growing if full. Err: no room, and the item comes back.
     pub fn push_front(deque: &mut Deque<T>, allocator: &Allocator, item: T) -> Result<(), T>:
         if let Err(_) = deque.room_mut(allocator):
-            return Err(move item)
-        return deque.push_front_mut(move item)
+            return Err(item)
+        return deque.push_front_mut(item)
 
 // Empty the `length` cells that start at `head` and run on round the end.
 fn memory_take_wrapped<T>(buffer: &mut Allocation<T>, head: U64, length: U64, capacity: U64):
@@ -324,15 +324,15 @@ impl<T> Deque<T>:
         let head = input.head
         let length = input.length
         let capacity = input.capacity
-        var buffer = move input.data
+        let mut buffer = input.data
         memory_take_wrapped(&mut buffer, head, length, capacity)
-        memory.release_allocation(move buffer, capacity)
+        memory.release_allocation(buffer, capacity)
 
 // A deque of owners: each value is taken off the front and discarded, then the
 // empty deque is released.
 impl<T: Any + Discard> Discard for Deque<T>:
     fn discard(self: Deque<T>):
-        var rest = move self
+        let mut rest = self
         while true:
             match rest.pop_front_mut():
                 Ok(item):

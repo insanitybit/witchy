@@ -10,10 +10,10 @@ fn has_first(items: &Vec<U64>) -> Bool:
             return false
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 8)
-    let Ok(empty) = move made else Err(code):
+    let Ok(empty) = made else Err(code):
         console.print_int(code)
         return
-    var items = move empty
+    let mut items = empty
     if has_first(&items):
         console.print_int(1)
-    Vec.close(move items)
+    Vec.close(items)

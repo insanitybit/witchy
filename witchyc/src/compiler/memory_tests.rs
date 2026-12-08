@@ -129,7 +129,7 @@ const COPY_LOOP:&str=r#"fn transfer<T>(source: &Allocation<T>, target: &mut Allo
             true
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < count:
         invariant index <= count
         invariant memory.same_prefix(target, source, index)
@@ -153,7 +153,7 @@ fn copy_loop_has_two_real_foci_and_inductive_current_state_obligations(){
 fn loop_invariants_require_proof_and_supported_mutation_guard_and_snapshot_context(){
     let unproved="fn bad<T>(source: &Allocation<T>, count: U64):\n    while false:\n        invariant count == count\n        let unused = count\nfn main():\n    return\n";
     assert!(prepared(unproved).err().unwrap().message.contains("loop invariants require"));
-    for changed in [COPY_LOOP.replace("    var index: U64 = 0","    var flag = true\n    var index: U64 = 0"),COPY_LOOP.replace("invariant index <= count","invariant index == old(index)"),COPY_LOOP.replace("        let item = memory.get_unchecked(source, index)","        while false:\n            invariant true\n            let unused = count\n        let item = memory.get_unchecked(source, index)")]{
+    for changed in [COPY_LOOP.replace("    let mut index: U64 = 0","    let mut flag = true\n    let mut index: U64 = 0"),COPY_LOOP.replace("invariant index <= count","invariant index == old(index)"),COPY_LOOP.replace("        let item = memory.get_unchecked(source, index)","        while false:\n            invariant true\n            let unused = count\n        let item = memory.get_unchecked(source, index)")]{
         assert_eq!(prepared(&format!("{changed}fn main():\n    return\n")).err().unwrap().code,"W0401");
     }
     let guard="fn change(index: &mut U64) -> Bool:\n    *index += 1\n    return true\n";
@@ -174,7 +174,7 @@ const CLEAR_LOOP:&str=r#"fn clear_cells<T>(buffer: &mut Allocation<T>, used: U64
     ensures memory.capacity(buffer) == memory.capacity(old(buffer))
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < used:
         invariant index <= used
         invariant memory.empty_range(buffer, 0, index)

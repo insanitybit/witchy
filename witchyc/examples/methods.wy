@@ -11,7 +11,7 @@ type Wrapper<T>:
 
 impl<T> Wrapper<T>:
     fn get(self: Wrapper<T>) -> T:
-        return move self.value
+        return self.value
 
 fn make_counter() -> Counter:
     return Counter(7)
@@ -19,4 +19,4 @@ fn make_counter() -> Counter:
 fn main(console: Console<Write>):
     console.print_int(make_counter().get())
     console.print_int(Wrapper(42).get())
-    discard(move console)
+    discard(console)

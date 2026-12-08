@@ -10,7 +10,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let memory: U64 = 3
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var v = move made
+    let mut v = made
     let _ = v.push_mut(&allocator, twice(memory))
     match v.get(0):
         Ok(n):

@@ -27,7 +27,7 @@ fn check_spec(body: &Json) -> Result<(), FreshnessError>:
     if bytes.len() < 5 || bytes[0] != '1' || bytes[1] != '.':
         return Err(UnsupportedSpec)
     // The Coven profile accepts the numeric 1.MINOR.PATCH family.
-    var start: U64 = 2
+    let mut start: U64 = 2
     for i in 2..bytes.len():
         if bytes[i] == '.':
             if start != 2 || !valid_component(bytes.part(start, i)):

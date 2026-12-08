@@ -11,15 +11,15 @@ fn keep(file: File<Write>):
 
 fn worker(file: File<Write>) suspends:
     let word = pause_for(0)
-    let cleanup = fn() -> (): keep(move file)
+    let cleanup = fn() -> (): keep(file)
     cleanup.call_once()
 
 fn main(console: Console<Write>, allocator: Allocator, dir: Dir):
     let Ok(file): File<Write> = dir.create("kept.txt") else Err(error):
         return
-    match Task.spawn(&allocator, 4096, worker, move file):
+    match Task.spawn(&allocator, 4096, worker, file):
         Ok(task):
-            var running = move task
+            let mut running = task
             let first = running.step()
             let told = running.cancel()
             running.close()

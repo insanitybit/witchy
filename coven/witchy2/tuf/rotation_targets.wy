@@ -29,7 +29,7 @@ fn add_old_targets(targets: &Json, pins: &mut Vec<String>, allocator: &Allocator
                 let pin = item.text()?
                 if !contains_pin(pins, pin):
                     let copy = String.from_utf8_bytes(allocator, pin.as_bytes())?
-                    store_pin(pins, move copy, allocator)?
+                    store_pin(pins, copy, allocator)?
             return Ok(())
         _:
             return Err(1)
@@ -41,7 +41,7 @@ fn contains_pin(pins: &Vec<String>, expected: &String) -> Bool:
     return false
 
 fn store_pin(pins: &mut Vec<String>, pin: String, allocator: &Allocator) -> Result<(), U64>:
-    if let Err(unused) = pins.push_mut(allocator, move pin):
+    if let Err(unused) = pins.push_mut(allocator, pin):
         unused.close()
         return Err(1)
     return Ok(())
@@ -62,7 +62,7 @@ fn retain(source: &Dir<Read>, trust: &ReleaseTrust, archived: &Vec<String>, fres
 
 fn read_target(source: &Dir<Read>, index: U64, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 32)?
-    var path = move empty
+    let mut path = empty
     if let Err(code) = path.push_text(allocator, "target-"):
         path.close()
         return Err(code)
@@ -71,9 +71,9 @@ fn read_target(source: &Dir<Read>, index: U64, allocator: &Allocator) -> Result<
         return Err(code)
     let read = read_text_object(source, &path, 2097152, allocator)
     path.close()
-    let Ok(bundle): String = move read else Err(reason):
+    let Ok(bundle): String = read else Err(reason):
         return Err(22)
-    return Ok(move bundle)
+    return Ok(bundle)
 
 fn retain_target(bundle: &String, trust: &ReleaseTrust, archived: &Vec<String>, fresh: &mut Vec<String>, empty: &String, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let pin = digest_text(bundle.as_bytes(), allocator)?
@@ -87,4 +87,4 @@ fn retain_target(bundle: &String, trust: &ReleaseTrust, archived: &Vec<String>, 
         pin.close()
         return Err(22)
     package.close()
-    return store_pin(fresh, move pin, allocator)
+    return store_pin(fresh, pin, allocator)

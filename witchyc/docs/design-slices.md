@@ -43,7 +43,7 @@ it.
 
 ## `&mut [T]`
 
-A unique slice lends what it was made from uniquely: `a.slice_mut()` (a named `var` array),
+A unique slice lends what it was made from uniquely: `a.slice_mut()` (a named `let mut` array),
 `v.as_mut_slice()` (a Vec, through the proved `memory.slice_mut_unchecked`, the same
 precondition as the shared form). Through it:
 

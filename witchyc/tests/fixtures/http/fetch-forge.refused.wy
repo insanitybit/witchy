@@ -2,4 +2,4 @@
 import http
 
 fn main(net: Net):
-    let wide = Fetch(move net, "10.0.0.1:22", "anything")
+    let wide = Fetch(net, "10.0.0.1:22", "anything")

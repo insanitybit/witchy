@@ -10,10 +10,10 @@ import text
 fn main(source: Dir<Read>, destination: File<Write>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
     let framed = read_result(&source, &allocator)
     source.close()
-    let Ok(result) = move framed else Err(_):
+    let Ok(result) = framed else Err(_):
         destination.abandon()
         return Err(1)
-    using wire: String = move result:
+    using wire: String = result:
         let verified = stage(wire.span(), &destination, &err, &allocator)
         let Ok(receipt) = verified else Err(code):
             destination.abandon()
@@ -30,7 +30,7 @@ fn read_result(source: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>
         return Err(1)
     let Ok(wire) = input.read_text_bounded(allocator, 262656) else Err(_):
         return Err(1)
-    return Ok(move wire)
+    return Ok(wire)
 
 fn stage(wire: Span, destination: &File<Write>, err: &Stderr, allocator: &Allocator) -> Result<Span, U64>:
     borrows Ok from wire

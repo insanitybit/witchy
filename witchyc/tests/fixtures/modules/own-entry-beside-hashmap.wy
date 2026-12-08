@@ -11,7 +11,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let mine = Entry(5)
     match HashMap.new(&allocator, 4):
         Ok(start):
-            var map: HashMap<U64, U64> = move start
+            let mut map: HashMap<U64, U64> = start
             match map.insert(1, 10):
                 Ok:
                     console.print_int(1)

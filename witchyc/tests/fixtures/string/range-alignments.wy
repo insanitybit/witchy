@@ -12,13 +12,13 @@ fn check(text: &String, length: U64) -> U64:
     return 0
 
 fn round(allocator: &Allocator, length: U64) -> Result<U64, U64>:
-    var bad: U64 = 0
-    using var source: String = String.new(allocator)?:
+    let mut bad: U64 = 0
+    using mut source: String = String.new(allocator)?:
         for at in 0..length:
             let _ = source.push(allocator, 97 + at % 26)
-        using var neighbour: String = String.new(allocator)?:
+        using mut neighbour: String = String.new(allocator)?:
             let _ = neighbour.push_text(allocator, "neighbour")
-            using var copy: String = String.new(allocator)?:
+            using mut copy: String = String.new(allocator)?:
                 let _ = copy.push_string(allocator, &source)
                 bad += check(&source, length) + check(&copy, length)
                 let _ = copy.push_string(allocator, &source)
@@ -29,7 +29,7 @@ fn round(allocator: &Allocator, length: U64) -> Result<U64, U64>:
     return Ok(bad)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var bad: U64 = 0
+    let mut bad: U64 = 0
     for length in 0..200:
         match round(&allocator, length):
             Ok(count):

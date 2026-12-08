@@ -25,14 +25,14 @@ fn main(console: Console<Write>, allocator: Allocator, input: Console<Read>, bun
         let closed = bundle.raw_close()
         say(&console, "refused: out of memory\n")
         return
-    var bytes = move bytes_made
+    let mut bytes = bytes_made
     let Ok(digest_made): Vec<U8> = Vec.filled(&allocator, 48, 0) else Err(code):
         let closed = bundle.raw_close()
         bytes.close()
         say(&console, "refused: out of memory\n")
         return
-    var digest = move digest_made
-    let length = read_into(move bundle, &mut bytes, 0, package_bound() + 1)
+    let mut digest = digest_made
+    let length = read_into(bundle, &mut bytes, 0, package_bound() + 1)
     let hashed = length <= package_bound() && digest_of(&bytes, length, &mut digest)
     publish(&console, &bytes, length, hashed, digest.as_slice(), &slot, &record)
     digest.close()
@@ -63,7 +63,7 @@ fn publish(console: &Console<Write>, bytes: &Vec<U8>, length: U64, hashed: Bool,
         return
     // The claim. Its contents are staged too: a reader sees no digest or the whole of it. The
     // host reports a name already there when the file is opened or when it is finished.
-    var claimed: U64 = 0
+    let mut claimed: U64 = 0
     match create_new(slot, "digest"):
         Ok(claim):
             match write_digest(&claim, digest):
@@ -86,7 +86,7 @@ fn publish(console: &Console<Write>, bytes: &Vec<U8>, length: U64, hashed: Bool,
             staged.raw_abandon()
             say(console, "refused: the version is claimed and its digest cannot be read\n")
             return
-        if holds_digest(move existing, digest):
+        if holds_digest(existing, digest):
             let kept_package = staged_package.raw_close()
             let kept_source = staged.raw_close()
             if kept_package != 0 || kept_source != 0:

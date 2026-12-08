@@ -23,7 +23,7 @@ pub fn review_generation(source: &Dir<Read>, root: &TrustedRoot, timestamp: &Str
     let recorded = parse_fetch_floor(floor.metadata, allocator)?
     let result = verify_mirror(source, root, timestamp, recorded.history(), reserved, checkpoint, now, allocator)
     recorded.close()
-    return move result
+    return result
 
 fn verify_mirror(source: &Dir<Read>, root: &TrustedRoot, timestamp: &String, history: History, reserved: &[U8], checkpoint: ReviewCheckpoint, now: U64, allocator: &Allocator) -> Result<ReviewGeneration, U64>:
     let Ok(stamp): Metadata = parse_metadata(timestamp, allocator, Timestamp) else Err(error):
@@ -35,11 +35,11 @@ fn verify_mirror(source: &Dir<Read>, root: &TrustedRoot, timestamp: &String, his
         return Err(1)
     let read = read_text_object(source, &path, 2097152, allocator)
     path.close()
-    let Ok(snapshot): String = move read else Err(error):
+    let Ok(snapshot): String = read else Err(error):
         return Err(1)
     let verified = with_snapshot(source, root, timestamp, &snapshot, &snapshot_ref, history, reserved, checkpoint, now, allocator)
     snapshot.close()
-    return move verified
+    return verified
 
 fn snapshot_link(root: &TrustedRoot, stamp: &Metadata, now: U64, allocator: &Allocator) -> Result<MetadataReference, U64>:
     if let Err(error) = authenticated(root, stamp, now, allocator):
@@ -58,11 +58,11 @@ fn with_snapshot(source: &Dir<Read>, root: &TrustedRoot, timestamp: &String, wir
         return Err(1)
     let read = read_text_object(source, &path, 2097152, allocator)
     path.close()
-    let Ok(targets): String = move read else Err(error):
+    let Ok(targets): String = read else Err(error):
         return Err(1)
     let verified = verify_reserved_generation(root, timestamp, wire, &targets, history, now, reserved, allocator)
     targets.close()
-    let Ok(generation): VerifiedTopLevel = move verified else Err(error):
+    let Ok(generation): VerifiedTopLevel = verified else Err(error):
         if let MetadataRollback = error:
             return Err(2)
         return Err(1)
@@ -70,7 +70,7 @@ fn with_snapshot(source: &Dir<Read>, root: &TrustedRoot, timestamp: &String, wir
     let Ok(size): U64 = saved else Err(code):
         generation.close()
         return Err(code)
-    return Ok(ReviewGeneration(move generation, size))
+    return Ok(ReviewGeneration(generation, size))
 
 fn targets_link(root: &TrustedRoot, snapshot: &Metadata, now: U64, allocator: &Allocator) -> Result<MetadataReference, U64>:
     if let Err(error) = authenticated(root, snapshot, now, allocator):
@@ -81,7 +81,7 @@ fn targets_link(root: &TrustedRoot, snapshot: &Metadata, now: U64, allocator: &A
 
 fn write_checkpoint(checkpoint: ReviewCheckpoint, timestamp: &String, snapshot: &String, allocator: &Allocator) -> Result<U64, U64>:
     let empty = String.with_capacity(allocator, 128)?
-    var header = move empty
+    let mut header = empty
     let result = prepare_header(&mut header, checkpoint.version, checkpoint.pin, timestamp.byte_len(), allocator)
     let written = write_metadata(result, checkpoint.destination, &header, timestamp, snapshot)
     header.close()

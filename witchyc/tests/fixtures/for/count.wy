@@ -15,7 +15,7 @@ impl Triple:
         return Err(index)
 
 fn sum(low: U64, high: U64) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for value in low..high:
         total += value
     return total

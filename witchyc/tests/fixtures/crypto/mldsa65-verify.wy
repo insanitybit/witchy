@@ -11,8 +11,8 @@ import vec
 fn load(dir: &Dir<Read>, bytes: &mut Vec<U8>, name: Text, at: U64, end: U64) -> U64:
     let Ok(file): File<Read> = dir.open(name) else Err(error):
         return 0
-    var next = at
-    var more = true
+    let mut next = at
+    let mut more = true
     while more && next < end:
         let count = file.read_some(bytes.as_mut_slice().part(next, end))
         next += count
@@ -51,7 +51,7 @@ fn check(console: &Console<Write>, all: &mut Vec<U8>):
 fn main(console: Console<Write>, allocator: Allocator, kat: Dir<Read>):
     let Ok(made): Vec<U8> = Vec.filled(&allocator, 5297, 0) else Err(code):
         return
-    var all = move made
+    let mut all = made
     let read = load(&kat, &mut all, "public-key.bin", 0, 1952) + load(&kat, &mut all, "message.bin", 1952, 1988) + load(&kat, &mut all, "signature.bin", 1988, 5297)
     if read == 5297:
         check(&console, &mut all)

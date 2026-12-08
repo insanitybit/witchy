@@ -11,7 +11,7 @@ impl M:
         self.c
 
 fn main(console: Console<Write>):
-    var m = M(c: 5)
+    let mut m = M(c: 5)
     let n = M(c: 7)
     let k = m + n
     console.print_int(k)

@@ -8,10 +8,10 @@ import string
 fn bad(allocator: &Allocator, n: U64) -> Result<U64, U64>:
     let Ok(made): String = String.new(allocator) else Err(code):
         return Err(code)
-    var text = move made
+    let mut text = made
     let _ = text.push_text(allocator, "12")
     let words = text.span()
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < 3:
         if i == n:
             text.clear()

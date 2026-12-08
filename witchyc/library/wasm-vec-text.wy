@@ -58,7 +58,7 @@ impl Vec<U8>:
             auto
         let boundary = input.utf8_boundary(length)
         if !boundary:
-            return move input
+            return input
         return input.truncate(length)
 
     // Grow and append typed text, preserving the initialized UTF-8 prefix.

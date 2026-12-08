@@ -11,8 +11,8 @@ fn choose(x: &View, y: &View, flag: Bool) -> Result<&U64, &U64>:
     return Ok((*y).r)
 
 fn main(console: Console<Write>):
-    var a: U64 = 1
-    var b: U64 = 2
+    let mut a: U64 = 1
+    let mut b: U64 = 2
     let va = View(&a)
     let vb = View(&b)
     match choose(&va, &vb, true):

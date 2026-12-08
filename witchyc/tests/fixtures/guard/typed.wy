@@ -9,7 +9,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(more): Vec<U64> = Vec.with_capacity(&allocator, 2) else Err(code):
         items.close()
         return
-    var list = move items
+    let mut list = items
     let _ = list.push_mut(&allocator, 3)
     console.print_int(list.len())
     console.print_int(more.capacity())

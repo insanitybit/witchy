@@ -99,7 +99,7 @@ pub sealed type Route:
     segments: U64
 
 fn segment_end(bytes: &[U8], from: U64) -> U64:
-    var at = from
+    let mut at = from
     while at < bytes.len() && bytes[at] != 47:
         at += 1
     return at
@@ -130,8 +130,8 @@ impl Route:
         for byte in bytes:
             if *byte <= 32 || *byte >= 127 || *byte == 63 || *byte == 35:
                 return Err(BadByte)
-        var segments: U64 = 0
-        var at: U64 = 1
+        let mut segments: U64 = 0
+        let mut at: U64 = 1
         // `/` alone has no segment.
         while at < bytes.len() || (at == bytes.len() && bytes.len() > 1 && bytes[at - 1] == 47):
             if at == bytes.len():
@@ -140,7 +140,7 @@ impl Route:
             if end == at:
                 return Err(EmptySegment)
             let segment = bytes.part(at, end)
-            var braces: U64 = 0
+            let mut braces: U64 = 0
             for byte in segment:
                 if *byte == 123 || *byte == 125:
                     braces += 1
@@ -148,7 +148,7 @@ impl Route:
                 if !is_capture(segment) || braces != 2 || segment.len() == 2:
                     return Err(BadCapture)
                 // The same name twice: looked for among the segments before this one.
-                var before: U64 = 1
+                let mut before: U64 = 1
                 while before < at:
                     let stop = segment_end(bytes, before)
                     if same_bytes(bytes.part(before, stop), segment):
@@ -183,8 +183,8 @@ impl Route:
         let pattern = (*self).pattern.as_str().as_bytes()
         if path.len() == 0 || path[0] != 47:
             return false
-        var p: U64 = 1
-        var q: U64 = 1
+        let mut p: U64 = 1
+        let mut q: U64 = 1
         while p < pattern.len():
             if q >= path.len():
                 return false
@@ -204,8 +204,8 @@ impl Route:
             return false
         let a = (*self).pattern.as_str().as_bytes()
         let b = (*other).pattern.as_str().as_bytes()
-        var p: U64 = 1
-        var q: U64 = 1
+        let mut p: U64 = 1
+        let mut q: U64 = 1
         while p < a.len() && q < b.len():
             let pe = segment_end(a, p)
             let qe = segment_end(b, q)
@@ -241,7 +241,7 @@ impl PathParam for U64:
     fn from_segment(segment: &[U8], allocator: &Allocator) -> Result<U64, ()>:
         if segment.len() == 0 || segment.len() > 20:
             return Err(())
-        var value: U64 = 0
+        let mut value: U64 = 0
         for byte in segment:
             if *byte < 48 || *byte > 57:
                 return Err(())
@@ -255,7 +255,7 @@ impl PathParam for String:
     fn from_segment(segment: &[U8], allocator: &Allocator) -> Result<String, ()>:
         match String.from_utf8_bytes(allocator, segment):
             Ok(text):
-                return Ok(move text)
+                return Ok(text)
             Err(code):
                 return Err(())
 
@@ -309,19 +309,19 @@ impl Request:
         if !(*route).path_matches(path):
             return Err(not_found())
         let wanted = name.as_bytes()
-        var p: U64 = 1
-        var q: U64 = 1
+        let mut p: U64 = 1
+        let mut q: U64 = 1
         while p < pattern.len():
             let pe = segment_end(pattern, p)
             let qe = segment_end(path, q)
             if is_capture(pattern.part(p, pe)) && same_bytes(pattern.part(p + 1, pe - 1), wanted):
-                var decoded: [U8; 256] = [0; 256]
-                var used: U64 = 0
-                var at = q
+                let mut decoded: [U8; 256] = [0; 256]
+                let mut used: U64 = 0
+                let mut at = q
                 while at < qe:
                     if used == 256:
                         return Err(bad_request("a path segment is too long"))
-                    var byte = path[at]
+                    let mut byte = path[at]
                     at += 1
                     if byte == 37:
                         if at + 2 > qe:
@@ -338,9 +338,9 @@ impl Request:
                     decoded[used] = byte
                     used += 1
                 let read: Result<T, ()> = PathParam.from_segment(decoded.slice().part(0, used), allocator)
-                match move read:
+                match read:
                     Ok(value):
-                        return Ok(move value)
+                        return Ok(value)
                     Err(none):
                         return Err(bad_request("a path segment is not what this route takes"))
             p = pe + 1
@@ -353,9 +353,9 @@ impl Request:
             return Err(bad_request("the body is not UTF-8 text"))
         let read: Result<T, JsonError> = from_json_text(&text, allocator)
         text.close()
-        match move read:
+        match read:
             Ok(value):
-                return Ok(move value)
+                return Ok(value)
             Err(error):
                 match error:
                     Malformed(code):
@@ -402,7 +402,7 @@ impl Reply:
     // until something is written.
     pub fn new(allocator: &Allocator, limit: U64) -> Result<Reply, U64>:
         let body = String.new(allocator)?
-        return Ok(Reply(200, "text/plain", move body, allocator.share(), limit, 0, false))
+        return Ok(Reply(200, "text/plain", body, allocator.share(), limit, 0, false))
 
     pub fn status(self: &Reply) -> U64:
         return (*self).status
@@ -437,8 +437,8 @@ impl Reply:
     pub fn number(self: &mut Reply, value: U64):
         if (*self).failed != 0:
             return
-        var digits: U64 = 1
-        var rest = value / 10
+        let mut digits: U64 = 1
+        let mut rest = value / 10
         while rest > 0:
             digits += 1
             rest = rest / 10
@@ -462,7 +462,7 @@ impl Reply:
         let Ok(made): JsonWriter = JsonWriter.new(&(*self).allocator, room) else Err(error):
             (*self).fail(1)
             return
-        var out = move made
+        let mut out = made
         value.to_json(&mut out)
         match out.finish():
             Ok(text):
@@ -492,7 +492,7 @@ impl Reply:
 
 impl Discard for Reply:
     fn discard(self: Reply):
-        let Reply(status, kind, body, allocator, limit, failed, stop) = move self
+        let Reply(status, kind, body, allocator, limit, failed, stop) = self
         body.close()
 
 // A finished reply on its way to the connection's task: what a `Reply` holds, without the
@@ -504,12 +504,12 @@ type Sent:
 
 impl Discard for Sent:
     fn discard(self: Sent):
-        let Sent(status, kind, body) = move self
+        let Sent(status, kind, body) = self
         body.close()
 
 fn sent(reply: Reply) -> Sent:
-    let Reply(status, kind, body, allocator, limit, failed, stop) = move reply
-    return Sent(status, kind, move body)
+    let Reply(status, kind, body, allocator, limit, failed, stop) = reply
+    return Sent(status, kind, body)
 
 // How a value answers a request: its status, its content type and its body. Apart from how
 // it is shown (`Display`) and from its JSON (`ToJson`).
@@ -537,7 +537,7 @@ pub type JsonBody<T>:
 
 impl<T: Any + ToJson + Discard> Respond for JsonBody<T>:
     fn respond(self: JsonBody<T>, reply: &mut Reply):
-        let JsonBody(value) = move self
+        let JsonBody(value) = self
         reply.json(&value)
         value.discard()
 
@@ -574,7 +574,7 @@ pub type Created<T>:
 
 impl<T: Any + Respond> Respond for Created<T>:
     fn respond(self: Created<T>, reply: &mut Reply):
-        let Created(value) = move self
+        let Created(value) = self
         value.respond(reply)
         if reply.status() == 200:
             reply.set_status(201)
@@ -582,7 +582,7 @@ impl<T: Any + Respond> Respond for Created<T>:
 // A handler's `Result`: whichever arm it gave answers.
 impl<T: Any + Respond, E: Any + Respond> Respond for Result<T, E>:
     fn respond(self: Result<T, E>, reply: &mut Reply):
-        match move self:
+        match self:
             Ok(value):
                 value.respond(reply)
             Err(error):
@@ -650,11 +650,11 @@ fn reason(status: U64) -> Text:
 
 // The head of a response with a body of `length` bytes.
 fn head_text(allocator: &Allocator, status: U64, kind: &str, length: U64, keep: Bool) -> Result<String, U64>:
-    var head = String.with_capacity(allocator, 160)?
+    let mut head = String.with_capacity(allocator, 160)?
     if let Err(code) = head_into(&mut head, allocator, status, kind, length, keep):
         head.close()
         return Err(code)
-    return Ok(move head)
+    return Ok(head)
 
 fn head_into(head: &mut String, allocator: &Allocator, status: U64, kind: &str, length: U64, keep: Bool) -> Result<(), U64>:
     head.push_text(allocator, "HTTP/1.1 ")?
@@ -679,7 +679,7 @@ fn ready(clock: &Clock, timer: U64, due: U64, entry: U64) -> Bool suspends:
 
 // Writes all of `bytes` before the timer is due. false: it did not.
 fn write_by(socket: &Socket, clock: &Clock, timer: U64, due: U64, bytes: &[U8]) -> Bool suspends:
-    var done: U64 = 0
+    let mut done: U64 = 0
     while done < bytes.len():
         match socket.try_write(bytes.part(done, bytes.len())):
             Ok(count):
@@ -697,7 +697,7 @@ fn write_by(socket: &Socket, clock: &Clock, timer: U64, due: U64, bytes: &[U8]) 
 fn respond_by(socket: &Socket, clock: &Clock, allocator: &Allocator, timer: U64, due: U64, status: U64, kind: &str, body: &[U8], keep: Bool) -> Bool suspends:
     let Ok(head): String = head_text(allocator, status, kind, body.len(), keep) else Err(code):
         return false
-    var sent = write_by(socket, clock, timer, due, head.as_bytes())
+    let mut sent = write_by(socket, clock, timer, due, head.as_bytes())
     head.close()
     if sent:
         sent = write_by(socket, clock, timer, due, body)
@@ -723,45 +723,45 @@ fn extract_with<C: Any, X: Any + Extract<C>>(routes: U64, like: *const X, reques
     let owner: Box<X> = memory.box_from_word(routes)
     let lent: &X = memory.box_ref(&owner)
     let outcome: Result<C, Direct> = lent.extract(request, allocator)
-    let kept = memory.box_into_word(move owner)
-    return move outcome
+    let kept = memory.box_into_word(owner)
+    return outcome
 
 // Serves one connection: request after request until it closes, is told to stop, or runs
 // out of time. Reports 1 for each request it answered.
 fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>) suspends:
-    let Conn(socket, given, routes, like, allocator, clock, limits) = move input
-    var port = move given
+    let Conn(socket, given, routes, like, allocator, clock, limits) = input
+    let mut port = given
     if first_word() == CANCELLED:
         socket.close()
         port.close()
         return
     let zero: U8 = 0
     let Ok(head): Vec<U8> = Vec.filled(&allocator, limits.head_bytes, zero) else Err(code):
-        refuse(move socket)
+        refuse(socket)
         port.close()
         return
     let Ok(content): Vec<U8> = Vec.filled(&allocator, limits.body_bytes, zero) else Err(code):
         head.close()
-        refuse(move socket)
+        refuse(socket)
         port.close()
         return
-    var head_space = move head
-    var body_space = move content
-    var line: [U8; 256] = [0; 256]
-    var input_space: [U8; 256] = [0; 256]
-    var start: U64 = 0
-    var end: U64 = 0
-    var accepted: [U8; 64] = [0; 64]
+    let mut head_space = head
+    let mut body_space = content
+    let mut line: [U8; 256] = [0; 256]
+    let mut input_space: [U8; 256] = [0; 256]
+    let mut start: U64 = 0
+    let mut end: U64 = 0
+    let mut accepted: [U8; 64] = [0; 64]
     let named = socket.accepted_on(accepted.slice_mut())
-    var serving = true
+    let mut serving = true
     while serving:
         let due = clock.now_ms() + limits.exchange_ms
         let timer = clock.timer(due)
         // Read and frame one request, a byte of what has come at a time: the bytes after
         // its end are the next request's.
-        var decoder = request_decoder()
-        var status: U64 = 0
-        var any = start < end
+        let mut decoder = request_decoder()
+        let mut status: U64 = 0
+        let mut any = start < end
         while serving && status == 0 && !decoder.complete():
             if start == end:
                 match socket.try_read(input_space.slice_mut()):
@@ -802,8 +802,8 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
             report(1)
             serving = false
         else if serving:
-            var keep = false
-            var answered = false
+            let mut keep = false
+            let mut answered = false
             let raw = Span.of(head_space.as_slice().part(0, decoder.head_len()))
             match http_head.request(raw):
                 Ok(parts):
@@ -817,17 +817,17 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
                             keep = true
                     let request = Request(parts.method, parts.target, parts.headers, Span.of(body_space.as_slice().part(0, decoder.body_len())))
                     let extracted: Result<C, Direct> = extract_with(routes, like, &request, &allocator)
-                    match move extracted:
+                    match extracted:
                         Err(answer):
                             answered = respond_by(&socket, &clock, &allocator, timer, due, answer.status, answer.kind.as_str(), answer.body.as_str().as_bytes(), keep)
                         Ok(command):
-                            match port.call(move command):
+                            match port.call(command):
                                 Ok(reply):
                                     answered = respond_by(&socket, &clock, &allocator, timer, due, reply.status, reply.kind.as_str(), reply.body.as_bytes(), keep)
                                     reply.discard()
                                 Err(why):
                                     keep = false
-                                    match move why:
+                                    match why:
                                         Cancelled(unsent):
                                             unsent.discard()
                                         Closed(unsent):
@@ -884,34 +884,34 @@ fn admit<C: Any + Discard, X: Any + Extract<C> + Discard>(listener: &Listener, a
             return
         if scheduler.len() >= (*limits).connections:
             (*served).refused += 1
-            refuse(move socket)
+            refuse(socket)
         else:
             match desk.port(allocator):
                 Ok(port):
-                    let input: Conn<C, X> = Conn(move socket, move port, word, like, allocator.share(), clock.share(), *limits)
-                    if start_connection(allocator, scheduler, (*limits).stack_bytes, move input):
+                    let input: Conn<C, X> = Conn(socket, port, word, like, allocator.share(), clock.share(), *limits)
+                    if start_connection(allocator, scheduler, (*limits).stack_bytes, input):
                         (*served).accepted += 1
                     else:
                         (*served).refused += 1
                 Err(code):
                     (*served).refused += 1
-                    refuse(move socket)
+                    refuse(socket)
 
 fn start_connection<C: Any + Discard, X: Any + Extract<C> + Discard>(allocator: &Allocator, scheduler: &mut Scheduler, bytes: U64, input: Conn<C, X>) -> Bool:
-    match Task.spawn(allocator, bytes, connection, move input):
+    match Task.spawn(allocator, bytes, connection, input):
         Ok(task):
-            match scheduler.start(allocator, move task):
+            match scheduler.start(allocator, task):
                 Ok:
                     return true
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let told = lost.cancel()
                     lost.close()
                     return false
         Err(back):
-            let Conn(unserved, unused, routes_word, routes_like, own, time, bounds) = move back
+            let Conn(unserved, unused, routes_word, routes_like, own, time, bounds) = back
             unused.close()
-            refuse(move unserved)
+            refuse(unserved)
             return false
 
 // Applies every command that waits, one at a time, in the order they were handed over.
@@ -920,14 +920,14 @@ fn apply_waiting<C: Any + Discard, S: Any + Apply<C>>(allocator: &Allocator, sch
     while true:
         match desk.try_next_on(scheduler, allocator):
             Some(pair):
-                let (ticket, command) = move pair
+                let (ticket, command) = pair
                 match Reply.new(allocator, (*limits).reply_bytes):
                     Ok(empty):
-                        var reply = move empty
-                        state.apply(move command, &mut reply, allocator)
+                        let mut reply = empty
+                        state.apply(command, &mut reply, allocator)
                         (*served).applied += 1
                         let stop = reply.stop || ((*limits).requests != 0 && (*served).applied >= (*limits).requests)
-                        desk.reply_on(scheduler, allocator, ticket, sent(move reply))
+                        desk.reply_on(scheduler, allocator, ticket, sent(reply))
                         if stop:
                             return true
                     Err(code):
@@ -952,28 +952,28 @@ pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>
         routes.discard()
         return Err(BadLimits)
     let like: *const X = memory.null_ptr()
-    let boxed: Result<Box<X>, X> = memory.try_box(allocator, move routes)
-    let Ok(owner): Box<X> = move boxed else Err(back):
+    let boxed: Result<Box<X>, X> = memory.try_box(allocator, routes)
+    let Ok(owner): Box<X> = boxed else Err(back):
         back.discard()
         return Err(ServeNoMemory)
     let Ok(made): Scheduler = Scheduler.new(allocator, listener.wait_entry(), limits.connections) else Err(code):
-        let unused: X = memory.unbox(move owner)
+        let unused: X = memory.unbox(owner)
         unused.discard()
         return Err(ServeNoMemory)
-    var scheduler = move made
+    let mut scheduler = made
     let opened: Result<Exchange<C, Sent>, U64> = Exchange.new(allocator, limits.queue)
-    let Ok(open): Exchange<C, Sent> = move opened else Err(code):
-        let unused: X = memory.unbox(move owner)
+    let Ok(open): Exchange<C, Sent> = opened else Err(code):
+        let unused: X = memory.unbox(owner)
         unused.discard()
         match scheduler.close():
             Ok:
                 return Err(ServeNoMemory)
             Err(left):
                 unreachable
-    var desk = move open
-    let word = memory.box_into_word(move owner)
-    var served = Served(0, 0, 0, 0)
-    var stopping = false
+    let mut desk = open
+    let word = memory.box_into_word(owner)
+    let mut served = Served(0, 0, 0, 0)
+    let mut stopping = false
     while !stopping:
         let round = scheduler.step_ready(allocator, listener)
         admit(listener, allocator, clock, &mut scheduler, &mut desk, word, like, &limits, &mut served)
@@ -998,6 +998,6 @@ pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>
         Err(left):
             unreachable
     let owner_back: Box<X> = memory.box_from_word(word)
-    let finished: X = memory.unbox(move owner_back)
+    let finished: X = memory.unbox(owner_back)
     finished.discard()
     return Ok(served)

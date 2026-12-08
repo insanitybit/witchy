@@ -8,7 +8,7 @@ import time
 fn main(args: Args, nonce_key: Secret<Seal>, random: Rand, clock: Clock, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
     let Ok(audience) = args.get(&allocator, 0) else Err(reason):
         return Err(1)
-    using scope: String = move audience:
+    using scope: String = audience:
         let now = clock.now_ms() / 1000
         using nonce: String = issue_challenge(&nonce_key, &random, &scope, now, &allocator)?:
             out.print_byte(0)

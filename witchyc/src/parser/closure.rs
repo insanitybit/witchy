@@ -10,7 +10,7 @@
 //!
 //! In this first version arguments, results and captures are numbers or Bools, as in
 //! generators: a closure holds no owner, reference or capability, so nothing can escape a
-//! loan through one. A captured variable is a parameter or a `let`/`var` with a type.
+//! loan through one. A captured variable is a parameter or a `let`/`let mut` with a type.
 use super::{generator::scalar, lex, Kind, Parser};
 use crate::{ast::{Declaration, Expr, Expression, Statement, Type}, diagnostic::Diagnostic};
 
@@ -27,6 +27,15 @@ pub(super) const ONCE: usize = usize::MAX;
 
 fn refuse(span: &std::ops::Range<usize>, message: String) -> Diagnostic {
     Diagnostic::new("W0401", span.clone(), message)
+}
+
+/// Whether a body (its debug text) names `name` by value somewhere: not only lent (`&name`,
+/// `&mut name`), read through (`*name`), or as the value a field or method is taken of.
+fn by_value(text: &str, name: &str) -> bool {
+    let named = format!("Expr {{ kind: Name({name:?})");
+    let all = text.matches(&named).count();
+    let lent: usize = ["Unary(\"&\", ", "Unary(\"&mut\", ", "Unary(\"*\", ", "Field(", "Index("].iter().map(|before| text.matches(&format!("{before}{named}")).count()).sum();
+    all > lent
 }
 
 impl Parser {
@@ -146,7 +155,7 @@ impl Parser {
                 // step 3).
                 Some(t @ Type::Borrow { mutable: false, .. }) => captures.push((name.clone(), t.clone())),
                 // What the body moves, it takes over: the closure is then called once.
-                Some(t) if !scalar(t) && !matches!(t, Type::Borrow { .. }) && text.contains(&format!("Unary(\"move\", Expr {{ kind: Name({name:?})")) => owned.push((name.clone(), t.clone())),
+                Some(t) if !scalar(t) && !matches!(t, Type::Borrow { .. }) && by_value(&text, name) => owned.push((name.clone(), t.clone())),
                 Some(t) if capability(t) => held.push((name.clone(), t.clone())),
                 Some(_) => return Err(refuse(&at, format!("`{name}` is captured by a closure, which holds numbers, Bools, shared references and capabilities that need no finishing in this first version"))),
                 None => return Err(refuse(&at, format!("`{name}` is captured by a closure: give it a type where it is declared (`let {name}: Type = ...`)"))),
@@ -154,7 +163,7 @@ impl Parser {
         }
         let record = format!("Closure#{}", at.start);
         if wide && owned.is_empty() && !once {
-            return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version; work run once, which takes over what it needs with `move`, may give back any value that holds no reference".into()));
+            return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version; work run once, which takes over what it names by value, may give back any value that holds no reference".into()));
         }
         if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned); }
         self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.clone()).chain([result.clone()]).collect());
@@ -210,7 +219,7 @@ impl Parser {
 }
 
 impl Parser {
-    /// A closure that takes over an owner (`fn() -> (): serve(move socket)`): its record holds
+    /// A closure that takes over an owner (`fn() -> (): serve(socket)`): its record holds
     /// what it captured, owners included, and `call_once(self)` takes the record apart into
     /// locals of the same names and runs the body, once. Nothing is reached through `self`.
     #[allow(clippy::too_many_arguments)]
@@ -234,7 +243,7 @@ impl Parser {
         let arguments: String = parameters.iter().map(|(n, t)| format!(", {n}: {}", t.render())).collect();
         text.push_str(&format!("    fn call_once(self: WitchyClosure{arguments}) -> {}:\n", result.render()));
 
-        text.push_str(&format!("        let WitchyClosure({}) = move self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+        text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
         text.push_str("        return witchy_body\n");
         // As a task's function (`Task.spawn`): told to stop before it began (a race given up, a
         // shutdown), it runs nothing and gives up what it took over. Only here, at the task's
@@ -250,7 +259,7 @@ impl Parser {
         // Given up unstarted (a task that could not be made): each owner it took over is
         // discarded, with its own `discard` (`impl Discard`, or a method of that name).
         text.push_str("    fn discard(self: WitchyClosure):\n");
-        text.push_str(&format!("        let WitchyClosure({}) = move self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+        text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
         // A capability needs no finishing; any other owner is discarded.
         for (name, ty) in &owned { if !capability(ty) { text.push_str(&format!("        {name}.discard()\n")); } }
         let mut tokens = lex(&text)?;

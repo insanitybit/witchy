@@ -171,8 +171,8 @@ impl Span:
     // Without the spaces at either end.
     pub fn trim(self: Span) -> Span:
         let bytes = self.bytes
-        var from: U64 = 0
-        var to = bytes.len()
+        let mut from: U64 = 0
+        let mut to = bytes.len()
         while from < to && bytes[from] == 32:
             from += 1
         while from < to && bytes[to - 1] == 32:
@@ -200,7 +200,7 @@ impl Span:
         let bytes = self.bytes
         if bytes.len() == 0:
             return Err(1)
-        var value: U64 = 0
+        let mut value: U64 = 0
         for index in 0..bytes.len():
             let byte = U8.to_u64(bytes[index])
             if byte < 48 || byte > 57:
@@ -302,13 +302,13 @@ impl Words:
     // The next word from byte `cursor` on; the cursor moves past it.
     pub fn next(self: &Words, cursor: &mut U64) -> Result<Span, U64>:
         let bytes = (*self).rest.bytes
-        var from = *cursor
+        let mut from = *cursor
         while from < bytes.len() && blank(bytes[from]):
             from += 1
         if from >= bytes.len():
             *cursor = bytes.len()
             return Err(0)
-        var to = from
+        let mut to = from
         while to < bytes.len() && !blank(bytes[to]):
             to += 1
         *cursor = to
@@ -316,7 +316,7 @@ impl Words:
 
 // Find the first matching byte, or the end. Only load complete vectors.
 fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
-    var at = from
+    let mut at = from
     static if target.backend == .Native:
         if bytes.len() - at >= 16:
             let needle = U8x16.splat(byte)
@@ -339,7 +339,7 @@ impl Lines:
             return Err(0)
         let to = find_byte_from(bytes, 10, from)
         *cursor = to + 1
-        var end = to
+        let mut end = to
         if end > from && bytes[end - 1] == 13:
             end -= 1
         return Ok(Span(bytes.part(from, end)))
@@ -350,17 +350,17 @@ impl Span:
     // Err(1): no digits, or a byte that is not one. Err(2): it does not fit in an I64.
     pub fn parse_i64(self: Span) -> Result<I64, U64>:
         let count = self.len()
-        var index: U64 = 0
+        let mut index: U64 = 0
         let negative = self.byte_or_end(0) == 45
         if negative:
             index = 1
         if index == count:
             return Err(1)
         // One past the greatest I64 is the magnitude of the least.
-        var limit: U64 = 9223372036854775807
+        let mut limit: U64 = 9223372036854775807
         if negative:
             limit = 9223372036854775808
-        var magnitude: U64 = 0
+        let mut magnitude: U64 = 0
         while index < count:
             let byte = self.byte_or_end(index)
             if byte < 48 || byte > 57:

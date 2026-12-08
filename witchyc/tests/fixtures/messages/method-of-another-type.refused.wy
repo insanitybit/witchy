@@ -13,7 +13,7 @@ type Range:
 fn prime(n: U64) -> Bool:
     if n < 2:
         return false
-    var d: U64 = 2
+    let mut d: U64 = 2
     while d * d <= n:
         if n % d == 0:
             return false
@@ -21,9 +21,9 @@ fn prime(n: U64) -> Bool:
     return true
 
 fn count(range: Range) suspends:
-    var found: U64 = 0
-    var n = range.low
-    var since: U64 = 0
+    let mut found: U64 = 0
+    let mut n = range.low
+    let mut since: U64 = 0
     while n < range.high:
         if prime(n):
             found += 1
@@ -37,20 +37,20 @@ fn count(range: Range) suspends:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var workers = move made
+    let mut workers = made
     for k in 0..4:
         match Task.spawn(&allocator, 2048, count, Range(k * 2500, (k + 1) * 2500)):
             Ok(task):
-                match workers.push_mut(&allocator, move task):
+                match workers.push_mut(&allocator, task):
                     Ok:
                         ()
                     Err(back):
                         back.close()
             Err(input):
                 console.line("no room for a worker")
-    var total: U64 = 0
-    var left = workers.len()
-    var turns: U64 = 0
+    let mut total: U64 = 0
+    let mut left = workers.len()
+    let mut turns: U64 = 0
     while left > 0:
         for k in 0..workers.len():
             let worker = &mut workers[k]
@@ -67,4 +67,4 @@ fn main(console: Console<Write>, allocator: Allocator):
                         total += found
     console.print("total ${total}")
     console.print("turns ${turns}")
-    Task.close_all(move workers)
+    Task.close_all(workers)

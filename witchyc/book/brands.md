@@ -40,7 +40,7 @@ The caller writes `brand` to open the graph's node numbering. Inside that block,
 
 ```witchy
 brand roads.nodes() as nodes:
-    var distance = nodes.distances(allocator, infinity)?
+    let mut distance = nodes.distances(allocator, infinity)?
     if let Some(home) = nodes.first():
         distance.set(home, 0)
         for next in nodes.neighbors(home):

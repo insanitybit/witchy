@@ -10,7 +10,7 @@ fn make(v: U64) -> Result<Pair, U64>:
     return Ok(Pair(v, v + 1))
 
 fn pick(v: U64) -> U64:
-    var spare: U64 = 0
+    let mut spare: U64 = 0
     let r = match make(v):
         Ok(pair):
             &pair.high

@@ -5,7 +5,7 @@ type Either<T>:
     Right(T)
 
 fn end<T: Any>(either: Either<T>):
-    memory.vacant(move either)
+    memory.vacant(either)
 
 fn main(out: Console<Write>):
     out.print_int(1)

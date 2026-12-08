@@ -11,14 +11,14 @@ fn give(own: Allocator, value: U64) -> U64 suspends:
     return value
 
 fn show(ended: Ended<U64>) -> U64:
-    match move ended:
+    match ended:
         Completed(value):
             return value
         Unstarted:
             return 0
 
 fn body(own: &Allocator) -> Result<(), U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 1, 2048)?:
         // Nothing started: nothing to wait for.
         match group.next():
             Ok(pair):
@@ -30,11 +30,11 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
                     _:
                         report(901)
         let a = own.share()
-        let Ok(first): Handle = group.spawn(fn() -> U64: give(move a, 20)) else Err(refused):
+        let Ok(first): Handle = group.spawn(fn() -> U64: give(a, 20)) else Err(refused):
             return Err(1)
         // The one slot is taken: the work comes back.
         let b = own.share()
-        match group.spawn(fn() -> U64: give(move b, 30)):
+        match group.spawn(fn() -> U64: give(b, 30)):
             Ok(handle):
                 report(902)
             Err(refused):
@@ -44,7 +44,7 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
                     _:
                         report(903)
         // Let the first task finish before anything waits for it.
-        var spins: U64 = 0
+        let mut spins: U64 = 0
         while spins < 3:
             match group.finished(first):
                 Ok(done):
@@ -56,7 +56,7 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
             spins += 1
         match group.join(first):
             Ok(ended):
-                report(show(move ended))
+                report(show(ended))
             Err(why):
                 return Err(3)
         match group.join(first):
@@ -70,7 +70,7 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
                         report(905)
         // The slot is used again; the old handle still names nothing.
         let c = own.share()
-        let Ok(second): Handle = group.spawn(fn() -> U64: give(move c, 400)) else Err(refused):
+        let Ok(second): Handle = group.spawn(fn() -> U64: give(c, 400)) else Err(refused):
             return Err(4)
         match group.join(first):
             Ok(ended):
@@ -79,7 +79,7 @@ fn body(own: &Allocator) -> Result<(), U64> suspends:
                 report(8)
         match group.join(second):
             Ok(ended):
-                report(show(move ended))
+                report(show(ended))
             Err(why):
                 return Err(5)
         return Ok(())
@@ -89,9 +89,9 @@ fn closing(own: Allocator) suspends:
     // A group that holds a task is not closed: it comes back, and is drained.
     let Ok(made): TaskGroup<U64> = TaskGroup.new(&own, 1, 2048) else Err(code):
         return
-    var group = move made
+    let mut group = made
     let d = own.share()
-    match group.spawn(fn() -> U64: give(move d, 5)):
+    match group.spawn(fn() -> U64: give(d, 5)):
         Ok(handle):
             report(0)
         Err(refused):
@@ -105,7 +105,7 @@ fn closing(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 8, fn() -> (): closing(move own)):
+    match run_local(&allocator, 8192, 8, fn() -> (): closing(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

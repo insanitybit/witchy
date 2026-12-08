@@ -45,7 +45,7 @@ import "@httpd"          # or: import "httpd/httpd.wy"
 ...
 let shared = allocator.share()
 let timer = clock.share()
-match run_task(&allocator, &listener, 16384, fn() -> (): answer_within(move connection, move shared, move timer, 50)):
+match run_task(&allocator, &listener, 16384, fn() -> (): answer_within(connection, shared, timer, 50)):
 ```
 
 One list serves the program: a package that imports another by name finds it in the same

@@ -5,7 +5,7 @@ import deque
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(queue): Deque<U64> = Deque.new(&allocator, 2) else Err(code):
         return
-    var q = move queue
+    let mut q = queue
     for n in 0..5:
         if q.push_back(&allocator, n * 10).is_err():
             q.close()

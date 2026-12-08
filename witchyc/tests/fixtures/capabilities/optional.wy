@@ -9,7 +9,7 @@ type Maybe<T>:
     Nothing
 
 fn record(out: Maybe<Dir<Write>>, name: Text, line: Text) -> Bool:
-    match move out:
+    match out:
         Some(dir):
             match dir.append(name):
                 Ok(file):
@@ -26,4 +26,4 @@ fn record(out: Maybe<Dir<Write>>, name: Text, line: Text) -> Bool:
 
 fn main(console: Console<Write>, dir: Dir<Write>):
     console.print_int(if record(Nothing, "log.txt", "goes nowhere"): 1 else: 0)
-    console.print_int(if record(Some(move dir), "log.txt", "started"): 1 else: 0)
+    console.print_int(if record(Some(dir), "log.txt", "started"): 1 else: 0)

@@ -9,4 +9,4 @@ fn h(x: impl Hash) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(s): String = String.new(&allocator) else Err(code):
         return
-    console.print_int(h(move s))
+    console.print_int(h(s))

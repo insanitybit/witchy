@@ -21,13 +21,13 @@ fn value(pattern: U64, i: U64, n: U64, seed: &mut U64) -> U64:
     return n - i
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 1
-    var all: U64 = 0
+    let mut seed: U64 = 1
+    let mut all: U64 = 0
     for pattern in 0..6:
         for n in 0..301:
             let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, n + 1) else Err(code):
                 return
-            var v = move made
+            let mut v = made
             for i in 0..n:
                 match v.push_mut(&allocator, value(pattern, i, n, &mut seed)):
                     Ok:

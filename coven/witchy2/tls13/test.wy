@@ -50,8 +50,8 @@ test fn published_tls13_handshake_keys() -> Result<(), Failure>:
         return testing.ok(false)
     let Ok(client_hs): RecordKeys = handshake.keys(Client) else Err(failure):
         return testing.ok(false)
-    check_keys(move server_hs, s_hs_key.slice(), &s_hs_iv)?
-    return check_keys(move client_hs, c_hs_key.slice(), &c_hs_iv)
+    check_keys(server_hs, s_hs_key.slice(), &s_hs_iv)?
+    return check_keys(client_hs, c_hs_key.slice(), &c_hs_iv)
 
 test fn published_tls13_finished_tags() -> Result<(), Failure>:
     let pre_finished: [U8; 32] = [
@@ -76,9 +76,9 @@ test fn published_tls13_finished_tags() -> Result<(), Failure>:
         return testing.ok(false)
     let Ok(client_tag): Digest = handshake.finished(Client, with_finished.slice()) else Err(failure):
         return testing.ok(false)
-    var server_bytes: [U8; 48] = [0; 48]
+    let mut server_bytes: [U8; 48] = [0; 48]
     server_tag.write_bytes(&mut server_bytes)
-    var client_bytes: [U8; 48] = [0; 48]
+    let mut client_bytes: [U8; 48] = [0; 48]
     client_tag.write_bytes(&mut client_bytes)
     testing.eq_bytes(server_bytes.slice().part(0, server_tag.len()), s_finished.slice())?
     return testing.eq_bytes(client_bytes.slice().part(0, client_tag.len()), c_finished.slice())
@@ -108,8 +108,8 @@ test fn published_tls13_application_keys() -> Result<(), Failure>:
         return testing.ok(false)
     let Ok(client_ap): RecordKeys = application.keys(Client) else Err(failure):
         return testing.ok(false)
-    check_keys(move server_ap, s_ap_key.slice(), &s_ap_iv)?
-    return check_keys(move client_ap, c_ap_key.slice(), &c_ap_iv)
+    check_keys(server_ap, s_ap_key.slice(), &s_ap_iv)?
+    return check_keys(client_ap, c_ap_key.slice(), &c_ap_iv)
 
 test fn rejects_zero_key_agreement() -> Result<(), Failure>:
     let zero: [U8; 32] = [0; 32]
@@ -124,7 +124,7 @@ fn fixture(allocator: &Allocator, hex: Text) -> Result<Vec<U8>, Failure>:
 
 fn fixture_parts(allocator: &Allocator, head: Text, tail: Text) -> Result<Vec<U8>, Failure>:
     let made = testing.set_up(String.new(allocator))?
-    var encoded = move made
+    let mut encoded = made
     if let Err(failure) = encoded.push_text(allocator, head):
         encoded.close()
         return Err(Failure(7, 0, failure, 0))
@@ -133,7 +133,7 @@ fn fixture_parts(allocator: &Allocator, head: Text, tail: Text) -> Result<Vec<U8
         Ok:
             let bytes = encoding.decode_hex(allocator, encoded.as_bytes())
             encoded.close()
-            return testing.set_up(move bytes)
+            return testing.set_up(bytes)
         Err(failure):
             encoded.close()
             return Err(Failure(7, 0, failure, 0))
@@ -149,7 +149,7 @@ test fn published_tls13_hellos(allocator: &Allocator) -> Result<(), Failure>:
     let result = check_hellos(wire.as_slice(), expected.as_slice())
     expected.close()
     wire.close()
-    return move result
+    return result
 
 fn check_hellos(wire: &[U8], server_hello: &[U8]) -> Result<(), Failure>:
     let client_key: [U8; 32] = [
@@ -175,7 +175,7 @@ fn check_hellos(wire: &[U8], server_hello: &[U8]) -> Result<(), Failure>:
     testing.eq_u64(offered.session_id().len(), 0)?
     testing.eq_bytes(offered.x25519_share().as_bytes(), client_key.slice())?
     testing.eq_bytes(offered.transcript_bytes().as_bytes(), wire)?
-    var output: [U8; 122] = [0; 122]
+    let mut output: [U8; 122] = [0; 122]
     let Ok(length): U64 = tls_hello.encode_server_hello(offered, &server_random, &server_key, output.slice_mut()) else Err(failure):
         return testing.ok(false)
     testing.eq_u64(length, 90)?
@@ -200,7 +200,7 @@ fn edit_byte(wire: &mut Vec<U8>, index: U64, value: U8):
 
 test fn rejects_tls12_and_duplicate_extensions(allocator: &Allocator) -> Result<(), Failure>:
     let made = client_fixture(allocator)?
-    var wire = move made
+    let mut wire = made
     // The low byte of supported_versions, then the type of the last extension.
     edit_byte(&mut wire, 147, 3)
     match check_rejected(wire.as_slice(), false):
@@ -209,7 +209,7 @@ test fn rejects_tls12_and_duplicate_extensions(allocator: &Allocator) -> Result<
             edit_byte(&mut wire, 191, 0)
             let result = check_rejected(wire.as_slice(), true)
             wire.close()
-            return move result
+            return result
         Err(failure):
             wire.close()
             return Err(failure)
@@ -247,7 +247,7 @@ fn check_open_flight(epoch: &mut ReadEpoch, wire: &[U8], payload: &[U8], plainte
 fn check_seal_flight(allocator: &Allocator, keys: RecordKeys, payload: &[U8], scratch: &mut [U8], sealed: &mut [U8], wire: &[U8]) -> Result<(), Failure>:
     let Ok(owner): WriteEpoch = tls_record.writer(allocator, keys) else Err(reason):
         return testing.ok(false)
-    var epoch = move owner
+    let mut epoch = owner
     let encrypted = epoch.seal(HandshakeMessage, payload, scratch, sealed)
     epoch.close()
     let Ok(count): U64 = encrypted else Err(reason):
@@ -255,7 +255,7 @@ fn check_seal_flight(allocator: &Allocator, keys: RecordKeys, payload: &[U8], sc
     return testing.eq_bytes(sealed.part(0, count), wire)
 
 fn check_padded_record(epoch: &mut ReadEpoch, wire: &[U8]) -> Result<(), Failure>:
-    var scratch: [U8; 5] = [255; 5]
+    let mut scratch: [U8; 5] = [255; 5]
     let Ok(info): RecordInfo = epoch.open(wire, scratch.slice_mut()) else Err(reason):
         return testing.ok(false)
     match info.kind:
@@ -269,16 +269,16 @@ fn check_padded_record(epoch: &mut ReadEpoch, wire: &[U8]) -> Result<(), Failure
 fn check_record_trace(allocator: &Allocator, wire: &[U8], payload: &[U8], padded: &[U8]) -> Result<(), Failure>:
     let Ok(keys): RecordKeys = server_record_keys() else Err(error):
         return testing.ok(false)
-    var scratch: Vec<U8> = testing.set_up(Vec.filled(allocator, 660, 0))?
+    let mut scratch: Vec<U8> = testing.set_up(Vec.filled(allocator, 660, 0))?
     let Ok(sealed): Vec<U8> = Vec.filled(allocator, 679, 0) else Err(reason):
         scratch.close()
         return testing.ok(false)
-    var output = move sealed
+    let mut output = sealed
     let Ok(epoch): ReadEpoch = tls_record.reader(allocator, keys) else Err(reason):
         scratch.close()
         output.close()
         return testing.ok(false)
-    var reader = move epoch
+    let mut reader = epoch
     let opened = check_open_flight(&mut reader, wire, payload, scratch.as_mut_slice())
     let reencryption = check_seal_flight(allocator, keys, payload, scratch.as_mut_slice(), output.as_mut_slice(), wire)
     scratch.close()
@@ -308,11 +308,11 @@ test fn bad_tag_closes_epoch_without_releasing_plaintext(allocator: &Allocator) 
     let Ok(keys): RecordKeys = server_record_keys() else Err(error):
         return testing.ok(false)
     let input: [U8; 2] = [65, 0]
-    var scratch: [U8; 3] = [0; 3]
-    var encrypted: [U8; 24] = [0; 24]
+    let mut scratch: [U8; 3] = [0; 3]
+    let mut encrypted: [U8; 24] = [0; 24]
     let Ok(epoch): WriteEpoch = tls_record.writer(allocator, keys) else Err(reason):
         return testing.ok(false)
-    var writer = move epoch
+    let mut writer = epoch
     let sealed = writer.seal(ApplicationData, input.slice(), scratch.slice_mut(), encrypted.slice_mut())
     writer.close()
     let Ok(length): U64 = sealed else Err(reason):
@@ -322,15 +322,15 @@ test fn bad_tag_closes_epoch_without_releasing_plaintext(allocator: &Allocator) 
     encrypted[23] = tag_byte ^ 1
     let Ok(read_owner): ReadEpoch = tls_record.reader(allocator, keys) else Err(reason):
         return testing.ok(false)
-    var reader = move read_owner
+    let mut reader = read_owner
     let result = check_tampered(&mut reader, encrypted.slice(), tag_byte)
     reader.close()
     return result
 
 fn check_tampered(reader: &mut ReadEpoch, tampered: &[U8], tag_byte: U8) -> Result<(), Failure>:
-    var encrypted: [U8; 24] = [0; 24]
+    let mut encrypted: [U8; 24] = [0; 24]
     encrypted.slice_mut().copy_from(tampered)
-    var output: [U8; 3] = [77; 3]
+    let mut output: [U8; 3] = [77; 3]
     match reader.open(encrypted.slice(), output.slice_mut()):
         Err(FailedAuthentication):
             let untouched: [U8; 3] = [77; 3]
@@ -349,8 +349,8 @@ fn reject_inner(allocator: &Allocator, wire: &[U8]) -> Result<(), Failure>:
         return testing.ok(false)
     let Ok(epoch): ReadEpoch = tls_record.reader(allocator, keys) else Err(reason):
         return testing.ok(false)
-    var reader = move epoch
-    var plaintext: [U8; 2] = [255; 2]
+    let mut reader = epoch
+    let mut plaintext: [U8; 2] = [255; 2]
     let opened = reader.open(wire, plaintext.slice_mut())
     reader.close()
     match opened:
@@ -370,7 +370,7 @@ test fn rejects_invalid_ciphertext_lengths_and_legacy_version() -> Result<(), Fa
     let Ok(count): U64 = tls_record.ciphertext_length(max.slice()) else Err(reason):
         return testing.ok(false)
     testing.eq_u64(count, 16401)?
-    var invalid: [U8; 5] = [23, 3, 3, 64, 18]
+    let mut invalid: [U8; 5] = [23, 3, 3, 64, 18]
     match tls_record.ciphertext_length(invalid.slice()):
         Err(BadRecord):
             invalid[3] = 0
@@ -398,7 +398,7 @@ fn p384_server_fixture(allocator: &Allocator) -> Result<Vec<U8>, Failure>:
     return fixture(allocator, "020000b70303575092a92703aec09ebd817e0d0a80679795f1b198f824007c0a3f024f0563a720854c88d68044b1c8bf54bdf1f13889112505ae50e85657dab049bf1edf3cdf9e130200006f0033006500180061043e8ed6aafdda82de9514c402d61ab663907968c323b55dd74687ce177962e48d0b6bc671cd1131d4aebd049c95971582a630bd0b323102a9a749281b4877f436f710885a1aeeafbb7099e028d029b3afc09184d6277f1d9f54309e7c34b36bc4002b00020304")
 
 fn p384_hello_encoding(client: ClientHello, expected: &[U8], random: &[U8; 32], point: &[U8; 97]) -> Result<(), Failure>:
-    var encoded: [U8; 187] = [0; 187]
+    let mut encoded: [U8; 187] = [0; 187]
     let Ok(length): U64 = tls_hello.encode_p384_server_hello(client, random, point, encoded.slice_mut()) else Err(error):
         return testing.ok(false)
     return testing.eq_bytes(encoded.slice().part(0, length), expected)
@@ -454,7 +454,7 @@ fn trace384() -> Result<Handshake, CryptoError>:
     return tls_key_schedule.start384(&shared, &hello)
 
 fn check_hash(digest: &Digest, expected: &[U8]) -> Result<(), Failure>:
-    var actual: [U8; 48] = [0; 48]
+    let mut actual: [U8; 48] = [0; 48]
     digest.write_bytes(&mut actual)
     return testing.eq_bytes(actual.slice().part(0, digest.len()), expected)
 
@@ -467,8 +467,8 @@ fn check_strong_handshake_keys(handshake: &Handshake) -> Result<(), Failure>:
         return testing.ok(false)
     let Ok(server): RecordKeys = handshake.keys(Server) else Err(error):
         return testing.ok(false)
-    check_keys(move client, c_hs_key.slice(), &c_hs_iv)?
-    return check_keys(move server, s_hs_key.slice(), &s_hs_iv)
+    check_keys(client, c_hs_key.slice(), &c_hs_iv)?
+    return check_keys(server, s_hs_key.slice(), &s_hs_iv)
 
 fn check_strong_finished(handshake: &Handshake, before: &[U8], after: &[U8]) -> Result<(), Failure>:
     let s_finished: [U8; 48] = [182, 230, 74, 113, 157, 59, 160, 87, 160, 60, 119, 69, 205, 178, 180, 224, 193, 122, 58, 209, 164, 181, 50, 94, 61, 34, 123, 75, 89, 175, 143, 211, 223, 215, 71, 96, 199, 224, 144, 83, 115, 214, 147, 69, 188, 125, 201, 42]
@@ -489,8 +489,8 @@ fn check_strong_application(app: &Application) -> Result<(), Failure>:
         return testing.ok(false)
     let Ok(server): RecordKeys = app.keys(Server) else Err(error):
         return testing.ok(false)
-    check_keys(move client, c_ap_key.slice(), &c_ap_iv)?
-    return check_keys(move server, s_ap_key.slice(), &s_ap_iv)
+    check_keys(client, c_ap_key.slice(), &c_ap_iv)?
+    return check_keys(server, s_ap_key.slice(), &s_ap_iv)
 
 test fn sha384_schedule_matches_independent_handshake_and_application_vectors() -> Result<(), Failure>:
     let before_finished: [U8; 48] = [75, 93, 84, 94, 53, 35, 85, 8, 200, 88, 102, 187, 39, 36, 74, 95, 196, 136, 207, 162, 14, 61, 148, 146, 14, 201, 120, 88, 36, 248, 183, 14, 246, 221, 44, 181, 205, 65, 163, 225, 85, 43, 137, 243, 231, 52, 153, 176]
@@ -515,26 +515,26 @@ test fn sha384_traffic_update_matches_independent_vectors() -> Result<(), Failur
         return testing.ok(false)
     let Ok(initial): Application = handshake.application(transcript.slice()) else Err(error):
         return testing.ok(false)
-    var app = move initial
+    let mut app = initial
     let Ok(client): RecordKeys = app.advance(Client) else Err(error):
         return testing.ok(false)
-    check_keys(move client, c_key.slice(), &c_iv)?
+    check_keys(client, c_key.slice(), &c_iv)?
     let Ok(server_initial): RecordKeys = app.keys(Server) else Err(error):
         return testing.ok(false)
-    check_keys(move server_initial, s_initial_key.slice(), &s_initial_iv)?
+    check_keys(server_initial, s_initial_key.slice(), &s_initial_iv)?
     let Ok(server): RecordKeys = app.advance(Server) else Err(error):
         return testing.ok(false)
-    check_keys(move server, s_key.slice(), &s_iv)?
+    check_keys(server, s_key.slice(), &s_iv)?
     let Ok(client_current): RecordKeys = app.keys(Client) else Err(error):
         return testing.ok(false)
-    return check_keys(move client_current, c_key.slice(), &c_iv)
+    return check_keys(client_current, c_key.slice(), &c_iv)
 
 fn check_strong_record(allocator: &Allocator, keys: RecordKeys, message: &[U8], expected: &[U8]) -> Result<(), Failure>:
     let Ok(made): WriteEpoch = tls_record.writer(allocator, keys) else Err(error):
         return testing.ok(false)
-    var writer = move made
-    var work: [U8; 7] = [0; 7]
-    var output: [U8; 28] = [0; 28]
+    let mut writer = made
+    let mut work: [U8; 7] = [0; 7]
+    let mut output: [U8; 28] = [0; 28]
     let sealed = writer.seal(HandshakeMessage, message, work.slice_mut(), output.slice_mut())
     writer.close()
     let Ok(length): U64 = sealed else Err(error):
@@ -542,7 +542,7 @@ fn check_strong_record(allocator: &Allocator, keys: RecordKeys, message: &[U8], 
     testing.eq_bytes(output.slice().part(0, length), expected)?
     let Ok(opening): ReadEpoch = tls_record.reader(allocator, keys) else Err(error):
         return testing.ok(false)
-    var reader = move opening
+    let mut reader = opening
     let opened = check_open_flight(&mut reader, output.slice().part(0, length), message, work.slice_mut())
     reader.close()
     opened?
@@ -553,8 +553,8 @@ fn check_strong_record(allocator: &Allocator, keys: RecordKeys, message: &[U8], 
 fn reject_strong_tag(allocator: &Allocator, keys: RecordKeys, ciphertext: &[U8]) -> Result<(), Failure>:
     let Ok(opening): ReadEpoch = tls_record.reader(allocator, keys) else Err(error):
         return testing.ok(false)
-    var reader = move opening
-    var plaintext: [U8; 7] = [77; 7]
+    let mut reader = opening
+    let mut plaintext: [U8; 7] = [77; 7]
     let opened = reader.open(ciphertext, plaintext.slice_mut())
     reader.close()
     match opened:
@@ -574,7 +574,7 @@ test fn aes256_record_matches_independent_vector_and_rejects_changed_tag(allocat
     return check_strong_record(allocator, keys, message.slice(), expected.slice())
 
 fn check_certificate_chain(chain: &mut CertificateChain) -> Result<(), Failure>:
-    var wire: [U8; 22] = [0; 22]
+    let mut wire: [U8; 22] = [0; 22]
     match chain.encode(wire.slice_mut()):
         Err(EmptyChain):
             ()
@@ -600,14 +600,14 @@ fn check_certificate_chain(chain: &mut CertificateChain) -> Result<(), Failure>:
 test fn tls_certificate_chain_is_leaf_first_and_refuses_a_partial_append(allocator: &Allocator) -> Result<(), Failure>:
     let Ok(made): CertificateChain = tls_certificates.chain(allocator, 14) else Err(error):
         return testing.ok(false)
-    var chain = move made
+    let mut chain = made
     let checked = check_certificate_chain(&mut chain)
     chain.close()
     return checked
 
 test fn finished_tag_comparison_requires_all_48_bytes() -> Result<(), Failure>:
     let expected: [U8; 48] = [19; 48]
-    var received: [U8; 48] = [19; 48]
+    let mut received: [U8; 48] = [19; 48]
     testing.ok(crypto.verify_tag48(expected.slice(), received.slice()))?
     received[47] = 20
     testing.ok(!crypto.verify_tag48(expected.slice(), received.slice()))?
@@ -630,7 +630,7 @@ fn check_retry(first_bytes: &[U8], second_bytes: &[U8]) -> Result<(), Failure>:
         return testing.ok(false)
     testing.eq_u64(second.p384_share().len(), 97)?
     let expected: [U8; 88] = [2, 0, 0, 84, 3, 3, 207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145, 194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156, 32, 107, 107, 60, 252, 171, 149, 242, 220, 122, 60, 246, 89, 142, 228, 18, 100, 203, 192, 148, 105, 210, 145, 27, 84, 117, 145, 130, 60, 131, 66, 86, 98, 19, 2, 0, 0, 12, 0, 43, 0, 2, 3, 4, 0, 51, 0, 2, 0, 24]
-    var response: [U8; 88] = [0; 88]
+    let mut response: [U8; 88] = [0; 88]
     let Ok(length): U64 = tls_hello.encode_retry(first, response.slice_mut()) else Err(reason):
         return testing.ok(false)
     testing.eq_u64(length, 88)?
@@ -673,7 +673,7 @@ test fn retry_rejects_changes_to_random_name_or_padding_bytes(allocator: &Alloca
     let Ok(second): Vec<U8> = retry_second(allocator) else Err(reason):
         first.close()
         return Err(reason)
-    var changed = move second
+    let mut changed = second
     let checked = check_retry_changes(first.as_slice(), changed.as_mut_slice())
     first.close()
     changed.close()
@@ -682,7 +682,7 @@ test fn retry_rejects_changes_to_random_name_or_padding_bytes(allocator: &Alloca
 test fn client_hello_and_server_selection_agree_on_the_wire(allocator: &Allocator) -> Result<(), Failure>:
     let Ok(output): Vec<U8> = Vec.filled(allocator, 512, 0) else Err(reason):
         return testing.ok(false)
-    var client = move output
+    let mut client = output
     let checked = client_selection(client.as_mut_slice())
     client.close()
     return checked
@@ -691,7 +691,7 @@ fn client_selection(client: &mut [U8]) -> Result<(), Failure>:
     let host: [U8; 9] = ['l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't']
     let random: [U8; 32] = [1; 32]
     let session_id: [U8; 32] = [2; 32]
-    var point: [U8; 97] = [3; 97]
+    let mut point: [U8; 97] = [3; 97]
     point[0] = 4
     let Ok(length): U64 = tls_client_hello.encode(Span.of(host.slice()), &random, &session_id, &point, client) else Err(reason):
         return testing.ok(false)
@@ -700,7 +700,7 @@ fn client_selection(client: &mut [U8]) -> Result<(), Failure>:
     testing.ok(offer.server_name().equals_text("localhost") && offer.offered_http11())?
     testing.eq_bytes(offer.session_id().as_bytes(), session_id.slice())?
     testing.eq_bytes(offer.p384_share().as_bytes(), point.slice())?
-    var server: [U8; 187] = [0; 187]
+    let mut server: [U8; 187] = [0; 187]
     let Ok(sent): U64 = tls_hello.encode_p384_server_hello(offer, &random, &point, server.slice_mut()) else Err(reason):
         return testing.ok(false)
     testing.ok(sent == 187)?
@@ -738,13 +738,13 @@ test fn pem_parser_requires_complete_canonical_certificate_blocks(allocator: &Al
 
 fn check_pem(allocator: &Allocator, pem: Text, valid: Bool, expected: &[U8]) -> Result<(), Failure>:
     let empty = testing.set_up(String.with_capacity(allocator, pem.byte_len()))?
-    var wire = move empty
+    let mut wire = empty
     if let Err(code) = wire.push_text(allocator, pem):
         wire.close()
         return testing.ok(false)
     let parsed = trust_bundle(wire.span(), allocator)
     wire.close()
-    match move parsed:
+    match parsed:
         Ok(bundle):
             let identical = Span.of(bundle.as_slice()).same(Span.of(expected))
             bundle.close()

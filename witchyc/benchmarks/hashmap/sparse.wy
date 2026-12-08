@@ -5,7 +5,7 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(table): HashMap<U64, U64> = HashMap.new(&allocator, 262144) else Err(code):
         return
-    var map = move table
+    let mut map = table
     for i in 0..32768:
         let key = i * 48271
         match map.insert(key, i):
@@ -26,7 +26,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             let absent = (i + 32768 + round) * 48271
             if let Ok(found) = map.get(&absent):
                 unreachable
-    var checksum: U64 = 0
+    let mut checksum: U64 = 0
     for i in 0..32768:
         let key = i * 48271
         match map.remove(&key):

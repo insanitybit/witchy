@@ -8,7 +8,7 @@ type Node<G>:
     offset: U64
 
 gen fn rows<D: Fresh>(g: &Graph) -> Node<D>:
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < (*g).count:
         yield Node(i)
         i += 1

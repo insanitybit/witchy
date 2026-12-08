@@ -12,14 +12,14 @@ fn invalid(a: &Allocator):
     proof:
         auto
     let initial: Result<VacantCell<U64>, U64> = VacantCell.new(a)
-    match move initial:
+    match initial:
         Err(code):
             return
         Ok(owner):
             let old = owner.pointer()
             owner.close()
             let next: Result<VacantCell<U64>, U64> = VacantCell.new(a)
-            match move next:
+            match next:
                 Err(code):
                     return
                 Ok(replacement):

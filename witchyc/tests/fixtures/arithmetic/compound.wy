@@ -8,18 +8,18 @@ fn scale(pair: &mut Pair, by: U64):
     (*pair).right /= by
 
 fn main(console: Console<Write>):
-    var total: U64 = 7
+    let mut total: U64 = 7
     total *= 6
     console.print_int(total)
     total /= 4
     console.print_int(total)
     total %= 4
     console.print_int(total)
-    var pair = Pair(5, 40)
+    let mut pair = Pair(5, 40)
     scale(&mut pair, 4)
     console.print_int(pair.left)
     console.print_int(pair.right)
-    var cells: [U64; 3] = [1, 2, 3]
+    let mut cells: [U64; 3] = [1, 2, 3]
     let at: U64 = 2
     cells[at] *= 9
     console.print_int(cells[2])

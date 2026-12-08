@@ -41,7 +41,7 @@ fn verify_assigned(canonical: &[U8], sigs: &Json, assigned: &Vec<Json>, required
         _:
             return Err(InvalidRole)
     validate_signatures(sigs)?
-    var message: [U8; 68] = [0; 68]
+    let mut message: [U8; 68] = [0; 68]
     message[0] = 't'
     message[1] = 'u'
     message[2] = 'f'
@@ -50,7 +50,7 @@ fn verify_assigned(canonical: &[U8], sigs: &Json, assigned: &Vec<Json>, required
         return Err(SignatureResourceFailure)
     let Ok(empty): Vec<U8> = Vec.filled(allocator, assigned.len() * 48, 0) else Err(code):
         return Err(SignatureResourceFailure)
-    var fingerprints = move empty
+    let mut fingerprints = empty
     let found = count_signatures(message.slice(), sigs, assigned, keys, fingerprints.as_mut_slice(), allocator)
     fingerprints.close()
     if found? < threshold:
@@ -104,8 +104,8 @@ fn lower_hex(value: &[U8]) -> Bool:
     return true
 
 fn count_signatures(message: &[U8], signatures: &Json, ids: &Vec<Json>, keys: &Json, seen: &mut [U8], allocator: &Allocator) -> Result<U64, ThresholdError>:
-    var count: U64 = 0
-    var used: U64 = 0
+    let mut count: U64 = 0
+    let mut used: U64 = 0
     for entry in ids:
         let Ok(id): &String = entry.text() else Err(code):
             return Err(InvalidRole)
@@ -124,7 +124,7 @@ fn load_key(id: &String, keys: &Json, allocator: &Allocator) -> Result<Vec<U8>, 
         return Err(InvalidRole)
     let Ok(key): Vec<U8> = mldsa87_key(raw, allocator) else Err(code):
         return Err(InvalidRole)
-    return Ok(move key)
+    return Ok(key)
 
 fn object_member(object: &Json, name: &String) -> Result<&Json, U64>:
     borrows Ok from object
@@ -162,10 +162,10 @@ fn verify_member(message: &[U8], signatures: &Json, id: &String, key: &[U8], see
 fn remember_key(key: &[U8], seen: &mut [U8], used: U64) -> Result<(), ThresholdError>:
     if used > seen.len() || seen.len() - used < 48 || used % 48 != 0:
         return Err(InvalidRole)
-    var fingerprint: [U8; 48] = [0; 48]
+    let mut fingerprint: [U8; 48] = [0; 48]
     if let Err(error) = crypto.sha384(key, fingerprint.slice_mut()):
         return Err(SignatureResourceFailure)
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < used:
         if same_fingerprint(seen.part(at, at + 48), fingerprint.slice()):
             return Err(InvalidRole)
@@ -215,12 +215,12 @@ fn role_fingerprints(role: &Json, keys: &Json, allocator: &Allocator) -> Result<
         return Err(InvalidRole)
     let Ok(empty): Vec<U8> = Vec.filled(allocator, count * 48, 0) else Err(code):
         return Err(SignatureResourceFailure)
-    var fingerprints = move empty
-    var used: U64 = 0
+    let mut fingerprints = empty
+    let mut used: U64 = 0
     if let Err(error) = validate_role_keys(role, keys, fingerprints.as_mut_slice(), &mut used, allocator):
         fingerprints.close()
         return Err(error)
-    return Ok(move fingerprints)
+    return Ok(fingerprints)
 
 fn compare_role_fingerprints(previous: &[U8], current: &Json, keys: &Json, allocator: &Allocator) -> Result<Bool, ThresholdError>:
     let Ok(required): &Json = current.field("threshold") else Err(code):
@@ -232,7 +232,7 @@ fn compare_role_fingerprints(previous: &[U8], current: &Json, keys: &Json, alloc
     return Ok(overlap >= threshold?)
 
 fn count_shared_fingerprints(previous: &[U8], current: &[U8]) -> U64:
-    var shared: U64 = 0
+    let mut shared: U64 = 0
     for i in 0..current.len() / 48:
         let fingerprint = current.part(i * 48, (i + 1) * 48)
         for j in 0..previous.len() / 48:

@@ -15,7 +15,7 @@ pub type ReleaseSource:
 
 impl Discard for ReleaseSource:
     fn discard(self: ReleaseSource):
-        let ReleaseSource(path, contents) = move self
+        let ReleaseSource(path, contents) = self
         path.close()
         contents.close()
 
@@ -29,7 +29,7 @@ pub type ReleaseRequirement:
 
 impl Discard for ReleaseRequirement:
     fn discard(self: ReleaseRequirement):
-        let ReleaseRequirement(name, version) = move self
+        let ReleaseRequirement(name, version) = self
         name.close()
         version.close()
 
@@ -42,20 +42,20 @@ pub fn encode_release(name: Span, version: Span, entry: Span, requirements: &mut
         return Err(1)
     sort.sort(requirements)
     sort.sort(files)
-    using var header: String = String.new(allocator)?:
+    using mut header: String = String.new(allocator)?:
         write_header(&mut header, name, version, entry, requirements, files, allocator)?
-        var size = header.byte_len()
+        let mut size = header.byte_len()
         for file in files.as_slice():
             if size > 1048576 || file.contents.len() > 1048576 - size:
                 return Err(1)
             size += file.contents.len()
-        using var payload: Vec<U8> = Vec.with_capacity(allocator, size)?:
+        using mut payload: Vec<U8> = Vec.with_capacity(allocator, size)?:
             payload.extend_from_slice_mut(allocator, header.as_bytes())?
             for file in files.as_slice():
                 payload.extend_from_slice_mut(allocator, file.contents.as_slice())?
             if let Err(_) = validate_package(payload.as_slice(), name, version, allocator):
                 return Err(1)
-            return Ok(move payload)
+            return Ok(payload)
 
 fn write_header(header: &mut String, name: Span, version: Span, entry: Span, requirements: &Vec<ReleaseRequirement>, files: &Vec<ReleaseSource>, allocator: &Allocator) -> Result<(), U64>:
     if files.len() == 1:
@@ -86,7 +86,7 @@ fn write_header(header: &mut String, name: Span, version: Span, entry: Span, req
     return header.push_text(allocator, "\n")
 
 fn write_file_record(header: &mut String, file: &ReleaseSource, allocator: &Allocator) -> Result<(), U64>:
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(_) = sha384(file.contents.as_slice(), digest.slice_mut()):
         return Err(1)
     header.push_text(allocator, "file ")?

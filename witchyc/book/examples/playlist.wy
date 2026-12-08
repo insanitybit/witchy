@@ -19,9 +19,9 @@ fn remove<G: Brand>(playlist: &mut Playlist<G>, selection: Selection<G>) -> U64:
 
 fn main(console: Console<Write>):
     brand open_playlist([11, 22, 33]) as opened_road:
-        var road = opened_road
+        let mut road = opened_road
         let selected = select_third(&road)
         brand open_playlist([44, 55, 66]) as opened_workout:
-            var workout = opened_workout
+            let mut workout = opened_workout
             // Try replacing &mut road below with &mut workout.
             console.print_int(remove(&mut road, selected))

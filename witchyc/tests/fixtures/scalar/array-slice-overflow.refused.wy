@@ -8,7 +8,7 @@ fn f() -> U64:
     ensures result == 2
     proof:
         auto
-    var xs: [U64; 2] = [1, 2]
+    let mut xs: [U64; 2] = [1, 2]
     fill(xs.slice_mut())
     return xs[0] + 1
 

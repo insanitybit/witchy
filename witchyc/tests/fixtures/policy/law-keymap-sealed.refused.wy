@@ -7,14 +7,14 @@ import keymap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): KeyMap<U64, U64> = KeyMap.new(&allocator, 64, Reference(1)) else Err(code):
         return
-    var map = move made
+    let mut map = made
     match map.put(&allocator, 5, 70):
         Ok:
             ()
         Err(entry):
             entry.discard()
-    var p = Fast(99)
-    let other = KeyMap(move map.cells, map.count, p)
+    let mut p = Fast(99)
+    let other = KeyMap(map.cells, map.count, p)
     if map.contains(&5):
         console.print_int(1)
     else:

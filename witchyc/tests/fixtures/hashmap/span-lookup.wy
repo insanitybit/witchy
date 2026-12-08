@@ -8,22 +8,22 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(code):
         return
-    var counts = move made
+    let mut counts = made
     let Ok(key_made): String = String.new(&allocator) else Err(code):
         counts.discard()
         return
-    var key = move key_made
+    let mut key = key_made
     let _ = key.push_text(&allocator, "beta")
-    match counts.insert(move key, 1):
+    match counts.insert(key, 1):
         Ok:
             console.line("inserted")
         Err(back):
-            let Entry(k, v) = move back
+            let Entry(k, v) = back
             k.close()
     let Ok(text_made): String = String.new(&allocator) else Err(code):
         counts.discard()
         return
-    var text = move text_made
+    let mut text = text_made
     let _ = text.push_text(&allocator, "alpha beta gamma")
     let whole = text.span()
     let word = whole.part(6, 10)

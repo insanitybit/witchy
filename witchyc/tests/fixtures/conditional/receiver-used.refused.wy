@@ -13,7 +13,7 @@ fn bump(c: &mut C) -> U64:
     return 1
 
 fn main(console: Console<Write>):
-    var c = C(5)
+    let mut c = C(5)
     let t = true
     let y = c.plus(if t: bump(&mut c) else: 0)
     console.print_int(y)

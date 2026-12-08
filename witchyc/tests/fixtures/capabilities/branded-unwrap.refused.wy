@@ -2,7 +2,7 @@
 import fs
 import "parts/config.wy"
 fn main(root: Dir<Read>):
-    match config.config_dir(move root):
+    match config.config_dir(root):
         Ok(found):
             let raw = found.authority.exists("secret")
         Err(dir):

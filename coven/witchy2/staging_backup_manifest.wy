@@ -55,7 +55,7 @@ fn verify(request: &Json, output: &Console<Write>, allocator: &Allocator) -> Res
     let document = parse_release_json(raw, allocator)?
     let checked = checked_manifest(&document, allocator)
     document.discard()
-    let Ok(manifest): String = move checked else Err(code):
+    let Ok(manifest): String = checked else Err(code):
         return Err(code)
     output.line("verified")
     output.write_string(&manifest)
@@ -73,11 +73,11 @@ fn checked_manifest(document: &Json, allocator: &Allocator) -> Result<String, U6
 
 fn encode(document: &Json, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 288)?
-    var output = move empty
+    let mut output = empty
     if let Err(code) = write_fields(document, &mut output, allocator):
         output.close()
         return Err(code)
-    return Ok(move output)
+    return Ok(output)
 
 fn write_fields(document: &Json, output: &mut String, allocator: &Allocator) -> Result<(), U64>:
     let database = string_field(document, "database")?

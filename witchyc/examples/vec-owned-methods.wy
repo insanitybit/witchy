@@ -2,44 +2,44 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn close_boxes(input: Vec<Box<U64>>):
-    var vector = move input
+    let mut vector = input
     while vector.len() > 0:
         let Ok(item) = vector.take_last_mut() else Err(_):
             unreachable
-        let _ = memory.unbox(move item)
+        let _ = memory.unbox(item)
     vector.release_empty()
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness = boxed(&allocator, 42)
     let allocation: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(vector) = move allocation else Err(_):
-        let _ = memory.unbox(move witness)
+    let Ok(vector) = allocation else Err(_):
+        let _ = memory.unbox(witness)
         return
     let item = boxed(&allocator, 73)
     let saved = memory.box_ref(&witness)
-    let push_result = vector.push(&allocator, move item)
+    let push_result = vector.push(&allocator, item)
     let saved_value = *saved
-    let _ = memory.unbox(move witness)
-    let Ok(pushed) = move push_result else Err(failed):
-        let VecPushError(empty, unused) = move failed
-        let _ = memory.unbox(move unused)
-        close_boxes(move empty)
+    let _ = memory.unbox(witness)
+    let Ok(pushed) = push_result else Err(failed):
+        let VecPushError(empty, unused) = failed
+        let _ = memory.unbox(unused)
+        close_boxes(empty)
         return
     let Ok(grown) = pushed.reserve(&allocator, 3) else Err(kept):
-        close_boxes(move kept)
+        close_boxes(kept)
         return
     let Ok(popped) = grown.take_last() else Err(kept):
         kept.release_empty()
         return
-    let VecTaken(rest, recovered) = move popped
-    console.print_int(memory.unbox(move recovered))
+    let VecTaken(rest, recovered) = popped
+    console.print_int(memory.unbox(recovered))
     let Ok(_) = rest.try_release() else Err(kept):
-        close_boxes(move kept)
+        close_boxes(kept)
         return
     console.print_int(74)
     console.print_int(saved_value)

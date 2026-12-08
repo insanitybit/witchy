@@ -14,8 +14,8 @@ fn find(pair: &mut Pair, which: &U64) -> Result<&mut U64, U64>:
     return Err(1)
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
-    var which: U64 = 1
+    let mut pair = Pair(1, 2)
+    let mut which: U64 = 1
     which = 0
     match find(&mut pair, &which):
         Ok(slot):

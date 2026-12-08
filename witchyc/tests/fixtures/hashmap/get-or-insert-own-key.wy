@@ -15,7 +15,7 @@ impl KeyFor<Point> for Point:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<Point, U64> = HashMap.new(&allocator, 4) else Err(e):
         return
-    var map = move made
+    let mut map = made
     for i in 0..20:
         match map.get_or_insert(&allocator, &Point(x: i % 3, y: i % 2), 0):
             Ok(found):

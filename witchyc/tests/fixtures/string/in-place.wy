@@ -3,9 +3,9 @@ import "../../../library/wasm-string.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made = String.new(&allocator)
-    match move made:
+    match made:
         Ok(empty):
-            var text = move empty
+            let mut text = empty
             if let Ok(_) = text.push_text(&allocator, "héllo"):
                 console.print_int(text.byte_len())
             if let Ok(_) = text.push(&allocator, 8364):
@@ -14,10 +14,10 @@ fn main(console: Console<Write>, allocator: Allocator):
                 console.print_int(text.byte_len())
             if let Err(_) = text.push(&allocator, 55296):
                 console.print_int(0)
-            var copy = String.new(&allocator)
-            match move copy:
+            let mut copy = String.new(&allocator)
+            match copy:
                 Ok(start):
-                    var other = move start
+                    let mut other = start
                     for round in 0..20:
                         if let Err(_) = other.push_string(&allocator, &text):
                             console.print_int(999)

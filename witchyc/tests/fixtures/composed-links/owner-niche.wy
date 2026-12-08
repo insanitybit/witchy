@@ -14,12 +14,12 @@ type Pair<T>:
 
 fn main(out: Console<Write>, a: Allocator):
     let allocated: Result<VacantCell<U64>, U64> = VacantCell.new(&a)
-    match move allocated:
+    match allocated:
         Err(code):
             out.print_int(code)
         Ok(empty):
             let owner = empty.fill(37)
-            var pair: Pair<U64> = Pair(Holding(Box(move owner)), Some(None))
+            let mut pair: Pair<U64> = Pair(Holding(Box(owner)), Some(None))
             match &mut pair.state:
                 Off:
                     out.print_int(0)
@@ -31,26 +31,26 @@ fn main(out: Console<Write>, a: Allocator):
                     out.print_int(7)
                 None:
                     out.print_int(8)
-            let Pair(state, rest) = move pair
-            match move rest:
+            let Pair(state, rest) = pair
+            match rest:
                 None:
-                    return discard_state(move state, &out)
+                    return discard_state(state, &out)
                 Some(inner):
-                    match move inner:
+                    match inner:
                         None:
-                            return discard_state(move state, &out)
+                            return discard_state(state, &out)
                         Some(other):
                             let TakenCell(clear, value) = other.extract()
                             clear.close()
                             out.print_int(value)
-                            return discard_state(move state, &out)
+                            return discard_state(state, &out)
 
 fn discard_state(state: State<U64>, out: &Console<Write>):
-    match move state:
+    match state:
         Off:
             return
         Holding(wrapped):
-            let Box(cell) = move wrapped
+            let Box(cell) = wrapped
             let TakenCell(vacant, actual) = cell.extract()
             vacant.close()
             out.print_int(actual)

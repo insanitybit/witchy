@@ -85,7 +85,7 @@ impl U8x16:
         return U8.truncate(self.high >> ((i - 8) * 8))
 
     pub fn reduce_sum(self: U8x16) -> U8:
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..16:
             total = U64.wrapping_add(total, U8.to_u64(self.lane(i)))
         return U8.truncate(total)
@@ -189,7 +189,7 @@ impl U16x8:
         return U16.truncate(self.high >> ((i - 4) * 16))
 
     pub fn reduce_sum(self: U16x8) -> U16:
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..8:
             total = U64.wrapping_add(total, U16.to_u64(self.lane(i)))
         return U16.truncate(total)
@@ -294,7 +294,7 @@ impl U32x4:
         return U32.truncate(self.high >> ((i - 2) * 32))
 
     pub fn reduce_sum(self: U32x4) -> U32:
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..4:
             total = U64.wrapping_add(total, U32.to_u64(self.lane(i)))
         return U32.truncate(total)
@@ -399,7 +399,7 @@ impl U64x2:
         return self.high >> ((i - 1) * 64)
 
     pub fn reduce_sum(self: U64x2) -> U64:
-        var total: U64 = 0
+        let mut total: U64 = 0
         for i in 0..2:
             total = U64.wrapping_add(total, self.lane(i))
         return total

@@ -4,8 +4,8 @@ fn next(counter: &mut U64) -> U64:
     return *counter
 
 fn main(console: Console<Write>):
-    var counter: U64 = 0
-    var table = [0, 0, 0, 0]
+    let mut counter: U64 = 0
+    let mut table = [0, 0, 0, 0]
     table[next(&mut counter)] = if counter > 0:
         1
     else:

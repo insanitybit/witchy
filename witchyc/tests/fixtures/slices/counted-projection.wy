@@ -28,7 +28,7 @@ nopanic fn fold(tape: &Tape) -> U64:
     ensures true
     proof:
         auto
-    var value: U64 = 0
+    let mut value: U64 = 0
     for i in 0..tape.len():
         value = value ^ tape[i]
     return value

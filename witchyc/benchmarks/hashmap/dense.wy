@@ -4,8 +4,8 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 100003) else Err(code):
         return
-    var map = move made
-    var seed: U64 = 73
+    let mut map = made
+    let mut seed: U64 = 73
     for i in 0..90000:
         seed = seed * 48271 % 2147483647
         let key = seed
@@ -14,7 +14,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 continue
             Err(back):
                 unreachable
-    var hits: U64 = 0
+    let mut hits: U64 = 0
     seed = 73
     for i in 0..180000:
         seed = seed * 48271 % 2147483647

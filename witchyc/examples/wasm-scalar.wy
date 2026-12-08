@@ -1,7 +1,7 @@
 // Direct Wasm scalar profile: no Lean, heap, loans or proof obligations.
 fn triangular(n: U64) -> U64:
-    var sum: U64 = 0
-    var i: U64 = 0
+    let mut sum: U64 = 0
+    let mut i: U64 = 0
     while i < n:
         i += 1
         sum += i

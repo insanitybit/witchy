@@ -25,12 +25,12 @@ fn step(maze: Maze, cell: U64, direction: U64) -> Option<U64>:
 
 fn search(maze: Maze, open: fn(U64) -> Bool, start: U64, goal: U64, allocator: &Allocator) -> Result<U64, U64>:
     let cells = maze.width * maze.height
-    var answer: U64 = 0
-    using var distance: Vec<U64> = Vec.filled(allocator, cells, 0)?:
-        using var queue: Deque<U64> = Deque.new(allocator, 8)?:
+    let mut answer: U64 = 0
+    using mut distance: Vec<U64> = Vec.filled(allocator, cells, 0)?:
+        using mut queue: Deque<U64> = Deque.new(allocator, 8)?:
             distance[start] = 1
             let pushed = queue.push_back(allocator, start)
-            var going = true
+            let mut going = true
             while going:
                 match queue.pop_front_mut():
                     Ok(here):
@@ -56,7 +56,7 @@ fn search(maze: Maze, open: fn(U64) -> Bool, start: U64, goal: U64, allocator: &
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "..#.....#.##.#.....#....#")
     let maze = Maze(5, 5)
     let bytes: &[U8] = text.as_bytes()

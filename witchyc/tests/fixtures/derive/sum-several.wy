@@ -24,6 +24,6 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print("${a.hash() == b.hash()} ${a.hash() == c.hash()}")
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    let both = Both(move made, 3)
+    let both = Both(made, 3)
     both.discard()
     console.line("discarded")

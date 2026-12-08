@@ -10,12 +10,12 @@ import "../../../library/wasm-vec.wy"
 // Reads lines until "---" or the end. Err: the input could not be read.
 fn read_part(input: &Console<Read>, allocator: &Allocator, lines: &mut Vec<String>) -> Result<(), U64>:
     while true:
-        using var line = String.new(allocator)?:
+        using mut line = String.new(allocator)?:
             match input.read_line(allocator, &mut line):
                 .Line:
                     if line.equals_text("---"):
                         return Ok(())
-                    match lines.push_mut(allocator, move line):
+                    match lines.push_mut(allocator, line):
                         Ok(done):
                             continue
                         Err(back):
@@ -34,11 +34,11 @@ fn read_part(input: &Console<Read>, allocator: &Allocator, lines: &mut Vec<Strin
 fn lengths(allocator: &Allocator, old: &Vec<String>, new: &Vec<String>) -> Result<Vec<U64>, U64>:
     let columns = new.len() + 1
     let rows = old.len() + 1
-    var table: Vec<U64> = Vec.filled(allocator, rows * columns, 0)?
-    var i = old.len()
+    let mut table: Vec<U64> = Vec.filled(allocator, rows * columns, 0)?
+    let mut i = old.len()
     while i > 0:
         i -= 1
-        var j = new.len()
+        let mut j = new.len()
         while j > 0:
             j -= 1
             let here = i * columns + j
@@ -47,7 +47,7 @@ fn lengths(allocator: &Allocator, old: &Vec<String>, new: &Vec<String>) -> Resul
             else:
                 larger(table[here + columns], table[here + 1])
             let _ = table.set(here, best)
-    return Ok(move table)
+    return Ok(table)
 
 fn lines_same(old: &Vec<String>, i: U64, new: &Vec<String>, j: U64) -> Bool:
     match old.at(i):
@@ -75,14 +75,14 @@ fn show(console: &Console<Write>, mark: Text, lines: &Vec<String>, at: U64):
             return
 
 fn run(console: &Console<Write>, input: &Console<Read>, allocator: &Allocator) -> Result<(), U64>:
-    using var old: Vec<String> = Vec.with_capacity(allocator, 8)?:
-        using var new: Vec<String> = Vec.with_capacity(allocator, 8)?:
+    using mut old: Vec<String> = Vec.with_capacity(allocator, 8)?:
+        using mut new: Vec<String> = Vec.with_capacity(allocator, 8)?:
             read_part(input, allocator, &mut old)?
             read_part(input, allocator, &mut new)?
             using table = lengths(allocator, &old, &new)?:
                 let columns = new.len() + 1
-                var i: U64 = 0
-                var j: U64 = 0
+                let mut i: U64 = 0
+                let mut j: U64 = 0
                 while i < old.len() && j < new.len():
                     if lines_same(&old, i, &new, j):
                         show(console, "  ", &old, i)

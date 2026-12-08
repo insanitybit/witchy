@@ -8,16 +8,16 @@ type Pair:
     right: U64
 
 fn work(pair: Pair) suspends:
-    let Pair(left, right) = move pair
+    let Pair(left, right) = pair
     left.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    let pair: Pair = Pair(move made, 1)
-    match Task.spawn(&allocator, 2048, fn() -> (): work(move pair)):
+    let pair: Pair = Pair(made, 1)
+    match Task.spawn(&allocator, 2048, fn() -> (): work(pair)):
         Ok(task):
-            var t = move task
+            let mut t = task
             let done = t.step()
             t.close()
         Err(back):

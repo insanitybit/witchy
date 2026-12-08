@@ -4,7 +4,7 @@ import console
 import net
 
 fn check(socket: &Socket, output: &Console<Write>):
-    var bytes: [U8; 4] = [0; 4]
+    let mut bytes: [U8; 4] = [0; 4]
     if let Ok = socket.read_exact(bytes.slice_mut().part(0, 0)):
         output.line("empty")
     if let Ok = socket.read_exact(bytes.slice_mut().part(0, 2)):

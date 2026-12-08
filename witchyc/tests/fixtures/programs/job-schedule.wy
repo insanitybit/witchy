@@ -22,11 +22,11 @@ impl Before for Job:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(h): Heap<Job> = Heap.new(&allocator) else Err(e):
         return
-    var jobs = move h
+    let mut jobs = h
     let Ok(l): String = String.new(&allocator) else Err(e):
         jobs.discard()
         return
-    var line = move l
+    let mut line = l
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -41,7 +41,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                     continue
                 let Ok(name) = a.head.to_string(&allocator) else Err(e):
                     continue
-                match jobs.push(&allocator, Job(move name, priority, duration)):
+                match jobs.push(&allocator, Job(name, priority, duration)):
                     Ok:
                         ()
                     Err(back):
@@ -53,7 +53,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             .NoRoom:
                 break
     line.close()
-    var clock: U64 = 0
+    let mut clock: U64 = 0
     while true:
         match jobs.pop():
             Ok(job):

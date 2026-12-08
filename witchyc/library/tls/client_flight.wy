@@ -22,9 +22,9 @@ pub type ServerFlight:
 pub fn receive(socket: &Socket, allocator: &Allocator, handshake: &Handshake, transcript: &mut [U8], hello_len: U64, plaintext: &mut [U8], frame: &mut [U8]) -> Result<ServerFlight, ServerFlightError>:
     let Ok(keys): RecordKeys = handshake.keys(Server) else Err(reason):
         return Err(ServerFlightProtectionFailed)
-    let Ok(epoch): ReadEpoch = tls_record.reader(allocator, move keys) else Err(reason):
+    let Ok(epoch): ReadEpoch = tls_record.reader(allocator, keys) else Err(reason):
         return Err(ServerFlightProtectionFailed)
-    var reader = move epoch
+    let mut reader = epoch
     let result = read_messages(socket, &mut reader, transcript, hello_len, plaintext, frame)
     reader.close()
     let flight = result?
@@ -36,10 +36,10 @@ fn read_messages(socket: &Socket, reader: &mut ReadEpoch, transcript: &mut [U8],
     if hello_len == 0 || hello_len >= capacity:
         return Err(ServerFlightTooLarge)
     let types: [U8; 4] = [8, 11, 15, 20]
-    var ends: [U64; 4] = [0; 4]
-    var filled = hello_len
-    var position = hello_len
-    var message: U64 = 0
+    let mut ends: [U64; 4] = [0; 4]
+    let mut filled = hello_len
+    let mut position = hello_len
+    let mut message: U64 = 0
     while message < 4:
         let Ok(info): RecordInfo = tls_transport.read_protected(socket, reader, frame, plaintext, true) else Err(reason):
             return Err(ServerFlightProtectionFailed)
@@ -88,10 +88,10 @@ fn message_length(kind: U8, size: U64) -> Bool:
 fn selected_http(extensions: Span) -> Bool:
     if word(extensions, 0) != extensions.len() - 2:
         return false
-    var rest = extensions.part(2, extensions.len())
-    var sni = false
-    var alpn = false
-    var groups = false
+    let mut rest = extensions.part(2, extensions.len())
+    let mut sni = false
+    let mut alpn = false
+    let mut groups = false
     while !rest.is_empty():
         if rest.len() < 4:
             return false
@@ -115,7 +115,7 @@ fn word(input: Span, offset: U64) -> U64:
     return input.byte_or_end(offset) * 256 + input.byte_or_end(offset + 1)
 
 fn finished_tag(handshake: &Handshake, transcript: &[U8], finished: U64) -> Result<(), ServerFlightError>:
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(reason) = crypto.sha384(transcript.part(0, finished), digest.slice_mut()):
         return Err(ServerFlightProtectionFailed)
     let Ok(expected): Digest = handshake.finished(Server, digest.slice()) else Err(reason):

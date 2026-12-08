@@ -6,7 +6,7 @@ type P:
     y: U64
 
 fn main(console: Console<Write>):
-    var p = P(x: 1, y: 1)
+    let mut p = P(x: 1, y: 1)
     let r = &mut p
     let a = &mut (*r).x
     let b = &mut (*r).x

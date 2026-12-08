@@ -11,15 +11,15 @@ nopanic fn pick(n: U64) -> U64:
     ensures true
     proof:
         auto
-    var arr: [U64; 3] = [1, 2, 3]
-    var x: U64 = 9
+    let mut arr: [U64; 3] = [1, 2, 3]
+    let mut x: U64 = 9
     memory.exchange(&mut arr[n], &mut x)
     arr[2] = x
     let r = &arr[n]
     return *r
 
 nopanic fn main(console: Console<Write>):
-    var arr: [U64; 3] = [4, 5, 6]
+    let mut arr: [U64; 3] = [4, 5, 6]
     arr[1] = 8
     console.print_int(first(&arr))
     console.print_int(arr[1])

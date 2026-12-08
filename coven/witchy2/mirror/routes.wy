@@ -11,12 +11,12 @@ fn open_file(allocator: &Allocator, root: &Dir<Read>, path: Span) -> Result<File
         return Err(OutOfMemory)
     let result = root.open_snapshot_path(&text)
     text.close()
-    return move result
+    return result
 
 fn opened(allocator: &Allocator, root: &Dir<Read>, path: Span, fresh: Bool, metadata: Bool, send_body: Bool) -> Result<Opened, U64>:
     let Ok(file): File<Read> = open_file(allocator, root, path) else Err(failure):
         return Err(404)
-    return Ok(Opened(move file, fresh, metadata, send_body))
+    return Ok(Opened(file, fresh, metadata, send_body))
 
 // GET sends the representation. HEAD performs the same checks and sends only its headers.
 pub fn admitted_read(head: RequestHead) -> Result<Bool, U64>:
@@ -64,10 +64,10 @@ pub fn tuf_head(allocator: &Allocator, length: U64, fresh: Bool, metadata: Bool)
         return Err(503)
     let Ok(empty): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(503)
-    var headers = move empty
+    let mut headers = empty
     let result = encode_tuf_head(allocator, &mut headers, length, fresh, metadata)
     headers.close()
-    return move result
+    return result
 
 fn encode_tuf_head(allocator: &Allocator, headers: &mut ResponseHeaders, length: U64, fresh: Bool, metadata: Bool) -> Result<String, U64>:
     let no_store: Text = "no-store"
@@ -80,7 +80,7 @@ fn encode_tuf_head(allocator: &Allocator, headers: &mut ResponseHeaders, length:
     let media = if metadata: json else: binary
     let Ok(head): String = http.response_head_with_headers(allocator, 200, media, length, headers) else Err(reason):
         return Err(503)
-    return Ok(move head)
+    return Ok(head)
 
 fn add_tuf_fields(allocator: &Allocator, headers: &mut ResponseHeaders, cache: Text) -> Result<(), HttpError>:
     headers.add_text(allocator, "Cache-Control", cache)?

@@ -4,8 +4,8 @@ type Option<T>:
     None
 
 fn hold<T: Any>(thing: Option<T>) -> Option<T>:
-    return move thing
+    return thing
 
 fn main(dir: Dir<Write>):
-    let given: Option<Dir<Write>> = Some(move dir)
-    let kept = hold(move given)
+    let given: Option<Dir<Write>> = Some(dir)
+    let kept = hold(given)

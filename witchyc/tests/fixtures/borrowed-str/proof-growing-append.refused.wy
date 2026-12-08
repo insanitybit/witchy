@@ -11,9 +11,9 @@ fn new(allocator: &Allocator) -> Result<TextOwner, U64>:
     proof:
         auto
     let initial: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, 0)
-    match move initial:
+    match initial:
         Ok(empty):
-            return Ok(TextOwner(move empty))
+            return Ok(TextOwner(empty))
         Err(code):
             return Err(code)
 
@@ -40,16 +40,16 @@ fn close(owner: TextOwner):
     ensures memory.released(old(owner.bytes.data))
     proof:
         auto
-    let TextOwner(bytes) = move owner
+    let TextOwner(bytes) = owner
     bytes.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(initial): TextOwner = new(&allocator) else Err(code):
         return
-    var owner = move initial
+    let mut owner = initial
     let _ = append(&mut owner, &allocator, "éx")
     cut(&mut owner, 1)
     console.print_int(view(&owner).len())
     cut(&mut owner, 2)
     console.print_int(view(&owner).len())
-    close(move owner)
+    close(owner)

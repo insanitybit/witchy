@@ -10,9 +10,9 @@ fn take(s: String) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    let s = move made
-    var a: U64 = 0
+    let s = made
+    let mut a: U64 = 0
     if a == 0:
-        a = take(move s)
+        a = take(s)
     console.print_int(s.byte_len() + a)
     s.close()

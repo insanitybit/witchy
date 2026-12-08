@@ -60,7 +60,7 @@ record's order only when they are names, fields or literals, as for labelled arg
 (`fields/spread.wy`). A field holding an owner cannot be copied out of `base`, so spreading a
 record that holds one is refused (`fields/spread-owner.refused.wy`). A written field may read
 the base (`Stats(..stats, words: stats.words + 1)`, `fields/spread-reads-base.wy`) but not
-change it: no `&mut` of it, `move` of it or method call on it, so where the base's fields are
+change it: no `&mut` of it, use of it by value or method call on it, so where the base's fields are
 read among the written values cannot matter (`fields/spread-uses-base.refused.wy`). The base's fields are taken by name, so a base of
 another record type with the same field names is accepted.
 

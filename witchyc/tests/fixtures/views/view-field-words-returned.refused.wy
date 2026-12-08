@@ -11,7 +11,7 @@ fn leak(text: &String, b: U8) -> Span:
     let m = Mixed([b, b, b, b], text)
     let s = Span.of(m.data.slice())
     let w = s.words()
-    var c: U64 = 0
+    let mut c: U64 = 0
     match w.next(&mut c):
         Ok(word):
             return word

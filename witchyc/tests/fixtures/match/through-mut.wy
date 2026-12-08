@@ -12,7 +12,7 @@ type Doc:
 
 impl Discard for Doc:
     fn discard(self: Doc):
-        match move self:
+        match self:
             Words(text):
                 text.close()
             Many(items):
@@ -21,11 +21,11 @@ impl Discard for Doc:
                 return
 
 fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
-    var made = String.new(allocator)?
+    let mut made = String.new(allocator)?
     if let Err(_) = made.push_text(allocator, value):
         made.close()
         return Err(1)
-    return Ok(move made)
+    return Ok(made)
 
 // Add `more` to the document in place. False: no room.
 fn add(doc: &mut Doc, allocator: &Allocator, more: Text) -> Bool:
@@ -35,7 +35,7 @@ fn add(doc: &mut Doc, allocator: &Allocator, more: Text) -> Bool:
         Many(items):
             match text(allocator, more):
                 Ok(made):
-                    match items.push_mut(allocator, move made):
+                    match items.push_mut(allocator, made):
                         Ok:
                             return true
                         Err(back):
@@ -60,18 +60,18 @@ fn show(console: &Console<Write>, doc: &Doc):
             console.line("nothing")
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    var one = Words(text(allocator, "in")?)
+    let mut one = Words(text(allocator, "in")?)
     if !add(&mut one, allocator, " place"):
         console.line("no room")
     show(console, &one)
     one.discard()
     let items: Vec<String> = Vec.with_capacity(allocator, 0)?
-    var many = Many(move items)
+    let mut many = Many(items)
     if !add(&mut many, allocator, "first") || !add(&mut many, allocator, "second"):
         console.line("no room")
     show(console, &many)
     many.discard()
-    var none = Nothing
+    let mut none = Nothing
     if add(&mut none, allocator, "lost"):
         console.line("added to nothing")
     show(console, &none)

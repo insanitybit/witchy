@@ -5,7 +5,7 @@ import "../../../library/wasm-vec.wy"
 
 impl Vec<U64>:
     fn sum(self: &Vec<U64>) -> U64:
-        var total: U64 = 0
+        let mut total: U64 = 0
         for item in self:
             total += *item
         return total
@@ -16,9 +16,9 @@ impl Console<Write>:
         self.line("!")
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
+    let mut numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
-            move made
+            made
         Err(reason):
             return
     let _ = numbers.push_mut(&allocator, 4)

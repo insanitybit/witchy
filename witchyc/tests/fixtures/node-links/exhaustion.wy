@@ -5,18 +5,18 @@ import vec
 // Leave 8 KiB on either default target without constructing millions of nodes.
 fn reserve_most(a: &Allocator) -> Result<Vec<[U64; 16]>, U64>:
     let reserve: Result<Vec<[U64; 16]>, U64> = Vec.with_capacity(a, (536870912 - 8192) / 128)
-    match move reserve:
+    match reserve:
         Ok(native):
-            return Ok(move native)
+            return Ok(native)
         Err(code):
             return Vec.with_capacity(a, (98304 - 8192) / 128)
 
 fn fill(list: &mut DoublyLinkedList<String>, a: &Allocator) -> U64:
-    var count: U64 = 0
+    let mut count: U64 = 0
     while true:
         let Ok(empty): String = String.new(a) else Err(code):
             unreachable
-        match list.insert(a, move empty):
+        match list.insert(a, empty):
             Ok:
                 count += 1
             Err(original):
@@ -25,9 +25,9 @@ fn fill(list: &mut DoublyLinkedList<String>, a: &Allocator) -> U64:
     return count
 
 fn exercise(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<String>):
-    var saved = match String.with_capacity(a, 4):
+    let mut saved = match String.with_capacity(a, 4):
         Ok(s):
-            move s
+            s
         Err(code):
             return
     if let Err(_) = saved.push_text(a, "kept"):
@@ -37,7 +37,7 @@ fn exercise(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<Str
     if fill(list, a) <= 64:
         unreachable
     out.print_int(1)
-    match list.insert(a, move saved):
+    match list.insert(a, saved):
         Ok:
             unreachable
         Err(original):
@@ -49,7 +49,7 @@ fn exercise(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<Str
                 None:
                     unreachable
             // Releasing one node allows another node of the same layout.
-            match list.insert(a, move original):
+            match list.insert(a, original):
                 Ok:
                     list.move_prev()
                 Err(back):
@@ -67,7 +67,7 @@ fn exercise(a: &Allocator, out: &Console<Write>, list: &mut DoublyLinkedList<Str
 fn main(out: Console<Write>, a: Allocator):
     let Ok(blocker): Vec<[U64; 16]> = reserve_most(&a) else Err(code):
         unreachable
-    var list: DoublyLinkedList<String> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<String> = DoublyLinkedList.new()
     exercise(&a, &out, &mut list)
     while list.move_prev():
         match list.remove():

@@ -4,7 +4,7 @@ import tls_certificates
 import vec
 
 fn main(verified: File<Read>, destination: File<Write>, allocator: Allocator) -> Result<(), U64>:
-    let checked = publish_chain(move verified, &destination, &allocator)
+    let checked = publish_chain(verified, &destination, &allocator)
     if let Err(reason) = checked:
         destination.abandon()
         return Err(reason)
@@ -14,10 +14,10 @@ fn main(verified: File<Read>, destination: File<Write>, allocator: Allocator) ->
 
 fn publish_chain(verified: File<Read>, destination: &File<Write>, allocator: &Allocator) -> Result<(), U64>:
     let allocation = Vec.filled(allocator, 65537, U8.truncate(0))
-    let Ok(buffer): Vec<U8> = move allocation else Err(reason):
+    let Ok(buffer): Vec<U8> = allocation else Err(reason):
         verified.close()
         return Err(1)
-    using var receipt: Vec<U8> = move buffer:
+    using mut receipt: Vec<U8> = buffer:
         let read = verified.read_to_end_into(receipt.as_mut_slice())
         verified.close()
         let Ok(length): U64 = read else Err(reason):

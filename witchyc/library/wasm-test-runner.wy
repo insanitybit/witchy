@@ -56,7 +56,7 @@ pub sealed type TestGrants:
     replies: Console<Read>
 
 pub fn grant_service(commands: Console<Write>, replies: Console<Read>) -> TestGrants:
-    return TestGrants(move commands, move replies)
+    return TestGrants(commands, replies)
 
 pub sealed type BoundTest:
     commands: &Console<Write>

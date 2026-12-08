@@ -7,7 +7,7 @@ fn bump(r: &mut U64) -> Bool:
     return true
 
 fn main(console: Console<Write>):
-    var i: U64 = 0
+    let mut i: U64 = 0
     let a: [U64; 3] = [1, 2, 3]
     let s = a.slice()
     if i < s.len() && bump(&mut i) && s[i] > 0:

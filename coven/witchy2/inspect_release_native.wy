@@ -20,7 +20,7 @@ fn main(bundle: File<Read>, console: Console<Write>, err: Stderr, allocator: All
     return inspected
 
 fn read_release(bundle: &File<Read>, console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
-    using var bytes: Vec<U8> = Vec.filled(allocator, 1048576, 0)?:
+    using mut bytes: Vec<U8> = Vec.filled(allocator, 1048576, 0)?:
         let Ok(length) = bundle.read_to_end_into(bytes.as_mut_slice()) else Err(_):
             return Err(1)
         return inspect(Span.of(bytes.as_slice().part(0, length)), console, allocator)
@@ -30,10 +30,10 @@ fn inspect(payload: Span, console: &Console<Write>, allocator: &Allocator) -> Re
         return Err(1)
     if let Err(_) = validate_package_contents(payload, header, allocator):
         return Err(1)
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(_) = sha384(payload.as_bytes(), digest.slice_mut()):
         return Err(1)
-    using var pin: String = String.with_capacity(allocator, 103)?:
+    using mut pin: String = String.with_capacity(allocator, 103)?:
         pin.push_text(allocator, "sha384:")?
         push_hex(&mut pin, allocator, digest.slice())?
         console.write_bytes(header.name.as_bytes())

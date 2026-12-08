@@ -34,7 +34,7 @@ fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, out: Co
         project.close()
         err.line("could not read the output directory entry")
         return Err(2)
-    using output: String = move saved:
+    using output: String = saved:
         if !output_leaf(&output):
             project.close()
             err.line("an executable output needs a file name in the prepared directory")
@@ -43,7 +43,7 @@ fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, out: Co
             project.close()
             err.line("the pinned Lean SDK is required")
             return Err(1)
-        using sdk_root: String = move sdk:
+        using sdk_root: String = sdk:
             if run:
-                return build.build_for_run(&tools, &err, &out, &allocator, move project, sdk_root.as_str(), output.as_str(), false, false)
-            return build.build_prepared(&tools, &err, &allocator, move project, sdk_root.as_str(), output.as_str())
+                return build.build_for_run(&tools, &err, &out, &allocator, project, sdk_root.as_str(), output.as_str(), false, false)
+            return build.build_prepared(&tools, &err, &allocator, project, sdk_root.as_str(), output.as_str())

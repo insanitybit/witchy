@@ -8,7 +8,7 @@ type Shelf<T>:
     slot: Slot<T>
 
 fn end<T: Any>(shelf: Shelf<T>):
-    memory.vacant(move shelf)
+    memory.vacant(shelf)
 
 fn main(out: Console<Write>):
     out.print_int(1)

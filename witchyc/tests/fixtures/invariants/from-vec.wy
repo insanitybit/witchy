@@ -53,7 +53,7 @@ impl Account:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<Account> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var accounts = move made
+    let mut accounts = made
     for limit in [100, 50]:
         match accounts.push_mut(&allocator, Account.open(*limit)):
             Ok:

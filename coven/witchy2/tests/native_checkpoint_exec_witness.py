@@ -21,16 +21,16 @@ fn main(exec: Exec, cache: Dir<Write>, input: Console<Read>, out: Console<Write>
         cache.close()
         out.line("allocation failed")
         return
-    using var payload: Vec<U8> = move allocated:
+    using mut payload: Vec<U8> = allocated:
         if let Err(reason) = input.read_exact_to_end(payload.as_mut_slice()):
             cache.close()
             out.line("read failed")
             return
-        let response = exec.command("history").input(payload.as_slice()).cwd_writable(move cache).deadline_ms(12000).run()
-        match move response:
+        let response = exec.command("history").input(payload.as_slice()).cwd_writable(cache).deadline_ms(12000).run()
+        match response:
             Ok(run):
                 out.print_int(run.code())
-                var next = run.raw_out_byte()
+                let mut next = run.raw_out_byte()
                 while next < 256:
                     out.print_byte(U8.truncate(next))
                     next = run.raw_out_byte()

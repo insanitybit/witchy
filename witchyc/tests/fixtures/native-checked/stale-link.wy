@@ -10,12 +10,12 @@ fn read_current(owner: &Box<U64>) -> U64:
 
 fn main(out: Console<Write>, allocator: Allocator):
     let made_first: Result<Box<U64>, U64> = memory.try_box(&allocator, 11)
-    let Ok(first) = move made_first else Err(value):
+    let Ok(first) = made_first else Err(value):
         return
     let saved: *const U64 = memory.as_ptr(&first)
-    let _ = memory.unbox(move first)
+    let _ = memory.unbox(first)
     let made_second: Result<Box<U64>, U64> = memory.try_box(&allocator, 23)
-    let Ok(second) = move made_second else Err(value):
+    let Ok(second) = made_second else Err(value):
         return
     let observed = memory.ptr_address(saved)
     if observed == memory.ptr_address(memory.as_ptr(&second)):
@@ -23,4 +23,4 @@ fn main(out: Console<Write>, allocator: Allocator):
     else:
         out.print_int(0)
     out.print_int(read_current(&second))
-    let _ = memory.unbox(move second)
+    let _ = memory.unbox(second)

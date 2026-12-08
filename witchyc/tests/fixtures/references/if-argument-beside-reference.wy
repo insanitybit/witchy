@@ -15,7 +15,7 @@ fn read(x: &U64) -> U64:
     return both(x, x, if *x > 1: 10 else: 20)
 
 fn main(console: Console<Write>):
-    var n: U64 = 0
+    let mut n: U64 = 0
     bumped(&mut n, 3)
     bumped(&mut n, 30)
     console.print_int(n)

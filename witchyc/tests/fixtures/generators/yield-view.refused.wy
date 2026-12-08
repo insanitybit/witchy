@@ -9,7 +9,7 @@ gen fn halves(text: &String) -> Span:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var t = move made
+    let mut t = made
     let ok = t.push_text(&allocator, "ab")
     for s in halves(&t):
         console.print_int(s.len())

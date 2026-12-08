@@ -24,9 +24,9 @@ fn stack_new<T>(allocator: &Allocator, limit: U64) -> Result<Stack<T>, U64>:
     proof:
         auto
     let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, limit)
-    match move allocation:
+    match allocation:
         Ok(slots):
-            return Ok(Stack(move slots, 0, limit))
+            return Ok(Stack(slots, 0, limit))
         Err(code):
             return Err(code)
 
@@ -46,13 +46,13 @@ fn stack_push<T>(input: Stack<T>, item: T) -> Result<Stack<T>, StackRefusal<T>>:
             memory.unchanged(back.stack.slots, old(input.slots))
     proof:
         auto
-    var stack = move input
+    let mut stack = input
     let index = stack.used
     if index < stack.limit:
         memory.init_unchecked(&mut stack.slots, index, item)
         stack.used = index + 1
-        return Ok(move stack)
-    return Err(StackRefusal(move stack, item))
+        return Ok(stack)
+    return Err(StackRefusal(stack, item))
 
 fn stack_pop<T>(input: Stack<T>) -> Result<StackTaken<T>, Stack<T>>:
     ensures match result:
@@ -70,13 +70,13 @@ fn stack_pop<T>(input: Stack<T>) -> Result<StackTaken<T>, Stack<T>>:
             memory.unchanged(back.slots, old(input.slots))
     proof:
         auto
-    var stack = move input
+    let mut stack = input
     if stack.used > 0:
         let index = stack.used - 1
         let item = memory.take_unchecked(&mut stack.slots, index)
         stack.used = index
-        return Ok(StackTaken(move stack, item))
-    return Err(move stack)
+        return Ok(StackTaken(stack, item))
+    return Err(stack)
 
 fn stack_clear<T>(slots: &mut Allocation<T>, used: U64, limit: U64):
     requires memory.prefix(slots, used, limit)
@@ -91,9 +91,9 @@ fn stack_close<T>(input: Stack<T>):
         auto
     let used = input.used
     let limit = input.limit
-    var slots = move input.slots
+    let mut slots = input.slots
     stack_clear(&mut slots, used, limit)
-    memory.release_allocation(move slots, limit)
+    memory.release_allocation(slots, limit)
 
 // Copyable results expose the actual two popped elements to concrete callers.
 type StackPair<T>:
@@ -102,31 +102,31 @@ type StackPair<T>:
 
 fn stack_roundtrip<T>(allocator: &Allocator, first: T, second: T) -> Result<StackPair<T>, U64>:
     let allocation: Result<Stack<T>, U64> = stack_new(allocator, 2)
-    match move allocation:
+    match allocation:
         Ok(empty):
-            match stack_push(move empty, first):
+            match stack_push(empty, first):
                 Ok(once):
-                    match stack_push(move once, second):
+                    match stack_push(once, second):
                         Ok(full):
-                            match stack_pop(move full):
+                            match stack_pop(full):
                                 Ok(top):
                                     let last = top.item
-                                    match stack_pop(move top.stack):
+                                    match stack_pop(top.stack):
                                         Ok(bottom):
                                             let earliest = bottom.item
-                                            stack_close(move bottom.stack)
+                                            stack_close(bottom.stack)
                                             return Ok(StackPair(last, earliest))
                                         Err(back):
-                                            stack_close(move back)
+                                            stack_close(back)
                                             return Err(4)
                                 Err(back):
-                                    stack_close(move back)
+                                    stack_close(back)
                                     return Err(3)
                         Err(back):
-                            stack_close(move back.stack)
+                            stack_close(back.stack)
                             return Err(2)
                 Err(back):
-                    stack_close(move back.stack)
+                    stack_close(back.stack)
                     return Err(1)
         Err(code):
             return Err(code)
@@ -134,45 +134,45 @@ fn stack_roundtrip<T>(allocator: &Allocator, first: T, second: T) -> Result<Stac
 // Exercise full and empty stacks, allocation failure, and storage reuse.
 fn stack_boundaries(console: &Console<Write>, allocator: &Allocator):
     let zero: Result<Stack<U64>, U64> = stack_new(allocator, 0)
-    let Ok(empty) = move zero else Err(_):
+    let Ok(empty) = zero else Err(_):
         unreachable
-    let Err(no_room) = stack_push(move empty, 7) else Ok(unexpected):
+    let Err(no_room) = stack_push(empty, 7) else Ok(unexpected):
         unreachable
     console.print_int(no_room.item)
     console.print_int(no_room.stack.used)
-    let Err(kept) = stack_pop(move no_room.stack) else Ok(unexpected_take):
+    let Err(kept) = stack_pop(no_room.stack) else Ok(unexpected_take):
         unreachable
     console.print_int(kept.used)
-    stack_close(move kept)
+    stack_close(kept)
 
     let one: Result<Stack<U64>, U64> = stack_new(allocator, 1)
-    let Ok(spare) = move one else Err(_):
+    let Ok(spare) = one else Err(_):
         unreachable
-    let Ok(full) = stack_push(move spare, 11) else Err(unexpected_refusal):
+    let Ok(full) = stack_push(spare, 11) else Err(unexpected_refusal):
         unreachable
-    let Err(rejected) = stack_push(move full, 99) else Ok(unexpected_full):
+    let Err(rejected) = stack_push(full, 99) else Ok(unexpected_full):
         unreachable
     console.print_int(rejected.item)
     console.print_int(rejected.stack.used)
-    let Ok(taken) = stack_pop(move rejected.stack) else Err(unexpected_empty):
+    let Ok(taken) = stack_pop(rejected.stack) else Err(unexpected_empty):
         unreachable
     console.print_int(taken.item)
     console.print_int(taken.stack.used)
-    let Ok(reused) = stack_push(move taken.stack, 17) else Err(unexpected_push):
+    let Ok(reused) = stack_push(taken.stack, 17) else Err(unexpected_push):
         unreachable
-    let Ok(again) = stack_pop(move reused) else Err(unexpected_pop):
+    let Ok(again) = stack_pop(reused) else Err(unexpected_pop):
         unreachable
     console.print_int(again.item)
-    stack_close(move again.stack)
+    stack_close(again.stack)
 
     let impossible: Result<Stack<U64>, U64> = stack_new(allocator, 18446744073709551615)
-    let Err(_) = move impossible else Ok(unexpected_allocation):
+    let Err(_) = impossible else Ok(unexpected_allocation):
         unreachable
     console.print_int(1)
     // Exercise repeated allocation and release.
     let loop_first: U64 = 11
     let loop_second: U64 = 17
-    var cycles: U64 = 0
+    let mut cycles: U64 = 0
     while cycles < 80:
         match stack_roundtrip(allocator, loop_first, loop_second):
             Ok(pair):

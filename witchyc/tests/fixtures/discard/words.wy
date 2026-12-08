@@ -8,18 +8,18 @@ fn word(allocator: &Allocator, scalar: U64) -> String:
         Ok(empty):
             match empty.push_scalar(allocator, scalar):
                 Ok(text):
-                    return move text
+                    return text
                 Err(back):
-                    return move back
+                    return back
         Err(_):
             return word(allocator, scalar)
 
 fn words(console: &Console<Write>, allocator: &Allocator, count: U64) -> Vec<String>:
     let made: Result<Vec<String>, U64> = Vec.with_capacity(allocator, 4)
-    match move made:
+    match made:
         Ok(empty):
-            var list = move empty
-            var index: U64 = 0
+            let mut list = empty
+            let mut index: U64 = 0
             while index < count:
                 match list.push_spare_mut(word(allocator, 97 + index)):
                     Ok:
@@ -28,7 +28,7 @@ fn words(console: &Console<Write>, allocator: &Allocator, count: U64) -> Vec<Str
                         back.discard()
                         console.print_int(900)
                         index = count
-            return move list
+            return list
         Err(_):
             return words(console, allocator, count)
 
@@ -38,9 +38,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     flat.discard()
     console.print_int(1)
     let made: Result<Vec<Vec<String>>, U64> = Vec.with_capacity(&allocator, 2)
-    match move made:
+    match made:
         Ok(empty):
-            var nested = move empty
+            let mut nested = empty
             match nested.push_spare_mut(words(&console, &allocator, 2)):
                 Ok:
                     console.print_int(2)
@@ -69,21 +69,21 @@ fn main(console: Console<Write>, allocator: Allocator):
     again.discard()
     // A map whose keys and values are both owners.
     let table: Result<HashMap<String, Vec<String>>, U64> = HashMap.new(&allocator, 4)
-    match move table:
+    match table:
         Ok(empty):
-            var map = move empty
+            let mut map = empty
             match map.insert(word(&allocator, 120), words(&console, &allocator, 2)):
                 Ok:
                     console.print_int(5)
                 Err(back):
-                    let Entry(key, value) = move back
+                    let Entry(key, value) = back
                     key.discard()
                     value.discard()
             match map.insert(word(&allocator, 121), words(&console, &allocator, 3)):
                 Ok:
                     console.print_int(6)
                 Err(back):
-                    let Entry(key, value) = move back
+                    let Entry(key, value) = back
                     key.discard()
                     value.discard()
             console.print_int(map.len())

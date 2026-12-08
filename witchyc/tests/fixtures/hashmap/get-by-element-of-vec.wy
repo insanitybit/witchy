@@ -8,32 +8,32 @@ import hashmap
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.for_entries(&allocator, 4) else Err(c):
         return
-    var map = move m
+    let mut map = m
     let Ok(k): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(c):
         map.discard()
         return
-    var keys = move k
+    let mut keys = k
     for n in 0..3:
         let Ok(a): String = String.new(&allocator) else Err(c):
             break
-        var key = move a
+        let mut key = a
         let _ = key.push(&allocator, 97 + n)
         let Ok(b): String = String.new(&allocator) else Err(c):
             key.close()
             break
-        var copy = move b
+        let mut copy = b
         let _ = copy.push_string(&allocator, &key)
-        match map.put(&allocator, move key, n * 10):
+        match map.put(&allocator, key, n * 10):
             Ok:
                 ()
             Err(back):
                 back.discard()
-        match keys.push_mut(&allocator, move copy):
+        match keys.push_mut(&allocator, copy):
             Ok:
                 ()
             Err(back):
                 back.close()
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..keys.len():
         match map.get(&keys[i]):
             Ok(v):

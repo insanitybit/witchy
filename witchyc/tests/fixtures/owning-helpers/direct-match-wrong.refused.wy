@@ -5,15 +5,15 @@ type Slot<T>:
     Full(T)
 
 nopanic fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
-    var previous: Slot<T> = Vacant
+    let mut previous: Slot<T> = Vacant
     memory.exchange(&mut *slot, &mut previous)
-    return move previous
+    return previous
 
 // Puts `next` in the slot and hands back what was there, wrapped.
 nopanic fn wrap(slot: &mut Slot<U64>, next: Slot<U64>) -> Slot<Slot<U64>>:
-    var previous: Slot<U64> = next
+    let mut previous: Slot<U64> = next
     memory.exchange(&mut *slot, &mut previous)
-    var wrapped: Slot<Slot<U64>> = Full(previous)
+    let mut wrapped: Slot<Slot<U64>> = Full(previous)
     return wrapped
 
 fn drained(a: U64) -> U64:
@@ -21,7 +21,7 @@ fn drained(a: U64) -> U64:
     ensures result == 7777
     proof:
         auto
-    var slot: Slot<U64> = Full(a)
+    let mut slot: Slot<U64> = Full(a)
     match drain(&mut slot):
         Vacant:
             return 7777

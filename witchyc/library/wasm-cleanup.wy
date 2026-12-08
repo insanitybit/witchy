@@ -18,16 +18,16 @@ pub type Failed<T, E, C>:
 
 // The work's value when both succeeded; otherwise which failed, with every value kept.
 pub fn settle<T: Any, E: Any, C: Any>(primary: Result<T, E>, cleanup: Result<(), C>) -> Result<T, Failed<T, E, C>>:
-    match move primary:
+    match primary:
         Ok(value):
-            match move cleanup:
+            match cleanup:
                 Ok:
-                    return Ok(move value)
+                    return Ok(value)
                 Err(late):
-                    return Err(Cleanup(move value, move late))
+                    return Err(Cleanup(value, late))
         Err(first):
-            match move cleanup:
+            match cleanup:
                 Ok:
-                    return Err(Primary(move first))
+                    return Err(Primary(first))
                 Err(late):
-                    return Err(Both(move first, move late))
+                    return Err(Both(first, late))

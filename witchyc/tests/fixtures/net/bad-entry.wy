@@ -14,10 +14,10 @@ fn stray(entry: U64) suspends:
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
     let Ok(waited): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move waited
+    let mut waiting = waited
     match Task.spawn(&allocator, 1024, stray, wait_entry(999, true, false)):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(started):
                     console.print_int(waiting.len())
                 Err(back):

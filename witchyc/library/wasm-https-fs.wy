@@ -14,7 +14,7 @@ pub fn copy_identity_body(session: &mut SecureSession, file: &File<Write>, frami
         return Err(IdentityFileReadError(BodyFramingError(reason)))
     if let Err(reason) = file.write_bytes(initial):
         return Err(IdentityFileWriteError(reason))
-    var body = state
+    let mut body = state
     while true:
         let Ok(count): U64 = https.read_identity_chunk(&mut body, session, plaintext, wire) else Err(reason):
             return Err(IdentityFileReadError(reason))
@@ -32,7 +32,7 @@ pub type FileBodyError:
 // storage. The caller checks the length before sending headers and abandons
 // the exchange on error because some body bytes may already have been sent.
 pub fn send_file_body(session: &mut SecureSession, file: &File<Read>, length: U64, buffer: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), FileBodyError>:
-    var remaining = length
+    let mut remaining = length
     while remaining != 0:
         let limit = if remaining < buffer.len(): remaining else: buffer.len()
         if limit == 0:

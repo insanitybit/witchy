@@ -28,5 +28,5 @@ fn last<T: Sized>(items: &mut T) -> U64:
     return items.get(n - 1)
 
 fn main(console: Console<Write>):
-    var few = Few(3, 10)
+    let mut few = Few(3, 10)
     console.print_int(last(&mut few))

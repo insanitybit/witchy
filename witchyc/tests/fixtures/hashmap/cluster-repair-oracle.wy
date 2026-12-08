@@ -18,11 +18,11 @@ impl Eq for Key:
 fn exercise(allocator: &Allocator, initial: U64) -> U64:
     let Ok(made): HashMap<Key, U64> = HashMap.new(allocator, 37) else Err(code):
         return 1
-    var map = move made
-    var want: [U64; 64] = [0; 64]
-    var count: U64 = 0
-    var state = initial
-    var errors: U64 = 0
+    let mut map = made
+    let mut want: [U64; 64] = [0; 64]
+    let mut count: U64 = 0
+    let mut state = initial
+    let mut errors: U64 = 0
     for step in 0..4096:
         state = state * 48271 % 2147483647
         let id = state % 64
@@ -50,7 +50,7 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
             errors += 1
         let probe = (state / 64) % 64
         let key = Key(probe)
-        var expected_slot: U64 = 37
+        let mut expected_slot: U64 = 37
         for offset in 0..37:
             let index = (key.hash() + offset) % 37
             match map.entry(index):
@@ -96,7 +96,7 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
     return errors
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var errors: U64 = 0
+    let mut errors: U64 = 0
     for seed in 1..17:
         errors += exercise(&allocator, seed)
     console.print_int(errors)

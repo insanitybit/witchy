@@ -100,13 +100,13 @@ pub fn first(tasks: &mut [Task]) -> Result<U64, U64> suspends:
 // Starts `work` as a task with a stack of `bytes` and keeps it in `tasks`. False: there was no
 // memory, and `work` was given up unstarted (discarded) or, once started, cancelled.
 fn start<W: Any + WitchyOnce0<()>>(tasks: &mut Vec<Task>, allocator: &Allocator, bytes: U64, work: W) -> Bool:
-    match Task.spawn(allocator, bytes, move work):
+    match Task.spawn(allocator, bytes, work):
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     return true
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let told = lost.cancel()
                     lost.close()
                     return false
@@ -116,12 +116,12 @@ fn start<W: Any + WitchyOnce0<()>>(tasks: &mut Vec<Task>, allocator: &Allocator,
 
 // Every task in `tasks` is cancelled, then all are closed.
 fn give_up(tasks: Vec<Task>):
-    var rest = move tasks
-    var going = true
+    let mut rest = tasks
+    let mut going = true
     while going:
         match rest.take_last_mut():
             Ok(task):
-                var lost = move task
+                let mut lost = task
                 let told = lost.cancel()
                 lost.close()
             Err(_):
@@ -151,7 +151,7 @@ impl TaskSet:
     pub fn new(allocator: &Allocator, count: U64, bytes: U64) -> Result<TaskSet, U64>:
         let Ok(made): Vec<Task> = Vec.with_capacity(allocator, count) else Err(code):
             return Err(code)
-        return Ok(TaskSet(move made, allocator.share(), bytes, false))
+        return Ok(TaskSet(made, allocator.share(), bytes, false))
 
     // Starts `work` as a task in the set. If it cannot be (no memory, no room), the work is
     // discarded and the set will give Err(1).
@@ -162,17 +162,17 @@ impl TaskSet:
             set.failed = true
             return
         let bytes = set.bytes
-        if !start(&mut set.tasks, &set.allocator, bytes, move work):
+        if !start(&mut set.tasks, &set.allocator, bytes, work):
             set.failed = true
 
     // Runs the tasks until one finishes, `Ok(which)` in the order added; the rest are told to
     // stop and waited for. Err(1): some work could not start, and what did was cancelled.
     pub fn first(set: TaskSet) -> Result<U64, U64> suspends:
-        let TaskSet(tasks, allocator, bytes, failed) = move set
+        let TaskSet(tasks, allocator, bytes, failed) = set
         if failed:
-            give_up(move tasks)
+            give_up(tasks)
             return Err(1)
-        var running = move tasks
+        let mut running = tasks
         let won = first(running.as_mut_slice())
         running.close_all()
         return won
@@ -180,11 +180,11 @@ impl TaskSet:
     // Runs the tasks until all finish. Err(1): some work could not start, and what did was
     // cancelled.
     pub fn join(set: TaskSet) -> Result<(), U64> suspends:
-        let TaskSet(tasks, allocator, bytes, failed) = move set
+        let TaskSet(tasks, allocator, bytes, failed) = set
         if failed:
-            give_up(move tasks)
+            give_up(tasks)
             return Err(1)
-        var running = move tasks
+        let mut running = tasks
         let joined = join(running.as_mut_slice())
         running.close_all()
         return joined
@@ -200,13 +200,13 @@ pub fn race<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allo
         a.discard()
         b.discard()
         return Err(1)
-    var tasks = move made
-    if !start(&mut tasks, allocator, bytes, move a):
+    let mut tasks = made
+    if !start(&mut tasks, allocator, bytes, a):
         b.discard()
-        give_up(move tasks)
+        give_up(tasks)
         return Err(1)
-    if !start(&mut tasks, allocator, bytes, move b):
-        give_up(move tasks)
+    if !start(&mut tasks, allocator, bytes, b):
+        give_up(tasks)
         return Err(1)
     let won = first(tasks.as_mut_slice())
     tasks.close_all()
@@ -219,13 +219,13 @@ pub fn both<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allo
         a.discard()
         b.discard()
         return Err(1)
-    var tasks = move made
-    if !start(&mut tasks, allocator, bytes, move a):
+    let mut tasks = made
+    if !start(&mut tasks, allocator, bytes, a):
         b.discard()
-        give_up(move tasks)
+        give_up(tasks)
         return Err(1)
-    if !start(&mut tasks, allocator, bytes, move b):
-        give_up(move tasks)
+    if !start(&mut tasks, allocator, bytes, b):
+        give_up(tasks)
         return Err(1)
     let joined = join(tasks.as_mut_slice())
     tasks.close_all()
@@ -240,9 +240,9 @@ type Turn:
 // Steps a joined task until it waits or finishes, handing on what it reports and what else it
 // waits for; its pause returns `woke`.
 fn turn(task: &mut Task, woke: U64) -> Turn suspends:
-    var outcome = Turn(false, 0, false)
-    var word = woke
-    var stepping = true
+    let mut outcome = Turn(false, 0, false)
+    let mut word = woke
+    let mut stepping = true
     while stepping:
         let stepped = task.resume(word)
         word = 0
@@ -275,29 +275,29 @@ fn run(tasks: &mut [Task], race: Bool) -> Result<U64, U64> suspends:
         return Err(count)
     // What each task waits for, as it last said; `several` marks those that wait on more than
     // one thing (handed on as ALSO when they are stepped), `done` those that finished.
-    var waits: [U64; 32] = [0; 32]
-    var several: U64 = 0
-    var done: U64 = 0
-    var finished: U64 = 0
-    var woke: U64 = 0
-    var stopping = false
-    var cancelled = false
-    var winner: U64 = 0
+    let mut waits: [U64; 32] = [0; 32]
+    let mut several: U64 = 0
+    let mut done: U64 = 0
+    let mut finished: U64 = 0
+    let mut woke: U64 = 0
+    let mut stopping = false
+    let mut cancelled = false
+    let mut winner: U64 = 0
     while finished < count:
         // A wait not yet handed on: each is handed on as ALSO once another follows, and the
         // last one ends this step of the running task.
-        var pending: U64 = 0
-        var holding = false
+        let mut pending: U64 = 0
+        let mut holding = false
         // A round that starts stopping tells every task not finished.
         let told = stopping
-        var bit: U64 = 1
-        var i: U64 = 0
+        let mut bit: U64 = 1
+        let mut i: U64 = 0
         while i < count:
             if (done / bit) % 2 == 0:
                 if stopping || woke == 0 || (several / bit) % 2 == 1 || answers(woke, waits[i]):
                     if (several / bit) % 2 == 1:
                         several -= bit
-                    var word = woke
+                    let mut word = woke
                     if stopping:
                         word = CANCELLED
                     let task = tasks.cell(i)
@@ -356,12 +356,12 @@ impl Task:
     // error when cancelled, so a task written with them winds down through its ordinary
     // paths, closing what it holds.
     pub fn cancel(task: &mut Task) -> Result<U64, U64>:
-        var reported: U64 = 0
-        var told: U64 = 0
-        var word = CANCELLED
+        let mut reported: U64 = 0
+        let mut told: U64 = 0
+        let mut word = CANCELLED
         // Whether the pause being resumed is a plain wait: only telling it there counts (a
         // report's or an ALSO's pause takes no word).
-        var at_wait = false
+        let mut at_wait = false
         let status = memory.status(task)
         if status == 2:
             return Ok(0)
@@ -391,14 +391,14 @@ impl Task:
 
     // Gives back a finished task's memory; closing one that has not finished traps.
     pub fn close(task: Task):
-        memory.finish(move task)
+        memory.finish(task)
 
 // Tasks kept in a Vec.
 impl Vec<Task>:
     // Closes every task in it, then it: each must have finished, as after `join` or `first`
     // (closing one that has not traps).
     pub fn close_all(tasks: Vec<Task>):
-        var left = move tasks
+        let mut left = tasks
         while left.len() > 0:
             match left.take_last_mut():
                 Ok(task):

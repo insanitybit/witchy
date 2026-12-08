@@ -499,6 +499,7 @@ fn check_bodies(
             // Each parameter's scope is the body: an owner taken by value and still held
             // where the function ends is disposed of there.
             let taken: Vec<String> = f.parameters.iter().map(|parameter| parameter.0.clone()).collect();
+            source_body = crate::compiler::using::mutable_patterns(source_body);
             source_body = crate::compiler::using::parameters(source_body, &taken, &f.result)?;
             checker.note_disposers(&source_body);
             let checked = checker.block(&source_body);

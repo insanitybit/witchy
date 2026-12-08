@@ -8,10 +8,10 @@ in [Task exchange](wasm-task-exchange.md).
 
 ```
 fn fetch_both(own: &Allocator, one: Source, two: Source) -> Result<U64, U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(own, 2, 4096)?:
-        let Ok(first): Handle = group.spawn(fn() -> U64: fetch(move one)) else Err(refused):
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 2, 4096)?:
+        let Ok(first): Handle = group.spawn(fn() -> U64: fetch(one)) else Err(refused):
             return Err(1)
-        let Ok(second): Handle = group.spawn(fn() -> U64: fetch(move two)) else Err(refused):
+        let Ok(second): Handle = group.spawn(fn() -> U64: fetch(two)) else Err(refused):
             return Err(1)
         let Ok(a): Ended<U64> = group.join(first) else Err(why):
             return Err(2)
@@ -19,7 +19,7 @@ fn fetch_both(own: &Allocator, one: Source, two: Source) -> Result<U64, U64> sus
 
 fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
     let own = allocator.share()
-    match run(&allocator, &listener, 16384, 64, fn() -> (): serve(move own)):
+    match run(&allocator, &listener, 16384, 64, fn() -> (): serve(own)):
         ...
 ```
 

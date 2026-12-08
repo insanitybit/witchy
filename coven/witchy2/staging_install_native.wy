@@ -18,10 +18,10 @@ fn install(root: &Dir, prepared: &File<Read>, out: &Console<Write>, allocator: &
         return Ok(())
     let Ok(names): String = root.list(allocator) else Err(reason):
         return Err(1)
-    using listing: String = move names:
+    using listing: String = names:
         if listing.byte_len() != 0:
             return Err(1)
-    using var storage: Vec<U8> = Vec.filled(allocator, 2097152, 0)?:
+    using mut storage: Vec<U8> = Vec.filled(allocator, 2097152, 0)?:
         let Ok(length) = prepared.read_to_end_into(storage.as_mut_slice()) else Err(reason):
             return Err(1)
         return install_exact(root, storage.as_slice().part(0, length), out)

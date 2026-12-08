@@ -7,7 +7,7 @@ import string
 fn good(allocator: &Allocator, n: U64) -> Result<U64, U64>:
     let Ok(made): String = String.new(allocator) else Err(code):
         return Err(code)
-    var text = move made
+    let mut text = made
     let _ = text.push_text(allocator, "a b")
     let words = text.span()
     if n == 0:

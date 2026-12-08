@@ -18,7 +18,7 @@ fn pick(text: Span) -> Route:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "hello you")
     match pick(text.span()):
         One(name):

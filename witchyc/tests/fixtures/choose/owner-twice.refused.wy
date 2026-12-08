@@ -4,7 +4,7 @@ import "../../../library/wasm-string.wy"
 fn main(console: Console<Write>, allocator: Allocator):
     let text = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             return
     text.close()

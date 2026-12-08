@@ -8,7 +8,7 @@ fn greeting() -> &str:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.with_capacity(&allocator, 12) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, greeting())
     let _ = text.push_text(&allocator, " ☀")
     console.write_string(&text)

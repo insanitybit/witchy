@@ -21,7 +21,7 @@ fn main(console: Console<Write>, dir: Dir, allocator: Allocator):
         return
     if let Err(error) = binary.finish():
         return
-    var output: [U8; 6] = [0; 6]
+    let mut output: [U8; 6] = [0; 6]
     check_bytes(&console, &dir, "text", output.slice_mut())
     check_bytes(&console, &dir, "text", output.slice_mut().part(0, 5))
     check_bytes(&console, &dir, "text", output.slice_mut().part(0, 4))

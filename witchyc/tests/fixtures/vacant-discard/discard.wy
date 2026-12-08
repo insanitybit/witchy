@@ -11,48 +11,48 @@ type Shelf<T>:
     slot: Slot<T>
 
 nopanic fn drain<T: Any>(slot: &mut Slot<T>) -> Slot<T>:
-    var previous: Slot<T> = Vacant
+    let mut previous: Slot<T> = Vacant
     memory.exchange(&mut *slot, &mut previous)
-    return move previous
+    return previous
 
 // Takes the shelf apart: what it held is handed on, and the slot left behind is ended.
 nopanic fn unpack<T: Any>(shelf: Shelf<T>) -> Slot<T>:
-    var whole = move shelf
-    var held: Slot<T> = Vacant
+    let mut whole = shelf
+    let mut held: Slot<T> = Vacant
     memory.exchange(&mut whole.slot, &mut held)
-    let Shelf(count, slot) = move whole
-    memory.vacant(move slot)
-    return move held
+    let Shelf(count, slot) = whole
+    memory.vacant(slot)
+    return held
 
 // Known vacant from a match through a reference, as the list's `close_empty` knows its tail.
 nopanic fn close_empty<T: Any>(shelf: Shelf<T>) -> Result<(), Shelf<T>>:
     match &shelf.slot:
         Full(_):
-            return Err(move shelf)
+            return Err(shelf)
         Vacant:
-            let Shelf(count, slot) = move shelf
-            memory.vacant(move slot)
+            let Shelf(count, slot) = shelf
+            memory.vacant(slot)
             return Ok(())
 
 // What a helper hands back, ended where the call is made: the second drain gives `Vacant`.
 nopanic fn drain_twice<T: Any>(shelf: &mut Shelf<T>) -> Slot<T>:
     let held = drain(&mut (*shelf).slot)
     memory.vacant(drain(&mut (*shelf).slot))
-    return move held
+    return held
 
 fn word(allocator: &Allocator, count: U64) -> Result<String, U64>:
-    var out = String.new(allocator)?
+    let mut out = String.new(allocator)?
     for index in 0..count:
         match out.push_scalar(allocator, 97):
             Ok(grown):
-                out = move grown
+                out = grown
             Err(original):
                 original.close()
                 return Err(900)
-    return Ok(move out)
+    return Ok(out)
 
 fn show(out: &Console<Write>, slot: Slot<String>):
-    match move slot:
+    match slot:
         Vacant:
             out.print_int(0)
         Full(text):
@@ -69,17 +69,17 @@ fn main(out: Console<Write>, allocator: Allocator):
                     first.close()
                     out.print_int(code)
                 Ok(second):
-                    show(&out, unpack(Shelf(1, Full(move first))))
-                    var shelf: Shelf<String> = Shelf(1, Full(move second))
+                    show(&out, unpack(Shelf(1, Full(first))))
+                    let mut shelf: Shelf<String> = Shelf(1, Full(second))
                     show(&out, drain_twice(&mut shelf))
                     show(&out, drain_twice(&mut shelf))
-                    match close_empty(move shelf):
+                    match close_empty(shelf):
                         Ok:
                             out.print_int(7)
                         Err(full):
-                            show(&out, unpack(move full))
+                            show(&out, unpack(full))
                     let numbers: Shelf<U64> = Shelf(2, Full(9))
-                    match close_empty(move numbers):
+                    match close_empty(numbers):
                         Ok:
                             out.print_int(8)
                         Err(full):

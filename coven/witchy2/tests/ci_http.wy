@@ -8,7 +8,7 @@ import testing
 
 fn check(allocator: &Allocator, wire: Text, status: U64, length: U64, initial: U64, site: U64 = source_site()) -> Result<(), Failure>:
     let made = testing.set_up(String.with_capacity(allocator, wire.byte_len()))?
-    var request = move made
+    let mut request = made
     if let Err(code) = request.push_text(allocator, wire):
         request.close()
         return Err(Failure(7, site, code, 0))
@@ -56,7 +56,7 @@ test fn ci_client_requires_a_single_fixed_length_json_response(allocator: &Alloc
 
 fn reply(allocator: &Allocator, wire: Text, status: U64, length: U64) -> Result<(), Failure>:
     let empty = testing.set_up(String.with_capacity(allocator, wire.byte_len()))?
-    var raw = move empty
+    let mut raw = empty
     if let Err(code) = raw.push_text(allocator, wire):
         raw.close()
         return testing.ok(false)
@@ -91,7 +91,7 @@ test fn tuf_https_distinguishes_length_and_protected_close_framing(allocator: &A
 
 fn get_reply(allocator: &Allocator, wire: Text, status: U64, fixed: Bool, length: U64) -> Result<(), Failure>:
     let empty = testing.set_up(String.with_capacity(allocator, wire.byte_len()))?
-    var raw = move empty
+    let mut raw = empty
     if let Err(code) = raw.push_text(allocator, wire):
         raw.close()
         return testing.ok(false)

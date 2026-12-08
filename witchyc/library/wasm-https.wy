@@ -35,7 +35,7 @@ pub fn read_request_prefix(session: &mut SecureSession, prefix: &mut [U8], max_h
 
 fn read_prefix(session: &mut SecureSession, prefix: &mut [U8], max_head: U64, incomplete: FramingError, plaintext: &mut [U8], wire: &mut [U8]) -> Result<RequestPrefix, PrefixReadError>:
     let capacity = prefix.len()
-    var used: U64 = 0
+    let mut used: U64 = 0
     while used < max_head && used < capacity:
         let Ok(count): U64 = session.read(plaintext, wire) else Err(reason):
             return Err(PrefixTransportError(reason))
@@ -126,7 +126,7 @@ pub type ReceivedRequest = .{head_len: U64, body_len: U64}
 // Read one request on an accepted TLS session. The caller writes the response
 // and closes the session. Use workspace contents only after a successful read.
 pub fn read_request(session: &mut SecureSession, authority: Span, head: &mut [U8], body: &mut [U8], line: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<ReceivedRequest, RequestReadError>:
-    var decoder = http_framing.request_decoder()
+    let mut decoder = http_framing.request_decoder()
     while !decoder.complete():
         let Ok(count): U64 = session.read(plaintext, wire) else Err(reason):
             return Err(RequestTransportError(reason))
@@ -143,7 +143,7 @@ pub fn read_request(session: &mut SecureSession, authority: Span, head: &mut [U8
 // the remaining body is refused, including bytes of a pipelined request.
 pub fn read_fixed_request_body(session: &mut SecureSession, initial: &[U8], body: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), RequestReadError>:
     let size = body.len()
-    var used = initial.len()
+    let mut used = initial.len()
     if used > size:
         return Err(RequestFramingError(InvalidRequest))
     body.part(0, used).copy_from(initial)
@@ -167,12 +167,12 @@ pub type ResponseWriteError:
 pub fn write_response(session: &mut SecureSession, allocator: &Allocator, status: U64, content_type: &str, payload: &[U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), ResponseWriteError>:
     let Ok(head): String = http.response_head(allocator, status, content_type, payload.len()) else Err(reason):
         return Err(ResponseHeadError(reason))
-    return send_response(session, move head, payload, plaintext, wire)
+    return send_response(session, head, payload, plaintext, wire)
 
 pub fn write_response_with_headers(session: &mut SecureSession, allocator: &Allocator, status: U64, content_type: &str, headers: &ResponseHeaders, payload: &[U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), ResponseWriteError>:
     let Ok(head): String = http.response_head_with_headers(allocator, status, content_type, payload.len(), headers) else Err(reason):
         return Err(ResponseHeadError(reason))
-    return send_response(session, move head, payload, plaintext, wire)
+    return send_response(session, head, payload, plaintext, wire)
 
 fn send_response(session: &mut SecureSession, head: String, payload: &[U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), ResponseWriteError>:
     let sent = session.write(head.as_bytes(), plaintext, wire)
@@ -200,7 +200,7 @@ pub fn get(session: &mut SecureSession, allocator: &Allocator, authority: &str, 
 // Read the final response head without a body workspace.
 pub fn head(session: &mut SecureSession, allocator: &Allocator, authority: Span, path: Span, response_head: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<Reply, HttpsError>:
     let payload: [U8; 1] = [0]
-    var body: [U8; 1] = [0]
+    let mut body: [U8; 1] = [0]
     return exchange(session, allocator, HeadMethod, authority, path, payload.slice().part(0, 0), response_head, body.slice_mut().part(0, 0), plaintext, wire)
 
 // Send binary bytes with a Content-Type and a Content-Length, including for an empty payload.
@@ -217,7 +217,7 @@ fn exchange(session: &mut SecureSession, allocator: &Allocator, method: Method, 
         return Err(RequestError(OutOfMemory))
     let sent = session.write(request.as_bytes(), plaintext, wire)
     request.close()
-    var line = move scratch
+    let mut line = scratch
     if let Err(reason) = sent:
         line.close()
         return Err(TransportError(reason))
@@ -225,7 +225,7 @@ fn exchange(session: &mut SecureSession, allocator: &Allocator, method: Method, 
         if let Err(reason) = session.write(payload, plaintext, wire):
             line.close()
             return Err(TransportError(reason))
-    var decoder = http_framing.response_decoder()
+    let mut decoder = http_framing.response_decoder()
     if let HeadMethod = method:
         decoder = http_framing.head_response_decoder()
     let response = receive(session, &mut decoder, head, body, plaintext, wire, line.as_mut_slice())
@@ -260,8 +260,8 @@ fn printable(text: &str, allow_space: Bool) -> Bool:
 
 fn request_head(allocator: &Allocator, method: Method, host: Span, path: Span, length: U64) -> Result<String, HttpError>:
     let empty = http.request_headers(allocator)?
-    var headers = move empty
-    var kind: RequestKind = GetRequest
+    let mut headers = empty
+    let mut kind: RequestKind = GetRequest
     if let HeadMethod = method:
         kind = HeadRequest
     else if let Post(content_type) = method:
@@ -271,4 +271,4 @@ fn request_head(allocator: &Allocator, method: Method, host: Span, path: Span, l
             return Err(reason)
     let result = http.request_head(allocator, kind, host, path, &headers)
     headers.close()
-    return move result
+    return result

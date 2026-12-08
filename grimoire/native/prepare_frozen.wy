@@ -11,7 +11,7 @@ import "project.wy"
 fn safe_path(path: Span) -> Bool:
     if path.is_empty() || path.len() > 1024:
         return false
-    var start: U64 = 0
+    let mut start: U64 = 0
     for index in 0..path.len():
         let byte = path.byte_or_end(index)
         if byte < 32 || byte == 127:
@@ -31,7 +31,7 @@ fn skip_directory(name: Span) -> Bool:
 fn copy_text(source: &Dir<Read>, stage: &Dir<Write>, path: &str, allocator: &Allocator) -> Result<(), U64>:
     let Ok(text): String = project.read_control(source, allocator, path) else Err(_):
         return Err(1)
-    using contents: String = move text:
+    using contents: String = text:
         return save_text(stage, path, &contents)
 
 fn save_text(stage: &Dir<Write>, path: &str, contents: &String) -> Result<(), U64>:
@@ -74,9 +74,9 @@ fn copy_sources(source: &Dir<Read>, stage: &Dir<Write>, depth: U64, omit_tests: 
         return Err(1)
     let Ok(names): String = source.list(allocator) else Err(_):
         return Err(1)
-    using listing: String = move names:
+    using listing: String = names:
         let wire = listing.span()
-        var at: U64 = 0
+        let mut at: U64 = 0
         while at < wire.len():
             let end = wire.find_text("\n", at)?
             copy_member(source, stage, wire.part(at, end), depth, omit_tests, allocator)?
@@ -94,7 +94,7 @@ fn check_checkout(source: &Dir<Read>, path: &str) -> Result<(), U64>:
             return Err(3)
 
 fn source_policy(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, allocator: &Allocator) -> Result<(), U64>:
-    using var sidecar: String = String.new(allocator)?:
+    using mut sidecar: String = String.new(allocator)?:
         let path = entry.span()
         let stem = path.part(0, path.len() - 3)
         sidecar.push_utf8_slice(allocator, stem.as_bytes())?
@@ -117,9 +117,9 @@ fn copy_grants(source: &Dir<Read>, stage: &Dir<Write>, grants: &String, allocato
 fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using entry: String = project.run_entry(doc, allocator)?:
         let granted = project.grant_document(doc, allocator)?
-        let Some(document) = move granted else None:
+        let Some(document) = granted else None:
             return Err(2)
-        using grants: String = move document:
+        using grants: String = document:
             if !entry.span().ends_with_text(".wy") || !safe_path(entry.span()) || !safe_path(grants.span()):
                 return Err(2)
             copy_sources(source, stage, 0, source.exists("test.wy"), allocator)?
@@ -133,7 +133,7 @@ fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, out: 
 fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(mode): String = args.get(allocator, 0) else Err(_):
         return Err(2)
-    using option: String = move mode:
+    using option: String = mode:
         if !option.span().equals_text("package"):
             return Err(2)
     if !source.exists("test.wy"):
@@ -143,7 +143,7 @@ fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator:
     if args.count() >= 2:
         let Ok(entry): String = args.get(allocator, 1) else Err(_):
             return Err(2)
-        using name: String = move entry:
+        using name: String = entry:
             let path = name.span()
             if !path.ends_with_text(".wy") || !safe_path(path) || path.equals_text("test.wy") || path.starts_with_text("tests/"):
                 return Err(2)
@@ -151,7 +151,7 @@ fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator:
     if args.count() == 3:
         let Ok(grants): String = args.get(allocator, 2) else Err(_):
             return Err(2)
-        using path: String = move grants:
+        using path: String = grants:
             copy_grants(source, stage, &path, allocator)?
     if let Err(_) = copy_text(source, stage, "test.policy", allocator):
         return Err(5)
@@ -163,7 +163,7 @@ fn snapshot(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<W
     if let Err(code) = save_text(stage, "witchy.toml", &saved):
         saved.close()
         return Err(code)
-    let Ok(tree): Toml = Toml.parse_1_0(allocator, move saved) else Err(_):
+    let Ok(tree): Toml = Toml.parse_1_0(allocator, saved) else Err(_):
         return Err(2)
     if args.count() != 0:
         tree.close()

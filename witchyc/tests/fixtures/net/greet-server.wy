@@ -7,8 +7,8 @@ import net
 
 fn serve(listener: &Listener) -> Result<U64, NetError>:
     let socket = listener.accept()?
-    var count: U64 = 0
-    var done = false
+    let mut count: U64 = 0
+    let mut done = false
     while !done:
         match socket.next_byte():
             Ok(byte):

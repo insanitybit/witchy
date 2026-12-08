@@ -12,7 +12,7 @@ fn calc(c: Bool) -> U64:
     ensures result == 5
     proof:
         auto
-    var x: U64 = 5
+    let mut x: U64 = 5
     return x + (if c: bump(&mut x) else: 0)
 
 fn main(console: Console<Write>):

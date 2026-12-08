@@ -10,20 +10,20 @@ import text
 pub fn web_head(route: WebRoute, length: U64, bootstrap: Option<&Integrity>, framed: Bool, allocator: &Allocator) -> Result<String, U64>:
     let Ok(empty): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(503)
-    var headers = move empty
+    let mut headers = empty
     let result = encode_head(&mut headers, route, length, bootstrap, framed, allocator)
     headers.close()
-    return move result
+    return result
 
 fn encode_head(headers: &mut ResponseHeaders, route: WebRoute, length: U64, bootstrap: Option<&Integrity>, framed: Bool, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 448)?
-    var field = move empty
+    let mut field = empty
     let added = add_fields(headers, &mut field, route, bootstrap, framed, allocator)
     field.close()
     added?
     let Ok(head): String = http.response_head_with_headers(allocator, 200, content_type(route), length, headers) else Err(reason):
         return Err(503)
-    return Ok(move head)
+    return Ok(head)
 
 fn add_fields(headers: &mut ResponseHeaders, field: &mut String, route: WebRoute, bootstrap: Option<&Integrity>, framed: Bool, allocator: &Allocator) -> Result<(), U64>:
     add_common_fields(headers, field, allocator)?

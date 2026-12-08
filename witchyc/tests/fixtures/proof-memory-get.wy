@@ -24,7 +24,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let byte: U8 = 7
     match occupied_middle(&allocator, byte):
         Ok(input):
-            let vector = move input
+            let vector = input
             match get(&vector, 1):
                 Ok(value):
                     console.print_int(U8.to_u64(value))
@@ -55,7 +55,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                     console.print_int(106)
                 Err(code):
                     console.print_int(14)
-            let _ = memory.unbox(move vector)
+            let _ = memory.unbox(vector)
         Err(code):
             console.print_int(107)
     let word: U64 = 18446744073709551615
@@ -66,7 +66,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                     console.print_int(value)
                 Err(code):
                     console.print_int(108)
-            let _ = memory.unbox(move vector)
+            let _ = memory.unbox(vector)
         Err(code):
             console.print_int(109)
     match occupied_middle(&allocator, true):
@@ -79,7 +79,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         console.print_int(110)
                 Err(code):
                     console.print_int(111)
-            let _ = memory.unbox(move vector)
+            let _ = memory.unbox(vector)
         Err(code):
             console.print_int(112)
     let pair_byte: U8 = 9
@@ -92,11 +92,11 @@ fn main(console: Console<Write>, allocator: Allocator):
                     console.print_int(value.word)
                 Err(code):
                     console.print_int(113)
-            let _ = memory.unbox(move vector)
+            let _ = memory.unbox(vector)
         Err(code):
             console.print_int(114)
     let empty: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 0)
-    match move empty:
+    match empty:
         Ok(vector):
             match vector.get(0):
                 Ok(value):
@@ -107,7 +107,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         Err(code):
             console.print_int(116)
     let failure: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, 18446744073709551615)
-    match move failure:
+    match failure:
         Ok(vector):
             console.print_int(117)
             vector.close()

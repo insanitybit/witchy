@@ -40,7 +40,7 @@ fn with_snapshot(source: &Dir<Read>, root: &TrustedRoot, reserved: &[U8], scope:
     let targets = read_delegated_input(source, "targets.json", 2097152, allocator)?
     let verified = verify_reserved_generation(root, timestamp, snapshot, &targets, history, now, reserved, allocator)
     targets.close()
-    let Ok(generation): VerifiedTopLevel = move verified else Err(error):
+    let Ok(generation): VerifiedTopLevel = verified else Err(error):
         if let MetadataRollback = error:
             return Err(2)
         return Err(1)
@@ -91,7 +91,7 @@ fn emit_reference(role: &VerifiedRole, coordinate: &String, parts: Halves, snaps
 
 fn emit_target(reference: &ContentReference, path: &String, snapshot: &String, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 96)?
-    var digest = move empty
+    let mut digest = empty
     let encoded = reference.append_sha384(&mut digest, allocator)
     let emitted = emit(encoded, &digest, reference.length(), path, snapshot, output, allocator)
     digest.close()

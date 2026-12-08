@@ -15,13 +15,13 @@ type Reader:
 impl Reader:
     // Given up unstarted: what it holds is closed.
     fn discard(reader: Reader):
-        let Reader(socket, buffer) = move reader
+        let Reader(socket, buffer) = reader
         socket.close()
         buffer.close()
 
 fn listen(reader: Reader) suspends:
-    let Reader(socket, made) = move reader
-    var buffer = move made
+    let Reader(socket, made) = reader
+    let mut buffer = made
     match socket.read(buffer.as_mut_slice()):
         Ok(count):
             report(100 + count)
@@ -44,8 +44,8 @@ type Limited:
 
 // The reader or the time limit, whichever comes first.
 fn limited(job: Limited) suspends:
-    let Limited(reader, clock, allocator) = move job
-    match race(&allocator, 2048, fn() -> (): listen(move reader), fn() -> (): nap(move clock)):
+    let Limited(reader, clock, allocator) = job
+    match race(&allocator, 2048, fn() -> (): listen(reader), fn() -> (): nap(clock)):
         Ok(winner):
             report(10 * (winner + 1))
         Err(why):
@@ -68,25 +68,25 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         buffer.close()
         near.close()
         return
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
-    let job = Limited(Reader(move far, move buffer), clock.share(), allocator.share())
-    match Task.spawn(&allocator, 8192, limited, move job):
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
+    let job = Limited(Reader(far, buffer), clock.share(), allocator.share())
+    match Task.spawn(&allocator, 8192, limited, job):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(stepped):
                     reported += stepped.reported
                     finished += stepped.finished
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(back):
-            let Limited(reader, given, shared) = move back
+            let Limited(reader, given, shared) = back
             reader.discard()
     let started = clock.now_ms()
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while finished == 0 && rounds < 20:
         let stepped = waiting.step_ready(&allocator, &listener)
         reported += stepped.reported

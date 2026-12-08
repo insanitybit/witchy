@@ -4,7 +4,7 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.from_str(&allocator, "héllo") else Err(code):
         return
-    var value = move made
+    let mut value = made
     let text = value.as_str()
     value.clear()
     console.line(text)

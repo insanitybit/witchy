@@ -7,14 +7,14 @@ fn main(console: Console<Write>, allocator: Allocator):
     let a: U8 = 7
     let b: U16 = 300
     let c: U32 = 9
-    var x: I64 = 3
+    let mut x: I64 = 3
     x *= -2
     console.print("${a} ${b} ${c} ${x} ${-x}")
     console.show(x)
     console.print("")
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     if let Ok(_) = text.push_format(&allocator, "${x}/${a}"):
         console.write_string(&text)
         console.print("")

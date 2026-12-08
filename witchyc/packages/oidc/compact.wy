@@ -25,11 +25,11 @@ fn decoded_json(segment: Span, allocator: &Allocator, limit: U64) -> Result<Json
     let bytes = jwt_decode(segment.as_bytes(), allocator, limit)?
     let decoded = String.from_utf8_bytes(allocator, bytes.as_slice())
     bytes.close()
-    let Ok(input): String = move decoded else Err(code):
+    let Ok(input): String = decoded else Err(code):
         return Err(code)
     let parsed = json_sorted_tree(&input, allocator)
     input.close()
-    return move parsed
+    return parsed
 
 fn check_signature(header: &Json, keys: &Json, message: Span, signature: Span, allocator: &Allocator) -> Result<(), U64>:
     check_header(header)?

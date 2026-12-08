@@ -21,7 +21,7 @@ fn f(s: &mut Shape) -> U64:
             return 0
 
 fn g() -> U64:
-    var s = Rect(1, 1)
+    let mut s = Rect(1, 1)
     return f(&mut s)
 
 fn main(console: Console<Write>):

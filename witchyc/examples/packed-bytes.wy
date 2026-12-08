@@ -1,8 +1,8 @@
 fn main(console: Console<Write>, allocator: Allocator):
     let bytes: [U8; 3] = [0, 255, 0]
     let made: Result<Box<[U8; 3]>, [U8; 3]> = memory.try_box(&allocator, bytes)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         return
-    let restored = memory.unbox(move owner)
+    let restored = memory.unbox(owner)
     for byte in restored:
         console.print_int(U8.to_u64(*byte))

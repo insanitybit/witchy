@@ -5,7 +5,7 @@ import console
 import fs
 
 fn main(console: Console<Write>, dir: Dir<Read>):
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < 5000:
         match dir.dir("inner"):
             Ok(inner):

@@ -25,10 +25,10 @@ fn serve(listener: &Listener, allocator: &Allocator, clock: &Clock, dir: &Dir<Re
         socket.close()
         buffer.close()
         return 2
-    let connection: Connection = Connection(move socket, move buffer, move root)
+    let connection: Connection = Connection(socket, buffer, root)
     let shared = allocator.share()
     let timer = clock.share()
-    match run_task(allocator, listener, 16384, fn() -> (): answer_within(move connection, move shared, move timer, 50)):
+    match run_task(allocator, listener, 16384, fn() -> (): answer_within(connection, shared, timer, 50)):
         Ok(reported):
             return reported
         Err(code):
@@ -42,7 +42,7 @@ fn ask(console: &Console<Write>, net: &Net, listener: &Listener, allocator: &All
         near.close()
         return
     let sent = near.send(request)
-    console.print_int(serve(listener, allocator, clock, dir, move far))
+    console.print_int(serve(listener, allocator, clock, dir, far))
     match near.read_text(allocator):
         Ok(reply):
             console.write_string(&reply)

@@ -35,29 +35,29 @@ pub sealed type WriteEpoch:
 // Install each directional traffic key once per key epoch. The boxed owner
 // prevents copying active state and restarting its sequence.
 fn allocate(allocator: &Allocator, keys: RecordKeys) -> Result<Box<EpochState>, EpochState>:
-    return memory.try_box(allocator, EpochState(move keys, 0, false))
+    return memory.try_box(allocator, EpochState(keys, 0, false))
 
 pub fn reader(allocator: &Allocator, keys: RecordKeys) -> Result<ReadEpoch, RecordError>:
-    match allocate(allocator, move keys):
+    match allocate(allocator, keys):
         Ok(state):
-            return Ok(ReadEpoch(move state))
+            return Ok(ReadEpoch(state))
         Err(original):
             return Err(NoRoom)
 
 pub fn writer(allocator: &Allocator, keys: RecordKeys) -> Result<WriteEpoch, RecordError>:
-    match allocate(allocator, move keys):
+    match allocate(allocator, keys):
         Ok(state):
-            return Ok(WriteEpoch(move state))
+            return Ok(WriteEpoch(state))
         Err(original):
             return Err(NoRoom)
 
 pure fn nonce(iv: &[U8; 12], sequence: U64) -> [U8; 12]:
-    var bytes: [U8; 12] = [0; 12]
+    let mut bytes: [U8; 12] = [0; 12]
     for i in 0..4:
         bytes[i] = (*iv)[i]
     for i in 0..8:
         bytes[4 + i] = (*iv)[4 + i] ^ U8.truncate(sequence >> (56 - 8 * i))
-    return move bytes
+    return bytes
 
 pure fn content_byte(kind: Content) -> U8:
     match kind:
@@ -69,7 +69,7 @@ pure fn content_byte(kind: Content) -> U8:
             return 23
 
 pure fn inner_content(plaintext: &[U8]) -> Result<RecordInfo, RecordError>:
-    var end = plaintext.len()
+    let mut end = plaintext.len()
     while end != 0:
         end = end - 1
         let byte = plaintext[end]
@@ -96,8 +96,8 @@ pub pure fn ciphertext_length(header: &[U8]) -> Result<U64, RecordError>:
 
 impl ReadEpoch:
     pub fn close(self: ReadEpoch):
-        let ReadEpoch(state) = move self
-        let _ = memory.unbox(move state)
+        let ReadEpoch(state) = self
+        let _ = memory.unbox(state)
 
     // `frame` holds one complete wire record. Use only the returned content
     // prefix of the scratch buffer, and only after a successful result.
@@ -144,8 +144,8 @@ impl ReadEpoch:
 
 impl WriteEpoch:
     pub fn close(self: WriteEpoch):
-        let WriteEpoch(state) = move self
-        let _ = memory.unbox(move state)
+        let WriteEpoch(state) = self
+        let _ = memory.unbox(state)
 
     // Seals one unpadded record. The caller holds the encrypted bytes until
     // the full record is written, including when a socket write is partial.

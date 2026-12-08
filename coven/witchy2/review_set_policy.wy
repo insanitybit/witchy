@@ -33,7 +33,7 @@ fn run(db: &Sqlite, input: &Console<Read>, output: &Console<Write>, allocator: &
     if saved_length == 0 || saved_length > 65537 || next_length == 0 || next_length > 65536:
         return Err(1)
     let empty: Vec<U8> = Vec.filled(allocator, saved_length + next_length, 0)?
-    var body = move empty
+    let mut body = empty
     if let Err(reason) = input.read_exact_to_end(body.as_mut_slice()):
         body.close()
         return Err(1)
@@ -46,7 +46,7 @@ fn parse_policy(saved: &[U8], bytes: &[U8], db: &Sqlite, output: &Console<Write>
     let raw = String.from_utf8_bytes(allocator, bytes)?
     let parsed = parse_release_json(&raw, allocator)
     raw.close()
-    let Ok(policy): Json = move parsed else Err(code):
+    let Ok(policy): Json = parsed else Err(code):
         return Err(1)
     let checked = install_policy(saved, &policy, db, output, allocator)
     policy.discard()

@@ -12,7 +12,7 @@ fn add(left: U64, right: U64) -> U64:
     return left + right
 
 fn var_and_assign(value: U64) -> Result<U64, U64>:
-    var current = half(value)?
+    let mut current = half(value)?
     current = half(current)?
     current += half(current)?
     return Ok(current)
@@ -35,12 +35,12 @@ fn matched(value: U64) -> Result<U64, U64>:
 
 // An owner made before the `?` is still the caller's to close when it fails.
 fn owner(allocator: &Allocator, value: U64) -> Result<String, U64>:
-    var text = String.new(allocator)?
+    let mut text = String.new(allocator)?
     match half(value):
         Ok(scalar):
             match text.push_scalar(allocator, scalar):
                 Ok(grown):
-                    return Ok(move grown)
+                    return Ok(grown)
                 Err(original):
                     original.close()
                     return Err(900)
@@ -50,13 +50,13 @@ fn owner(allocator: &Allocator, value: U64) -> Result<String, U64>:
 
 // The written type decides the generic call's type arguments.
 fn sized(allocator: &Allocator) -> Result<U64, U64>:
-    var items: Vec<U64> = Vec.with_capacity(allocator, 4)?
+    let mut items: Vec<U64> = Vec.with_capacity(allocator, 4)?
     let size = items.capacity()
     items.close()
     return Ok(size)
 
 fn show(console: &Console<Write>, result: Result<U64, U64>):
-    match move result:
+    match result:
         Ok(value):
             console.print_int(value)
         Err(code):

@@ -47,7 +47,7 @@ fn parse_snapshot(record: Span, token: &String, purpose: SnapshotPurpose, output
     let raw = parts.head.to_string(allocator)?
     let parsed = parse_release_json(&raw, allocator)
     raw.close()
-    let Ok(header): Json = move parsed else Err(code):
+    let Ok(header): Json = parsed else Err(code):
         return Err(1)
     let checked = check_policy(&header, parts.tail, token, purpose, output, allocator)
     header.discard()
@@ -114,7 +114,7 @@ fn check_intent(intent: &Json, header: &Json, policy: &Json, name: &String, vers
 
 fn write_snapshot(header: &Json, policy: &Json, envelope: &Json, payload: Span, digest: &String, purpose: SnapshotPurpose, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.new(allocator)?
-    var wire = move empty
+    let mut wire = empty
     let checked = snapshot_json(&mut wire, header, policy, envelope, digest, purpose, allocator)
     if let Err(code) = checked:
         wire.close()
@@ -131,7 +131,7 @@ fn write_snapshot(header: &Json, policy: &Json, envelope: &Json, payload: Span, 
         ApprovalSnapshot:
             ()
         _:
-            var writer = WordWriter.new()
+            let mut writer = WordWriter.new()
             for byte in payload.as_bytes():
                 writer.put(output, *byte)
             writer.flush(output)

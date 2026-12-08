@@ -4,8 +4,8 @@ type Pair:
     right: U64
 
 fn main(console: Console<Write>):
-    var one = Pair(1, 2)
-    var two = Pair(3, 4)
+    let mut one = Pair(1, 2)
+    let mut two = Pair(3, 4)
     let seen = &one.left
     memory.exchange(&mut one, &mut two)
     console.print_int(*seen)

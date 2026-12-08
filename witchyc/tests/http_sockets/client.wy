@@ -12,10 +12,10 @@ fn main(output: Console<Write>, network: Net):
         socket.close()
         output.line("write failed")
         return
-    var head: [U8; 128] = [0; 128]
-    var body: [U8; 3] = [0; 3]
-    var line: [U8; 32] = [0; 32]
-    var input: [U8; 7] = [0; 7]
+    let mut head: [U8; 128] = [0; 128]
+    let mut body: [U8; 3] = [0; 3]
+    let mut line: [U8; 32] = [0; 32]
+    let mut input: [U8; 7] = [0; 7]
     let result = http_framing.read_response(&socket, head.slice_mut(), body.slice_mut(), line.slice_mut(), input.slice_mut())
     socket.close()
     match result:

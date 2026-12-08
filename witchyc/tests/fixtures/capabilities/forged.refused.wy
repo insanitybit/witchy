@@ -7,7 +7,7 @@ fn work(log: &mut Logger):
         log.log(n * n)
 
 fn main(console: Console<Write>):
-    var log = Logger(move console, 0)
+    let mut log = Logger(console, 0)
     work(&mut log)
     let total = log.lines()
     log.log(total)

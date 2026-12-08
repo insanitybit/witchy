@@ -12,22 +12,22 @@ fn observed_pop(input: Vec<U64>) -> Result<VecTaken<U64>, Vec<U64>>:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let created: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
-    let Ok(empty) = move created else Err(_):
+    let Ok(empty) = created else Err(_):
         unreachable
-    let Err(kept) = observed_pop(move empty) else Ok(unexpected):
+    let Err(kept) = observed_pop(empty) else Ok(unexpected):
         unreachable
     console.print_int(kept.len())
-    var vector = move kept
+    let mut vector = kept
     let Ok(_) = vector.push_spare_mut(73) else Err(_):
         unreachable
     let Ok(_) = vector.push_spare_mut(74) else Err(_):
         unreachable
-    let Ok(last) = observed_pop(move vector) else Err(unexpected_vector):
+    let Ok(last) = observed_pop(vector) else Err(unexpected_vector):
         unreachable
-    let VecTaken(rest, last_item) = move last
+    let VecTaken(rest, last_item) = last
     console.print_int(last_item)
-    let Ok(first) = observed_pop(move rest) else Err(unexpected_rest):
+    let Ok(first) = observed_pop(rest) else Err(unexpected_rest):
         unreachable
-    let VecTaken(cleared, first_item) = move first
+    let VecTaken(cleared, first_item) = first
     console.print_int(first_item)
     cleared.release_empty()

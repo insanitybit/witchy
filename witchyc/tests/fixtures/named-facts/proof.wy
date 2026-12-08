@@ -10,11 +10,11 @@ fn initialize<T>(allocator: &Allocator, item: T) -> Result<Initialized<T>, U64>:
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 1)
-    let Ok(owner) = move made else Err(code):
+    let Ok(owner) = made else Err(code):
         return Err(code)
-    var data = move owner
+    let mut data = owner
     memory.init_unchecked(&mut data, 0, item)
-    return Ok(Initialized(move data))
+    return Ok(Initialized(data))
 
 fn read<T>(source: &Initialized<T>) -> T:
     ensures selected(source, result)
@@ -26,13 +26,13 @@ fn close<T>(source: Initialized<T>):
     ensures memory.released(old(source.data))
     proof:
         auto
-    var data = move source.data
+    let mut data = source.data
     memory.take_prefix_unchecked(&mut data, 1)
-    memory.release_allocation(move data, 1)
+    memory.release_allocation(data, 1)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Initialized<U64>, U64> = initialize(&allocator, 73)
-    let Ok(source) = move made else Err(_):
+    let Ok(source) = made else Err(_):
         unreachable
     console.print_int(read(&source))
-    close(move source)
+    close(source)

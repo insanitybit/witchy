@@ -2,10 +2,10 @@ import vec
 
 fn main(console: Console<Write>, allocator: Allocator):
     let allocation: Result<Vec<U32>, U64> = Vec.with_capacity(&allocator, 0)
-    let Ok(empty) = move allocation else Err(_):
+    let Ok(empty) = allocation else Err(_):
         console.print_int(92)
         return
-    var vector = move empty
+    let mut vector = empty
     let first: U32 = 1024
     let last: U32 = 4294967295
     let Ok(_) = vector.push_mut(&allocator, first) else Err(_):

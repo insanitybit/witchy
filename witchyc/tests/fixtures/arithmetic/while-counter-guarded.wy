@@ -4,8 +4,8 @@ import console
 
 fn main(console: Console<Write>):
     let top: U64 = 18446744073709551615
-    var i: U64 = top - 3
-    var passes: U64 = 0
+    let mut i: U64 = top - 3
+    let mut passes: U64 = 0
     while i < top:
         i += 1
         passes += 1

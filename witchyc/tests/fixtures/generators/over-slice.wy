@@ -3,7 +3,7 @@
 import console
 
 gen fn evens(items: &[U64]) -> U64:
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < items.len():
         let item: U64 = items[index]
         if item % 2 == 0:
@@ -12,7 +12,7 @@ gen fn evens(items: &[U64]) -> U64:
 
 fn main(console: Console<Write>):
     let numbers: [U64; 6] = [1, 2, 3, 4, 5, 6]
-    var total: U64 = 0
+    let mut total: U64 = 0
     for n in evens(numbers.slice()):
         total += n
     console.print_int(total)

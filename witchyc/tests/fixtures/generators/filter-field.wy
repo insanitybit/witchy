@@ -14,10 +14,10 @@ impl Bag:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 3) else Err(e):
         return
-    var v = move made
+    let mut v = made
     let a = v.push_mut(&allocator, 4)
-    let bag = Bag(items: move v)
+    let bag = Bag(items: v)
     for x in bag.evens():
         console.print_int(x)
-    let Bag(items) = move bag
+    let Bag(items) = bag
     items.close()

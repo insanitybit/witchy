@@ -132,14 +132,14 @@ pub fn read_response(socket: &Socket, head: &mut [U8], body: &mut [U8], line: &m
     return read_socket_response(socket, response_decoder(), head, body, line, input)
 
 pub fn read_head_response(socket: &Socket, head: &mut [U8], input: &mut [U8]) -> Result<SocketResponse, SocketFramingError>:
-    var body: [U8; 1] = [0]
-    var line: [U8; 1] = [0]
+    let mut body: [U8; 1] = [0]
+    let mut line: [U8; 1] = [0]
     return read_socket_response(socket, head_response_decoder(), head, body.slice_mut().part(0, 0), line.slice_mut().part(0, 0), input)
 
 fn read_socket_response(socket: &Socket, initial: ResponseDecoder, head: &mut [U8], body: &mut [U8], line: &mut [U8], input: &mut [U8]) -> Result<SocketResponse, SocketFramingError>:
     if input.len() == 0:
         return Err(SocketMessageRefused(IncompleteResponse))
-    var decoder = initial
+    let mut decoder = initial
     while !decoder.complete():
         let Ok(count): U64 = socket.read_some(input) else Err(reason):
             return Err(SocketReadFailed(reason))
@@ -154,12 +154,12 @@ fn read_socket_response(socket: &Socket, initial: ResponseDecoder, head: &mut [U
 pub fn read_request(socket: &Socket, head: &mut [U8], body: &mut [U8], line: &mut [U8], input: &mut [U8]) -> Result<SocketRequest, SocketFramingError>:
     if input.len() == 0:
         return Err(SocketMessageRefused(IncompleteRequest))
-    var accepted: [U8; 64] = [0; 64]
+    let mut accepted: [U8; 64] = [0; 64]
     let size = socket.accepted_on(accepted.slice_mut())
     if size == 0:
         return Err(SocketMessageRefused(WrongAuthority))
     let authority = Span.of(accepted.slice().part(0, size))
-    var decoder = request_decoder()
+    let mut decoder = request_decoder()
     while !decoder.complete():
         let Ok(count): U64 = socket.read_some(input) else Err(reason):
             return Err(SocketReadFailed(reason))
@@ -176,7 +176,7 @@ pub fn read_request(socket: &Socket, head: &mut [U8], body: &mut [U8], line: &mu
 pub fn request_without_body(head: ParsedRequestHead) -> Result<(), FramingError>:
     if !head.body.is_empty():
         return Err(InvalidRequest)
-    var headers = head.headers
+    let mut headers = head.headers
     while !headers.is_empty():
         let Ok(field): Field = next_field(headers) else Err(reason):
             return Err(InvalidRequest)
@@ -228,9 +228,9 @@ fn identity_status(line: Span) -> Result<U64, FramingError>:
     return Ok(status)
 
 fn identity_length_field(headers: Span) -> Result<Span, FramingError>:
-    var rest = headers
-    var length = headers.part(0, 0)
-    var count: U64 = 0
+    let mut rest = headers
+    let mut length = headers.part(0, 0)
+    let mut count: U64 = 0
     while !rest.is_empty():
         if count == 64:
             return Err(HeaderLimit)
@@ -263,7 +263,7 @@ type BodyWindow:
     maximum: U64
 
 fn advance(state: &mut ResponseDecoder, input: &[U8], head: &mut [U8], body: &mut [U8], line: &mut [U8], window: BodyWindow, request: Bool, authority: Span) -> Result<(), FramingError>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < input.len():
         match (*state).phase:
             Headers:
@@ -388,12 +388,12 @@ fn configure_request(state: &mut ResponseDecoder, raw: Span, authority: Span, bo
 type FramingFields = .{chunked: Bool, has_length: Bool, length: U64}
 
 fn framing_fields(headers: Span, allows_chunked: Bool, request: Bool, authority: Span) -> Result<FramingFields, FramingError>:
-    var rest = headers
-    var chunked = false
-    var has_length = false
-    var length: U64 = 0
-    var has_host = false
-    var host_matches = false
+    let mut rest = headers
+    let mut chunked = false
+    let mut has_length = false
+    let mut length: U64 = 0
+    let mut has_host = false
+    let mut host_matches = false
     while !rest.is_empty():
         let field = next_field(rest)?
         rest = field.rest
@@ -456,8 +456,8 @@ fn next_field(bytes: Span) -> Result<Field, FramingError>:
     return Ok(.{name: pair.head, rest: line.tail, value: pair.tail})
 
 fn trim_ows(value: Span) -> Span:
-    var first: U64 = 0
-    var end = value.len()
+    let mut first: U64 = 0
+    let mut end = value.len()
     while first < end && (value.byte_or_end(first) == 32 || value.byte_or_end(first) == 9):
         first += 1
     while first < end && (value.byte_or_end(end - 1) == 32 || value.byte_or_end(end - 1) == 9):
@@ -467,7 +467,7 @@ fn trim_ows(value: Span) -> Span:
 fn digits(text: Span, base: U64) -> Result<U64, FramingError>:
     if text.is_empty():
         return Err(InvalidResponse)
-    var value: U64 = 0
+    let mut value: U64 = 0
     for byte in text.as_bytes():
         let b = U8.to_u64(*byte)
         let digit = if b >= 48 && b <= 57:

@@ -27,7 +27,7 @@ impl String:
         proof:
             auto
         let vector: Vec<U8> = Vec.new()
-        return Ok(String(move vector))
+        return Ok(String(vector))
 
     // An empty String with room for `capacity` bytes, so text of a known length is one
     // allocation (`new` then appending reserved again on the first append). Err: no room.
@@ -41,9 +41,9 @@ impl String:
         proof:
             auto
         let allocation: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, capacity)
-        match move allocation:
+        match allocation:
             Ok(vector):
-                return Ok(String(move vector))
+                return Ok(String(vector))
             Err(allocation_error):
                 return Err(allocation_error)
 
@@ -70,12 +70,12 @@ impl String:
         proof:
             auto
         let made: Result<Vec<U8>, U64> = Vec.with_capacity(allocator, source.len())
-        match move made:
+        match made:
             Ok(empty):
-                var bytes = move empty
+                let mut bytes = empty
                 match bytes.append_spare_utf8(source):
                     Ok:
-                        return Ok(String(move bytes))
+                        return Ok(String(bytes))
                     Err(code):
                         bytes.close()
                         return Err(code)
@@ -103,7 +103,7 @@ impl String:
             auto
         match Vec.filled_ascii(allocator, count, byte):
             Ok(made):
-                return Ok(String(move made))
+                return Ok(String(made))
             Err(code):
                 return Err(code)
 
@@ -122,8 +122,8 @@ impl String:
         proof:
             auto
         if input_is_utf8(&input):
-            return Ok(String(move input))
-        return Err(move input)
+            return Ok(String(input))
+        return Err(input)
 
     // The bytes, as the Vec that held them.
     pub fn into_bytes(input: String) -> Vec<U8>:
@@ -132,7 +132,7 @@ impl String:
         ensures result.capacity == old(input.bytes.capacity)
         proof:
             auto
-        return move input.bytes
+        return input.bytes
 
     // Bytes `from..from + count` (at most eight) as one number, lowest byte first; a byte past
     // `count` or past the end reads as zero.
@@ -165,25 +165,25 @@ impl String:
     // Append the UTF-8 encoding of one Unicode scalar value. Surrogates and values
     // above U+10FFFF are refused. Err returns the original contents.
     pub fn push_scalar(input: String, allocator: &Allocator, scalar: U64) -> Result<String, String>:
-        var text = move input
+        let mut text = input
         match text.push(allocator, scalar):
             Ok:
-                return Ok(move text)
+                return Ok(text)
             Err(code):
-                return Err(move text)
+                return Err(text)
 
     // Append a copy of `suffix`. Err returns the original contents.
     pub fn append(input: String, allocator: &Allocator, suffix: &String) -> Result<String, String>:
-        var text = move input
+        let mut text = input
         match text.push_string(allocator, suffix):
             Ok:
-                return Ok(move text)
+                return Ok(text)
             Err(code):
-                return Err(move text)
+                return Err(text)
 
     // Each Unicode scalar value of the text, in order: `for c in name.chars()`.
     pub gen fn chars(self: &String) -> U64:
-        var at: U64 = 0
+        let mut at: U64 = 0
         while at < String.byte_len(self):
             // ASCII, one byte, read from the byte slice (a generator keeps only numbers between
             // steps, so it is taken again each time); the rest decodes through `scalar_at`
@@ -211,8 +211,8 @@ impl String:
         // ASCII: one byte, itself (most text); the rest decodes below.
         if lead < 128:
             return Ok(Scalar(lead, 1))
-        var scalar: U64 = lead
-        var width: U64 = 1
+        let mut scalar: U64 = lead
+        let mut width: U64 = 1
         if lead >= 240:
             scalar = lead - 240
             width = 4
@@ -230,7 +230,7 @@ impl String:
         // A width that runs past the end is Err(1), as before.
         if bytes.len() - index < width:
             return Err(1)
-        var offset: U64 = 1
+        let mut offset: U64 = 1
         while offset < width:
             scalar = scalar * 64 + U8.to_u64(bytes[index + offset]) % 64
             offset += 1
@@ -245,16 +245,16 @@ impl String:
         ensures result.bytes.length == old(input.bytes.length) || (result.bytes.length == length && result.bytes.length < old(input.bytes.length) && memory.utf8_boundary(old(input.bytes.data), length))
         proof:
             auto
-        let bytes = move input.bytes
-        return String(Vec.truncate_utf8(move bytes, length))
+        let bytes = input.bytes
+        return String(Vec.truncate_utf8(bytes, length))
 
     // Release the text and its room.
     pub fn close(input: String):
         ensures memory.released(old(input.bytes.data))
         proof:
             auto
-        let vector = move input.bytes
-        Vec.close(move vector)
+        let vector = input.bytes
+        Vec.close(vector)
 
     // Release an empty text. Err: it is not empty, and comes back.
     pub fn try_release(input: String) -> Result<(), String>:
@@ -266,12 +266,12 @@ impl String:
                 back.bytes.length == old(input.bytes.length)
         proof:
             auto
-        let vector = move input.bytes
-        match Vec.try_release(move vector):
+        let vector = input.bytes
+        match Vec.try_release(vector):
             Ok:
                 return Ok(())
             Err(remainder):
-                return Err(String(move remainder))
+                return Err(String(remainder))
 
 impl Hash for String:
     fn hash(self: &String) -> U64:
@@ -448,8 +448,8 @@ impl String:
     pub fn push_ascii(self: &mut String, allocator: &Allocator, word: U64, count: U64) -> Result<(), U64>:
         if count > 8:
             return Err(2)
-        var bytes: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
-        var remaining = word
+        let mut bytes: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        let mut remaining = word
         for index in 0..count:
             let byte = U8.truncate(remaining)
             if byte >= 128:
@@ -460,9 +460,9 @@ impl String:
 
     // Append the decimal digits using a bounded stack scratch space.
     pub fn push_decimal(self: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>:
-        var digits: [U8; 20] = [0; 20]
-        var remaining = number
-        var start: U64 = 19
+        let mut digits: [U8; 20] = [0; 20]
+        let mut remaining = number
+        let mut start: U64 = 19
         digits[start] = U8.truncate(48 + remaining % 10)
         remaining = remaining / 10
         while remaining > 0:
@@ -523,10 +523,10 @@ impl str:
     // Each Unicode scalar value, in order: `for c in "héllo".chars()`. Borrowed UTF-8 is
     // well-formed: the lead byte gives the scalar's length, and no byte before the end is missing.
     pub gen fn chars(self: &str) -> U64:
-        var at: U64 = 0
+        let mut at: U64 = 0
         while at < self.byte_len():
-            var scalar: U64 = 0
-            var more: U64 = 0
+            let mut scalar: U64 = 0
+            let mut more: U64 = 0
             match self.byte_at(at):
                 Ok(byte):
                     let lead = U8.to_u64(byte)

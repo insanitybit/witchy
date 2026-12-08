@@ -14,10 +14,10 @@ type Pair:
 fn text(allocator: &Allocator, literal: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var owned = move made
+    let mut owned = made
     if let Err(_) = owned.push_text(allocator, literal):
         unreachable
-    return move owned
+    return owned
 
 fn append(console: &Console<Write>, allocator: &Allocator, target: &mut String, literal: Text):
     let suffix = text(allocator, literal)
@@ -32,7 +32,7 @@ fn append(console: &Console<Write>, allocator: &Allocator, target: &mut String, 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var grown = move made
+    let mut grown = made
     append(&console, &allocator, &mut grown, "")
     append(&console, &allocator, &mut grown, "a")
     append(&console, &allocator, &mut grown, "bcdefghi")
@@ -41,7 +41,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     grown.close()
     let Ok(made_roomy): String = String.new(&allocator) else Err(code):
         return
-    var roomy = move made_roomy
+    let mut roomy = made_roomy
     if let Err(_) = roomy.reserve(&allocator, 200):
         console.line("no reserve")
     append(&console, &allocator, &mut roomy, "x")
@@ -49,11 +49,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     roomy.close()
     let Ok(made_bytes): Vec<U8> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var bytes = move made_bytes
+    let mut bytes = made_bytes
     let Ok(made_source): Vec<U8> = Vec.with_capacity(&allocator, 9) else Err(code):
         bytes.close()
         return
-    var source = move made_source
+    let mut source = made_source
     for k in 0..9:
         match source.push_mut(&allocator, U8.truncate(k * 30)):
             Ok:
@@ -63,7 +63,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     for round in 0..3:
         if let Err(_) = bytes.extend_copy_mut(&allocator, &source):
             console.line("no room")
-    var check: U64 = 0
+    let mut check: U64 = 0
     for k in 0..bytes.len():
         match bytes.get(k):
             Ok(v):
@@ -75,11 +75,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     source.close()
     let Ok(made_words): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
         return
-    var words = move made_words
+    let mut words = made_words
     let Ok(made_more): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
         words.close()
         return
-    var more = move made_more
+    let mut more = made_more
     for k in 0..4:
         match more.push_mut(&allocator, 18446744073709551615 - k):
             Ok:
@@ -88,7 +88,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 ()
     if words.extend_copy_mut(&allocator, &more).is_err() || words.extend_copy_mut(&allocator, &more).is_err():
         console.line("no room")
-    var last: U64 = 0
+    let mut last: U64 = 0
     match words.get(7):
         Ok(v):
             last = v
@@ -99,11 +99,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     more.close()
     let Ok(made_pairs): Vec<Pair> = Vec.with_capacity(&allocator, 0) else Err(code):
         return
-    var pairs = move made_pairs
+    let mut pairs = made_pairs
     let Ok(made_from): Vec<Pair> = Vec.with_capacity(&allocator, 3) else Err(code):
         pairs.close()
         return
-    var from = move made_from
+    let mut from = made_from
     for k in 0..3:
         match from.push_mut(&allocator, Pair(left: k * 1000, right: U8.truncate(k + 250))):
             Ok:
@@ -112,7 +112,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 ()
     if pairs.extend_copy_mut(&allocator, &from).is_err() || pairs.extend_copy_mut(&allocator, &from).is_err():
         console.line("no room")
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for k in 0..pairs.len():
         match pairs.get(k):
             Ok(p):

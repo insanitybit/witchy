@@ -2,18 +2,18 @@ import vec
 
 fn boxed(allocator: &Allocator, value: U64) -> Box<U64>:
     let made: Result<Box<U64>, U64> = memory.try_box(allocator, value)
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         unreachable
-    return move owner
+    return owner
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 1)
-    let Ok(created) = move made else Err(_):
+    let Ok(created) = made else Err(_):
         console.print_int(0)
         return
-    var vector = move created
+    let mut vector = created
     let Ok(_) = vector.push_spare_mut(boxed(&allocator, 37)) else Err(unused):
-        let _ = memory.unbox(move unused)
+        let _ = memory.unbox(unused)
         vector.release_empty()
         return
     let witness = boxed(&allocator, 42)
@@ -22,16 +22,16 @@ fn main(console: Console<Write>, allocator: Allocator):
     // This element count cannot be represented as an allocation of Box pointers.
     let growth = vector.reserve_mut(&allocator, 18446744073709551615)
     let saved = *live
-    let _ = memory.unbox(move witness)
+    let _ = memory.unbox(witness)
     match growth:
         Ok(_):
             console.print_int(0)
         Err(_):
             console.print_int(1)
     console.print_int(vector.len())
-    console.print_int(memory.unbox(move item))
+    console.print_int(memory.unbox(item))
     console.print_int(saved)
     let Ok(original) = vector.take_last_mut() else Err(_):
         unreachable
-    console.print_int(memory.unbox(move original))
+    console.print_int(memory.unbox(original))
     vector.release_empty()

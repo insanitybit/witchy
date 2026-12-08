@@ -12,7 +12,7 @@ type Row:
 fn save(dir: &Dir<Write>, allocator: &Allocator, rows: [Row; 3]) -> Result<(), FsError>:
     let Ok(made): String = String.new(allocator) else Err(code):
         return Ok(())
-    var out = move made
+    let mut out = made
     for row in rows:
         if let Err(_) = out.push_format(allocator, "${row.id},${row.qty}\n"):
             out.close()
@@ -23,12 +23,12 @@ fn save(dir: &Dir<Write>, allocator: &Allocator, rows: [Row; 3]) -> Result<(), F
 
 fn load(dir: &Dir<Read>, allocator: &Allocator) -> Result<(U64, U64), FsError>:
     let text = dir.read_text(allocator, "rows.csv")?
-    var (count, total): (U64, U64) = (0, 0)
-    var cursor: U64 = 0
+    let mut (count, total): (U64, U64) = (0, 0)
+    let mut cursor: U64 = 0
     while cursor < text.byte_len():
         let Ok(line): String = text.field(allocator, '\n', &mut cursor) else Err(code):
             break
-        var at: U64 = 0
+        let mut at: U64 = 0
         let Ok(id): String = line.field(allocator, ',', &mut at) else Err(code):
             line.close()
             break

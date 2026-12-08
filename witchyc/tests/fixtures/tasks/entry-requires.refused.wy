@@ -13,14 +13,14 @@ fn work(job: Job):
     ensures true
     proof:
         auto
-    let Job(console, n) = move job
+    let Job(console, n) = job
     console.print_int(n + 1)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 16384, work, Job(move console, 18446744073709551615)) else Err(given):
+    let Ok(made): Task = Task.spawn(&allocator, 16384, work, Job(console, 18446744073709551615)) else Err(given):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

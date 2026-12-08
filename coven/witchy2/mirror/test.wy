@@ -5,7 +5,7 @@ import testing
 
 fn check(allocator: &Allocator, path: Text, is_metadata: Bool, allowed: Bool) -> Result<(), Failure>:
     let made = testing.set_up(String.new(allocator))?
-    var text = move made
+    let mut text = made
     match text.push_text(allocator, path):
         Ok:
             let found = if is_metadata:
@@ -36,7 +36,7 @@ test fn target_requires_a_package_full_digest_and_exact_version(allocator: &Allo
 
 fn check_page(allocator: &Allocator, path: Text, allowed: Bool) -> Result<(), Failure>:
     let empty = testing.set_up(String.new(allocator))?
-    var target = move empty
+    let mut target = empty
     if let Err(error) = target.push_text(allocator, path):
         target.close()
         return testing.ok(false)

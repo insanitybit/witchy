@@ -10,13 +10,13 @@ fn main(console: Console<Write>, allocator: Allocator):
     let first = Pair(0, 4294967297)
     let second = Pair(255, 8589934595)
     let made: Result<Box<[Pair; 2]>, [Pair; 2]> = memory.try_box(&allocator, [first, second])
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         return
-    var boxed = move owner
+    let mut boxed = owner
     let view = memory.box_mut(&mut boxed)
     let previous = (*view)[1]
     (*view)[1] = Pair(7, 12884901889)
-    let values = memory.unbox(move boxed)
+    let values = memory.unbox(boxed)
     print_pair(&console, previous)
     print_pair(&console, values[0])
     print_pair(&console, values[1])

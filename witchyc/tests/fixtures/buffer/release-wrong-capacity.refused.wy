@@ -3,7 +3,7 @@ fn release<T: Any>(storage: Allocation<T>, capacity: U64):
     ensures memory.released(old(storage))
     proof:
         auto
-    memory.release_allocation(move storage, capacity)
+    memory.release_allocation(storage, capacity)
     return
 
 fn main():

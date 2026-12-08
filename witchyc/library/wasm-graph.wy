@@ -42,7 +42,7 @@ impl Graph:
     pub fn new(allocator: &Allocator, count: U64) -> Result<Graph, U64>:
         let sources: Vec<U64> = Vec.new()
         let targets: Vec<U64> = Vec.new()
-        return Ok(Graph(count, move sources, move targets))
+        return Ok(Graph(count, sources, targets))
 
     // An edge from node `from` to node `to`, by number. Err(1): no room. Err(2): one is not a
     // node of this graph. The graph is then as it was.
@@ -65,7 +65,7 @@ impl Graph:
                         return Err(1)
 
     pub fn close(self: Graph):
-        let Graph(count, sources, targets) = move self
+        let Graph(count, sources, targets) = self
         sources.close()
         targets.close()
 
@@ -107,7 +107,7 @@ impl<G: Brand> Nodes<G>:
         let graph = (*self).graph
         let Ok(made): Vec<U64> = Vec.filled(allocator, (*graph).count, fill) else Err(code):
             return Err(code)
-        return Ok(Distances(move made))
+        return Ok(Distances(made))
 
 impl<G: Brand> Neighbors<G>:
     pub fn next_mut(self: &mut Neighbors<G>, cursor: &mut U64) -> Result<Node<G>, ()>:
@@ -128,10 +128,10 @@ impl<G: Brand> Distances<G>:
         (*self).values[node.offset] = value
 
     pub fn close(self: Distances<G>):
-        let Distances(values) = move self
+        let Distances(values) = self
         values.close()
 
-// So that `using var roads: Graph = ...:` closes it on every way out.
+// So that `using mut roads: Graph = ...:` closes it on every way out.
 impl Discard for Graph:
     fn discard(self: Graph):
         self.close()

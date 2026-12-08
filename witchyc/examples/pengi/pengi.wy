@@ -99,19 +99,19 @@ type World:
 impl World:
     fn start(allocator: &Allocator) -> Result<World, U64>:
         let none: U8 = 0
-        var fish: Vec<U8> = Vec.filled(allocator, WIDTH * HEIGHT, none)?
+        let mut fish: Vec<U8> = Vec.filled(allocator, WIDTH * HEIGHT, none)?
         for at in [3, 21, 46, 77, 100, 127]:
             fish.index_set(*at, 1)
-        return Ok(World(0, 0, 0, 0, move fish))
+        return Ok(World(0, 0, 0, 0, fish))
 
     fn close(self: World):
-        let World(x, y, moves, eaten, fish) = move self
+        let World(x, y, moves, eaten, fish) = self
         fish.close()
 
     // Moves the penguin one square. Err: the edge of the ice is in the way.
     fn step(self: &mut World, direction: Direction) -> Result<(), Conflict>:
-        var x = (*self).x
-        var y = (*self).y
+        let mut x = (*self).x
+        let mut y = (*self).y
         match direction:
             North:
                 if y == 0:
@@ -145,10 +145,10 @@ impl World:
             let Ok(empty): String = String.with_capacity(allocator, WIDTH * scale + 1) else Err(code):
                 reply.send(direct(503, "text/plain", "no memory for a map this large"))
                 return
-            var line = move empty
-            var fits = true
+            let mut line = empty
+            let mut fits = true
             for column in 0..WIDTH:
-                var mark: Text = "."
+                let mut mark: Text = "."
                 if row == (*self).y && column == (*self).x:
                     mark = "P"
                 else if (*self).fish.as_slice()[row * WIDTH + column] == 1:
@@ -179,7 +179,7 @@ impl ToJson for World:
 // In `serve`, with the world lent: one command, to its end.
 impl Apply<Command> for World:
     fn apply(self: &mut World, command: Command, reply: &mut Reply, allocator: &Allocator):
-        match move command:
+        match command:
             Look:
                 reply.json(self)
             Move(direction):
@@ -201,8 +201,8 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     let Ok(made): World = World.start(&allocator) else Err(code):
         console.line("pengi: no memory for the world")
         return
-    var world = move made
-    var bounds = limits()
+    let mut world = made
+    let mut bounds = limits()
     // A map at the largest scale is a little over eight megabytes.
     bounds.reply_bytes = 16777216
     bounds.exchange_ms = 2000

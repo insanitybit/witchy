@@ -12,7 +12,7 @@ fn fill(s: &mut [U64], value: U64):
                 return
 
 fn total(s: &[U64]) -> U64:
-    var sum: U64 = 0
+    let mut sum: U64 = 0
     for item in s:
         sum += *item
     return sum
@@ -25,7 +25,7 @@ fn set_all<T>(s: &mut [T], value: T):
         s[i] = value
 
 fn main(console: Console<Write>):
-    var numbers: [U64; 4] = [0, 0, 0, 0]
+    let mut numbers: [U64; 4] = [0, 0, 0, 0]
     let s = numbers.slice_mut()
     fill(s, 10)
     fill(s, 20)

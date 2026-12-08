@@ -14,14 +14,14 @@ grantable capability Load:
 
 // One connection, start to end, with a buffer of its own; it reports how many bytes it echoed.
 fn serve(socket: Socket, made: Vec<U8>) suspends:
-    var buffer = move made
+    let mut buffer = made
     // Cancelled before it began (a shutdown): give back what it holds and do nothing else.
     if first_word() == CANCELLED:
         socket.close()
         buffer.close()
         return
-    var total: U64 = 0
-    var more = true
+    let mut total: U64 = 0
+    let mut more = true
     while more:
         match socket.read(buffer.as_mut_slice()):
             Ok(count):
@@ -48,9 +48,9 @@ fn connection_task(listener: &Listener, allocator: &Allocator) -> Result<Task, U
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 16384, zero) else Err(code):
         socket.close()
         return Err(code)
-    match Task.spawn(allocator, 4096, fn() -> (): serve(move socket, move buffer)):
+    match Task.spawn(allocator, 4096, fn() -> (): serve(socket, buffer)):
         Ok(task):
-            return Ok(move task)
+            return Ok(task)
         Err(back):
             back.discard()
             return Err(1)
@@ -58,27 +58,27 @@ fn connection_task(listener: &Listener, allocator: &Allocator) -> Result<Task, U
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load: Load):
     let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move made
-    var finished: U64 = 0
-    var echoed: U64 = 0
-    var serving = true
+    let mut waiting = made
+    let mut finished: U64 = 0
+    let mut echoed: U64 = 0
+    let mut serving = true
     while serving && finished < load.connections:
         let stepped = waiting.step_ready(&allocator, &listener)
         serving = stepped.ready
         finished += stepped.finished
         echoed += stepped.reported
-        var accepting = stepped.connections
+        let mut accepting = stepped.connections
         while accepting:
             match connection_task(&listener, &allocator):
                 Ok(task):
-                    match waiting.start(&allocator, move task):
+                    match waiting.start(&allocator, task):
                         Ok(started):
                             finished += started.finished
                             echoed += started.reported
                         // No memory to keep a waiting connection: it is cancelled, which
                         // closes its socket.
                         Err(unkept):
-                            var dropped = move unkept
+                            let mut dropped = unkept
                             match dropped.cancel():
                                 Ok(reported):
                                     echoed += reported

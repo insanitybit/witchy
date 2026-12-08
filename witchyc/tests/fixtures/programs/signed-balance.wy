@@ -5,8 +5,8 @@ import int
 
 fn main(console: Console<Write>):
     let moves: [I64; 6] = [100, -250, 75, -30, 400, -120]
-    var balance: I64 = 0
-    var lowest: I64 = 0
+    let mut balance: I64 = 0
+    let mut lowest: I64 = 0
     for m in moves:
         balance += *m
         if balance < lowest:

@@ -27,9 +27,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print("${a.hash() == b.hash()} ${a.hash() == c.hash()}")
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "owned")
-    let held = Words(move s)
+    let held = Words(s)
     held.discard()
     Number(4).discard()
     let empty = Nothing

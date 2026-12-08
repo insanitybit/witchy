@@ -3,10 +3,13 @@ import console
 import tasks
 import vec
 
+fn count(numbers: Vec<U64>) -> U64:
+    return numbers.len()
+
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(numbers): Vec<U64> = Vec.filled(&allocator, 2, 4) else Err(code):
         return
-    match Task.spawn(&allocator, 4096, fn() -> U64: Vec.len(&(move numbers))):
+    match Task.spawn(&allocator, 4096, fn() -> U64: count(numbers)):
         Ok(task):
             task.close()
         Err(back):

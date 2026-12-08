@@ -3,9 +3,9 @@
 import "../../../library/wasm-vec.wy"
 
 fn main(allocator: Allocator):
-    var items: Vec<U64> = match Vec.with_capacity(&allocator, 4):
+    let mut items: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     let _ = items.push_mut(&allocator, 7)

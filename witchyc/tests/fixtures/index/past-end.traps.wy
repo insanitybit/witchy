@@ -3,9 +3,9 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var items: Vec<U64> = match Vec.filled(&allocator, 3, 1):
+    let mut items: Vec<U64> = match Vec.filled(&allocator, 3, 1):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     let value = items[3]

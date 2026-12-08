@@ -14,10 +14,10 @@ sealed type Holder<T>:
         !has_address(mark)
 
 fn maybe<T: Any>(slot: &mut Option<T>, item: T) -> Option<T>:
-    var incoming: Option<T> = Some(move item)
+    let mut incoming: Option<T> = Some(item)
     if true:
         memory.exchange(&mut *slot, &mut incoming)
-    return move incoming
+    return incoming
 
 type Both<T>:
     first: Option<OccupiedCell<T>>
@@ -33,10 +33,10 @@ impl<T: Any> Holder<T>:
 
     nopanic fn put(holder: &mut Holder<T>, a: OccupiedCell<T>, b: OccupiedCell<T>) -> Both<T>:
         let old = (*holder).held.take()
-        let other = maybe(&mut (*holder).held, move a)
+        let other = maybe(&mut (*holder).held, a)
         (*holder).mark = b.pointer()
-        (*holder).held = Some(move b)
-        return Both(move old, move other)
+        (*holder).held = Some(b)
+        return Both(old, other)
 
 nopanic fn main(a: Allocator, out: Console<Write>):
     out.print_int(1)

@@ -9,19 +9,19 @@ type Bag:
 fn mk(allocator: &Allocator) -> Vec<U64>:
     let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 1) else Err(c):
         unreachable
-    var v = move made
+    let mut v = made
     match v.push_mut(allocator, 41):
         Ok:
-            return move v
+            return v
         Err(e):
             unreachable
 fn close_bag(b: Bag):
-    let Bag(i, c, o) = move b
+    let Bag(i, c, o) = b
     i.close()
     o.close()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var b = Bag(mk(&allocator), 0, mk(&allocator))
+    let mut b = Bag(mk(&allocator), 0, mk(&allocator))
     match b.items.at(0):
         Ok(x):
             match b.other.push_mut(&allocator, 5):
@@ -33,4 +33,4 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(*x + b.count)
         Err(c):
             console.print_int(0)
-    close_bag(move b)
+    close_bag(b)

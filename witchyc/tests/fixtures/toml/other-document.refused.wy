@@ -10,10 +10,10 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(second_text): String = String.from_str(&allocator, "b = 2\n") else Err(code):
         first_text.close()
         return
-    let Ok(first): Toml = Toml.parse(&allocator, move first_text) else Err(error):
+    let Ok(first): Toml = Toml.parse(&allocator, first_text) else Err(error):
         second_text.close()
         return
-    let Ok(second): Toml = Toml.parse(&allocator, move second_text) else Err(error):
+    let Ok(second): Toml = Toml.parse(&allocator, second_text) else Err(error):
         first.close()
         return
     brand first.doc() as one:

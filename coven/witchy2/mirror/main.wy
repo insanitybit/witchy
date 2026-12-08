@@ -9,7 +9,7 @@ import vec
 import "routes.wy"
 
 fn read_head(socket: &Socket, bytes: &mut [U8]) -> U64:
-    var size: U64 = 0
+    let mut size: U64 = 0
     let capacity = bytes.len()
     while size < capacity:
         match socket.read_some(bytes.part(size, capacity)):
@@ -27,7 +27,7 @@ fn read_head(socket: &Socket, bytes: &mut [U8]) -> U64:
 fn select_file(socket: &Socket, request: Span, allocator: &Allocator, root: &Dir<Read>) -> Result<Opened, U64>:
     let Ok(head): RequestHead = http_framing.parse_request_head(request) else Err(reason):
         return Err(400)
-    var authority: [U8; 64] = [0; 64]
+    let mut authority: [U8; 64] = [0; 64]
     let length = socket.accepted_on(authority.slice_mut())
     let status = http.host_status(head.headers, Span.of(authority.slice().part(0, length)))
     if status != 0:
@@ -44,7 +44,7 @@ fn send_file(socket: &Socket, file: &File<Read>, fresh: Bool, metadata: Bool, se
         return Err(failure.error)
     if !send_body:
         return Ok(())
-    var remaining = length
+    let mut remaining = length
     while remaining != 0:
         let limit = if remaining < bytes.len(): remaining else: bytes.len()
         let count = file.read_some(bytes.part(0, limit))
@@ -60,12 +60,12 @@ fn main(connection: Socket, allocator: Allocator, root: Dir<Read>):
         connection.close()
         root.close()
         return
-    var buffer = move made
+    let mut buffer = made
     let count = read_head(&connection, buffer.as_mut_slice())
     if count > 0:
         match select_file(&connection, Span.of(buffer.as_slice().part(0, count)), &allocator, &root):
             Ok(object):
-                let Opened(file, fresh, is_meta, send_body) = move object
+                let Opened(file, fresh, is_meta, send_body) = object
                 let sent = send_file(&connection, &file, fresh, is_meta, send_body, &allocator, buffer.as_mut_slice())
                 file.close()
             Err(status):

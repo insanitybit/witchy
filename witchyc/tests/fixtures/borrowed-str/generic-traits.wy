@@ -10,11 +10,11 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print(" [${s}] ${s.len()}")
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(e):
         return
-    var map = move m
+    let mut map = m
     let Ok(k): String = String.from_str(&allocator, s) else Err(e):
         map.discard()
         return
-    match map.put(&allocator, move k, 7):
+    match map.put(&allocator, k, 7):
         Ok:
             ()
         Err(back):

@@ -13,7 +13,7 @@ impl KeyFor<String> for Text:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): HashMap<String, U64> = HashMap.new(&allocator, 4) else Err(e):
         return
-    var map = move made
+    let mut map = made
     match map.get_or_insert(&allocator, &"a", 1):
         Ok(found):
             *found += 1

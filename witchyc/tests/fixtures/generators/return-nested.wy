@@ -2,9 +2,9 @@
 
 // Stops at the first number above the limit, from inside a match in a loop, a for and a guard.
 gen fn until(limit: U64) -> U64:
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < 10:
-        var probe: U64 = 0
+        let mut probe: U64 = 0
         while probe < 3:
             match probe:
                 2:

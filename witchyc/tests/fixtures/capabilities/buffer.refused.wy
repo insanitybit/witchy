@@ -3,7 +3,7 @@
 import fs
 
 fn keep(files: Allocation<File<Write>>) -> Allocation<File<Write>>:
-    return move files
+    return files
 
 fn main(dir: Dir<Write>):
     return

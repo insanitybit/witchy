@@ -8,7 +8,7 @@ appendix-operators.md (`gen` / `yield`).
 
 ```
 gen fn squares(limit: U64) -> U64:
-    var n: U64 = 1
+    let mut n: U64 = 1
     while n <= limit:
         yield n * n
         n += 1
@@ -38,7 +38,7 @@ code and nothing new needs to be trusted:
   `container.next(&mut cursor)`, or `next_mut` when the loop is over `&mut`, until `Err`.
   The record's method is `next_mut(self: &mut Squares, cursor: &mut U64)` (the cursor is
   unused; the state is in the record), and `for x in squares(5)` picks `next_mut` when
-  that is the only form the type has, binding the call's result to a hidden `var`.
+  that is the only form the type has, binding the call's result to a hidden `let mut`.
 
 Flattening: the body is cut into blocks at every `yield`, loop head and branch; each
 block becomes one arm of the state match, and `while`/`if` become jumps between states.

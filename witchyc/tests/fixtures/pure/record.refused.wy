@@ -6,5 +6,5 @@ pure fn lines(logger: &Logger) -> U64:
     return 0
 
 fn main(console: Console<Write>):
-    let logger = Logger(move console)
+    let logger = Logger(console)
     let count = lines(&logger)

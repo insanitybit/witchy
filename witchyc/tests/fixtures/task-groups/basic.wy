@@ -10,23 +10,23 @@ fn double(own: Allocator, n: U64) -> U64 suspends:
     return n * 2
 
 fn body(own: Allocator) -> Result<(), U64> suspends:
-    using var group: TaskGroup<U64> = TaskGroup.new(&own, 4, 4096)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(&own, 4, 4096)?:
         let a = own.share()
         let b = own.share()
-        match group.spawn(fn() -> U64: double(move a, 10)):
+        match group.spawn(fn() -> U64: double(a, 10)):
             Ok(handle):
                 report(100)
             Err(refused):
                 report(901)
-        match group.spawn(fn() -> U64: double(move b, 20)):
+        match group.spawn(fn() -> U64: double(b, 20)):
             Ok(handle):
                 report(100)
             Err(refused):
                 report(902)
         match group.next():
             Ok(pair):
-                let (handle, ended) = move pair
-                match move ended:
+                let (handle, ended) = pair
+                match ended:
                     Completed(value):
                         report(value * 1000)
                     Unstarted:
@@ -36,11 +36,11 @@ fn body(own: Allocator) -> Result<(), U64> suspends:
         return Ok(())
 
 fn parent(own: Allocator) suspends:
-    let done = body(move own)
+    let done = body(own)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 8, fn() -> (): parent(move own)):
+    match run_local(&allocator, 8192, 8, fn() -> (): parent(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

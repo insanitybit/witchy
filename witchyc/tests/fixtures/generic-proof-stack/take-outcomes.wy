@@ -19,16 +19,16 @@ fn extract_at<T>(input: Stack<T>, index: U64) -> Result<StackTaken<T>, RefusedTa
             back.stack.limit == old(input.limit)
     proof:
         auto
-    var stack = move input
+    let mut stack = input
     if index >= stack.limit:
-        return Err(RefusedTake(move stack, 1))
+        return Err(RefusedTake(stack, 1))
     if index >= stack.used:
-        return Err(RefusedTake(move stack, 2))
+        return Err(RefusedTake(stack, 2))
     if index + 1 < stack.used:
-        return Err(RefusedTake(move stack, 3))
+        return Err(RefusedTake(stack, 3))
     let item = memory.take_unchecked(&mut stack.slots, index)
     stack.used = index
-    return Ok(StackTaken(move stack, item))
+    return Ok(StackTaken(stack, item))
 
 fn first<T>(stack: &Stack<T>) -> Result<T, U64>:
     ensures match result:
@@ -44,13 +44,13 @@ fn first<T>(stack: &Stack<T>) -> Result<T, U64>:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let allocation: Result<Stack<U64>, U64> = stack_new(&allocator, 1)
-    let Ok(empty) = move allocation else Err(_):
+    let Ok(empty) = allocation else Err(_):
         return
-    let Ok(full) = stack_push(move empty, 73) else Err(back):
-        stack_close(move back.stack)
+    let Ok(full) = stack_push(empty, 73) else Err(back):
+        stack_close(back.stack)
         unreachable
-    let Err(bounds) = extract_at(move full, 1) else Ok(unexpected):
-        stack_close(move unexpected.stack)
+    let Err(bounds) = extract_at(full, 1) else Ok(unexpected):
+        stack_close(unexpected.stack)
         unreachable
     console.print_int(bounds.code)
     match first(&bounds.stack):
@@ -58,16 +58,16 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(item)
         Err(_):
             unreachable
-    let Ok(taken) = extract_at(move bounds.stack, 0) else Err(back):
-        stack_close(move back.stack)
+    let Ok(taken) = extract_at(bounds.stack, 0) else Err(back):
+        stack_close(back.stack)
         unreachable
     console.print_int(taken.item)
-    let Err(vacant) = extract_at(move taken.stack, 0) else Ok(unexpected):
-        stack_close(move unexpected.stack)
+    let Err(vacant) = extract_at(taken.stack, 0) else Ok(unexpected):
+        stack_close(unexpected.stack)
         unreachable
     console.print_int(vacant.code)
-    let Err(huge) = extract_at(move vacant.stack, 18446744073709551615) else Ok(unexpected):
-        stack_close(move unexpected.stack)
+    let Err(huge) = extract_at(vacant.stack, 18446744073709551615) else Ok(unexpected):
+        stack_close(unexpected.stack)
         unreachable
     console.print_int(huge.code)
-    stack_close(move huge.stack)
+    stack_close(huge.stack)

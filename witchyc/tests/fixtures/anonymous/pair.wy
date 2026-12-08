@@ -4,13 +4,13 @@ import "../../../library/wasm-string.wy"
 
 fn text(allocator: &Allocator, scalar: U64) -> Result<String, U64>:
     let made: Result<String, U64> = String.new(allocator)
-    match move made:
+    match made:
         Ok(empty):
-            match String.push_scalar(move empty, allocator, scalar):
+            match String.push_scalar(empty, allocator, scalar):
                 Ok(one):
-                    return Ok(move one)
+                    return Ok(one)
                 Err(back):
-                    String.close(move back)
+                    String.close(back)
                     return Err(901)
         Err(code):
             return Err(code)
@@ -23,28 +23,28 @@ fn both(allocator: &Allocator) -> Result<Found, U64>:
         Ok(one):
             match text(allocator, 10003):
                 Ok(two):
-                    return Ok(.{first: move one, second: move two, count: 2})
+                    return Ok(.{first: one, second: two, count: 2})
                 Err(code):
-                    String.close(move one)
+                    String.close(one)
                     return Err(code)
         Err(code):
             return Err(code)
 
 // Swap the two labelled values of any pair.
 fn swap<T: Any>(pair: Pair<T>) -> Pair<T>:
-    let .{first, second} = move pair
-    return .{first: move second, second: move first}
+    let .{first, second} = pair
+    return .{first: second, second: first}
 
 fn main(console: Console<Write>, allocator: Allocator):
     match both(&allocator):
         Ok(found):
-            let .{count, first, second} = move found
+            let .{count, first, second} = found
             console.print_int(count)
-            let swapped = swap(.{first: move first, second: move second})
-            let .{first: long, second: short} = move swapped
+            let swapped = swap(.{first: first, second: second})
+            let .{first: long, second: short} = swapped
             console.print_int(String.byte_len(&long))
             console.print_int(String.byte_len(&short))
-            String.close(move long)
-            String.close(move short)
+            String.close(long)
+            String.close(short)
         Err(code):
             console.print_int(code)

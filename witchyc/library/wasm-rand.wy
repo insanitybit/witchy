@@ -15,7 +15,7 @@ impl Rand:
             return Err(())
         // 2^64 mod bound, computed without leaving U64: (2^64 - bound) mod bound.
         let skip = (18446744073709551615 - bound + 1) % bound
-        var draw = rand.next_u64()
+        let mut draw = rand.next_u64()
         while draw < skip:
             draw = rand.next_u64()
         return Ok(draw % bound)

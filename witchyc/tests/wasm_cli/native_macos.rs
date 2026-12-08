@@ -203,7 +203,7 @@ fn macos_native_file_reads_from_explicit_grant() {
     fs::write(
         fixture.0.join("main.wy"),
         r#"fn main(out: Console<Write>, file: File<Read>):
-    var bytes: [U8; 32] = [U8.truncate(0); 32]
+    let mut bytes: [U8; 32] = [U8.truncate(0); 32]
     let count = file.raw_read(bytes.slice_mut())
     out.print_int(count)
     if count == 0:
@@ -269,7 +269,7 @@ fn macos_native_calls_pass_and_return_wide_aggregates() {
     fs::write(
         fixture.0.join("main.wy"),
         r#"fn update(values: [U64; 256], increment: [U64; 40], index: U64) -> [U64; 256]:
-    var result = values
+    let mut result = values
     result[index] = values[0] + increment[39]
     return result
 
@@ -313,13 +313,13 @@ fn macos_native_listener_accepts_on_explicit_endpoint() {
         fixture.0.join("main.wy"),
         r#"fn main(listener: Listener):
     let entry = listener.raw_handle() * 256 + 1
-    var entries: [U64; 2] = [entry, 0]
+    let mut entries: [U64; 2] = [entry, 0]
     let ready = listener.raw_poll(entries.slice_mut())
     if ready != 1 || entries[0] != entry + 4 || entries[1] != 0:
         return
     let socket = listener.raw_accept()
     if socket.raw_status() == 0 && socket.raw_handle() != listener.raw_handle():
-        var authority: [U8; 32] = [U8.truncate(0); 32]
+        let mut authority: [U8; 32] = [U8.truncate(0); 32]
         let stalled = socket.raw_try_recv(authority.slice_mut())
         let length = socket.raw_accepted_on(authority.slice_mut())
         let address = authority.slice().part(0, length)
@@ -373,7 +373,7 @@ fn macos_native_try_accept_reports_would_block_without_a_peer() {
     let due = clock.now_ms() + 10
     let timer = clock.raw_timer(due)
     let entry = timer * 256 + 1
-    var entries: [U64; 2] = [entry, listener.raw_handle() * 256 + 1]
+    let mut entries: [U64; 2] = [entry, listener.raw_handle() * 256 + 1]
     let ready = listener.raw_poll(entries.slice_mut())
     out.print_int(ready)
     out.print_int(entries[0] - entry)
@@ -485,9 +485,9 @@ fn macos_native_group_wait_distinguishes_two_live_sockets() {
     let first = listener.raw_accept()
     let second = listener.raw_accept()
     let group = listener.raw_group()
-    let first_slot = group.raw_add(move first)
-    let second_slot = group.raw_add(move second)
-    var entries: [U64; 2] = [first_slot * 256 + 1, second_slot * 256 + 1]
+    let first_slot = group.raw_add(first)
+    let second_slot = group.raw_add(second)
+    let mut entries: [U64; 2] = [first_slot * 256 + 1, second_slot * 256 + 1]
     out.print_int(group.raw_wait(entries.slice_mut()))
     out.print_int((entries[0] / 4) % 2)
     out.print_int((entries[1] / 4) % 2)
@@ -590,7 +590,7 @@ fn macos_native_directory_opens_only_rooted_regular_files() {
     let leaf_closed = leaf.raw_close()
     let listing = child.raw_open_list()
     let child_closed = child.raw_close()
-    var byte = listing.raw_read_byte()
+    let mut byte = listing.raw_read_byte()
     while byte < 256:
         out.print_byte(U8.truncate(byte))
         byte = listing.raw_read_byte()
@@ -1244,8 +1244,8 @@ fn macos_native_public_digests_match_shared_vectors() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"), r#"fn main(out: Console<Write>):
     let abc: [U8; 3] = [97, 98, 99]
-    var small: [U8; 32] = [0; 32]
-    var wide: [U8; 48] = [0; 48]
+    let mut small: [U8; 32] = [0; 32]
+    let mut wide: [U8; 48] = [0; 48]
     out.print_int(provider.raw_sha256(abc.slice(), small.slice_mut()))
     for index in 0..32:
         out.print_byte(small[index])
@@ -1322,7 +1322,7 @@ fn macos_native_p384_agrees_and_rejects_off_curve_points() {
 fn macos_native_signer_binds_each_checked_parameter() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"), r#"fn main(out: Console<Write>, targets: Signer, root: Signer):
-    var short: [U8; 1] = [0]
+    let mut short: [U8; 1] = [0]
     out.print_int(targets.raw_public_key(short.slice_mut()))
     out.print_int(root.raw_public_key(short.slice_mut()))
 "#).unwrap();

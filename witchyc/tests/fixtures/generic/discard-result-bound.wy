@@ -11,7 +11,7 @@ fn drop_it<R: Any + Discard>(value: R):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<String, U64> = String.with_capacity(&allocator, 8)
-    drop_it(move made)
+    drop_it(made)
     let other: Option<Result<String, U64>> = Some(String.with_capacity(&allocator, 8))
-    drop_it(move other)
+    drop_it(other)
     console.print_int(1)

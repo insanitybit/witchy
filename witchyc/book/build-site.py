@@ -85,8 +85,8 @@ with tempfile.TemporaryDirectory(prefix="witchy-book-") as directory:
     )
     keywords = set(
         "as assert brand break const continue else ensures false fn for gen if impl import in "
-        "invariant let match move mut nopanic old predicate proof pub pure requires return "
-        "sealed trait true type unreachable using var while yield with async await".split()
+        "invariant let match mut nopanic old predicate proof pub pure requires return "
+        "sealed trait true type unreachable using mut while yield with async await".split()
     )
 
     def highlight(block):

@@ -5,7 +5,7 @@ import span
 import string
 
 fn second(fields: Span) -> Result<Span, U64>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     for word in fields.words():
         if at == 1:
             return Ok(word)
@@ -15,7 +15,7 @@ fn second(fields: Span) -> Result<Span, U64>:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "bolt hardware 100")
     match second(text.span()):
         Ok(word):

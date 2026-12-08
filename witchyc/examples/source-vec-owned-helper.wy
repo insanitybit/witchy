@@ -5,32 +5,32 @@ fn recover(input: Vec<Box<U64>>) -> Result<VecTaken<Box<U64>>, Vec<Box<U64>>>:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(owner) = move witness else Err(_):
+    let Ok(owner) = witness else Err(_):
         unreachable
     let offered: Result<Box<U64>, U64> = memory.try_box(&allocator, 73)
-    let Ok(item) = move offered else Err(_):
+    let Ok(item) = offered else Err(_):
         unreachable
     let made: Result<Vec<Box<U64>>, U64> = Vec.with_capacity(&allocator, 1)
-    let Ok(empty) = move made else Err(_):
+    let Ok(empty) = made else Err(_):
         console.print_int(94)
-        let _ = memory.unbox(move owner)
-        let _ = memory.unbox(move item)
+        let _ = memory.unbox(owner)
+        let _ = memory.unbox(item)
         return
     let saved = memory.box_ref(&owner)
-    let attempt = empty.push_spare(move item)
+    let attempt = empty.push_spare(item)
     let observed = *saved
-    let _ = memory.unbox(move owner)
-    let Ok(vector) = move attempt else Err(failed):
-        let VecPushError(kept, returned) = move failed
-        let _ = memory.unbox(move returned)
+    let _ = memory.unbox(owner)
+    let Ok(vector) = attempt else Err(failed):
+        let VecPushError(kept, returned) = failed
+        let _ = memory.unbox(returned)
         kept.release_empty()
         console.print_int(93)
         return
-    let Ok(taken) = recover(move vector) else Err(kept):
+    let Ok(taken) = recover(vector) else Err(kept):
         kept.release_empty()
         return
-    let VecTaken(rest, recovered) = move taken
-    console.print_int(memory.unbox(move recovered))
+    let VecTaken(rest, recovered) = taken
+    console.print_int(memory.unbox(recovered))
     rest.release_empty()
     console.print_int(74)
     console.print_int(observed)

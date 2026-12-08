@@ -2,7 +2,7 @@ fn one(a: U64) -> U64:
     ensures result == 1
     proof:
         auto
-    var v = 1
+    let mut v = 1
     if a > 3:
         v = 2
     return v

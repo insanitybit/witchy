@@ -22,8 +22,8 @@ impl Problem:
 fn number(word: Span) -> Result<I64, U64>:
     if word.is_empty():
         return Err(0)
-    var negative = false
-    var digits = word
+    let mut negative = false
+    let mut digits = word
     if word.byte_or_end(0) == 45 && word.len() > 1:
         negative = true
         digits = word.part(1, word.len())
@@ -41,12 +41,12 @@ fn pop(stack: &mut Vec<I64>) -> Result<I64, Problem>:
             return Err(Underflow)
 
 fn evaluate(allocator: &Allocator, line: Span) -> Result<I64, Problem>:
-    using var stack: Vec<I64> = Vec.with_capacity(allocator, 8)?:
+    using mut stack: Vec<I64> = Vec.with_capacity(allocator, 8)?:
         for word in line.words():
             if word.equals_text("+") || word.equals_text("-") || word.equals_text("*") || word.equals_text("/"):
                 let right = pop(&mut stack)?
                 let left = pop(&mut stack)?
-                var value = left
+                let mut value = left
                 if word.equals_text("+"):
                     value = left + right
                 if word.equals_text("-"):
@@ -69,7 +69,7 @@ fn evaluate(allocator: &Allocator, line: Span) -> Result<I64, Problem>:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    using var line: String = move made:
+    using mut line: String = made:
         while true:
             line.clear()
             match input.read_line(&allocator, &mut line):

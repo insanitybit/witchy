@@ -33,7 +33,7 @@ fn at<T: Sized>(items: &T, index: U64) -> U64:
     return items.get(index)
 
 fn main(console: Console<Write>):
-    var few = Few(3, 10)
+    let mut few = Few(3, 10)
     let n = size(&few)
     few.count = 0
     console.print_int(at(&few, n - 1))

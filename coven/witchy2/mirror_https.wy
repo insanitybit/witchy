@@ -37,7 +37,7 @@ fn receive_head(stream: &mut SecureSession, request: &mut [U8], plaintext: &mut 
             return Err(SessionUnexpectedRecord)
 
 fn send_text(stream: &mut SecureSession, value: Text, plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), SessionError>:
-    var bytes: [U8; 160] = [0; 160]
+    let mut bytes: [U8; 160] = [0; 160]
     let length = value.byte_len()
     if length > 160:
         return Err(SessionWriteFailed)
@@ -81,10 +81,10 @@ fn send_web(stream: &mut SecureSession, allocator: &Allocator, root: &Dir<Read>,
     let Ok(send_body): Bool = admitted_read(head) else Err(status):
         return send_text(stream, routes.status_line(status), plaintext, wire)
     let result = prepare_web(root, head.target, route, assets, allocator)
-    let Ok(made): WebReply = move result else Err(status):
+    let Ok(made): WebReply = result else Err(status):
         let response = if status == 404: 404 else: 503
         return send_text(stream, routes.status_line(response), plaintext, wire)
-    let WebReply(headers, length) = move made
+    let WebReply(headers, length) = made
     let sent = stream.write(headers.as_bytes(), plaintext, wire)
     headers.close()
     sent?
@@ -95,7 +95,7 @@ fn send_web(stream: &mut SecureSession, allocator: &Allocator, root: &Dir<Read>,
 fn send_tuf(stream: &mut SecureSession, allocator: &Allocator, root: &Dir<Read>, head: RequestHead, assets: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), SessionError>:
     match routes.select_file(head, allocator, root):
         Ok(opened):
-            let Opened(file, fresh, metadata, send_body) = move opened
+            let Opened(file, fresh, metadata, send_body) = opened
             let sent = stream_file(stream, allocator, &file, fresh, metadata, send_body, assets.part(0, 16384), plaintext, wire)
             file.close()
             sent?
@@ -104,9 +104,9 @@ fn send_tuf(stream: &mut SecureSession, allocator: &Allocator, root: &Dir<Read>,
     return Ok(())
 
 fn connect(socket: Socket, allocator: &Allocator, root: &Dir<Read>, random: &Rand, signer: &TlsSigner, chain: &CertificateChain, authority: Span, endpoint: HttpAuthority, client_bytes: &mut [U8], data: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]):
-    let Ok(accepted): SecureSession = accept_named(move socket, allocator, random, signer, chain, endpoint.hostname(), client_bytes, data, plaintext, wire) else Err(reason):
+    let Ok(accepted): SecureSession = accept_named(socket, allocator, random, signer, chain, endpoint.hostname(), client_bytes, data, plaintext, wire) else Err(reason):
         return
-    var stream = move accepted
+    let mut stream = accepted
     let sent = serve(&mut stream, allocator, root, authority, data, client_bytes, plaintext, wire)
     stream.close()
 
@@ -115,7 +115,7 @@ fn handle(socket: Socket, allocator: &Allocator, root: &Dir<Read>, random: &Rand
     let Ok(storage): Vec<U8> = Vec.filled(allocator, 261, 0) else Err(reason):
         socket.close()
         return
-    var name = move storage
+    let mut name = storage
     let Ok(length): U64 = identity.read_file(root, "tls/authority", name.as_mut_slice()) else Err(reason):
         name.close()
         socket.close()
@@ -137,7 +137,7 @@ fn handle(socket: Socket, allocator: &Allocator, root: &Dir<Read>, random: &Rand
         name.close()
         socket.close()
         return
-    connect(move socket, allocator, root, random, signer, &chain, authority, endpoint, client, data, plaintext, wire)
+    connect(socket, allocator, root, random, signer, &chain, authority, endpoint, client, data, plaintext, wire)
     chain.close()
     name.close()
 
@@ -146,12 +146,12 @@ fn main(connection: Socket, allocator: Allocator, root: Dir<Read>, random: Rand,
         Err(reason):
             connection.close()
         Ok(made):
-            let ServerBuffers(client, flight, plaintext, ciphertext) = move made
-            var hello_buffer = move client
-            var data = move flight
-            var scratch = move plaintext
-            var wire = move ciphertext
-            handle(move connection, &allocator, &root, &random, &issuer, hello_buffer.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
+            let ServerBuffers(client, flight, plaintext, ciphertext) = made
+            let mut hello_buffer = client
+            let mut data = flight
+            let mut scratch = plaintext
+            let mut wire = ciphertext
+            handle(connection, &allocator, &root, &random, &issuer, hello_buffer.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
             wire.close()
             scratch.close()
             data.close()

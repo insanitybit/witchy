@@ -49,19 +49,19 @@ pub sealed type SecureSession:
 // Send the exact server messages prepared by tls_server_auth.encode, then wait
 // for the client Finished on this same socket. Failure consumes the socket.
 fn establish(socket: Socket, allocator: &Allocator, pending: PendingFlight, hello: &[U8], flight: &[U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<SecureSession, SessionError>:
-    let authenticated = authenticate(&socket, allocator, move pending, hello, flight, workspace, frame)
+    let authenticated = authenticate(&socket, allocator, pending, hello, flight, workspace, frame)
     let Ok(keys): AuthenticatedKeys = authenticated else Err(reason):
         socket.close()
         return Err(reason)
-    return open_application(move socket, allocator, keys.application(), Server)
+    return open_application(socket, allocator, keys.application(), Server)
 
 // The socket is owned by this call and is closed on all failures.
 pub fn connect(socket: Socket, allocator: &Allocator, random: &Rand, hostname: Span, anchors: &[U8], now: U64, transcript: &mut [U8], plaintext: &mut [U8], frame: &mut [U8]) -> Result<SecureSession, SessionError>:
     let checked = tls_client_auth.handshake(&socket, allocator, random, hostname, anchors, now, transcript, plaintext, frame)
-    let Ok(traffic): Application = move checked else Err(reason):
+    let Ok(traffic): Application = checked else Err(reason):
         socket.close()
         return Err(HandshakeFailed)
-    return open_application(move socket, allocator, move traffic, Client)
+    return open_application(socket, allocator, traffic, Client)
 
 fn other(peer: Peer) -> Peer:
     match peer:
@@ -77,20 +77,20 @@ fn open_application(socket: Socket, allocator: &Allocator, traffic: Application,
     let Ok(send_keys): RecordKeys = traffic.keys(sending) else Err(reason):
         socket.close()
         return Err(HandshakeFailed)
-    let Ok(read_epoch): ReadEpoch = tls_record.reader(allocator, move receive_keys) else Err(reason):
+    let Ok(read_epoch): ReadEpoch = tls_record.reader(allocator, receive_keys) else Err(reason):
         socket.close()
         return Err(SessionNoRoom)
-    let Ok(write_epoch): WriteEpoch = tls_record.writer(allocator, move send_keys) else Err(reason):
+    let Ok(write_epoch): WriteEpoch = tls_record.writer(allocator, send_keys) else Err(reason):
         read_epoch.close()
         socket.close()
         return Err(SessionNoRoom)
-    let boxed: Result<Box<Application>, Application> = memory.try_box(allocator, move traffic)
-    let Ok(secrets): Box<Application> = move boxed else Err(back):
+    let boxed: Result<Box<Application>, Application> = memory.try_box(allocator, traffic)
+    let Ok(secrets): Box<Application> = boxed else Err(back):
         read_epoch.close()
         write_epoch.close()
         socket.close()
         return Err(SessionNoRoom)
-    return Ok(SecureSession(move socket, move read_epoch, move write_epoch, move secrets, sending, 0, false, false, false, false, false))
+    return Ok(SecureSession(socket, read_epoch, write_epoch, secrets, sending, 0, false, false, false, false, false))
 
 fn authenticate(socket: &Socket, allocator: &Allocator, pending: PendingFlight, hello: &[U8], flight: &[U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<AuthenticatedKeys, SessionError>:
     if flight.len() != pending.len():
@@ -105,13 +105,13 @@ fn authenticate(socket: &Socket, allocator: &Allocator, pending: PendingFlight, 
     let Ok(made): WriteEpoch = tls_record.writer(allocator, keys) else Err(reason):
         pending.close()
         return Err(SessionNoRoom)
-    var writer = move made
+    let mut writer = made
     let sent = tls_transport.write_protected(socket, &mut writer, HandshakeMessage, flight, workspace, frame)
     if let Err(reason) = sent:
         writer.close()
         pending.close()
         return Err(HandshakeFailed)
-    let checked = tls_server_auth.confirm(move pending, socket, allocator, workspace, frame)
+    let checked = tls_server_auth.confirm(pending, socket, allocator, workspace, frame)
     match checked:
         Ok(verified):
             writer.close()
@@ -161,7 +161,7 @@ impl SecureSession:
     pub fn idle(self: &mut SecureSession) -> Bool:
         if (*self).failed || (*self).read_closed || (*self).write_closed:
             return false
-        var probe: [U8; 1] = [0]
+        let mut probe: [U8; 1] = [0]
         match (*self).socket.try_read(probe.slice_mut()):
             Ok(count):
                 (*self).failed = true
@@ -179,7 +179,7 @@ impl SecureSession:
             return Err(SessionClosed)
         if (*self).read_closed:
             return Ok(ReadClosed)
-        var control = PostHandshake([0; 4], 0, 0, false)
+        let mut control = PostHandshake([0; 4], 0, 0, false)
         let allow_tickets = client_role((*self).sending)
         while true:
             let received = tls_transport.read_protected(&(*self).socket, &mut (*self).read_epoch, frame, plaintext, false)
@@ -218,7 +218,7 @@ impl SecureSession:
         let fragment = tls_transport.fragment_capacity(scratch.len(), frame.len())
         if fragment == 0:
             return Err(SessionWriteFailed)
-        var offset: U64 = 0
+        let mut offset: U64 = 0
         while offset < content.len():
             let Ok(due): Bool = (*self).write_epoch.update_due() else Err(reason):
                 (*self).failed = true
@@ -260,23 +260,23 @@ impl SecureSession:
         return Ok(())
 
     pub fn close(self: SecureSession):
-        let SecureSession(socket, reader, writer, traffic, sending, write_generation, update_pending, awaiting_update, read_closed, write_closed, failed) = move self
+        let SecureSession(socket, reader, writer, traffic, sending, write_generation, update_pending, awaiting_update, read_closed, write_closed, failed) = self
         reader.close()
         writer.close()
-        let secrets: Application = memory.unbox(move traffic)
+        let secrets: Application = memory.unbox(traffic)
         socket.close()
 
 // The caller routes the initial ClientHello to this server identity. The
 // retry path checks the second ClientHello before using that same identity.
 pub fn accept(socket: Socket, allocator: &Allocator, random: &Rand, signer: &TlsSigner, chain: &CertificateChain, client: ClientHello, acknowledge_name: Bool, flight: &mut [U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<SecureSession, SessionError>:
     if client.p384_share().is_empty():
-        return retry(move socket, allocator, random, signer, chain, client, acknowledge_name, flight, workspace, frame)
+        return retry(socket, allocator, random, signer, chain, client, acknowledge_name, flight, workspace, frame)
     let empty: [U8; 1] = [0]
-    return accept_ready(move socket, allocator, random, signer, chain, client, acknowledge_name, empty.slice().part(0, 0), flight, workspace, frame)
+    return accept_ready(socket, allocator, random, signer, chain, client, acknowledge_name, empty.slice().part(0, 0), flight, workspace, frame)
 
 // Begin a fresh key exchange for this socket and consume it on every path.
 fn accept_ready(socket: Socket, allocator: &Allocator, random: &Rand, signer: &TlsSigner, chain: &CertificateChain, client: ClientHello, acknowledge_name: Bool, retry_prefix: &[U8], flight: &mut [U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<SecureSession, SessionError>:
-    var hello: [U8; 187] = [0; 187]
+    let mut hello: [U8; 187] = [0; 187]
     let Ok(exchange): AcceptedHello = tls_p384.begin(client, random, allocator, retry_prefix, hello.slice_mut()) else Err(reason):
         socket.close()
         return Err(HandshakeFailed)
@@ -285,19 +285,19 @@ fn accept_ready(socket: Socket, allocator: &Allocator, random: &Rand, signer: &T
         socket.close()
         return Err(HandshakeFailed)
     let length = pending.len()
-    return establish(move socket, allocator, move pending, sent, flight.part(0, length), workspace, frame)
+    return establish(socket, allocator, pending, sent, flight.part(0, length), workspace, frame)
 
 fn retry(socket: Socket, allocator: &Allocator, random: &Rand, signer: &TlsSigner, chain: &CertificateChain, first: ClientHello, acknowledge_name: Bool, flight: &mut [U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<SecureSession, SessionError>:
     let Ok(bytes): Vec<U8> = Vec.filled(allocator, 65575, 0) else Err(reason):
         socket.close()
         return Err(SessionNoRoom)
-    var incoming = move bytes
-    let result = retry_into(move socket, allocator, random, signer, chain, first, acknowledge_name, incoming.as_mut_slice(), flight, workspace, frame)
+    let mut incoming = bytes
+    let result = retry_into(socket, allocator, random, signer, chain, first, acknowledge_name, incoming.as_mut_slice(), flight, workspace, frame)
     incoming.close()
-    return move result
+    return result
 
 fn retry_into(socket: Socket, allocator: &Allocator, random: &Rand, signer: &TlsSigner, chain: &CertificateChain, first: ClientHello, acknowledge_name: Bool, incoming: &mut [U8], flight: &mut [U8], workspace: &mut [U8], frame: &mut [U8]) -> Result<SecureSession, SessionError>:
-    var prefix: [U8; 140] = [0; 140]
+    let mut prefix: [U8; 140] = [0; 140]
     let Ok(length): U64 = retry_request(&socket, first, prefix.slice_mut()) else Err(reason):
         socket.close()
         return Err(reason)
@@ -309,7 +309,7 @@ fn retry_into(socket: Socket, allocator: &Allocator, random: &Rand, signer: &Tls
         let alert = tls_transport.write_plain_fatal(&socket, 47)
         socket.close()
         return Err(HandshakeFailed)
-    return accept_ready(move socket, allocator, random, signer, chain, client, acknowledge_name, prefix.slice().part(0, length), flight, workspace, frame)
+    return accept_ready(socket, allocator, random, signer, chain, client, acknowledge_name, prefix.slice().part(0, length), flight, workspace, frame)
 
 fn parse_retry(first: ClientHello, bytes: &[U8]) -> Result<ClientHello, HelloError>:
     return tls_hello.parse_retry_client_hello(first, Span.of(bytes))
@@ -355,7 +355,7 @@ fn control_pending(control: &PostHandshake) -> Bool:
 fn parse_control(control: &mut PostHandshake, allow_tickets: Bool, data: &[U8], length: U64) -> Result<ControlAction, U8>:
     if length == 0:
         return Err(10)
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < length:
         let remaining = (*control).ticket_remaining
         if remaining != 0:
@@ -424,7 +424,7 @@ fn send_update(session: &mut SecureSession, request_peer: Bool, frame: &mut [U8]
     else:
         0
     let message: [U8; 5] = [24, 0, 0, 1, flag]
-    var scratch: [U8; 6] = [0; 6]
+    let mut scratch: [U8; 6] = [0; 6]
     // Derive and install the new key only after the old epoch's final
     // record is sent. A failed write retires the connection.
     if let Err(reason) = tls_transport.write_protected(&(*session).socket, &mut (*session).write_epoch, HandshakeMessage, message.slice(), scratch.slice_mut(), frame):

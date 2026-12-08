@@ -8,15 +8,15 @@ import net
 import string
 
 fn net_side(allocator: &Allocator) -> Result<U64, NetError>:
-    using var s: String = String.new(allocator)?:
+    using mut s: String = String.new(allocator)?:
         return Ok(s.byte_len() + 1)
 
 fn exec_side(allocator: &Allocator) -> Result<U64, ExecError>:
-    using var s: String = String.new(allocator)?:
+    using mut s: String = String.new(allocator)?:
         return Ok(s.byte_len() + 2)
 
 fn env_side(allocator: &Allocator) -> Result<U64, EnvError>:
-    using var s: String = String.new(allocator)?:
+    using mut s: String = String.new(allocator)?:
         return Ok(s.byte_len() + 3)
 
 fn main(console: Console<Write>, allocator: Allocator):

@@ -18,9 +18,9 @@ type Parser:
 fn tokenize(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
     let Ok(made): Vec<Token> = Vec.with_capacity(allocator, 16) else Err(code):
         return Err(code)
-    var tokens = move made
-    var number: U64 = 0
-    var reading = false
+    let mut tokens = made
+    let mut number: U64 = 0
+    let mut reading = false
     for i in 0..source.byte_len():
         let Ok(byte): U8 = source.byte_at(i) else Err(code):
             break
@@ -47,7 +47,7 @@ fn tokenize(allocator: &Allocator, source: Text) -> Result<Vec<Token>, U64>:
                 ()
     if reading:
         let _ = tokens.push_mut(allocator, Token.Num(number))
-    Ok(move tokens)
+    Ok(tokens)
 
 impl Parser:
     fn peek(self: &Parser) -> Token:
@@ -69,15 +69,15 @@ impl Parser:
                 0
 
     fn product(self: &mut Parser) -> U64:
-        var value = self.factor()
+        let mut value = self.factor()
         while let Times = self.peek():
             self.at += 1
             value = value * self.factor()
         value
 
     fn sum(self: &mut Parser) -> U64:
-        var value = self.product()
-        var going = true
+        let mut value = self.product()
+        let mut going = true
         while going:
             match self.peek():
                 Plus:
@@ -94,7 +94,7 @@ impl Parser:
 fn evaluate(console: &Console<Write>, allocator: &Allocator, source: Text):
     let Ok(tokens): Vec<Token> = tokenize(allocator, source) else Err(code):
         return
-    var parser = Parser(tokens: move tokens, at: 0)
+    let mut parser = Parser(tokens: tokens, at: 0)
     console.print_int(parser.sum())
     parser.tokens.close()
 

@@ -16,7 +16,7 @@ CLIENT = '''import "wasm-vec.wy"
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 4)
-    match move made:
+    match made:
         Ok(empty):
             empty.close()
         Err(code):
@@ -34,19 +34,19 @@ cases=[
  ('Vec.reserve', 'memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length)', 'memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length + 1)'),
  ('Vec.reserve', '                memory_move_prefix(&mut old_buffer, &mut new_buffer, logical_length)\n', ''),
  ('prefix_release_empty', '    requires memory.empty_all(input)\n', ''),
- ('Vec.push_spare', '            vector.length = index + 1\n            return Ok(move vector)', '            return Ok(move vector)'),
- ('Vec.push_spare', '            vector.length = index + 1\n            return Ok(move vector)', '            vector.length = index + 2\n            return Ok(move vector)'),
+ ('Vec.push_spare', '            vector.length = index + 1\n            return Ok(vector)', '            return Ok(vector)'),
+ ('Vec.push_spare', '            vector.length = index + 1\n            return Ok(vector)', '            vector.length = index + 2\n            return Ok(vector)'),
  ('Vec.push_spare_mut', '            (*vector).length = index + 1\n', '            (*vector).length = index\n'),
- ('Vec.take_last_mut', '        (*vector).length = index\n        return Ok(move item)', '        return Ok(move item)'),
+ ('Vec.take_last_mut', '        (*vector).length = index\n        return Ok(item)', '        return Ok(item)'),
  ('Vec.take_last_mut', '        if length == 0:\n            return Err(2)\n', ''),
  ('Vec.take_last_mut', '        let item = memory.take_unchecked(&mut (*vector).data, index)', '        let item = memory.take_unchecked(&mut (*vector).data, length)'),
  ('Vec.take_last', '                out.vector.length + 1 == old(input.length)', '                out.vector.length + 2 == old(input.length)'),
  ('Vec.take_last', 'memory.cell(old(input.data), out.vector.length, out.item)', 'memory.cell(old(input.data), out.vector.length + 1, out.item)'),
- ('Vec.with_capacity', 'return Ok(Vec(move buffer, 0, Usize.checked(requested)))', 'return Ok(Vec(move buffer, 1, Usize.checked(requested)))'),
- ('Vec.reserve', 'return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested)))', 'return Ok(Vec(move new_buffer, logical_length, Usize.checked(requested + 1)))'),
+ ('Vec.with_capacity', 'return Ok(Vec(buffer, 0, Usize.checked(requested)))', 'return Ok(Vec(buffer, 1, Usize.checked(requested)))'),
+ ('Vec.reserve', 'return Ok(Vec(new_buffer, logical_length, Usize.checked(requested)))', 'return Ok(Vec(new_buffer, logical_length, Usize.checked(requested + 1)))'),
  ('Vec.get', '        if index < (*value).length:\n            return Ok(memory.get_unchecked', '        if index <= (*value).length:\n            return Ok(memory.get_unchecked'),
  ('Vec.take_last', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 0\n                back.length == old(input.length)', 'memory.unchanged_except(out.vector.data, old(input.data), out.vector.length)\n            Err(back):\n                memory.same_allocation(back.data, old(input.data))\n                back.length == 1'),
- ('Vec.take_last', '            Ok(item):\n                return Ok(VecTaken(move vector, move item))\n            Err(code):\n                return Err(move vector)', '            Ok(item):\n                vector.length = vector.length + 1\n                return Ok(VecTaken(move vector, move item))\n            Err(code):\n                return Err(move vector)'),
+ ('Vec.take_last', '            Ok(item):\n                return Ok(VecTaken(vector, item))\n            Err(code):\n                return Err(vector)', '            Ok(item):\n                vector.length = vector.length + 1\n                return Ok(VecTaken(vector, item))\n            Err(code):\n                return Err(vector)'),
  ('Vec.push_spare_mut', '                vector.length == old(vector.length) + 1\n                memory.cell(vector.data, old(vector.length), item)', '                vector.length == old(vector.length) + 2\n                memory.cell(vector.data, old(vector.length), item)'),
  ('Vec.push_spare_mut', 'memory.cell(vector.data, old(vector.length), item)', 'memory.cell(vector.data, old(vector.length) + 1, item)'),
  ('Vec.push_spare_mut', '                old(vector.length) == old(vector.capacity)\n', '                old(vector.length) == 0\n'),
@@ -57,7 +57,7 @@ cases=[
  ('Vec.at', '                index < value.length\n                memory.cell(value.data, index, item)', '                index < value.length\n                memory.cell(value.data, index + 1, item)'),
  ('Vec.at', '        if index < (*value).length:\n            return Ok(memory.ref_unchecked(&(*value).data, index))\n        return Err(1)', '        return Ok(memory.ref_unchecked(&(*value).data, index))'),
  ('Vec.replace_mut', '        if index < (*vector).length:\n            let before', '        if index <= (*vector).length:\n            let before'),
- ('Vec.replace_mut', 'memory.replace_unchecked(&mut (*vector).data, index, move item)\n            return Ok(move before)', 'memory.replace_unchecked(&mut (*vector).data, index + 1, move item)\n            return Ok(move before)'),
+ ('Vec.replace_mut', 'memory.replace_unchecked(&mut (*vector).data, index, item)\n            return Ok(before)', 'memory.replace_unchecked(&mut (*vector).data, index + 1, item)\n            return Ok(before)'),
  ('Vec.replace_mut', '                memory.cell(old(vector.data), index, taken)\n                memory.cell(vector.data, index, item)', '                memory.cell(old(vector.data), index, taken)\n                memory.cell(vector.data, index, taken)'),
  ('Vec.replace_mut', '        ensures vector.length == old(vector.length)\n        ensures match result:\n            Ok(taken):', '        ensures vector.length == old(vector.length) + 1\n        ensures match result:\n            Ok(taken):'),
  ('Vec.replace_mut', '                index >= vector.length\n                memory.unchanged(vector.data, old(vector.data))\n        proof:\n            auto\n        if index < (*vector).length:\n            let before', '                index > vector.length\n                memory.unchanged(vector.data, old(vector.data))\n        proof:\n            auto\n        if index < (*vector).length:\n            let before'),

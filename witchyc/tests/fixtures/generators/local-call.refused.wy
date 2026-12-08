@@ -6,7 +6,7 @@ fn id<T>(x: T) -> T:
     x
 
 gen fn g(limit: U64) -> U64:
-    var x = id(limit)
+    let mut x = id(limit)
     yield x
 
 fn main(console: Console<Write>):

@@ -8,7 +8,7 @@ fn find(items: &Vec<U64>, wanted: U64) -> U64:
     ensures result <= items.len()
     proof:
         auto
-    var found = items.len()
+    let mut found = items.len()
     for index in 0..items.len():
         invariant found <= items.len()
         invariant index <= items.len()
@@ -26,7 +26,7 @@ fn evens(n: U64) -> U64:
     ensures result <= n
     proof:
         auto
-    var count: U64 = 0
+    let mut count: U64 = 0
     for index in 0..n:
         invariant count <= index
         invariant index <= n
@@ -40,7 +40,7 @@ fn all(n: U64) -> U64:
     ensures result == n
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < n:
         invariant index <= n
         index += 1
@@ -53,10 +53,10 @@ fn grid(n: U64) -> U64:
     ensures result <= n
     proof:
         auto
-    var rows: U64 = 0
+    let mut rows: U64 = 0
     while rows < n:
         invariant rows <= n
-        var column: U64 = 0
+        let mut column: U64 = 0
         while column < 10:
             if column == 3:
                 break
@@ -75,7 +75,7 @@ fn count(from: U64) -> Result<U64, U64>:
             from >= 0
     proof:
         auto
-    var left = from
+    let mut left = from
     while more(left)?:
         invariant left <= from
         if left > 0:
@@ -83,9 +83,9 @@ fn count(from: U64) -> Result<U64, U64>:
     return Ok(left)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var items: Vec<U64> = match Vec.with_capacity(&allocator, 4):
+    let mut items: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     for step in 0..4:

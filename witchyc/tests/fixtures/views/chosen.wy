@@ -5,8 +5,8 @@ import "../../../library/wasm-span.wy"
 import "../../../library/wasm-string.wy"
 
 fn pick(first: Bool) -> U64:
-    var a: U64 = 1
-    var b: U64 = 2
+    let mut a: U64 = 1
+    let mut b: U64 = 2
     let r = if first:
         &a
     else:
@@ -17,8 +17,8 @@ fn pick(first: Bool) -> U64:
     return seen + a + b
 
 fn bump(first: Bool) -> U64:
-    var a: U64 = 1
-    var b: U64 = 2
+    let mut a: U64 = 1
+    let mut b: U64 = 2
     let r = if first:
         &mut a
     else:
@@ -47,9 +47,9 @@ fn head(text: &String) -> Span:
     return first
 
 fn fields(text: &String) -> U64:
-    var rest = text.span()
-    var count: U64 = 0
-    var more = true
+    let mut rest = text.span()
+    let mut count: U64 = 0
+    let mut more = true
     while more:
         let field = match rest.split(44):
             Ok(halves):
@@ -75,9 +75,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(pick(false))
     console.print_int(bump(true))
     console.print_int(bump(false))
-    var text = match String.new(&allocator):
+    let mut text = match String.new(&allocator):
         Ok(made):
-            move made
+            made
         Err(code):
             return
     if let Ok(_) = text.push_text(&allocator, "ab,cde,f"):

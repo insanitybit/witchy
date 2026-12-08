@@ -8,7 +8,7 @@ fn must_be_small(x: U64) -> U64:
     return x * 2
 
 fn main(console: Console<Write>):
-    var total: U64 = 0
+    let mut total: U64 = 0
     for i in 0..20:
         total += must_be_small(i)
     console.print_int(total)

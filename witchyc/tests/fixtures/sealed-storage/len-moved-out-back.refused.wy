@@ -15,12 +15,12 @@ impl Shelf:
         proof:
             auto
         let made: Result<Vec<U64>, U64> = Vec.filled(allocator, room, 7)
-        let Ok(items): Vec<U64> = move made else Err(code):
+        let Ok(items): Vec<U64> = made else Err(code):
             return Err(code)
-        return Ok(Shelf(move items, room))
+        return Ok(Shelf(items, room))
 
     fn close(shelf: Shelf):
-        let Shelf(items, room) = move shelf
+        let Shelf(items, room) = shelf
         items.close()
 
     // Taken apart and rebuilt with a shorter Vec: the rebuilt value's invariant is shown, and fails.
@@ -28,10 +28,10 @@ impl Shelf:
         ensures true
         proof:
             auto
-        let Shelf(items, room) = move shelf
-        var kept = move items
+        let Shelf(items, room) = shelf
+        let mut kept = items
         let _ = kept.take_last_mut()
-        return Ok(Shelf(move kept, room))
+        return Ok(Shelf(kept, room))
 
 fn main(console: Console<Write>, allocator: Allocator):
     return

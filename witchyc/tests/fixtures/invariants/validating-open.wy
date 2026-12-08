@@ -90,8 +90,8 @@ fn main(console: Console<Write>):
             console.line("opened an empty account")
         Err(code):
             console.line("no account of limit 0")
-    var a = first
-    var b = second
+    let mut a = first
+    let mut b = second
     say(&console, a.deposit(80))
     say(&console, a.deposit(30))
     say(&console, transfer(&mut a, &mut b, 40))

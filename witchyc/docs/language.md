@@ -13,7 +13,7 @@ for ARM64 coverage, runtime grants, and sandboxing.
 Witchy files use the `.wy` extension. A colon opens a block, with four spaces
 for each indentation level. `//` begins a line comment. An expression can
 span lines inside parentheses, brackets, or braces. Bind an immutable name
-with `let` and a reassignable one with `var`. A unique reference can also
+with `let` and a reassignable one with `let mut`. A unique reference can also
 permit writes to its referent.
 
 `with`, `async`, and `await` are reserved for future syntax.
@@ -104,7 +104,7 @@ type Shape:
 let p = Point(x: 1, y: 2)
 let q = Point(..p, y: 5)                  // the other fields from p
 let (quotient, rest) = divide(17, 5)
-var (count, total): (U64, U64) = (0, 0)
+let mut (count, total): (U64, U64) = (0, 0)
 ```
 
 ([wasm-sums.md](wasm-sums.md), [wasm-derive.md](wasm-derive.md),
@@ -132,7 +132,7 @@ fn improve<G: Brand>(distance: &mut Distances<G>, node: Node<G>, cost: U64):
 fn first_step(roads: &Graph, allocator: &Allocator) -> Result<(), U64>:
     let infinity: U64 = 1000000
     brand roads.nodes() as nodes:
-        var distance = nodes.distances(allocator, infinity)?
+        let mut distance = nodes.distances(allocator, infinity)?
         if let Some(home) = nodes.first():
             distance.set(home, 0)
             for next in nodes.neighbors(home):
@@ -209,7 +209,7 @@ assignment. [Value-producing blocks](wasm-choose.md)
 ## Owners
 
 A `String`, `Vec`, `File`, `Task` or record holding one is an owner.
-Transfer it with `move`, or consume it through an operation such as `close`
+Using it by value hands it on, or consume it through an operation such as `close`
 or a supported `discard`. The checker refuses lost, doubled and used-after-move
 owners. `using name = value:` calls the type's `Discard` implementation
 on block exit if the binding still holds the owner.
@@ -225,15 +225,15 @@ reference into local storage is refused.
 [Mutation during a slice loan](../tests/fixtures/slices/mut-vec-push.refused.wy)
 
 An owner behind a `&mut` is replaced
-with `memory.exchange`, or assigned (`(*shelf).slot = Full(move item)`) where the function's
+with `memory.exchange`, or assigned (`(*shelf).slot = Full(item)`) where the function's
 proof shows the value there holds no owner. A value proved to hold no owner is ended with
-`memory.vacant(move value)`: nothing is closed, because there is nothing to close. Where
+`memory.vacant(value)`: nothing is closed, because there is nothing to close. Where
 either proof fails, the refusal points at that statement and names the place
 ([wasm-exchange.md](wasm-exchange.md)).
 
 ```
-var names = move made                     // a Vec<String>
-names.push_mut(&allocator, move name)
+let mut names = made                     // a Vec<String>
+names.push_mut(&allocator, name)
 console.print_int(points[i].x)            // an element's field by index
 cells[0].count += 10
 ```
@@ -378,9 +378,9 @@ sealed type Ring<T: Any + Discard>:
   invariant is shown again at each `return` (`tests/fixtures/sealed-storage/len-*`,
   `ring-length.wy`, `pq.wy`). A clause outside the vocabulary is refused at its own line,
   saying which construct it is.
-- **An owner in a field is assigned** (`(*lease).held = Some(move job)`) where the proof
+- **An owner in a field is assigned** (`(*lease).held = Some(job)`) where the proof
   shows what was there holds no owner, which is what a `when` clause is usually for; and
-  a value proved to hold none is ended with `memory.vacant(move value)`
+  a value proved to hold none is ended with `memory.vacant(value)`
   ([wasm-exchange.md](wasm-exchange.md), [wasm-scalar-proofs.md](wasm-scalar-proofs.md)).
 
 ## Rules met in the first hour
@@ -521,8 +521,8 @@ type Counts:                              // the state
     served: U64
 
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
-    var counts = Counts(move made, 0)     // owned by main, for the whole run
-    var buffer = move room                // one request buffer, reused
+    let mut counts = Counts(made, 0)     // owned by main, for the whole run
+    let mut buffer = room                // one request buffer, reused
     while serving:
         match listener.accept():
             Ok(socket):

@@ -3,14 +3,14 @@ fn main(console: Console<Write>, allocator: Allocator):
     let first: U16 = 0
     let second: U16 = 65535
     let made: Result<Box<[U16; 2]>, [U16; 2]> = memory.try_box(&allocator, [first, second])
-    let Ok(owner) = move made else Err(_):
+    let Ok(owner) = made else Err(_):
         return
-    var boxed = move owner
+    let mut boxed = owner
     let view = memory.box_mut(&mut boxed)
     let previous = (*view)[1]
     (*view)[1] = 7
     let observed = (*view)[0]
-    let values = memory.unbox(move boxed)
+    let values = memory.unbox(boxed)
     console.print_int(U16.to_u64(previous))
     console.print_int(U16.to_u64(observed))
     console.print_int(U16.to_u64(values[0]))

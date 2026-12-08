@@ -26,8 +26,8 @@ fn word(out: &mut String, allocator: &Allocator, letter: U64, number: U64):
 fn show<G: Brand>(doc: &Doc<G>, out: &mut String, allocator: &Allocator, item: Item<G>):
     if let Some(table) = doc.table(item):
         let open = out.push_text(allocator, "{\n")
-        var entry = doc.first(table)
-        var seen: U64 = 0
+        let mut entry = doc.first(table)
+        let mut seen: U64 = 0
         while let Some(child) = entry:
             let k = out.push_text(allocator, "k ")
             hex(out, allocator, doc.key(child))
@@ -46,8 +46,8 @@ fn show<G: Brand>(doc: &Doc<G>, out: &mut String, allocator: &Allocator, item: I
         return
     if let Some(array) = doc.array(item):
         let open = out.push_text(allocator, "[\n")
-        var entry = doc.first_element(array)
-        var seen: U64 = 0
+        let mut entry = doc.first_element(array)
+        let mut seen: U64 = 0
         while let Some(child) = entry:
             show(doc, out, allocator, child)
             seen = U64.wrapping_add(seen, 1)
@@ -82,17 +82,17 @@ fn main(console: Console<Write>, dir: Dir<Read>, allocator: Allocator):
         console.line("invalid encoding")
         return
     let old = dir.exists("v1.0")
-    let parsed = if old: Toml.parse_1_0(&allocator, move text) else: Toml.parse(&allocator, move text)
-    match move parsed:
+    let parsed = if old: Toml.parse_1_0(&allocator, text) else: Toml.parse(&allocator, text)
+    match parsed:
         Ok(tree):
             let Ok(made): String = String.new(&allocator) else Err(code):
                 tree.close()
                 return
-            var out = move made
+            let mut out = made
             brand tree.doc() as doc:
                 let root = doc.root()
                 let open = out.push_text(&allocator, "{\n")
-                var entry = doc.first(root)
+                let mut entry = doc.first(root)
                 while let Some(child) = entry:
                     let k = out.push_text(&allocator, "k ")
                     hex(&mut out, &allocator, doc.key(child))

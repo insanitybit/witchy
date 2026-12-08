@@ -7,7 +7,7 @@ pub fn unpadded_base64url(input: &[U8], allocator: &Allocator, limit: U64) -> Re
         return Err(1)
     match encoding.decode_base64url_bounded(allocator, input, limit):
         Ok(bytes):
-            return Ok(move bytes)
+            return Ok(bytes)
         Err(Base64Decode(Base64Allocation(code))):
             return Err(code)
         Err(_):

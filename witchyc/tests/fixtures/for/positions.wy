@@ -3,7 +3,7 @@ import "../../../library/wasm-console.wy"
 import "../../../library/wasm-vec.wy"
 
 fn last_at_least(values: &Vec<U64>, floor: U64) -> U64:
-    var found: U64 = 0
+    let mut found: U64 = 0
     for index, value in values:
         if *value >= floor:
             found = index
@@ -11,13 +11,13 @@ fn last_at_least(values: &Vec<U64>, floor: U64) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let triple: [U64; 3] = [10, 20, 30]
-    var weighted: U64 = 0
+    let mut weighted: U64 = 0
     for index, item in &triple:
         weighted += index * *item
     console.print_int(weighted)
-    var numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
+    let mut numbers: Vec<U64> = match Vec.with_capacity(&allocator, 4):
         Ok(made):
-            move made
+            made
         Err(reason):
             return
     for step in 0..5:

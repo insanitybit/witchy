@@ -19,7 +19,7 @@ pub type PackManifest:
 
 impl Discard for PackManifest:
     fn discard(self: PackManifest):
-        let PackManifest(name, version, source, requires, pin) = move self
+        let PackManifest(name, version, source, requires, pin) = self
         name.close()
         version.close()
         source.close()
@@ -34,26 +34,26 @@ pub fn pack_manifest(project: &Dir<Read>, leaf: &str, allocator: &Allocator) -> 
         return Err(1)
     let Ok(bytes): String = file.read_text_bounded(allocator, 131072) else Err(_):
         return Err(1)
-    using manifest: String = move bytes:
+    using manifest: String = bytes:
         using pin: String = manifest_pin(manifest.as_bytes(), allocator)?:
-            let Ok(tree): Toml = Toml.parse_1_0(allocator, move manifest) else Err(_):
+            let Ok(tree): Toml = Toml.parse_1_0(allocator, manifest) else Err(_):
                 return Err(1)
             brand tree.doc() as doc:
-                let result = release_fields(&doc, move pin, allocator)
+                let result = release_fields(&doc, pin, allocator)
                 tree.close()
-                return move result
+                return result
 
 fn manifest_pin(bytes: &[U8], allocator: &Allocator) -> Result<String, U64>:
-    var digest: [U8; 48] = [0; 48]
+    let mut digest: [U8; 48] = [0; 48]
     if let Err(_) = sha384(bytes, digest.slice_mut()):
         return Err(1)
-    using var pin: String = String.with_capacity(allocator, 103)?:
+    using mut pin: String = String.with_capacity(allocator, 103)?:
         pin.push_text(allocator, "sha384:")?
         push_hex(&mut pin, allocator, digest.slice())?
-        return Ok(move pin)
+        return Ok(pin)
 
 fn release_fields<G: Brand>(doc: &Doc<G>, pin: String, allocator: &Allocator) -> Result<PackManifest, U64>:
-    using captured: String = move pin:
+    using captured: String = pin:
         let Some(section) = doc.get(doc.root(), "package") else None:
             return Err(1)
         let Some(package) = doc.table(section) else None:
@@ -66,7 +66,7 @@ fn release_fields<G: Brand>(doc: &Doc<G>, pin: String, allocator: &Allocator) ->
                     if source.byte_len() == 0 || source.span().starts_with_text("/"):
                         return Err(1)
                     let requires = dependencies(doc, name.span(), allocator)?
-                    return Ok(PackManifest(move name, move version, move source, move requires, move captured))
+                    return Ok(PackManifest(name, version, source, requires, captured))
 
 fn string_field<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str, allocator: &Allocator) -> Result<String, U64>:
     let Some(item) = doc.get(table, key) else None:
@@ -83,8 +83,8 @@ fn dependencies<G: Brand>(doc: &Doc<G>, owner: Span, allocator: &Allocator) -> R
         return Ok(Vec.new())
     let Some(table) = doc.table(item) else None:
         return Err(1)
-    using var dependencies: Vec<ReleaseRequirement> = Vec.with_capacity(allocator, doc.table_len(table))?:
-        var next = doc.first(table)
+    using mut dependencies: Vec<ReleaseRequirement> = Vec.with_capacity(allocator, doc.table_len(table))?:
+        let mut next = doc.first(table)
         while let Some(dependency) = next:
             let name = doc.key(dependency)
             let spelling = Span.of(name.as_bytes())
@@ -94,8 +94,8 @@ fn dependencies<G: Brand>(doc: &Doc<G>, owner: Span, allocator: &Allocator) -> R
                 return Err(1)
             using saved_name: String = String.from_str(allocator, name)?:
                 let saved_version = String.from_str(allocator, version)?
-                if let Err(rejected) = dependencies.push_mut(allocator, ReleaseRequirement(move saved_name, move saved_version)):
+                if let Err(rejected) = dependencies.push_mut(allocator, ReleaseRequirement(saved_name, saved_version)):
                     rejected.discard()
                     return Err(1)
             next = doc.next(dependency)
-        return Ok(move dependencies)
+        return Ok(dependencies)

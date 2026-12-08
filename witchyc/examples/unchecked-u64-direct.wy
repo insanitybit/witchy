@@ -7,12 +7,12 @@ fn new_pair<T>(allocator: &Allocator, first: T, second: T) -> Result<PairStorage
     proof:
         auto
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 2)
-    let Ok(owner) = move made else Err(code):
+    let Ok(owner) = made else Err(code):
         return Err(code)
-    var backing = move owner
+    let mut backing = owner
     memory.init_unchecked(&mut backing, 0, first)
     memory.init_unchecked(&mut backing, 1, second)
-    return Ok(PairStorage(move backing))
+    return Ok(PairStorage(backing))
 
 fn read_second<T>(storage: &PairStorage<T>) -> T:
     ensures memory.cell(storage.backing, 1, result)
@@ -24,21 +24,21 @@ fn close<T>(storage: PairStorage<T>):
     ensures memory.released(old(storage.backing))
     proof:
         auto
-    var backing = move storage.backing
+    let mut backing = storage.backing
     memory.take_prefix_unchecked(&mut backing, 2)
-    memory.release_allocation(move backing, 2)
+    memory.release_allocation(backing, 2)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<PairStorage<U64>, U64> = new_pair(&allocator, 73, 74)
-    let Ok(storage) = move made else Err(_):
+    let Ok(storage) = made else Err(_):
         console.print_int(902)
         return
     let made_witness: Result<Box<U64>, U64> = memory.try_box(&allocator, 42)
-    let Ok(witness) = move made_witness else Err(_):
+    let Ok(witness) = made_witness else Err(_):
         unreachable
     let saved = memory.box_ref(&witness)
     console.print_int(read_second(&storage))
-    close(move storage)
+    close(storage)
     let observed = *saved
-    let _ = memory.unbox(move witness)
+    let _ = memory.unbox(witness)
     console.print_int(observed)

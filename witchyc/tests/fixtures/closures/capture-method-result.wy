@@ -6,7 +6,7 @@ import string
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "abc")
     let length = text.byte_len()
     let plus = fn(extra: U64) -> U64:

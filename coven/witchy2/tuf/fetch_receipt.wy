@@ -14,7 +14,7 @@ pub type SelectedTarget:
     version: U64
 
 pub fn selected_target(wire: Span) -> Result<SelectedTarget, U64>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     if !receipt_line(wire, &mut at)?.equals_text("verified"):
         return Err(1)
     let snapshot = receipt_pin(receipt_line(wire, &mut at)?)?
@@ -28,7 +28,7 @@ pub type ExtractedTarget:
     publisher: Span
 
 pub fn extracted_target(wire: Span, name: Span, version: Span) -> Result<ExtractedTarget, U64>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     let digest = receipt_pin(receipt_line(wire, &mut at)?)?
     let publisher = receipt_pin(receipt_line(wire, &mut at)?)?
     let coordinate = receipt_line(wire, &mut at)?
@@ -60,7 +60,7 @@ pub fn metadata_request(wire: Span, root: Span) -> Result<MetadataRequest, U64>:
     if !pin.same(root):
         return Err(2)
     let body = wire.part(0, terminal)
-    var at: U64 = 0
+    let mut at: U64 = 0
     let kind = receipt_line(body, &mut at)?
     if kind.equals_text("roles"):
         let roles = body.part(at, body.len())
@@ -102,9 +102,9 @@ fn requested_object(role: Span, body: Span, at: &mut U64) -> Result<RequestedObj
 fn validate_role_requests(body: Span) -> Result<(), U64>:
     if body.is_empty():
         return Err(1)
-    var at: U64 = 0
-    var count: U64 = 0
-    var size: U64 = 0
+    let mut at: U64 = 0
+    let mut count: U64 = 0
+    let mut size: U64 = 0
     while at < body.len():
         let role = requested_role(body, &mut at)?
         count += 1
@@ -166,7 +166,7 @@ pub fn catalog_row(line: Span) -> Result<CatalogRow, U64>:
 fn catalog_snapshot(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
     let version = receipt_number(receipt_line(wire, cursor)?, 9007199254740991)?
     let snapshot = receipt_pin(receipt_line(wire, cursor)?)?
-    var releases: U64 = 0
+    let mut releases: U64 = 0
     // Each remaining metadata pin occupies 103 bytes plus its newline.
     while wire.len() - *cursor > 208:
         if releases == 4096:
@@ -178,7 +178,7 @@ fn catalog_snapshot(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
 // Check the framing of the selector replies that authorize an advance of the
 // snapshot floor. The coordinator supplies a reply from its trusted selector.
 pub fn selected_history(receipt: Span) -> Result<HistoryPins, U64>:
-    var cursor: U64 = 0
+    let mut cursor: U64 = 0
     let kind = receipt_line(receipt, &mut cursor)?
     if kind.equals_text("targets"):
         let version = receipt_number(receipt_line(receipt, &mut cursor)?, 9007199254740991)?

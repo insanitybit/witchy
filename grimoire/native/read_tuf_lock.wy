@@ -18,8 +18,8 @@ fn parse_project(directory: &Dir<Read>, lock: &Toml, pin: &String, out: &Console
     let Ok(digest): String = digest.sha384_pin(text.as_bytes(), allocator) else Err(_):
         text.close()
         return Err(4)
-    using project_pin: String = move digest:
-        let Ok(parsed): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
+    using project_pin: String = digest:
+        let Ok(parsed): Toml = Toml.parse_1_0(allocator, text) else Err(_):
             return Err(4)
         let result = inspect(&parsed, lock, pin, &project_pin, out, allocator)
         parsed.close()
@@ -31,8 +31,8 @@ fn parse_lock(directory: &Dir<Read>, out: &Console<Write>, allocator: &Allocator
     let Ok(digest): String = digest.sha384_pin(text.as_bytes(), allocator) else Err(_):
         text.close()
         return Err(4)
-    using pin: String = move digest:
-        let Ok(parsed): Toml = Toml.parse_1_0(allocator, move text) else Err(_):
+    using pin: String = digest:
+        let Ok(parsed): Toml = Toml.parse_1_0(allocator, text) else Err(_):
             return Err(4)
         let result = parse_project(directory, &parsed, &pin, out, allocator)
         parsed.close()

@@ -9,7 +9,7 @@ impl Hidden:
         return helper(x)
 
 pub gen fn sevens(count: U64) -> U64:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while at < count:
         yield Hidden.seven(at)
         at += 1

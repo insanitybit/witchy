@@ -2,7 +2,7 @@ import cell
 
 nopanic fn main(out: Console<Write>, a: Allocator):
     let allocation: Result<VacantCell<U64>, U64> = VacantCell.new(&a)
-    match move allocation:
+    match allocation:
         Err(code):
             return
         Ok(empty):

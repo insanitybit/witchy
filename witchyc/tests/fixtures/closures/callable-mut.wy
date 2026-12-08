@@ -18,7 +18,7 @@ fn double(n: &mut U64) -> U64:
     return *n
 
 fn main(console: Console<Write>):
-    var x: U64 = 1
+    let mut x: U64 = 1
     console.print_int(apply(Bump(by: 4), &mut x))
     console.print_int(apply(fn(n: &mut U64) -> U64: double(n), &mut x))
     console.print_int(x)

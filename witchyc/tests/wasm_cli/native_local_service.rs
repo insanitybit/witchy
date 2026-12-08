@@ -38,8 +38,8 @@ fn native_local_service_retires_a_malformed_reply() {
 
 fn main(out: Console<Write>, connection: Socket, service: LocalService) -> Result<(), U64>:
     let request: [U8; 1] = [65; 1]
-    var reply: [U8; 2] = [90; 2]
-    var failed = false
+    let mut reply: [U8; 2] = [90; 2]
+    let mut failed = false
     match service.exchange(request.slice(), reply.slice_mut()):
         Ok(size):
             out.print_int(size)

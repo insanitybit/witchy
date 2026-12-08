@@ -72,8 +72,8 @@ fn say(console: &Console<Write>, done: Result<(), Refusal>):
             console.print("short, have ${have}")
 
 fn main(console: Console<Write>):
-    var a = Account.open(100)
-    var b = Account.open(50)
+    let mut a = Account.open(100)
+    let mut b = Account.open(50)
     say(&console, a.deposit(80))
     say(&console, a.deposit(30))
     say(&console, transfer(&mut a, &mut b, 40))

@@ -37,9 +37,9 @@ impl<T: Any> VacantCursorCell<T>:
         if word == 0:
             return Err(1)
         let allocation: Result<VacantCell<T>, U64> = VacantCell.new(allocator)
-        match move allocation:
+        match allocation:
             Ok(data):
-                return Ok(VacantCursorCell(move data, Position(word)))
+                return Ok(VacantCursorCell(data, Position(word)))
             Err(code):
                 return Err(code)
 
@@ -47,11 +47,11 @@ impl<T: Any> VacantCursorCell<T>:
         return (*cell).position
 
     fn fill(empty: VacantCursorCell<T>, item: T) -> CursorCell<T>:
-        let VacantCursorCell(data, position) = move empty
-        return CursorCell(data.fill(move item), position)
+        let VacantCursorCell(data, position) = empty
+        return CursorCell(data.fill(item), position)
 
     fn close(empty: VacantCursorCell<T>):
-        let VacantCursorCell(data, position) = move empty
+        let VacantCursorCell(data, position) = empty
         data.close()
 
 impl<T: Any> CursorCell<T>:
@@ -69,9 +69,9 @@ impl<T: Any> CursorCell<T>:
         return Ok((*cell).data.write())
 
     fn extract(full: CursorCell<T>) -> TakenCursorCell<T>:
-        let CursorCell(data, position) = move full
+        let CursorCell(data, position) = full
         let TakenCell(empty, item) = data.extract()
-        return TakenCursorCell(VacantCursorCell(move empty, position), move item)
+        return TakenCursorCell(VacantCursorCell(empty, position), item)
 
 type Neighbors<T>:
     prev: Position<T>
@@ -115,9 +115,9 @@ fn empty_side<T: Any>() -> Side<T>:
     return Side(nil, None)
 
 fn replace_owner<T: Any>(place: &mut T, incoming: T) -> T:
-    var held = move incoming
+    let mut held = incoming
     memory.exchange(place, &mut held)
-    return move held
+    return held
 
 // Select the neighbor named by the removed node (or the end sentinel for a
 // null link). Resolving a nonnull link borrows its own live allocation.
@@ -185,14 +185,14 @@ fn cross<T: Any>(source: &mut Side<T>, dest: &mut Side<T>, forward: Bool) -> Boo
         None:
             return false
         Some(allocation):
-            var owner = move allocation
+            let mut owner = allocation
             match owner.borrow_mut(current):
                 Ok(node):
                     rotate(node, source, dest, forward)
                 Err(code):
                     unreachable
             memory.exchange(&mut (*source).owner, &mut (*dest).owner)
-            match replace_owner(&mut (*dest).owner, Some(move owner)):
+            match replace_owner(&mut (*dest).owner, Some(owner)):
                 Some(unexpected):
                     unreachable
                 None:
@@ -236,17 +236,17 @@ impl<T: Any> DoublyLinkedList<T>:
     // and leaves the list as it was.
     pub fn insert(list: &mut DoublyLinkedList<T>, a: &Allocator, item: T) -> Result<(), T>:
         let result: Result<VacantCursorCell<ListNode<T>>, U64> = VacantCursorCell.new(a)
-        match move result:
+        match result:
             Err(code):
-                return Err(move item)
+                return Err(item)
             Ok(vacant):
                 let fresh = vacant.link()
                 let edges = Neighbors((*list).left.top, (*list).right.top)
                 connect(list, edges, Neighbors(fresh, fresh))
                 let outward = replace_owner(&mut (*list).left.owner, None)
-                let node = ListNode(edges, move outward, move item)
-                let owner = vacant.fill(move node)
-                match replace_owner(&mut (*list).left.owner, Some(move owner)):
+                let node = ListNode(edges, outward, item)
+                let owner = vacant.fill(node)
+                match replace_owner(&mut (*list).left.owner, Some(owner)):
                     Some(unexpected):
                         unreachable
                     None:
@@ -262,9 +262,9 @@ impl<T: Any> DoublyLinkedList<T>:
                 if !owner.link().same((*list).right.top):
                     unreachable
                 let taken = owner.extract()
-                let TakenCursorCell(vacant, node) = move taken
-                let ListNode(edges, outward, item) = move node
-                match replace_owner(&mut (*list).right.owner, move outward):
+                let TakenCursorCell(vacant, node) = taken
+                let ListNode(edges, outward, item) = node
+                match replace_owner(&mut (*list).right.owner, outward):
                     Some(unexpected):
                         unreachable
                     None:
@@ -272,19 +272,19 @@ impl<T: Any> DoublyLinkedList<T>:
                 let left = header(&mut (*list).left.owner, edges.prev, &mut (*list).front)
                 let right = header(&mut (*list).right.owner, edges.next, &mut (*list).back)
                 rewire(left, right, edges)
-                retire(move vacant, &*left, &*right, edges)
-                return Some(move item)
+                retire(vacant, &*left, &*right, edges)
+                return Some(item)
 
     // An empty list owns no allocations. Hand a non-empty one back intact.
     pub fn close_empty(list: DoublyLinkedList<T>) -> Result<(), DoublyLinkedList<T>>:
         if list.left.owner.is_some() || list.right.owner.is_some():
-            return Err(move list)
-        let DoublyLinkedList(left, right, front, back) = move list
-        match move left.owner:
+            return Err(list)
+        let DoublyLinkedList(left, right, front, back) = list
+        match left.owner:
             Some(unexpected):
                 unreachable
             None:
-                match move right.owner:
+                match right.owner:
                     Some(unexpected):
                         unreachable
                     None:

@@ -71,7 +71,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let q = Point(..p, y: 5)
     console.print_int(least(p, 3) + q.y)
     let (quotient, rest) = divide(17, 5)
-    var (count, total): (U64, U64) = (0, 0)
+    let mut (count, total): (U64, U64) = (0, 0)
     count += quotient
     total += rest
     console.print_int(count * 10 + total)
@@ -85,7 +85,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         console.print_int(v)
     let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 8) else Err(code):
         return
-    var map = move made
+    let mut map = made
     let k: U64 = 4
     let v = if let Ok(found) = map.get(&k): *found else: 0
     console.print_int(v)

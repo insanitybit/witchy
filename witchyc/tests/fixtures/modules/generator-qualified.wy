@@ -6,8 +6,8 @@ import "parts/typ1.wy"
 fn main(console: Console<Write>):
     let e: typ1.Entry = typ1.mk()
     console.print_int(e.n)
-    var g: gen1.Entry = gen1.entry()
-    var cur: U64 = 0
+    let mut g: gen1.Entry = gen1.entry()
+    let mut cur: U64 = 0
     match g.next_mut(&mut cur):
         Ok(v):
             console.print_int(v)

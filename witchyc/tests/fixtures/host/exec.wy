@@ -4,7 +4,7 @@ import console
 import exec
 
 fn say(console: &Console<Write>, allocator: &Allocator, ran: Result<Run, ExecError>):
-    match move ran:
+    match ran:
         Ok(run):
             match run.read_text(allocator):
                 Ok(text):

@@ -26,7 +26,7 @@ fn order_noting(a: U64, b: U64) -> Checked:
     ensures result.swapped == (b < a)
     proof:
         auto
-    var made = Checked(Pair(a, b), false)
+    let mut made = Checked(Pair(a, b), false)
     if b < a:
         made.pair.low = b
         made.pair.high = a
@@ -74,7 +74,7 @@ fn use_flag() -> U64:
     ensures result < 3
     proof:
         auto
-    var flag = Flag(false, 2)
+    let mut flag = Flag(false, 2)
     bump(&mut flag)
     return last(&flag)
 
@@ -86,7 +86,7 @@ fn main(console: Console<Write>):
         console.print_int(1)
     console.print_int(again(3, 8).high)
     console.print_int(gap(9, 4))
-    var flag = Flag(true, 0)
+    let mut flag = Flag(true, 0)
     flip(&mut flag)
     if !flag.on:
         console.print_int(use_flag())

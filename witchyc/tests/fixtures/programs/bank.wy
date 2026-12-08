@@ -15,7 +15,7 @@ fn word(allocator: &Allocator, line: &String, cursor: &mut U64) -> Result<String
         return Err(.NoWord)
     match line.field(allocator, ' ', cursor):
         Ok(text):
-            return Ok(move text)
+            return Ok(text)
         Err(code):
             return Err(.NoRoom)
 
@@ -30,7 +30,7 @@ fn amount(allocator: &Allocator, line: &String, cursor: &mut U64) -> Result<U64,
             return Err(.NotANumber)
 
 fn run(accounts: &mut HashMap<String, U64>, allocator: &Allocator, line: &String) -> Result<U64, CommandError>:
-    var cursor: U64 = 0
+    let mut cursor: U64 = 0
     let command = word(allocator, line, &mut cursor)?
     let opens = command.equals_text("open")
     let adds = command.equals_text("deposit")
@@ -40,7 +40,7 @@ fn run(accounts: &mut HashMap<String, U64>, allocator: &Allocator, line: &String
         return Err(.UnknownCommand)
     let name = word(allocator, line, &mut cursor)?
     if opens:
-        match accounts.put(allocator, move name, 0):
+        match accounts.put(allocator, name, 0):
             Ok(done):
                 return Ok(0)
             Err(entry):
@@ -68,14 +68,14 @@ fn run(accounts: &mut HashMap<String, U64>, allocator: &Allocator, line: &String
 
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let made: Result<HashMap<String, U64>, U64> = HashMap.new(&allocator, 8)
-    var accounts = match move made:
+    let mut accounts = match made:
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             return
-    var line = match String.new(&allocator):
+    let mut line = match String.new(&allocator):
         Ok(empty):
-            move empty
+            empty
         Err(reason):
             accounts.discard()
             return

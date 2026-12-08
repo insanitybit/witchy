@@ -9,7 +9,7 @@ import int
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var line = move made
+    let mut line = made
     let names = ["pen", "crème", "notebook", "ink"]
     let counts: [U64; 4] = [12, 7, 1500, 0]
     for i in 0..4:

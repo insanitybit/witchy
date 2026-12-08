@@ -7,7 +7,7 @@ import text
 
 pub fn read_commit_request(input: &Console<Read>, allocator: &Allocator) -> Result<Json, U64>:
     let empty = String.new(allocator)?
-    var line = move empty
+    let mut line = empty
     match input.read_line(allocator, &mut line):
         .Line:
             ()
@@ -19,7 +19,7 @@ pub fn read_commit_request(input: &Console<Read>, allocator: &Allocator) -> Resu
         return Err(1)
     let parsed = parse_release_json(&line, allocator)
     line.close()
-    return move parsed
+    return parsed
 
 pub fn append_json(out: &mut String, value: &Json, allocator: &Allocator) -> Result<(), U64>:
     let wire = release_json(value, allocator)?

@@ -12,6 +12,6 @@ fn sneak(pair: &mut Pair, other: &Pair) -> &mut U64:
     return &mut (*other).a
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
-    var which: U64 = 1
+    let mut pair = Pair(1, 2)
+    let mut which: U64 = 1
     console.print_int(1)

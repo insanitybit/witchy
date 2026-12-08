@@ -7,7 +7,7 @@ fn slot(counter: &mut Counter) -> &mut U64:
     return &mut (*counter).n
 
 fn main(console: Console<Write>):
-    var counter = Counter(4)
+    let mut counter = Counter(4)
     let held = slot(&mut counter)
     *held = 9
     console.print_int(counter.n)

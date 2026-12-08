@@ -9,7 +9,7 @@ import span
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "Hello, WORLD! Ünïcode éÉ ßΣσ @[`{ 0123456789 The Quick Brown Fox")
     match text.to_ascii_lower(&allocator):
         Ok(lower):

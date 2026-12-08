@@ -9,10 +9,10 @@ fn first(v: &Vec<U64>) -> &U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(c):
         return
-    var v = move made
+    let mut v = made
     let a = v.push_mut(&allocator, 5)
     let x = *first(&v)
-    var y = *v.cell(0)
+    let mut y = *v.cell(0)
     y += 1
     let z: U64 = *v.cell(0)
     let b = v.push_mut(&allocator, x + y + z)

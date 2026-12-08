@@ -10,7 +10,7 @@ pub fn read_policy_snapshot(db: &Sqlite, output: &Console<Write>, allocator: &Al
     let Ok(empty): Vec<U8> = Vec.filled(allocator, 65538, 0) else Err(code):
         plan.close()
         return Err(code)
-    var reply = move empty
+    let mut reply = empty
     let bytes = plan.as_bytes()
     let unused = bytes.part(0, 0)
     let size = db.transact(bytes, unused, unused, reply.as_mut_slice())

@@ -7,9 +7,9 @@ import span
 fn check(console: &Console<Write>, allocator: &Allocator, text: Text, want: U64, code: U64) -> U64:
     let Ok(made): String = String.new(allocator) else Err(c):
         return 1
-    var s = move made
+    let mut s = made
     let _ = s.push_text(allocator, text)
-    var result: U64 = 1
+    let mut result: U64 = 1
     match s.span().parse_u64():
         Ok(v):
             if code == 0 && v == want:
@@ -23,11 +23,11 @@ fn check(console: &Console<Write>, allocator: &Allocator, text: Text, want: U64,
     return result
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var seed: U64 = 17
-    var wrong: U64 = 0
+    let mut seed: U64 = 17
+    let mut wrong: U64 = 0
     for round in 0..2000:
         seed = seed * 48271 % 2147483647
-        var v = seed
+        let mut v = seed
         // Spread over every magnitude, the largest values included.
         let shift = round % 64
         v = (seed * 2654435761 + round) >> (63 - shift) >> 1
@@ -35,7 +35,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             v = 18446744073709551615
         let Ok(made): String = String.new(&allocator) else Err(c):
             return
-        var s = move made
+        let mut s = made
         if let Err(_) = push_u64(&mut s, &allocator, v):
             wrong += 1
         match s.span().parse_u64():

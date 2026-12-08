@@ -15,12 +15,12 @@ impl Shelf:
         proof:
             auto
         let made: Result<Vec<U64>, U64> = Vec.filled(allocator, room, 7)
-        let Ok(items): Vec<U64> = move made else Err(code):
+        let Ok(items): Vec<U64> = made else Err(code):
             return Err(code)
-        return Ok(Shelf(move items, room))
+        return Ok(Shelf(items, room))
 
     fn close(shelf: Shelf):
-        let Shelf(items, room) = move shelf
+        let Shelf(items, room) = shelf
         items.close()
 
     // A kept element reference keeps the length; the clear after it, once the loan ends, does not.

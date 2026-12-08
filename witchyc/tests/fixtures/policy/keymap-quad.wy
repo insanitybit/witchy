@@ -19,21 +19,21 @@ fn quad(n: U64) -> Quad:
 fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy):
     let Ok(made): KeyMap<Quad, U64> = KeyMap.new(allocator, 4, policy) else Err(code):
         return
-    var map = move made
+    let mut map = made
     for n in 0..200:
         match map.put(allocator, quad(n), n * 10):
             Ok:
                 ()
             Err(entry):
                 discard(entry)
-    var found: U64 = 0
+    let mut found: U64 = 0
     for n in 0..200:
         match map.get(&quad(n)):
             Ok(v):
                 found += *v
             Err(code):
                 ()
-    var missing: U64 = 0
+    let mut missing: U64 = 0
     for n in 200..250:
         if !map.contains(&quad(n)):
             missing += 1
@@ -43,7 +43,7 @@ fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy):
                 discard(entry)
             Err(code):
                 ()
-    var left: U64 = 0
+    let mut left: U64 = 0
     for n in 0..200:
         if map.contains(&quad(n)):
             left += n

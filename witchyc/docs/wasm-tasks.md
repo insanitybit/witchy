@@ -9,7 +9,7 @@ and its reasons are in docs/design-async.md; this is the reference. `import task
 
 | | |
 |---|---|
-| `Task.spawn(&allocator, bytes, work, move input)` | A task that will run `work(input)` with a stack of `bytes` (512 to 1 MiB, a multiple of 16). `work` is a function named there (it may be generic) of one owned input with no references, and no `requires`. `Err(input)` when there is no memory. |
+| `Task.spawn(&allocator, bytes, work, input)` | A task that will run `work(input)` with a stack of `bytes` (512 to 1 MiB, a multiple of 16). `work` is a function named there (it may be generic) of one owned input with no references, and no `requires`. `Err(input)` when there is no memory. |
 | `task.step()` | Runs it until it finishes, `Ok(())`, or pauses, `Err(token)`. Stepping a finished task traps. |
 | `task.resume(word)` | `step`, and the pause it continues from returns `word`. |
 | `task.cancel()` | Steps it with `CANCELLED` until it finishes: `Ok(what it reported)`, or `Err(token)` if it still waits after being told twice. A task not yet started begins with `CANCELLED` as its first word (`first_word()`). |
@@ -48,7 +48,7 @@ a task (`task.step()`, `join`) runs that task's code there, without pausing the 
 Cancelled, both tell every unfinished task, wait for them to finish, and return
 `Err(CANCELLED)`. A task that never winds down holds them up until the run's limits end it.
 
-| `race(&allocator, bytes, a, b)` | Runs two closures that take over what they need (`fn() -> (): listen(move reader)`, docs/wasm-closures.md) as tasks until one finishes, `Ok(0)` or `Ok(1)`; the other is told to stop and waited for. `Err(1)`: no memory, and what was not started was discarded. |
+| `race(&allocator, bytes, a, b)` | Runs two closures that take over what they need (`fn() -> (): listen(reader)`, docs/wasm-closures.md) as tasks until one finishes, `Ok(0)` or `Ok(1)`; the other is told to stop and waited for. `Err(1)`: no memory, and what was not started was discarded. |
 | `both(&allocator, bytes, a, b)` | The same until both finish. |
 | `TaskSet.new(&allocator, count, bytes)`, `set.add(closure)`, `set.first()` / `set.join()` | Up to 32 closures started together, all or nothing (a 33rd is discarded and the set fails): `add` never hands work back (work that cannot start is discarded), and `first`/`join` then cancel what did start and give `Err(1)` (`tasks/task-set.wy`). |
 | `Task.spawn(&allocator, bytes, closure)` | A task running such a closure; `Err(closure)` gives it back unstarted (`closure.discard()`). |

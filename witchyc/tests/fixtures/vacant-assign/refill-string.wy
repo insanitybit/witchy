@@ -10,25 +10,25 @@ type Shelf:
     slot: Slot
 
 nopanic fn swap_in(shelf: &mut Shelf, item: String) -> Slot:
-    var held: Slot = Vacant
+    let mut held: Slot = Vacant
     memory.exchange(&mut (*shelf).slot, &mut held)
     (*shelf).count = 5
-    (*shelf).slot = Full(move item)
-    return move held
+    (*shelf).slot = Full(item)
+    return held
 
 fn word(allocator: &Allocator, count: U64) -> Result<String, U64>:
-    var out = String.new(allocator)?
+    let mut out = String.new(allocator)?
     for index in 0..count:
         match out.push_scalar(allocator, 97):
             Ok(grown):
-                out = move grown
+                out = grown
             Err(original):
                 original.close()
                 return Err(900)
-    return Ok(move out)
+    return Ok(out)
 
 fn show(out: &Console<Write>, slot: Slot):
-    match move slot:
+    match slot:
         Vacant:
             out.print_int(0)
         Full(text):
@@ -45,8 +45,8 @@ fn main(out: Console<Write>, allocator: Allocator):
                     first.close()
                     out.print_int(code)
                 Ok(second):
-                    var shelf: Shelf = Shelf(0, Full(move first))
-                    show(&out, swap_in(&mut shelf, move second))
-                    let Shelf(count, slot) = move shelf
+                    let mut shelf: Shelf = Shelf(0, Full(first))
+                    show(&out, swap_in(&mut shelf, second))
+                    let Shelf(count, slot) = shelf
                     out.print_int(count)
-                    show(&out, move slot)
+                    show(&out, slot)

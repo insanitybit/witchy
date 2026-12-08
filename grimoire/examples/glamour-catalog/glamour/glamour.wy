@@ -46,7 +46,7 @@ fn escaped_entity(byte: U8) -> Text:
     return ""
 
 fn escaped(out: &mut String, allocator: &Allocator, value: &String) -> Result<(), U64>:
-    var start: U64 = 0
+    let mut start: U64 = 0
     let length = value.byte_len()
     for index in 0..length:
         let Ok(byte): U8 = value.byte_at(index) else Err(code):
@@ -91,22 +91,22 @@ fn table_start(out: &mut String, allocator: &Allocator, left: &String, right: &S
 impl LocalLink:
     pub fn parse(path: String) -> Result<LocalLink, U64>:
         if route.valid(&path):
-            return Ok(LocalLink(move path))
+            return Ok(LocalLink(path))
         path.close()
         return Err(1)
 
     pub fn close(self: LocalLink):
-        let LocalLink(path) = move self
+        let LocalLink(path) = self
         path.close()
 
 impl HtmlTable:
     pub fn open(allocator: &Allocator, left: &String, right: &String) -> Result<HtmlTable, U64>:
         let Ok(initial): String = String.new(allocator) else Err(code):
             return Err(code)
-        var body = move initial
+        let mut body = initial
         match table_start(&mut body, allocator, left, right):
             Ok:
-                return Ok(HtmlTable(move body, false))
+                return Ok(HtmlTable(body, false))
             Err(code):
                 body.close()
                 return Err(code)
@@ -132,18 +132,18 @@ impl HtmlTable:
                 return Err(code)
 
     pub fn close(self: HtmlTable):
-        let HtmlTable(body, _) = move self
+        let HtmlTable(body, _) = self
         body.close()
 
     pub fn finish(self: HtmlTable, allocator: &Allocator) -> Result<HtmlBody, U64>:
-        let HtmlTable(initial, failed) = move self
-        var body = move initial
+        let HtmlTable(initial, failed) = self
+        let mut body = initial
         if failed:
             body.close()
             return Err(1)
         match literal(&mut body, allocator, "</tbody></table>"):
             Ok:
-                return Ok(HtmlBody(move body))
+                return Ok(HtmlBody(body))
             Err(code):
                 body.close()
                 return Err(code)
@@ -163,7 +163,7 @@ fn definition(out: &mut String, allocator: &Allocator, title: &String, value: &S
 impl HtmlPage:
     pub fn open(allocator: &Allocator) -> Result<HtmlPage, U64>:
         let value = String.new(allocator)?
-        return Ok(HtmlPage(move value, false))
+        return Ok(HtmlPage(value, false))
 
     pub fn heading(self: &mut HtmlPage, allocator: &Allocator, value: &String) -> Result<(), U64>:
         if (*self).failed:
@@ -196,22 +196,22 @@ impl HtmlPage:
                 return Err(code)
 
     pub fn close(self: HtmlPage):
-        let HtmlPage(body, _) = move self
+        let HtmlPage(body, _) = self
         body.close()
 
     pub fn finish(self: HtmlPage) -> Result<HtmlBody, U64>:
-        let HtmlPage(body, failed) = move self
+        let HtmlPage(body, failed) = self
         if failed:
             body.close()
             return Err(1)
-        return Ok(HtmlBody(move body))
+        return Ok(HtmlBody(body))
 
 impl HtmlBody:
     pub fn text(self: &HtmlBody) -> &String:
         return &(*self).body
 
     pub fn close(self: HtmlBody):
-        let HtmlBody(body) = move self
+        let HtmlBody(body) = self
         body.close()
 
 // Sealed instructions for the framework renderer. The host independently
@@ -234,10 +234,10 @@ fn field(out: &mut String, allocator: &Allocator, value: &String) -> Result<(), 
 impl Document:
     pub fn open(allocator: &Allocator) -> Result<Document, U64>:
         let initial = String.new(allocator)?
-        var data = move initial
+        let mut data = initial
         match data.push_text(allocator, "GDL1\n"):
             Ok:
-                return Ok(Document(move data, false))
+                return Ok(Document(data, false))
             Err(code):
                 data.close()
                 return Err(code)
@@ -290,18 +290,18 @@ impl Document:
         return Ok(())
 
     pub fn close(self: Document):
-        let Document(data, _) = move self
+        let Document(data, _) = self
         data.close()
 
     pub fn finish(self: Document, allocator: &Allocator) -> Result<DocumentBytes, U64>:
-        let Document(initial, failed) = move self
-        var data = move initial
+        let Document(initial, failed) = self
+        let mut data = initial
         if failed:
             data.close()
             return Err(1)
         match data.push_text(allocator, "Z"):
             Ok:
-                return Ok(DocumentBytes(move data))
+                return Ok(DocumentBytes(data))
             Err(code):
                 data.close()
                 return Err(code)
@@ -311,5 +311,5 @@ impl DocumentBytes:
         return &(*self).data
 
     pub fn close(self: DocumentBytes):
-        let DocumentBytes(data) = move self
+        let DocumentBytes(data) = self
         data.close()

@@ -30,18 +30,18 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(b): Vec<U64> = Vec.with_capacity(&allocator, 3) else Err(code):
         a.close()
         return
-    var first = move a
-    var second = move b
+    let mut first = a
+    let mut second = b
     for i in 1..4:
         let p = first.push_mut(&allocator, i)
         let q = second.push_mut(&allocator, i * 100)
-    let shelf = Shelf(move first)
-    let tally = Tally(move second)
+    let shelf = Shelf(first)
+    let tally = Tally(second)
     for x in &shelf:
         console.print_int(*x)
     for i, x in &tally:
         console.print("${i} ${*x} of ${tally.elements()}")
-    let Shelf(left) = move shelf
-    let Tally(right) = move tally
+    let Shelf(left) = shelf
+    let Tally(right) = tally
     left.close()
     right.close()

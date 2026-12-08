@@ -32,55 +32,55 @@ fn total(value: &Json) -> U64:
         Number(n):
             return *n
         Array(items):
-            var sum: U64 = 0
+            let mut sum: U64 = 0
             for item in items:
                 sum += total(item)
             return sum
 
 fn close(value: Json):
-    match move value:
+    match value:
         Null:
             return
         Number(n):
             return
         Array(items):
-            var rest = move items
+            let mut rest = items
             drain(&mut rest)
             match rest.try_release():
                 Ok:
                     return
                 Err(stuck):
-                    close(Array(move stuck))
+                    close(Array(stuck))
 
 fn drain(items: &mut Vec<Json>):
     while items.len() > 0:
         match items.take_last_mut():
             Ok(item):
-                close(move item)
+                close(item)
             Err(code):
                 return
 
 fn pair(allocator: &Allocator, left: Json, right: Json) -> Json:
     let made: Result<Vec<Json>, U64> = Vec.with_capacity(allocator, 2)
-    match move made:
+    match made:
         Ok(empty):
-            match empty.push(allocator, move left):
+            match empty.push(allocator, left):
                 Ok(one):
-                    match one.push(allocator, move right):
+                    match one.push(allocator, right):
                         Ok(two):
-                            return Array(move two)
+                            return Array(two)
                         Err(back):
-                            let VecPushError(vector, item) = move back
-                            close(move item)
-                            return Array(move vector)
+                            let VecPushError(vector, item) = back
+                            close(item)
+                            return Array(vector)
                 Err(back):
-                    let VecPushError(vector, item) = move back
-                    close(move item)
-                    close(move right)
-                    return Array(move vector)
+                    let VecPushError(vector, item) = back
+                    close(item)
+                    close(right)
+                    return Array(vector)
         Err(code):
-            close(move left)
-            close(move right)
+            close(left)
+            close(right)
             return Null
 
 fn main(console: Console<Write>, allocator: Allocator):
@@ -96,9 +96,9 @@ fn main(console: Console<Write>, allocator: Allocator):
         Empty:
             console.print_int(901)
     let inner = pair(&allocator, Number(3), Null)
-    let outer = pair(&allocator, move inner, Number(40))
-    let tree = pair(&allocator, Number(500), move outer)
+    let outer = pair(&allocator, inner, Number(40))
+    let tree = pair(&allocator, Number(500), outer)
     console.print_int(total(&tree))
     console.print_int(total(&tree))
-    close(move tree)
+    close(tree)
     console.print_int(1)

@@ -23,16 +23,16 @@ fn duplicate(allocator: &Allocator) -> Allocator:
 
 fn main(allocator: Allocator, out: Console<Write>):
     let shared = duplicate(&allocator)
-    let Ok(created): Task = Task.spawn(&shared, 4096, work, Input(move out, 35)) else Err(back):
+    let Ok(created): Task = Task.spawn(&shared, 4096, work, Input(out, 35)) else Err(back):
         return
-    var task = move created
+    let mut task = created
     match memory.step(&mut task, 5):
         Ok:
-            memory.finish(move task)
+            memory.finish(task)
             return
         Err(token):
             let result = memory.step(&mut task, token - 38)
-    memory.finish(move task)
+    memory.finish(task)
 "#,
     )
     .unwrap();
@@ -66,12 +66,12 @@ fn work(input: Input) suspends:
     input.out.print_int(descend(input.depth))
 
 fn main(allocator: Allocator, out: Console<Write>):
-    let Ok(created): Task = Task.spawn(&allocator, 4096, work, Input(move out, 65536)) else Err(back):
+    let Ok(created): Task = Task.spawn(&allocator, 4096, work, Input(out, 65536)) else Err(back):
         return
-    var task = move created
+    let mut task = created
     let first = memory.step(&mut task, 0)
     let second = memory.step(&mut task, 0)
-    memory.finish(move task)
+    memory.finish(task)
 "#,
     )
     .unwrap();

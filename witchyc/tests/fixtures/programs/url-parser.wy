@@ -16,7 +16,7 @@ fn inspect(value: &String, port: U64, host: Text, resource: Text) -> Bool:
 fn check(allocator: &Allocator, source: Text, port: U64, host: Text, resource: Text) -> Bool:
     let Ok(empty): String = String.with_capacity(allocator, source.byte_len()) else Err(code):
         return false
-    var value = move empty
+    let mut value = empty
     let status = value.push_text(allocator, source)
     if let Err(code) = status:
         value.close()
@@ -28,7 +28,7 @@ fn check(allocator: &Allocator, source: Text, port: U64, host: Text, resource: T
 fn rejects(allocator: &Allocator, source: Text) -> Bool:
     let Ok(empty): String = String.with_capacity(allocator, source.byte_len()) else Err(code):
         return false
-    var value = move empty
+    let mut value = empty
     if let Err(code) = value.push_text(allocator, source):
         value.close()
         return false

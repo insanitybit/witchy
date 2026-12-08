@@ -18,10 +18,10 @@ fn fast(allocator: &Allocator, bytes: &[U8]) -> Bool:
 fn slow(allocator: &Allocator, bytes: &[U8]) -> Bool:
     let Ok(made): Vec<U8> = Vec.with_capacity(allocator, bytes.len()) else Err(code):
         return false
-    var copy = move made
+    let mut copy = made
     for index in 0..bytes.len():
         let _ = copy.push_mut(allocator, bytes[index])
-    match String.from_utf8(move copy):
+    match String.from_utf8(copy):
         Ok(text):
             text.close()
             return true
@@ -32,11 +32,11 @@ fn slow(allocator: &Allocator, bytes: &[U8]) -> Bool:
 fn main(console: Console<Write>, allocator: Allocator):
     // Lead and continuation bytes at every boundary of the encoding's ranges.
     let edge: [U8; 24] = [0, 65, 127, 128, 143, 144, 159, 160, 191, 192, 193, 194, 223, 224, 225, 236, 237, 238, 239, 240, 241, 244, 245, 255]
-    var cases: U64 = 0
-    var accepted: U64 = 0
-    var differ: U64 = 0
+    let mut cases: U64 = 0
+    let mut accepted: U64 = 0
+    let mut differ: U64 = 0
     for width in 1..5:
-        var patterns: U64 = 24
+        let mut patterns: U64 = 24
         if width >= 2:
             patterns = 576
         if width >= 3:
@@ -45,8 +45,8 @@ fn main(console: Console<Write>, allocator: Allocator):
             // Four-byte patterns: the leads that matter, three free bytes of the edge set.
             patterns = 13824
         for pattern in 0..patterns:
-            var rest = pattern
-            var bytes: [U8; 4] = [0; 4]
+            let mut rest = pattern
+            let mut bytes: [U8; 4] = [0; 4]
             for k in 0..width:
                 if width == 4 && k == 0:
                     // 0xF0, 0xF1, 0xF4 and 0xF5 in turn with the pattern's low bits.
@@ -58,7 +58,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             // A pattern is placed at three offsets chosen by its number, so all 18 are met.
             for which in 0..3:
                 let offset = (pattern + which * 7) % 18
-                var buffer: [U8; 26] = [97; 26]
+                let mut buffer: [U8; 26] = [97; 26]
                 for k in 0..width:
                     buffer[offset + k] = bytes[k]
                 // The whole buffer, and one cut right after the pattern (a text's end).

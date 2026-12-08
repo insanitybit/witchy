@@ -453,7 +453,7 @@ class LocalRun(unittest.TestCase):
             "import console\nimport fs\nimport string\n\n"
             "fn main(console: Console<Write>, allocator: Allocator, data: Dir):\n"
             "    let Ok(made): String = String.new(&allocator) else Err(code):\n        return\n"
-            "    var text = move made\n    let pushed = text.push_text(&allocator, \"kept\\n\")\n"
+            "    let mut text = made\n    let pushed = text.push_text(&allocator, \"kept\\n\")\n"
             "    match data.write_text(\"note.txt\", &text):\n        Ok:\n            console.line(\"written\")\n"
             "        Err(why):\n            console.line(\"not written\")\n    text.close()\n")
         (self.app / "main.packages").unlink()

@@ -8,6 +8,6 @@ type Two:
     second: Pair
 
 fn main(console: Console<Write>):
-    var two = Two(Pair(1, 2), Pair(3, 4))
+    let mut two = Two(Pair(1, 2), Pair(3, 4))
     memory.exchange(&mut two.first, &mut two.first)
     console.print_int(two.first.left)

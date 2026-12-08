@@ -4,7 +4,7 @@ fn bump(x: &mut U64) -> U64:
     return 1
 
 fn main(console: Console<Write>):
-    var x: U64 = 5
+    let mut x: U64 = 5
     let c = true
     let y = x + (if c: bump(&mut x) else: 0)
     console.print_int(y)

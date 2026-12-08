@@ -7,15 +7,15 @@ fn keep_original(input: Allocation<U8>, allocator: &Allocator) -> Result<Allocat
     proof:
         auto
     let allocation: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, 0)
-    match move allocation:
+    match allocation:
         Ok(fresh):
-            var left = move input
-            var right = move fresh
+            let mut left = input
+            let mut right = fresh
             memory.exchange(&mut left, &mut right)
-            memory.release_allocation(move left, 0)
-            return Ok(move right)
+            memory.release_allocation(left, 0)
+            return Ok(right)
         Err(code):
-            return Err(move input)
+            return Err(input)
 
 fn main():
     return

@@ -13,8 +13,8 @@ import url
 import vec
 
 fn main(root: Dir<Read>, ca: File<Read>, signer: TlsSigner, clock: Clock, output: Console<Write>, allocator: Allocator):
-    var digest: [U8; 48] = [0; 48]
-    let checked = check(&root, move ca, &signer, clock.now_ms() / 1000, &allocator, digest.slice_mut())
+    let mut digest: [U8; 48] = [0; 48]
+    let checked = check(&root, ca, &signer, clock.now_ms() / 1000, &allocator, digest.slice_mut())
     root.close()
     if let Ok(done) = checked:
         output.line("verified")
@@ -23,13 +23,13 @@ fn main(root: Dir<Read>, ca: File<Read>, signer: TlsSigner, clock: Clock, output
         output.line("refused")
 
 fn check(root: &Dir<Read>, ca: File<Read>, signer: &TlsSigner, now: U64, allocator: &Allocator, digest: &mut [U8]) -> Result<(), U64>:
-    let pem = read_trust_pem(move ca, allocator)?
+    let pem = read_trust_pem(ca, allocator)?
     if let Err(reason) = sha384(pem.as_bytes(), digest):
         pem.close()
         return Err(1)
     let parsed = trust_bundle(pem.span(), allocator)
     pem.close()
-    let Ok(roots): Vec<U8> = move parsed else Err(code):
+    let Ok(roots): Vec<U8> = parsed else Err(code):
         return Err(code)
     let checked = check_installed(root, roots.as_slice(), signer, now, allocator)
     roots.close()
@@ -37,7 +37,7 @@ fn check(root: &Dir<Read>, ca: File<Read>, signer: &TlsSigner, now: U64, allocat
 
 fn check_installed(root: &Dir<Read>, roots: &[U8], signer: &TlsSigner, now: U64, allocator: &Allocator) -> Result<(), U64>:
     let empty = Vec.filled(allocator, 261, U8.truncate(0))?
-    var name = move empty
+    let mut name = empty
     let checked = check_authority(root, roots, signer, name.as_mut_slice(), now, allocator)
     name.close()
     return checked
@@ -51,7 +51,7 @@ fn check_authority(root: &Dir<Read>, roots: &[U8], signer: &TlsSigner, name: &mu
     if endpoint.explicit_port() == 0:
         return Err(1)
     let empty = Vec.filled(allocator, 65536, U8.truncate(0))?
-    var chain = move empty
+    let mut chain = empty
     let checked = check_chain(root, chain.as_mut_slice(), roots, signer, endpoint.hostname(), now, allocator)
     chain.close()
     return checked

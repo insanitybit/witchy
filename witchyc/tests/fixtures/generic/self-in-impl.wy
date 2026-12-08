@@ -9,12 +9,12 @@ type Pair<T>:
 
 impl<T: Any> Pair<T>:
     fn make(a: T, b: T) -> Self:
-        return Self(left: move a, right: move b)
+        return Self(left: a, right: b)
     fn left_of(self: &Self) -> &T:
         return &(*self).left
     fn again(a: T, b: T) -> Pair<T>:
-        let made: Self = Self.make(move a, move b)
-        return move made
+        let made: Self = Self.make(a, b)
+        return made
 
 type Point:
     x: U64

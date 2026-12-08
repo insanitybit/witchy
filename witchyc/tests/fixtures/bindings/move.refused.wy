@@ -1,0 +1,5 @@
+import string
+fn keep(s: String) -> String:
+    return move s
+fn main():
+    return

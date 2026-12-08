@@ -10,32 +10,32 @@ import scheduler
 import task_group
 
 fn write(own: Allocator, number: U64) -> Result<String, U64> suspends:
-    var text = String.with_capacity(&own, 64)?
+    let mut text = String.with_capacity(&own, 64)?
     if let Err(_) = text.push_u64(&own, number):
         text.close()
         return Err(1)
     report(1)
-    return Ok(move text)
+    return Ok(text)
 
 fn round(own: &Allocator, base: U64) -> Result<U64, U64> suspends:
-    using var group: TaskGroup<Result<String, U64>> = TaskGroup.new(own, 100, 2048)?:
-        var started: U64 = 0
+    using mut group: TaskGroup<Result<String, U64>> = TaskGroup.new(own, 100, 2048)?:
+        let mut started: U64 = 0
         while started < 100:
             let mine = own.share()
             let number = base + started
-            match group.spawn(fn() -> Result<String, U64>: write(move mine, number)):
+            match group.spawn(fn() -> Result<String, U64>: write(mine, number)):
                 Ok(handle):
                     started += 1
                 Err(refused):
                     return Err(2)
-        var digits: U64 = 0
+        let mut digits: U64 = 0
         while group.len() > 0:
             match group.next():
                 Ok(pair):
-                    let (handle, ended) = move pair
-                    match move ended:
+                    let (handle, ended) = pair
+                    match ended:
                         Completed(result):
-                            match move result:
+                            match result:
                                 Ok(text):
                                     digits += text.byte_len()
                                     text.close()
@@ -48,7 +48,7 @@ fn round(own: &Allocator, base: U64) -> Result<U64, U64> suspends:
         return Ok(digits)
 
 fn all(own: Allocator) suspends:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for turn in 0..50:
         match round(&own, turn * 1000):
             Ok(digits):
@@ -60,7 +60,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 128, fn() -> (): all(move own)):
+    match run_local(&allocator, 8192, 128, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

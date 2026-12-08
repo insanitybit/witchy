@@ -16,8 +16,8 @@ fn twice(text: Span, count: &mut U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "hello")
-    var count: U64 = 0
+    let mut count: U64 = 0
     console.print_int(twice(s.span(), &mut count))
     s.close()

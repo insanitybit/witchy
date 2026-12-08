@@ -168,7 +168,7 @@ impl Checker<'_> {
                 return Ok(Expr { ty: expected, kind: Value::Stored(place, Box::new(value)) });
             }
             a::Expression::Unary("&mut", target) if mutable && !Self::place_syntax(target) =>
-                return Err(error("a value with no name cannot be changed through a reference: bind it with `var` first")),
+                return Err(error("a value with no name cannot be changed through a reference: bind it with `let mut` first")),
             a::Expression::Unary(op @ ("&" | "&mut"), target) => {
                 if (*op == "&mut") != mutable { return Err(error("borrow argument mutability mismatch")); }
                 self.place(target)?

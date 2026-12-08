@@ -22,7 +22,7 @@ fn third(n: U64) suspends:
 
 // Closes tasks that have all finished.
 fn close_tasks(tasks: Vec<Task>):
-    var left = move tasks
+    let mut left = tasks
     while left.len() > 0:
         match left.take_last_mut():
             Ok(task):
@@ -33,9 +33,9 @@ fn close_tasks(tasks: Vec<Task>):
 
 // Keeps `made` in `tasks` (which has room), or closes it.
 fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
-    match move made:
+    match made:
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     return
                 Err(back):
@@ -47,22 +47,22 @@ fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
 fn pair(allocator: Allocator) suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var tasks = move made
+    let mut tasks = made
     keep(&mut tasks, Task.spawn(&allocator, 1024, second, 40))
     keep(&mut tasks, Task.spawn(&allocator, 1024, third, 50))
     let joined = join(tasks.as_mut_slice())
-    close_tasks(move tasks)
+    close_tasks(tasks)
 
 fn parent(allocator: Allocator) suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(&allocator, 3) else Err(code):
         return
-    var tasks = move made
+    let mut tasks = made
     keep(&mut tasks, Task.spawn(&allocator, 1024, first, 10))
     keep(&mut tasks, Task.spawn(&allocator, 1024, second, 20))
-    let Ok(inner): Task = Task.spawn(&allocator, 4096, pair, move allocator) else Err(given):
-        close_tasks(move tasks)
+    let Ok(inner): Task = Task.spawn(&allocator, 4096, pair, allocator) else Err(given):
+        close_tasks(tasks)
         return
-    match tasks.push_spare_mut(move inner):
+    match tasks.push_spare_mut(inner):
         Ok:
             match join(tasks.as_mut_slice()):
                 Ok:
@@ -71,13 +71,13 @@ fn parent(allocator: Allocator) suspends:
                     report(count)
         Err(back):
             back.close()
-    close_tasks(move tasks)
+    close_tasks(tasks)
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): Task = Task.spawn(&allocator, 16384, parent, move allocator) else Err(given):
+    let Ok(made): Task = Task.spawn(&allocator, 16384, parent, allocator) else Err(given):
         return
-    var task = move made
-    var going = true
+    let mut task = made
+    let mut going = true
     while going:
         match task.step():
             Ok:

@@ -8,7 +8,7 @@ fn step(n: U64) -> Result<U64, U64>:
     return Ok(n + 1)
 
 fn main(console: Console<Write>) -> Result<(), U64>:
-    var at: U64 = 0
+    let mut at: U64 = 0
     while true:
         console.print_int(at)
         at = step(at)?

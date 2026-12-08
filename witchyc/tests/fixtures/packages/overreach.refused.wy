@@ -9,11 +9,11 @@ import "config/config.wy"
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var scratch = move made
+    let mut scratch = made
     let Ok(made_text): String = String.new(&allocator) else Err(code):
         scratch.close()
         return
-    var text = move made_text
+    let mut text = made_text
     let _ = text.push_text(&allocator, "a = 1")
     match raw(text.span(), "a"):
         Ok(found):

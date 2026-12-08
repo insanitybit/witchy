@@ -345,7 +345,7 @@ struct Checker<'a> {
     /// and the locals that were in scope when the loop began.
     loops: Vec<(Flow, Flow, Vec<u32>)>,
     /// The `match` and `if` statements being checked whose value a `let` binds, innermost last:
-    /// the name, whether it is a `var`, its written type, and its local once a path has given a value.
+    /// the name, whether it is a `let mut`, its written type, and its local once a path has given a value.
     yields: Vec<(String, bool, Option<Ty>, Option<Local>)>,
     /// Beside each of `yields`: the loans the values given so far depend on. The name keeps them all.
     chosen: Vec<Vec<u32>>,

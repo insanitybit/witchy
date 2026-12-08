@@ -9,11 +9,11 @@ fn size(text: &String) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 2) else Err(code):
         return
-    var all = move made
+    let mut all = made
     if let Ok(s) = String.new(&allocator):
-        var t = move s
+        let mut t = s
         let _ = t.push_text(&allocator, "hello")
-        match all.push_mut(&allocator, move t):
+        match all.push_mut(&allocator, t):
             Ok:
                 ()
             Err(back):

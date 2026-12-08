@@ -382,7 +382,7 @@ fn spill_target(target: &mut a::Expr, operation: &mut &'static str, value: &mut 
     *operation = "=";
 }
 
-/// `Err(e): return Err(move e)`.
+/// `Err(e): return Err(e)`.
 fn hand_back(at: &a::Expr) -> a::MatchArm {
     let expr = |kind| a::Expr { kind, span: at.span.clone() };
     let error = expr(a::Expression::Unary("move", Box::new(expr(a::Expression::Name(ERROR.into())))));

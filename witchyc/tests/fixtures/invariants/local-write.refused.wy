@@ -13,7 +13,7 @@ impl Account:
         ensures true
         proof:
             auto
-        var copy = *account
+        let mut copy = *account
         copy.balance = 0
         return copy.balance
 

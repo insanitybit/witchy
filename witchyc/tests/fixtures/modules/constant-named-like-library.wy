@@ -11,7 +11,7 @@ let index = 0
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, count, K) else Err(code):
         return
-    var numbers = move made
+    let mut numbers = made
     let _ = numbers.set(index, 9)
     console.print_int(numbers.len() + numbers[index])
     numbers.close()

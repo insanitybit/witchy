@@ -4,7 +4,7 @@ import fs
 import vec
 
 fn read_vector(file: &File<Read>, bytes: &mut [U8]) -> Bool:
-    var read: U64 = 0
+    let mut read: U64 = 0
     let length = bytes.len()
     while read < length:
         let count = file.read_some(bytes.part(read, length))
@@ -20,7 +20,7 @@ fn main(out: Console<Write>, allocator: Allocator, file: File<Read>):
     let Ok(storage): Vec<U8> = Vec.filled(&allocator, 7257, 0) else Err(code):
         file.close()
         return
-    var bytes = move storage
+    let mut bytes = storage
     let loaded = read_vector(&file, bytes.as_mut_slice())
     file.close()
     if loaded:

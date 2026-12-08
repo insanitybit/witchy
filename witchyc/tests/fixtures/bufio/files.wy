@@ -14,13 +14,13 @@ fn main(out: Console<Write>, source: File<Read>, sink: File<Write>, allocator: A
         source.close()
         sink.abandon()
         return
-    var reader = bufio.byte_buffer(move first)
-    var writer = bufio.byte_buffer(move second)
+    let mut reader = bufio.byte_buffer(first)
+    let mut writer = bufio.byte_buffer(second)
     let ok = transfer(&source, &sink, &mut reader, &mut writer)
     reader.close()
     writer.close()
     source.close()
-    let file = move sink
+    let file = sink
     if ok:
         if let Ok(_) = file.finish():
             out.line("copied")
@@ -28,13 +28,13 @@ fn main(out: Console<Write>, source: File<Read>, sink: File<Write>, allocator: A
         file.abandon()
 
 fn transfer(source: &File<Read>, sink: &File<Write>, reader: &mut ByteBuffer, writer: &mut ByteBuffer) -> Bool:
-    var bytes: [U8; 2] = [0; 2]
+    let mut bytes: [U8; 2] = [0; 2]
     while true:
         let Ok(count): U64 = bufio_fs.read_file(reader, source, bytes.slice_mut()) else Err(reason):
             return false
         if count == 0:
             return bufio_fs.flush_file(writer, sink).is_ok()
-        var done: U64 = 0
+        let mut done: U64 = 0
         while done < count:
             let Ok(written): U64 = bufio_fs.write_file(writer, sink, bytes.slice().part(done, count)) else Err(reason):
                 return false

@@ -10,25 +10,25 @@ type Shelf<T>:
     slot: Slot<T>
 
 fn show(out: &Console<Write>, slot: Slot<U64>):
-    match move slot:
+    match slot:
         Vacant:
             out.print_int(0)
         Full(n):
             out.print_int(n)
 
 fn attack<T: Any>(shelf: &mut Shelf<T>, a: T) -> Slot<T>:
-    var inc: Slot<T> = Full(move a)
+    let mut inc: Slot<T> = Full(a)
     memory.exchange(&mut (*shelf).slot, &mut inc)
-    match move inc:
+    match inc:
         Vacant:
             unreachable
         Full(x):
             unreachable
 
 fn main(out: Console<Write>):
-    var shelf: Shelf<U64> = Shelf(0, Full(7))
+    let mut shelf: Shelf<U64> = Shelf(0, Full(7))
     show(&out, attack(&mut shelf, 9))
     out.print_int(shelf.count)
-    let Shelf(count, slot) = move shelf
-    show(&out, move slot)
+    let Shelf(count, slot) = shelf
+    show(&out, slot)
 

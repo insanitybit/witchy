@@ -7,11 +7,11 @@ import string
 fn same(console: &Console<Write>, allocator: &Allocator, a: Text, b: Text):
     let Ok(x): String = String.new(allocator) else Err(e):
         return
-    var left = move x
+    let mut left = x
     let Ok(y): String = String.new(allocator) else Err(e):
         left.close()
         return
-    var right = move y
+    let mut right = y
     let _ = left.push_text(allocator, a)
     let _ = right.push_text(allocator, b)
     console.write_format("${left == right} ")

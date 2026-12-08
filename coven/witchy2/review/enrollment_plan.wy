@@ -3,11 +3,11 @@ import text
 
 pub fn enrollment_plan(allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 2048)?
-    var plan = move empty
+    let mut plan = empty
     if let Err(code) = steps(&mut plan, allocator):
         plan.close()
         return Err(code)
-    return Ok(move plan)
+    return Ok(plan)
 
 fn steps(plan: &mut String, allocator: &Allocator) -> Result<(), U64>:
     plan.push_text(allocator, "expect\trelease challenge is unknown, expired, consumed or from an old policy\tSELECT EXISTS(SELECT 1 FROM policy WHERE singleton=1 AND CAST(document AS TEXT)=json_extract(CAST(:blob AS TEXT),'$.policy')) AND EXISTS(SELECT 1 FROM challenges WHERE challenge=:token AND policy=:policy_pin AND expires=:expires AND :now < expires AND CAST(envelope AS TEXT)=json_extract(CAST(:blob AS TEXT),'$.envelope'))\n")?

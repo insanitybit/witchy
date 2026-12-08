@@ -180,7 +180,7 @@ mod tests {
     }
     #[test]
     fn a_library_method_reached_only_through_a_trait_bound_is_proved() {
-        let program = |call: &str| format!("import string\nimport hash\n\nfn same<T: Any + Eq>(a: &T, b: &T) -> Bool:\n    return a.eq(b)\n\nfn main(console: Console<Write>, allocator: Allocator):\n    let Ok(made): String = String.new(&allocator) else Err(e):\n        return\n    let word = move made\n{call}    word.close()\n");
+        let program = |call: &str| format!("import string\nimport hash\n\nfn same<T: Any + Eq>(a: &T, b: &T) -> Bool:\n    return a.eq(b)\n\nfn main(console: Console<Write>, allocator: Allocator):\n    let Ok(made): String = String.new(&allocator) else Err(e):\n        return\n    let word = made\n{call}    word.close()\n");
         let (kept, left) = selected("bound", &program("    if same(&word, &word):\n        console.print_int(1)\n"));
         // `String.eq` has no obligations of its own; what it calls does.
         assert!(kept.contains("String.word_at") && !left.contains("String.word_at"));

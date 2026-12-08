@@ -21,14 +21,14 @@ fn area(shape: &Shape) -> U64:
             return *width * *height
 
 fn width(shape: Shape) -> U64:
-    match move shape:
+    match shape:
         Box(width, _):
             return width
         _:
             return 0
 
 fn pick(found: Result<Shape, U64>) -> U64:
-    match move found:
+    match found:
         Ok(Box(width, height)):
             return width + height
         Ok(Circle(radius)):
@@ -39,7 +39,7 @@ fn pick(found: Result<Shape, U64>) -> U64:
             return code
 
 fn span(range: .[Empty | Between(U64, U64)]) -> U64:
-    match move range:
+    match range:
         .Empty:
             return 0
         .Between(low, high):
@@ -50,7 +50,7 @@ fn label(allocator: &Allocator) -> Entry:
         Ok(empty):
             match empty.push_scalar(allocator, 119):
                 Ok(text):
-                    return Named(move text, 7)
+                    return Named(text, 7)
                 Err(original):
                     original.close()
                     return Missing
@@ -61,7 +61,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let shape = Box(3, 4)
     console.print_int(area(&shape))
     console.print_int(area(&Circle(2)))
-    console.print_int(width(move shape))
+    console.print_int(width(shape))
     console.print_int(pick(Ok(Box(5, 6))))
     console.print_int(pick(Err(9)))
     console.print_int(span(.Between(10, 25)))

@@ -10,7 +10,7 @@ fn waiter(clock: Clock) suspends:
     let short = clock.timer(start + 100)
     let long = clock.timer(start + 2500)
     pause(ALSO + short)
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < 1100:
         report(1)
         i += 1
@@ -26,22 +26,22 @@ fn waiter(clock: Clock) suspends:
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
     let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move made
-    var reported: U64 = 0
-    var finished: U64 = 0
+    let mut waiting = made
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
     match Task.spawn(&allocator, 4096, waiter, clock.share()):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(started):
                     reported += started.reported
                     finished += started.finished
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(input):
             reported += 0
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while finished == 0 && rounds < 20:
         let stepped = waiting.step_ready(&allocator, &listener)
         reported += stepped.reported

@@ -10,8 +10,8 @@ fn pick(pair: &mut Pair, which: &U64) -> &mut U64:
     return &mut (*pair).b
 
 fn main(console: Console<Write>):
-    var pair = Pair(1, 2)
-    var which: U64 = 1
+    let mut pair = Pair(1, 2)
+    let mut which: U64 = 1
     let slot = pick(&mut pair, &which)
     which = 0
     *slot = 9

@@ -7,9 +7,9 @@ import hash
 fn check(allocator: &Allocator, text: Text) -> U64:
     let Ok(made): String = String.new(allocator) else Err(c):
         return 1
-    var s = move made
+    let mut s = made
     let _ = s.push_text(allocator, text)
-    var wrong: U64 = 0
+    let mut wrong: U64 = 0
     if text.hash() != s.hash() || !text.equivalent(&s):
         wrong += 1
     // The same length with the last byte changed: not equivalent.
@@ -17,7 +17,7 @@ fn check(allocator: &Allocator, text: Text) -> U64:
         let Ok(other): String = String.new(allocator) else Err(c):
             s.close()
             return 1
-        var t = move other
+        let mut t = other
         let _ = t.push_text(allocator, text)
         let n = t.byte_len()
         t.cut(n - 1)
@@ -29,7 +29,7 @@ fn check(allocator: &Allocator, text: Text) -> U64:
     return wrong
 
 fn main(console: Console<Write>, allocator: Allocator):
-    var wrong: U64 = 0
+    let mut wrong: U64 = 0
     wrong += check(&allocator, "")
     wrong += check(&allocator, "a")
     wrong += check(&allocator, "ab")

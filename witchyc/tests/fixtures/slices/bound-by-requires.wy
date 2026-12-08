@@ -7,7 +7,7 @@ fn prefix_sum(s: &[U64], n: U64) -> U64:
     ensures true
     proof:
         auto
-    var t: U64 = 0
+    let mut t: U64 = 0
     for i in 0..n:
         t = t ^ s[i]
     return t

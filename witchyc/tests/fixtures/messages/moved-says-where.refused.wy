@@ -8,6 +8,6 @@ fn take(s: String):
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(e):
         return
-    var text = move made
-    take(move text)
+    let mut text = made
+    take(text)
     console.print_int(text.byte_len())

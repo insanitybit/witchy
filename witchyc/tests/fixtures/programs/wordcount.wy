@@ -10,8 +10,8 @@ pure fn space(byte: U64) -> Bool:
     return byte == 32 || byte == 10 || byte == 9 || byte == 13
 
 pure fn count_words(text: &String) -> U64:
-    var words: U64 = 0
-    var inside = false
+    let mut words: U64 = 0
+    let mut inside = false
     for at in 0..text.byte_len():
         if space(text.byte_or_end(at)):
             inside = false
@@ -30,8 +30,8 @@ pure fn is_text_file(name: &String) -> Bool:
 
 fn report(input: &Dir<Read>, allocator: &Allocator, out: &mut String) -> Result<U64, FsError>:
     let names = input.list(allocator)?
-    var total: U64 = 0
-    var cursor: U64 = 0
+    let mut total: U64 = 0
+    let mut cursor: U64 = 0
     while cursor < names.byte_len():
         match names.field(allocator, 10, &mut cursor):
             Ok(name):
@@ -55,7 +55,7 @@ fn report(input: &Dir<Read>, allocator: &Allocator, out: &mut String) -> Result<
 fn main(console: Console<Write>, input: Dir<Read>, output: Dir<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var out = move made
+    let mut out = made
     match report(&input, &allocator, &mut out):
         Ok(total):
             let pushed = out.push_text(&allocator, "total: ").is_ok() && out.push_u64(&allocator, total).is_ok() && out.push_text(&allocator, "\n").is_ok()

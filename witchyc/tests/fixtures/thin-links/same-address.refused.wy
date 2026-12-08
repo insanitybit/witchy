@@ -3,17 +3,17 @@ fn invalid(old: Box<U64>, a: &Allocator) -> U64:
     proof:
         auto
     let stale: *const U64 = memory.as_ptr(&old)
-    let _ = memory.unbox(move old)
+    let _ = memory.unbox(old)
     let result: Result<Box<U64>, U64> = memory.try_box(a, 42)
-    match move result:
+    match result:
         Err(original):
             return original
         Ok(new):
-            var answer: U64 = 0
+            let mut answer: U64 = 0
             if memory.ptr_address(stale) == memory.ptr_address(memory.as_ptr(&new)):
                 let loan = memory.raw_ref(&new, stale)
                 answer = *loan
-            let _ = memory.unbox(move new)
+            let _ = memory.unbox(new)
             return answer
 
 fn main():

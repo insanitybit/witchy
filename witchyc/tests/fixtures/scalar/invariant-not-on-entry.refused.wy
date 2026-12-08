@@ -2,7 +2,7 @@ fn count(limit: U64) -> U64:
     ensures result >= 1
     proof:
         auto
-    var counter = 0
+    let mut counter = 0
     while counter < limit:
         invariant counter >= 1
         counter += 1

@@ -9,7 +9,7 @@ fn check(n: U64) -> Result<U64, U64>:
     return Ok(n)
 
 gen fn twice(limit: U64) -> U64:
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < limit:
         yield i
         yield i * 100
@@ -27,7 +27,7 @@ gen fn grid(rows: U64, cols: U64) -> U64:
     yield 9999
 
 gen fn checked(limit: U64) -> U64:
-    var n: U64 = 0
+    let mut n: U64 = 0
     while n < limit:
         n += 1
         match check(n):
@@ -37,7 +37,7 @@ gen fn checked(limit: U64) -> U64:
                 yield 1000 + e
 
 gen fn flags(limit: U64, start: Bool) -> U64:
-    var on = start
+    let mut on = start
     for k in 0..limit:
         if on:
             yield k
@@ -60,7 +60,7 @@ fn main(console: Console<Write>):
         console.print_int(v)
     for v in grid(4, 3):
         console.print_int(v)
-    var total: U64 = 0
+    let mut total: U64 = 0
     for v in checked(12):
         for j in 0..3:
             if j == 1:
@@ -74,7 +74,7 @@ fn main(console: Console<Write>):
     for v in flags(7, true):
         console.print_int(v)
     console.print("first big ${first_big(9)}")
-    var count: U64 = 0
+    let mut count: U64 = 0
     for a in twice(2):
         for b in twice(2):
             count += a + b

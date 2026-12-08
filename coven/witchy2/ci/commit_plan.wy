@@ -5,11 +5,11 @@ import text
 
 pub fn commit_plan(stage: Bool, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 3072)?
-    var plan = move empty
+    let mut plan = empty
     if let Err(code) = build(&mut plan, stage, allocator):
         plan.close()
         return Err(code)
-    return Ok(move plan)
+    return Ok(plan)
 
 fn build(plan: &mut String, stage: Bool, allocator: &Allocator) -> Result<(), U64>:
     step(plan, "expect\tCI authorization expired before commit\tSELECT :now < :token_expiry AND :now < :nonce_expiry", allocator)?

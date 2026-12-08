@@ -3,7 +3,7 @@ import console
 import vec
 
 fn sum(values: &Vec<U64>, rounds: U64) -> U64:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for round in 0..rounds:
         for i in 0..values.len():
             match values.get(i):
@@ -16,7 +16,7 @@ fn sum(values: &Vec<U64>, rounds: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 1024) else Err(code):
         return
-    var values = move made
+    let mut values = made
     for i in 0..1024:
         let _ = values.push_mut(&allocator, i * 7 + 3)
     console.print_int(sum(&values, 100000))

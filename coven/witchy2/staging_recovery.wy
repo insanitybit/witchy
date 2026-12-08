@@ -15,7 +15,7 @@ fn main(db: Sqlite, input: Console<Read>, output: Console<Write>, allocator: All
 
 fn recover(db: &Sqlite, clear: Bool, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 1024)?
-    var plan = move empty
+    let mut plan = empty
     let prepared = statements(&mut plan, clear, allocator)
     let checked = transact(db, &plan, prepared)
     plan.close()
@@ -25,7 +25,7 @@ fn transact(db: &Sqlite, plan: &String, prepared: Result<(), U64>) -> Result<(),
     prepared?
     let bytes = plan.as_bytes()
     let empty = bytes.part(0, 0)
-    var reply: [U8; 64] = [0; 64]
+    let mut reply: [U8; 64] = [0; 64]
     let size = db.transact(bytes, empty, empty, reply.slice_mut())?
     if size != 3 || reply[0] != 0 || reply[1] != 'o' || reply[2] != 'k':
         return Err(1)

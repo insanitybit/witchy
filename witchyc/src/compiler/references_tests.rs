@@ -17,17 +17,17 @@ fn a_reference_is_read_passed_on_and_returned(){
 #[test]
 fn the_loan_ends_at_the_last_use_of_the_reference(){
     checked("fn run(shelf: &mut Shelf) -> U64:\n    let item = first(shelf)\n    let seen = *item\n    bump(shelf)\n    return seen\n").unwrap();
-    checked("fn run(shelf: Shelf) -> Shelf:\n    let item = first(&shelf)\n    let seen = *item\n    return move shelf\n").unwrap();
+    checked("fn run(shelf: Shelf) -> Shelf:\n    let item = first(&shelf)\n    let seen = *item\n    return shelf\n").unwrap();
     checked("fn run(shelf: &mut Shelf) -> U64:\n    match at(shelf, 0):\n        Ok(item):\n            let seen = *item\n            bump(shelf)\n            return seen\n        Err(code):\n            bump(shelf)\n            return code\n").unwrap();
-    checked("fn run(shelf: &mut Shelf) -> U64:\n    var total: U64 = 0\n    while total < 3:\n        let item = first(shelf)\n        total += *item\n        bump(shelf)\n    return total\n").unwrap();
+    checked("fn run(shelf: &mut Shelf) -> U64:\n    let mut total: U64 = 0\n    while total < 3:\n        let item = first(shelf)\n        total += *item\n        bump(shelf)\n    return total\n").unwrap();
 }
 #[test]
 fn a_lent_value_is_not_written_moved_or_lent_exclusively(){
     assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let item = first(shelf)\n    bump(shelf)\n    return *item\n").contains(LENT));
-    assert!(refused("fn run(shelf: Shelf) -> Shelf:\n    let item = first(&shelf)\n    let moved = move shelf\n    let seen = *item\n    return move moved\n").contains(LENT));
+    assert!(refused("fn run(shelf: Shelf) -> Shelf:\n    let item = first(&shelf)\n    let moved = shelf\n    let seen = *item\n    return moved\n").contains(LENT));
     assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let item = first(shelf)\n    (*shelf).count = 0\n    return *item\n").contains(LENT));
     assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    match at(shelf, 0):\n        Ok(item):\n            bump(shelf)\n            return *item\n        Err(code):\n            return code\n").contains(LENT));
-    assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    var total: U64 = 0\n    while total < 3:\n        let item = first(shelf)\n        bump(shelf)\n        total += *item\n    return total\n").contains(LENT));
+    assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let mut total: U64 = 0\n    while total < 3:\n        let item = first(shelf)\n        bump(shelf)\n        total += *item\n    return total\n").contains(LENT));
     // A Result that holds a reference lends like the reference.
     assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let found = at(shelf, 0)\n    bump(shelf)\n    match found:\n        Ok(item):\n            return *item\n        Err(code):\n            return code\n").contains(LENT));
 }
@@ -40,7 +40,7 @@ fn a_copy_of_a_reference_keeps_the_loan(){
 fn a_reference_does_not_outlive_what_it_borrows(){
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    return first(&shelf)\n").contains("must borrow from a reference parameter"));
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    let item = first(&shelf)\n    return item\n").contains("must borrow from a reference parameter"));
-    assert!(refused("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    var item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").contains("bound once"));
+    assert!(refused("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    let mut item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").contains("bound once"));
     assert!(refused("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n").contains("borrows only with `&`"));
     // A record may hold a `&` reference (`view_tests`); it is still never stored or pointed at.
     // A shared reference to a view is a type (docs/design-references-to-views.md); `&mut` is not yet.
@@ -49,7 +49,7 @@ fn a_reference_does_not_outlive_what_it_borrows(){
     checked("type Keep:\n    item: &U64\n\nfn run(keep: &mut Keep) -> U64:\n    return 0\n").unwrap();
     assert!(checked("type Keep:\n    item: &U64\n\nfn run(keep: &mut Keep, other: &U64):\n    (*keep).item = other\n").is_err());
     assert!(checked("type Keep:\n    item: &mut U64\n\nfn run(keep: Keep) -> U64:\n    return 0\n").is_err());
-    assert!(checked("fn run(items: Box<&U64>) -> Box<&U64>:\n    return move items\n").is_err());
+    assert!(checked("fn run(items: Box<&U64>) -> Box<&U64>:\n    return items\n").is_err());
 }
 #[test]
 fn a_reference_to_a_boxed_field_lends_only_that_field(){
@@ -63,8 +63,8 @@ fn a_reference_to_a_boxed_field_lends_only_that_field(){
 }
 #[test]
 fn a_failed_box_allocation_hands_the_owner_back(){
-    checked("fn run(allocator: &Allocator, item: Box<U64>) -> Result<Box<Box<U64>>, Box<U64>>:\n    return memory.try_box(allocator, move item)\n").unwrap();
-    assert!(refused("fn run(allocator: &Allocator, item: Box<U64>):\n    let result: Result<Box<Box<U64>>, Box<U64>> = memory.try_box(allocator, move item)\n    match move result:\n        Ok(outer):\n            let inner = memory.unbox(move outer)\n            let _ = memory.unbox(move inner)\n        Err(back):\n            return\n").contains("discard"));
+    checked("fn run(allocator: &Allocator, item: Box<U64>) -> Result<Box<Box<U64>>, Box<U64>>:\n    return memory.try_box(allocator, item)\n").unwrap();
+    assert!(refused("fn run(allocator: &Allocator, item: Box<U64>):\n    let result: Result<Box<Box<U64>>, Box<U64>> = memory.try_box(allocator, item)\n    match result:\n        Ok(outer):\n            let inner = memory.unbox(outer)\n            let _ = memory.unbox(inner)\n        Err(back):\n            return\n").contains("discard"));
 }
 #[test]
 fn a_reference_to_a_place_is_a_value_that_lends_it(){
@@ -74,7 +74,7 @@ fn a_reference_to_a_place_is_a_value_that_lends_it(){
     assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    let count = &(*shelf).count\n    bump(shelf)\n    return *count\n").contains(LENT));
     checked("fn run(shelf: &mut Shelf) -> U64:\n    let count = &(*shelf).count\n    let seen = *count\n    bump(shelf)\n    return seen\n").unwrap();
     // Of an owned local: the local is lent until the reference's last use, and cannot be returned.
-    assert!(refused("fn run(shelf: Shelf) -> Shelf:\n    let count = &shelf.count\n    let moved = move shelf\n    let seen = *count\n    return move moved\n").contains(LENT));
+    assert!(refused("fn run(shelf: Shelf) -> Shelf:\n    let count = &shelf.count\n    let moved = shelf\n    let seen = *count\n    return moved\n").contains(LENT));
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    return &shelf.count\n").contains("must borrow from a reference parameter"));
     // Reached through a reference held in a local: the loan of what that reference borrows is kept.
     assert!(refused("fn run(shelf: &mut Shelf) -> U64:\n    match at(shelf, 0):\n        Ok(item):\n            let same = &*item\n            bump(shelf)\n            return *same\n        Err(code):\n            return code\n").contains(LENT));
@@ -85,7 +85,7 @@ fn a_match_through_a_reference_binds_references_and_leaves_the_value(){
     let read="fn read(shape: &Shape) -> U64:\n    match shape:\n        Circle(radius):\n            return *radius\n        Named(shelf):\n            return (*shelf).count\n        Empty:\n            return 0\n";
     checked(&format!("{SHAPES}{read}")).unwrap();
     // The value is still whole afterwards, and a binder can be handed back.
-    checked(&format!("{SHAPES}{read}fn twice(shape: Shape) -> Shape:\n    let seen = read(&shape) + read(&shape)\n    return move shape\n")).unwrap();
+    checked(&format!("{SHAPES}{read}fn twice(shape: Shape) -> Shape:\n    let seen = read(&shape) + read(&shape)\n    return shape\n")).unwrap();
     checked(&format!("{SHAPES}fn shelf(shape: &Shape) -> Result<&Shelf, U64>:\n    match shape:\n        Circle(radius):\n            return Err(1)\n        Named(shelf):\n            return Ok(shelf)\n        Empty:\n            return Err(2)\n")).unwrap();
     checked(&format!("{SHAPES}fn weigh(tagged: &Tagged) -> U64:\n    match &(*tagged).shape:\n        Circle(radius):\n            return *radius + (*tagged).weight\n        Named(shelf):\n            return 1\n        Empty:\n            return 0\n")).unwrap();
 }

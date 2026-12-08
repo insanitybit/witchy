@@ -9,11 +9,11 @@ import vec
 // json_tree. Err(11) means that an object contains a duplicate decoded key.
 pub fn json_sorted_tree(input: &String, allocator: &Allocator) -> Result<Json, U64>:
     let tree = json_tree(input, allocator)?
-    var document = move tree
+    let mut document = tree
     if let Err(code) = sort_objects(&mut document):
         document.discard()
         return Err(code)
-    return Ok(move document)
+    return Ok(document)
 
 impl Before for Member:
     fn before(self: &Member, other: &Member) -> Bool:

@@ -19,8 +19,8 @@ fn next_is(socket: &Socket, expected: U64) -> Bool:
 fn request(socket: &Socket, allocator: &Allocator) -> Result<String, U64>:
     if !(next_is(socket, 71) && next_is(socket, 69) && next_is(socket, 84) && next_is(socket, 32)):
         return Err(1)
-    var name = String.new(allocator)?
-    var reading = true
+    let mut name = String.new(allocator)?
+    let mut reading = true
     while reading:
         match socket.next_byte():
             Ok(byte):
@@ -31,7 +31,7 @@ fn request(socket: &Socket, allocator: &Allocator) -> Result<String, U64>:
                     return Err(2)
             Err:
                 reading = false
-    return Ok(move name)
+    return Ok(name)
 
 fn answer(dir: &Dir<Read>, socket: &Socket, allocator: &Allocator):
     match request(socket, allocator):
@@ -48,7 +48,7 @@ fn answer(dir: &Dir<Read>, socket: &Socket, allocator: &Allocator):
 
 // Answer up to `count` clients; how many came.
 fn serve(dir: &Dir<Read>, listener: &Listener, allocator: &Allocator, count: U64) -> U64:
-    var served: U64 = 0
+    let mut served: U64 = 0
     while served < count:
         match listener.accept():
             Ok(socket):

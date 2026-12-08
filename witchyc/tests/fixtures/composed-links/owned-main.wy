@@ -2,13 +2,13 @@ import cell_list
 import string
 
 nopanic fn main(out: Console<Write>, a: Allocator):
-    var list: DoublyLinkedList<String> = DoublyLinkedList.new()
+    let mut list: DoublyLinkedList<String> = DoublyLinkedList.new()
     match String.with_capacity(&a, 8):
         Err(code):
             list.close()
             return
         Ok(owned):
-            match list.push_back(&a, move owned):
+            match list.push_back(&a, owned):
                 Some(rejected):
                     rejected.close()
                 None:

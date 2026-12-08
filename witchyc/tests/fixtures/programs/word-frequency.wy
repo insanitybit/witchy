@@ -13,18 +13,18 @@ type Count derive(Discard):
     times: U64
 
 fn count_words(allocator: &Allocator, text: Span, map: &mut HashMap<String, U64>) -> Result<U64, U64>:
-    var total: U64 = 0
+    let mut total: U64 = 0
     for word in text.words():
         total += 1
         if let Ok(times) = get_mut_by_span(map, word):
             *times += 1
             continue
         let key = word.to_string(allocator)?
-        match map.put(allocator, move key, 1):
+        match map.put(allocator, key, 1):
             Ok:
                 continue
             Err(back):
-                let Entry(k, v) = move back
+                let Entry(k, v) = back
                 k.close()
                 return Err(1)
     return Ok(total)
@@ -35,9 +35,9 @@ impl Before for Count:
         return self.times > other.times
 
 fn report(console: &Console<Write>, allocator: &Allocator, text: Span) -> Result<(), U64>:
-    using var map: HashMap<String, U64> = HashMap.new(allocator, 16)?:
+    using mut map: HashMap<String, U64> = HashMap.new(allocator, 16)?:
         let total = count_words(allocator, text, &mut map)?
-        using var order: Vec<Count> = Vec.with_capacity(allocator, 0)?:
+        using mut order: Vec<Count> = Vec.with_capacity(allocator, 0)?:
             for slot in 0..map.capacity():
                 if let Ok(entry) = map.entry(slot):
                     match order.push_mut(allocator, Count(slot, entry.value)):
@@ -57,7 +57,7 @@ fn report(console: &Console<Write>, allocator: &Allocator, text: Span) -> Result
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var text = move made
+    let mut text = made
     let _ = text.push_text(&allocator, "the cat sat on the mat\nthe dog sat on the log\na cat and a dog\n")
     match report(&console, &allocator, text.span()):
         Ok:

@@ -9,7 +9,7 @@ fn twice(f: fn(U64) -> U64, x: U64) -> U64:
     return f(f(x))
 
 fn count_where(test: fn(U64) -> Bool, limit: U64) -> U64:
-    var found: U64 = 0
+    let mut found: U64 = 0
     for i in 0..limit:
         if test(i):
             found += 1

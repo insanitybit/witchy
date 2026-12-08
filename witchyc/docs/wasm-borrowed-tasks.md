@@ -8,8 +8,8 @@ A scope whose tasks are lent a reference by the function that opened it.
 ```
 fn serve(own: &Allocator, world: &Shared<World>) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 16, 8192)?
-    brand borrowing(move group) as opened:
-        using var scope = move opened:
+    brand borrowing(group) as opened:
+        using mut scope = opened:
             let child = scope.spawn(world, once fn(world: &Shared<World>) -> U64: play(world))
             ...
     // Here every task has ended, and `world` is lent to none.
@@ -24,7 +24,7 @@ task reads it there while the opening function is paused.
 
 | Call | Effect |
 | --- | --- |
-| `brand borrowing(move group) as name:` | Makes the group the scope of this opening. |
+| `brand borrowing(group) as name:` | Makes the group the scope of this opening. |
 | `scope.spawn(lent, work)` | Starts `work`, a `once fn(x: &T) -> R`, as a task and lends it `lent`, a named `&T`. `Err(NotStarted)` gives the work back. |
 | `scope.start(work)` | Starts work that borrows nothing, as `TaskGroup.spawn`. |
 | `scope.join(child)`, `scope.next()` | Wait for a task, or for any, and take its result. |

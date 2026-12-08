@@ -9,7 +9,7 @@ fn polite(clock: Clock) suspends:
     let start = clock.now_ms()
     let t = clock.timer(start + 2000)
     let g = clock.timer(start + 2000)
-    var i: U64 = 0
+    let mut i: U64 = 0
     while i < 1100:
         report(1)
         i += 1
@@ -22,15 +22,15 @@ fn polite(clock: Clock) suspends:
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
     let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
         return
-    var waiting = move made
-    var reported: U64 = 0
+    let mut waiting = made
+    let mut reported: U64 = 0
     match Task.spawn(&allocator, 4096, polite, clock.share()):
         Ok(task):
-            match waiting.start(&allocator, move task):
+            match waiting.start(&allocator, task):
                 Ok(started):
                     reported += started.reported
                 Err(back):
-                    var lost = move back
+                    let mut lost = back
                     let cancelled = lost.cancel()
                     lost.close()
         Err(input):

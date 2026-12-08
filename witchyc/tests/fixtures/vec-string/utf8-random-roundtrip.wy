@@ -16,17 +16,17 @@ fn width(c: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(c):
         return
-    var s = move made
+    let mut s = made
     let Ok(w): Vec<U64> = Vec.with_capacity(&allocator, 64) else Err(c):
         s.close()
         return
-    var want = move w
-    var seed: U64 = 31
-    var bytes: U64 = 0
-    var wrong: U64 = 0
+    let mut want = w
+    let mut seed: U64 = 31
+    let mut bytes: U64 = 0
+    let mut wrong: U64 = 0
     for step in 0..2000:
         seed = seed * 48271 % 2147483647
-        var c = seed % 1114112
+        let mut c = seed % 1114112
         let kind = seed % 4
         if kind == 0:
             c = 32 + seed % 95
@@ -40,7 +40,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             bytes += width(c)
         else:
             wrong += 1
-    var at: U64 = 0
+    let mut at: U64 = 0
     for c in s.chars():
         if at >= want.len() || c != want[at]:
             wrong += 1

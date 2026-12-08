@@ -70,7 +70,7 @@ impl JsonWriter:
     pub fn new(allocator: &Allocator, limit: U64) -> Result<JsonWriter, JsonWriteError>:
         let Ok(text): String = String.new(allocator) else Err(code):
             return Err(WriteNoMemory)
-        return Ok(JsonWriter(move text, allocator.share(), limit, 0, true))
+        return Ok(JsonWriter(text, allocator.share(), limit, 0, true))
 
     // How many bytes it holds.
     pub fn len(self: &JsonWriter) -> U64:
@@ -82,9 +82,9 @@ impl JsonWriter:
 
     // The text, or why it is not all there.
     pub fn finish(self: JsonWriter) -> Result<String, JsonWriteError>:
-        let JsonWriter(text, allocator, limit, failed, first) = move self
+        let JsonWriter(text, allocator, limit, failed, first) = self
         if failed == 0:
-            return Ok(move text)
+            return Ok(text)
         text.close()
         if failed == 1:
             return Err(WriteNoMemory)
@@ -118,8 +118,8 @@ impl JsonWriter:
         (*self).first = false
 
     pub fn u64(self: &mut JsonWriter, value: U64):
-        var digits: U64 = 1
-        var rest = value / 10
+        let mut digits: U64 = 1
+        let mut rest = value / 10
         while rest > 0:
             digits += 1
             rest = rest / 10
@@ -228,7 +228,7 @@ impl FromJson for String:
             Str(text):
                 match String.from_str(allocator, text.as_str()):
                     Ok(copy):
-                        return Ok(move copy)
+                        return Ok(copy)
                     Err(code):
                         return Err(ReadNoMemory)
             _:
@@ -269,7 +269,7 @@ pub fn field_string(value: &Json, name: Text, allocator: &Allocator) -> Result<S
         Str(text):
             match String.from_str(allocator, text.as_str()):
                 Ok(copy):
-                    return Ok(move copy)
+                    return Ok(copy)
                 Err(code):
                     return Err(ReadNoMemory)
         _:
@@ -277,7 +277,7 @@ pub fn field_string(value: &Json, name: Text, allocator: &Allocator) -> Result<S
 
 // The compact JSON text of `value`, of at most `limit` bytes.
 pub fn to_json_text<T: Any + ToJson>(value: &T, allocator: &Allocator, limit: U64) -> Result<String, JsonWriteError>:
-    var out = JsonWriter.new(allocator, limit)?
+    let mut out = JsonWriter.new(allocator, limit)?
     value.to_json(&mut out)
     return out.finish()
 
@@ -287,4 +287,4 @@ pub fn from_json_text<T: Any + FromJson>(text: &String, allocator: &Allocator) -
         return Err(Malformed(code))
     let read: Result<T, JsonError> = FromJson.from_json(&document, allocator)
     document.discard()
-    return move read
+    return read

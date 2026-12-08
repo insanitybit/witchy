@@ -17,7 +17,7 @@ pub fn matches_envelope(envelope: &Json, token: &String, allocator: &Allocator) 
     return length == 32 && matches_token(envelope, token, allocator)
 
 fn matches_token(envelope: &Json, token: &String, allocator: &Allocator) -> Bool:
-    var expected: [U8; 48] = [0; 48]
+    let mut expected: [U8; 48] = [0; 48]
     if let Err(reason) = challenge(envelope, &mut expected, allocator):
         return false
     let Ok(encoded): Vec<U8> = unpadded_base64url(token.as_bytes(), allocator, 48) else Err(code):

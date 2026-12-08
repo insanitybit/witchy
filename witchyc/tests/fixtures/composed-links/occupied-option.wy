@@ -10,11 +10,11 @@ fn inspect<T: Any>(slot: &Option<OccupiedCell<T>>) -> Option<&T>:
 
 fn main(out: Console<Write>, a: Allocator):
     let fresh: Result<VacantCell<U64>, U64> = VacantCell.new(&a)
-    match move fresh:
+    match fresh:
         Err(code):
             out.print_int(code)
         Ok(empty):
-            var slot: Option<OccupiedCell<U64>> = Some(empty.fill(19))
+            let mut slot: Option<OccupiedCell<U64>> = Some(empty.fill(19))
             match &mut slot:
                 Some(full):
                     let item = full.write()
@@ -26,7 +26,7 @@ fn main(out: Console<Write>, a: Allocator):
                     out.print_int(*item)
                 None:
                     out.print_int(0)
-            match move slot:
+            match slot:
                 Some(cell):
                     let TakenCell(vacant, value) = cell.extract()
                     vacant.close()

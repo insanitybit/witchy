@@ -11,7 +11,7 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 2, listener.wait_entry()) else Err(code):
         clock.end_timer(timer)
         return
-    var entries = move made
+    let mut entries = made
     let set = entries.set(1, timer)
     let ready = listener.poll(entries.as_mut_slice())
     console.print_int(ready)

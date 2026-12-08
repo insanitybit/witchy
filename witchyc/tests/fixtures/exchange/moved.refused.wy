@@ -4,12 +4,12 @@ import "../../../library/wasm-vec.wy"
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
     let again: Result<Vec<U64>, U64> = Vec.with_capacity(&allocator, 2)
-    match move made:
+    match made:
         Ok(first):
-            match move again:
+            match again:
                 Ok(second):
-                    var one = move first
-                    var two = move second
+                    let mut one = first
+                    let mut two = second
                     one.close()
                     memory.exchange(&mut one, &mut two)
                     two.close()

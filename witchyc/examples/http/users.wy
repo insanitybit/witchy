@@ -120,7 +120,7 @@ fn routes() -> Result<Routes, RouteError>:
     return Ok(made)
 
 fn store(allocator: &Allocator) -> Result<Store, U64>:
-    var users: Vec<User> = Vec.with_capacity(allocator, 8)?
+    let mut users: Vec<User> = Vec.with_capacity(allocator, 8)?
     let name = String.from_str(allocator, "Ada")?
     let _ = users.push_spare_mut(User(1, name))
     return Ok(Store(users, 2))
@@ -129,8 +129,8 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     let Ok(table): Routes = routes() else Err(error):
         console.line("users: the routes overlap")
         return Err(1)
-    var state = store(&allocator)?
-    var bounds = limits()
+    let mut state = store(&allocator)?
+    let mut bounds = limits()
     bounds.reply_bytes = 4096
     bounds.exchange_ms = 2000
     match serve(&listener, &allocator, &clock, table, &mut state, bounds):

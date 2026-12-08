@@ -6,7 +6,7 @@ pub fn encode(client: ClientHello, acknowledge_name: Bool, output: &mut [U8]) ->
     if acknowledge_name && client.server_name().is_empty():
         return Err(Unsupported)
     let http = client.offered_http11()
-    var length: U64 = 6
+    let mut length: U64 = 6
     if acknowledge_name:
         length += 4
     if http:
@@ -19,7 +19,7 @@ pub fn encode(client: ClientHello, acknowledge_name: Bool, output: &mut [U8]) ->
     output[3] = U8.truncate(length - 4)
     output[4] = 0
     output[5] = U8.truncate(length - 6)
-    var at: U64 = 6
+    let mut at: U64 = 6
     if acknowledge_name:
         let name: [U8; 4] = [0, 0, 0, 0]
         output.part(at, at + 4).copy_from(name.slice())

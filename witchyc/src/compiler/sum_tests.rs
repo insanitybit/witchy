@@ -13,7 +13,7 @@ fn variants_build_values_and_a_match_takes_them_apart(){
     checked("fn pick(big: Bool) -> Shape:\n    if big:\n        return Square(9)\n    return Empty\n").unwrap();
     checked("fn wrap(v: U64) -> Option<U64>:\n    if v == 0:\n        return None\n    return Some(v)\n").unwrap();
     checked("fn both(v: U64) -> Result<Option<Shape>, Shape>:\n    if v == 0:\n        return Err(Empty)\n    return Ok(Some(Circle(v)))\n").unwrap();
-    checked("fn held(data: Box<U8>) -> Option<Box<U8>>:\n    return Some(move data)\n").unwrap();
+    checked("fn held(data: Box<U8>) -> Option<Box<U8>>:\n    return Some(data)\n").unwrap();
 }
 #[test]
 fn a_match_has_one_arm_for_every_variant(){
@@ -34,7 +34,7 @@ fn a_variant_is_written_with_exactly_what_it_holds(){
 #[test]
 fn an_owner_inside_a_variant_is_still_owned(){
     // The Allocation in `Some` must go somewhere.
-    let message=refused("fn drop(found: Option<Box<U8>>) -> U64:\n    match move found:\n        Some(data):\n            return 1\n        None:\n            return 0\n");
+    let message=refused("fn drop(found: Option<Box<U8>>) -> U64:\n    match found:\n        Some(data):\n            return 1\n        None:\n            return 0\n");
     assert!(message.contains("discard"),"{message}");
 }
 #[test]
@@ -58,15 +58,15 @@ fn declarations_are_closed_and_finite(){
 fn a_sum_is_stored_in_boxed_cells_and_record_fields(){
     checked("type Tagged:\n    shape: Shape\n    weight: U64\n\nfn weigh(tagged: Tagged) -> U64:\n    match tagged.shape:\n        Circle(r):\n            return r + tagged.weight\n        Square(side):\n            return side\n        Empty:\n            return 0\n").unwrap();
     checked("fn put(allocator: &Allocator, shape: Shape) -> Result<Box<Shape>, Shape>:\n    return memory.try_box(allocator, shape)\n").unwrap();
-    checked("fn get(cell: Box<Option<Box<U8>>>) -> Option<Box<U8>>:\n    return memory.unbox(move cell)\n").unwrap();
+    checked("fn get(cell: Box<Option<Box<U8>>>) -> Option<Box<U8>>:\n    return memory.unbox(cell)\n").unwrap();
     // A sum that holds a reference lives only in locals.
-    assert!(checked("type Peek:\n    Seen(&U64)\n    Gone\n\nfn keep(cell: Box<Peek>) -> Box<Peek>:\n    return move cell\n").is_err());
+    assert!(checked("type Peek:\n    Seen(&U64)\n    Gone\n\nfn keep(cell: Box<Peek>) -> Box<Peek>:\n    return cell\n").is_err());
 }
 #[test]
 fn a_sum_holds_itself_behind_a_pointer_owner(){
     checked("type Tree:\n    Fork(Box<Tree>)\n    Leaf(U64)\n\nfn leaf(value: U64) -> Tree:\n    return Leaf(value)\n").unwrap();
     // Through a generic record with its own allocation, and through another sum.
-    checked("type Rows<T>:\n    cells: Allocation<T>\n    count: U64\n\ntype Tree:\n    Fork(Rows<Tree>)\n    Leaf(U64)\n\nfn fork(rows: Rows<Tree>) -> Tree:\n    return Fork(move rows)\n").unwrap();
+    checked("type Rows<T>:\n    cells: Allocation<T>\n    count: U64\n\ntype Tree:\n    Fork(Rows<Tree>)\n    Leaf(U64)\n\nfn fork(rows: Rows<Tree>) -> Tree:\n    return Fork(rows)\n").unwrap();
     checked("type Member:\n    name: U64\n    value: Doc\n\ntype Doc:\n    Object(Box<Member>)\n    Words(Option<Box<Doc>>)\n    Nothing\n\nfn nothing() -> Doc:\n    return Nothing\n").unwrap();
     // It owns what it holds, whatever its other variants are.
     let message=refused("type Tree:\n    Fork(Box<Tree>)\n    Leaf(U64)\n\nfn lose(tree: Tree) -> U64:\n    return 0\n");
@@ -84,7 +84,7 @@ fn a_rest_arm_takes_the_variants_that_have_no_arm(){
     checked("fn round(s: Shape) -> Bool:\n    match s:\n        Circle(_):\n            return true\n        _:\n            return false\n").unwrap();
     checked("fn round(s: &Shape) -> Bool:\n    match s:\n        Circle(r):\n            return *r > 0\n        _:\n            return false\n").unwrap();
     checked("fn held(o: &Option<Box<U8>>) -> Bool:\n    match o:\n        Some(_):\n            return true\n        _:\n            return false\n").unwrap();
-    checked("fn count(s: Shape) -> U64:\n    var n: U64 = 0\n    match s:\n        Empty:\n            n += 1\n        _:\n            n += 2\n    return n\n").unwrap();
+    checked("fn count(s: Shape) -> U64:\n    let mut n: U64 = 0\n    match s:\n        Empty:\n            n += 1\n        _:\n            n += 2\n    return n\n").unwrap();
 }
 #[test]
 fn a_rest_arm_is_last_is_taken_and_loses_no_owner(){
@@ -92,8 +92,8 @@ fn a_rest_arm_is_last_is_taken_and_loses_no_owner(){
     assert!(rest("    match s:\n        _:\n            return 1\n        Empty:\n            return 0\n").contains("comes last"));
     assert!(rest("    match s:\n        Circle(a):\n            return a\n        Square(b):\n            return b\n        Empty:\n            return 0\n        _:\n            return 1\n").contains("never taken"));
     assert!(rest("    match s:\n        Empty:\n            return 0\n        _(x):\n            return 1\n").contains("holds no value"));
-    assert!(rest("    match move o:\n        None:\n            return 0\n        _:\n            return 1\n").contains("would lose the owner that `Some` holds"));
-    assert!(rest("    match move o:\n        None:\n            return 0\n        Some(_):\n            return 1\n").contains("would lose the owner"));
+    assert!(rest("    match o:\n        None:\n            return 0\n        _:\n            return 1\n").contains("would lose the owner that `Some` holds"));
+    assert!(rest("    match o:\n        None:\n            return 0\n        Some(_):\n            return 1\n").contains("would lose the owner"));
 }
 /// A failed operation can return the original non-null owner in one word.
 #[test]
@@ -103,29 +103,29 @@ type Held:
     cells: Box<U64>
 
 fn keep(boxed: Box<U64>) -> Result<(), Box<U64>>:
-    return Err(move boxed)
+    return Err(boxed)
 
 fn keep_record(held: Held) -> Result<(), Held>:
-    return Err(move held)
+    return Err(held)
 
 fn main(allocator: Allocator):
     let allocated: Result<Box<U64>, U64> = memory.try_box(&allocator, 7)
-    let Ok(boxed) = move allocated else Err(_):
+    let Ok(boxed) = allocated else Err(_):
         unreachable
-    match keep(move boxed):
+    match keep(boxed):
         Ok:
             unreachable
         Err(back):
-            let _ = memory.unbox(move back)
+            let _ = memory.unbox(back)
     let second: Result<Box<U64>, U64> = memory.try_box(&allocator, 8)
-    let Ok(wrapped) = move second else Err(_):
+    let Ok(wrapped) = second else Err(_):
         unreachable
-    match keep_record(Held(cells: move wrapped)):
+    match keep_record(Held(cells: wrapped)):
         Ok:
             unreachable
         Err(back):
-            let Held(cells) = move back
-            let _ = memory.unbox(move cells)
+            let Held(cells) = back
+            let _ = memory.unbox(cells)
 ").expect("compiles");
     assert!(!module.is_empty());
     assert_eq!(report.matches("\"representation\":\"zero-niche\"").count(), 2, "{report}");

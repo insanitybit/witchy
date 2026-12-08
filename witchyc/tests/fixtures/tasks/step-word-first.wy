@@ -13,9 +13,9 @@ fn evil(a: &mut Task, b: &mut Task) -> U64:
     return 9
 
 fn run_out(task: Task) -> U64:
-    var t = move task
-    var count: U64 = 0
-    var going = true
+    let mut t = task
+    let mut count: U64 = 0
+    let mut going = true
     while going:
         match t.step():
             Ok:
@@ -29,15 +29,15 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(one): Task = Task.spawn(&allocator, 4096, work, 1) else Err(back):
         return
     let Ok(two): Task = Task.spawn(&allocator, 4096, work, 2) else Err(back):
-        console.print_int(run_out(move one))
+        console.print_int(run_out(one))
         return
-    var t1 = move one
-    var t2 = move two
+    let mut t1 = one
+    let mut t2 = two
     let r = memory.step(&mut t1, evil(&mut t1, &mut t2))
     match r:
         Ok:
             console.line("finished")
         Err(token):
             console.print_int(token)
-    console.print_int(run_out(move t1))
-    console.print_int(run_out(move t2))
+    console.print_int(run_out(t1))
+    console.print_int(run_out(t2))

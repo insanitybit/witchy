@@ -14,7 +14,7 @@ fn second(pair: &Pair) -> &U64:
     return &(*pair).b
 
 fn main(console: Console<Write>):
-    var pair = Pair(Line(4), 5)
+    let mut pair = Pair(Line(4), 5)
     let seen = first(&pair)
     match seen:
         Dot:

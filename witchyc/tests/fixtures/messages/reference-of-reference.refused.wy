@@ -9,12 +9,12 @@ import hashmap
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(m): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(c):
         return
-    var totals = move m
+    let mut totals = m
     let Ok(l): String = String.new(&allocator) else Err(c):
         totals.discard()
         return
-    var line = move l
-    var bad: U64 = 0
+    let mut line = l
+    let mut bad: U64 = 0
     while true:
         line.clear()
         match input.read_line(&allocator, &mut line):
@@ -35,7 +35,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             Err(missing):
                 match name.to_string(&allocator):
                     Ok(owned):
-                        match totals.put(&allocator, move owned, amount):
+                        match totals.put(&allocator, owned, amount):
                             Ok:
                                 continue
                             Err(back):

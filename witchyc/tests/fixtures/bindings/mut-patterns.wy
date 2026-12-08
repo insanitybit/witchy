@@ -1,0 +1,32 @@
+// `mut` in a pattern makes what it binds a variable: in a match arm, a `let ... else`, and
+// a `let` that takes a record apart.
+import console
+import vec
+
+type Pair:
+    left: Vec<U64>
+    count: U64
+
+fn filled(allocator: &Allocator) -> Result<Vec<U64>, U64>:
+    return Vec.with_capacity(allocator, 4)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    match filled(&allocator):
+        Ok(mut items):
+            let _ = items.push_spare_mut(7)
+            console.print_int(items.len())
+        Err(code):
+            return Err(code)
+    let Ok(mut more): Vec<U64> = filled(&allocator) else Err(code):
+        return Err(code)
+    let _ = more.push_spare_mut(1)
+    let _ = more.push_spare_mut(2)
+    console.print_int(more.len())
+    let Pair(mut left, mut count) = Pair(more, 5)
+    count += 1
+    let _ = left.push_spare_mut(3)
+    console.print_int(left.len() + count)
+    let mut (a, b) = (1, 2)
+    a += b
+    console.print_int(a)
+    return Ok(())

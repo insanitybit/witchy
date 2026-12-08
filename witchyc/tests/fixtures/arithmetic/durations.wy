@@ -11,7 +11,7 @@ fn main(console: Console<Write>):
     if 1s < 2s && 2h > 90m && timeout == 30s:
         console.print_int(1)
     console.print_int(100ms.times(3).ms())
-    var waited = 0ms
+    let mut waited = 0ms
     for i in 0..4:
         waited += 250ms
     console.print_int(waited.ms())

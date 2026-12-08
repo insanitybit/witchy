@@ -32,14 +32,14 @@ impl<T> Pairs<T>:
         proof:
             auto
         let first: Result<Allocation<T>, U64> = memory.try_allocate(allocator, capacity)
-        match move first:
+        match first:
             Ok(keys):
                 let second: Result<Allocation<T>, U64> = memory.try_allocate(allocator, capacity)
-                match move second:
+                match second:
                     Ok(values):
-                        return Ok(Pairs(move keys, move values, 0, capacity))
+                        return Ok(Pairs(keys, values, 0, capacity))
                     Err(code):
-                        memory.release_allocation(move keys, capacity)
+                        memory.release_allocation(keys, capacity)
                         return Err(code)
             Err(code):
                 return Err(code)
@@ -76,12 +76,12 @@ impl<T> Pairs<T>:
         ensures memory.released(old(input.values))
         proof:
             auto
-        let Pairs(keys, values, length, capacity) = move input
-        var first = move keys
-        var second = move values
+        let Pairs(keys, values, length, capacity) = input
+        let mut first = keys
+        let mut second = values
         take_prefix(&mut first, length)
-        memory.release_allocation(move first, capacity)
-        memory.release_allocation(move second, capacity)
+        memory.release_allocation(first, capacity)
+        memory.release_allocation(second, capacity)
 
 // Empty the first `count` cells (as in wasm-vec.wy).
 fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
@@ -91,7 +91,7 @@ fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     ensures memory.unchanged_from(buffer, old(buffer), count)
     proof:
         auto
-    var index: U64 = 0
+    let mut index: U64 = 0
     while index < count:
         invariant index <= count
         invariant memory.empty_range(buffer, 0, index)
@@ -102,9 +102,9 @@ fn take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
 
 fn main(console: Console<Write>, allocator: Allocator):
     let made: Result<Pairs<U64>, U64> = Pairs.new(&allocator, 2)
-    match move made:
+    match made:
         Ok(start):
-            var pairs = move start
+            let mut pairs = start
             console.print_int(if pairs.push_mut(1, 10): 1 else: 0)
             console.print_int(if pairs.push_mut(2, 20): 1 else: 0)
             console.print_int(if pairs.push_mut(3, 30): 1 else: 0)

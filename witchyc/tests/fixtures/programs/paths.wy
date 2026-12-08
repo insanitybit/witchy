@@ -40,15 +40,15 @@ fn link(graph: &mut Vec<Vec<Edge>>, allocator: &Allocator, from: U64, to: U64, c
 
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let nodes: U64 = 6
-    var graph: Vec<Vec<Edge>> = Vec.with_capacity(allocator, 0)?
+    let mut graph: Vec<Vec<Edge>> = Vec.with_capacity(allocator, 0)?
     for node in 0..nodes:
         let edges: Vec<Edge> = match Vec.with_capacity(allocator, 0):
             Ok(empty):
-                move empty
+                empty
             Err(code):
                 graph.discard()
                 return Err(code)
-        match graph.push_mut(allocator, move edges):
+        match graph.push_mut(allocator, edges):
             Ok:
                 continue
             Err(back):
@@ -59,9 +59,9 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     if !linked:
         graph.discard()
         return Err(3)
-    var best: Vec<U64> = match Vec.with_capacity(allocator, nodes):
+    let mut best: Vec<U64> = match Vec.with_capacity(allocator, nodes):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             graph.discard()
             return Err(code)
@@ -71,9 +71,9 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
                 continue
             Err(back):
                 break
-    var heap: Heap<Item> = match Heap.new(allocator):
+    let mut heap: Heap<Item> = match Heap.new(allocator):
         Ok(empty):
-            move empty
+            empty
         Err(code):
             best.close()
             graph.discard()

@@ -56,7 +56,7 @@ fn sealed_ancestors_protect_explicit_reborrow_method_and_intrinsic_routes() {
     for client in [
         "fn tamper(v: &mut Gauge):\n    overwrite(&mut (*v).count)\n",
         "fn tamper(v: &mut Gauge):\n    relay(&mut (*v).count)\n",
-        "fn tamper(v: Gauge):\n    var own = v\n    overwrite(&mut own.count)\n",
+        "fn tamper(v: Gauge):\n    let mut own = v\n    overwrite(&mut own.count)\n",
         "fn tamper(v: &mut Holder):\n    overwrite(&mut (*v).vault.gauge.count)\n",
         "fn tamper(v: &mut Vault):\n    overwrite(&mut (*v).slots[0])\n",
         "fn tamper(v: &mut Vault):\n    (*v).gauge.reset()\n",
@@ -151,13 +151,13 @@ fn nested_sum_bindings_copies_calls_and_matches_keep_the_source_lent() {
         "    match wrap(&x):\n        Ok(inner):\n            x = 99\n            match inner:\n                Ok(item):\n                    return *item\n                Err(code):\n                    return code\n        Err(code):\n            return code\n",
     ] {
         refused(
-            &format!("{NESTED}fn run() -> U64:\n    var x: U64 = 41\n{statements}{MAIN}"),
+            &format!("{NESTED}fn run() -> U64:\n    let mut x: U64 = 41\n{statements}{MAIN}"),
             "this value is lent",
         );
     }
     refused(
         &format!(
-            "{NESTED}fn take(slot: &mut U64, value: Deep) -> U64:\n    return read(value)\n\nfn run() -> U64:\n    var x: U64 = 41\n    let found = wrap(&x)\n    return take(&mut x, found)\n{MAIN}"
+            "{NESTED}fn take(slot: &mut U64, value: Deep) -> U64:\n    return read(value)\n\nfn run() -> U64:\n    let mut x: U64 = 41\n    let found = wrap(&x)\n    return take(&mut x, found)\n{MAIN}"
         ),
         "this value is lent",
     );
@@ -165,10 +165,10 @@ fn nested_sum_bindings_copies_calls_and_matches_keep_the_source_lent() {
 
 #[test]
 fn nested_sums_preserve_parameter_origins_and_end_loans_after_last_use() {
-    checked(&format!("{NESTED}fn forward(value: &U64) -> Deep:\n    let held = pass(wrap(value))\n    return held\n\nfn unwrap(value: Deep) -> &U64:\n    match value:\n        Ok(inner):\n            match inner:\n                Ok(item):\n                    return item\n                Err(code):\n                    return unwrap(value)\n        Err(code):\n            return unwrap(value)\n\nfn run() -> U64:\n    var x: U64 = 41\n    let found = pass(wrap(&x))\n    let seen = read(found)\n    x = 99\n    return seen + x\n{MAIN}")).unwrap();
+    checked(&format!("{NESTED}fn forward(value: &U64) -> Deep:\n    let held = pass(wrap(value))\n    return held\n\nfn unwrap(value: Deep) -> &U64:\n    match value:\n        Ok(inner):\n            match inner:\n                Ok(item):\n                    return item\n                Err(code):\n                    return unwrap(value)\n        Err(code):\n            return unwrap(value)\n\nfn run() -> U64:\n    let mut x: U64 = 41\n    let found = pass(wrap(&x))\n    let seen = read(found)\n    x = 99\n    return seen + x\n{MAIN}")).unwrap();
     // The same frame cell is reused in the loop; every iteration's loan ends
     // before the next write, and matching through both sums keeps the origin.
-    checked(&format!("{NESTED}fn run() -> U64:\n    var x: U64 = 0\n    var total: U64 = 0\n    while x < 3:\n        let found = wrap(&x)\n        total += read(found)\n        x += 1\n    return total\n{MAIN}")).unwrap();
+    checked(&format!("{NESTED}fn run() -> U64:\n    let mut x: U64 = 0\n    let mut total: U64 = 0\n    while x < 3:\n        let found = wrap(&x)\n        total += read(found)\n        x += 1\n    return total\n{MAIN}")).unwrap();
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn wrap(value: &U64) -> Crown:
     );
     refused(
         &format!(
-            "{types}fn escape() -> Crown:\n    var x: U64 = 1\n    let held = wrap(&x)\n    x = 2\n    return held\n{MAIN}"
+            "{types}fn escape() -> Crown:\n    let mut x: U64 = 1\n    let held = wrap(&x)\n    x = 2\n    return held\n{MAIN}"
         ),
         "this value is lent",
     );
@@ -294,11 +294,11 @@ fn references_extracted_by_value_still_protect_the_callers_source() {
 "#;
     refused(
         &format!(
-            "{NESTED}{extract}fn run() -> U64:\n    var x: U64 = 41\n    let spare: U64 = 7\n    let held = extract(pass(wrap(&x)), &spare)\n    x = 99\n    return *held\n{MAIN}"
+            "{NESTED}{extract}fn run() -> U64:\n    let mut x: U64 = 41\n    let spare: U64 = 7\n    let held = extract(pass(wrap(&x)), &spare)\n    x = 99\n    return *held\n{MAIN}"
         ),
         "this value is lent",
     );
-    checked(&format!("{NESTED}{extract}fn run() -> U64:\n    var x: U64 = 41\n    let spare: U64 = 7\n    let held = extract(pass(wrap(&x)), &spare)\n    let seen = *held\n    x = 99\n    return seen + x\n{MAIN}")).unwrap();
+    checked(&format!("{NESTED}{extract}fn run() -> U64:\n    let mut x: U64 = 41\n    let spare: U64 = 7\n    let held = extract(pass(wrap(&x)), &spare)\n    let seen = *held\n    x = 99\n    return seen + x\n{MAIN}")).unwrap();
     // A reborrow follows the incoming referent, while the scalar carrier of
     // another variant is owned by this invocation and cannot escape.
     checked(&format!(
@@ -343,11 +343,11 @@ fn observe(value: View) -> U64:
 "#;
     refused(
         &format!(
-            "{library}fn close(buffer: Box<U64>) -> U64:\n    let held = wrap(&buffer)\n    let closed = memory.unbox(move buffer)\n    let seen = observe(held)\n    return closed\n{MAIN}"
+            "{library}fn close(buffer: Box<U64>) -> U64:\n    let held = wrap(&buffer)\n    let closed = memory.unbox(buffer)\n    let seen = observe(held)\n    return closed\n{MAIN}"
         ),
         "this value is lent",
     );
-    checked(&format!("{library}fn close(buffer: Box<U64>) -> U64:\n    let held = wrap(&buffer)\n    let seen = observe(held)\n    return memory.unbox(move buffer)\n{MAIN}")).unwrap();
+    checked(&format!("{library}fn close(buffer: Box<U64>) -> U64:\n    let held = wrap(&buffer)\n    let seen = observe(held)\n    return memory.unbox(buffer)\n{MAIN}")).unwrap();
 }
 
 #[test]

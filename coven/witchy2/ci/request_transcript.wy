@@ -36,15 +36,15 @@ pub fn request_message(request: &Json, token: &String, body_digest: &String, all
     let identity = digest_text(token.as_bytes(), allocator)?
     let result = with_identity(request, &identity, body_digest, allocator)
     identity.close()
-    return move result
+    return result
 
 fn with_identity(request: &Json, identity: &String, body_digest: &String, allocator: &Allocator) -> Result<String, U64>:
     let empty = String.with_capacity(allocator, 1024)?
-    var message = move empty
+    let mut message = empty
     if let Err(code) = encode_request(&mut message, request, identity, body_digest, allocator):
         message.close()
         return Err(code)
-    return Ok(move message)
+    return Ok(message)
 
 // All variable values have already been restricted to unescaped ASCII.
 // Emit the established wire format, including its member order and domain.

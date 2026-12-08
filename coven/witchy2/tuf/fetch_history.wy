@@ -9,12 +9,12 @@ pub fn read_fetch_history(source: &Dir<Read>, allocator: &Allocator) -> Result<S
         return Err(1)
     let opened = read_text_object(source, &path, 2113728, allocator)
     path.close()
-    match move opened:
+    match opened:
         Ok(wire):
             if wire.byte_len() == 0:
                 wire.close()
                 return Err(1)
-            return Ok(move wire)
+            return Ok(wire)
         Err(MissingObject):
             return String.new(allocator)
         Err(_):
@@ -70,16 +70,16 @@ pub fn parse_fetch_floor(wire: Span, allocator: &Allocator) -> Result<FetchFloor
     let parts = split_fetch_floor(wire)?
     let timestamp = parts.timestamp.to_string(allocator)?
     let parsed = parts.snapshot.to_string(allocator)
-    let Ok(snapshot): String = move parsed else Err(code):
+    let Ok(snapshot): String = parsed else Err(code):
         timestamp.close()
         return Err(code)
-    return Ok(FetchFloor(move timestamp, move snapshot))
+    return Ok(FetchFloor(timestamp, snapshot))
 
 impl FetchFloor:
     pub fn history(self: &FetchFloor) -> History:
         return Published(PreviousGeneration(&(*self).timestamp, &(*self).snapshot))
 
     pub fn close(self: FetchFloor):
-        let FetchFloor(timestamp, snapshot) = move self
+        let FetchFloor(timestamp, snapshot) = self
         timestamp.close()
         snapshot.close()

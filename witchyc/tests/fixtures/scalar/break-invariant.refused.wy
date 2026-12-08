@@ -6,8 +6,8 @@ fn first(n: U64) -> U64:
     ensures result <= n
     proof:
         auto
-    var seen: U64 = 0
-    var index: U64 = 0
+    let mut seen: U64 = 0
+    let mut index: U64 = 0
     while index < n:
         invariant seen <= index
         invariant index <= n

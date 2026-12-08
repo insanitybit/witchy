@@ -59,13 +59,13 @@ pub fn hash_bytes(bytes: &[U8]) -> U64:
     proof:
         auto
     let n = bytes.len()
-    var hash: U64 = 5381
-    var index: U64 = 0
+    let mut hash: U64 = 5381
+    let mut index: U64 = 0
     while n - index >= 6:
         invariant index <= n
         invariant hash < 4294967291
         // One step a statement, not one nested expression (the checker recurses on nesting).
-        var wide = hash * 33 + U8.to_u64(bytes[index])
+        let mut wide = hash * 33 + U8.to_u64(bytes[index])
         wide = wide * 33 + U8.to_u64(bytes[index + 1])
         wide = wide * 33 + U8.to_u64(bytes[index + 2])
         wide = wide * 33 + U8.to_u64(bytes[index + 3])
@@ -78,7 +78,7 @@ pub fn hash_bytes(bytes: &[U8]) -> U64:
     let remaining = n - index
     if remaining == 0:
         return hash
-    var tail = hash * 33 + U8.to_u64(bytes[index])
+    let mut tail = hash * 33 + U8.to_u64(bytes[index])
     if remaining == 1:
         return tail % 4294967291
     tail = tail * 33 + U8.to_u64(bytes[index + 1])
@@ -202,9 +202,9 @@ impl HashState:
     pub fn word(self: &mut HashState, word: U64, count: U64):
         match (*self).policy:
             Reference(seed):
-                var h = (*self).value % 4294967291
-                var rest = word
-                var left = count
+                let mut h = (*self).value % 4294967291
+                let mut rest = word
+                let mut left = count
                 if left > 8:
                     left = 8
                 while left > 0:
@@ -215,7 +215,7 @@ impl HashState:
             Constant:
                 return
             Fast(seed):
-                var left = count
+                let mut left = count
                 if left > 8:
                     left = 8
                 let filled = (*self).filled
@@ -233,9 +233,9 @@ impl HashState:
                     else:
                         (*self).filled = filled + left
                     return
-                var rest = low_bytes(word, left)
+                let mut rest = low_bytes(word, left)
                 while left > 0:
-                    var take = 8 - (*self).filled
+                    let mut take = 8 - (*self).filled
                     if take > left:
                         take = left
                     (*self).pending = (*self).pending | (low_bytes(rest, take) << ((*self).filled * 8))
@@ -254,7 +254,7 @@ impl HashState:
     pub fn bytes(self: &mut HashState, bytes: &[U8]):
         match (*self).policy:
             Reference(seed):
-                var h = (*self).value % 4294967291
+                let mut h = (*self).value % 4294967291
                 for index in 0..bytes.len():
                     h = (h * 33 + U8.to_u64(bytes[index])) % 4294967291
                 (*self).value = h
@@ -306,6 +306,6 @@ impl HashKey for Bool:
 
 // One key under `policy`.
 pub fn hash_key<K: Any + HashKey>(key: &K, policy: Policy) -> U64:
-    var state = HashState.start(policy)
+    let mut state = HashState.start(policy)
     key.feed(&mut state)
     return state.finish()

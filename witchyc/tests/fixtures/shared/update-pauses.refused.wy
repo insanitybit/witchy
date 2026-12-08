@@ -25,7 +25,7 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 65536, 4, fn() -> (): all(move own)):
+    match run_local(&allocator, 65536, 4, fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

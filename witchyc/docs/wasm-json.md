@@ -65,7 +65,7 @@ parser, with the same error codes; on an error every part already built is
 closed. `tests/fixtures/json/tree.wy` parses five inputs, three malformed, and
 takes each document apart.
 
-`Json` implements `Show`: `document.show(move out, &allocator)` appends compact
+`Json` implements `Show`: `document.show(out, &allocator)` appends compact
 JSON text, reading the document through a reference and escaping strings as
 JSON requires. `tests/fixtures/json/roundtrip.wy` and `roundtrip-escapes.wy`
 parse text, write the document back twice, and compare with the expected text.
@@ -116,7 +116,7 @@ impl FromJson for User:
     fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
         let id = field_u64(value, "id")?
         let name = field_string(value, "name", allocator)?
-        return Ok(User(id, move name))
+        return Ok(User(id, name))
 
 let text = to_json_text(&user, &allocator, 4096)?          // Result<String, JsonWriteError>
 let back: Result<User, JsonError> = from_json_text(&text, &allocator)

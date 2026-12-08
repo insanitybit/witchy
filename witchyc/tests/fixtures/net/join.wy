@@ -14,10 +14,10 @@ type Reader:
 
 // Reads until the other side finishes, and reports how much came.
 fn drain(reader: Reader) suspends:
-    let Reader(socket, made) = move reader
-    var buffer = move made
-    var total: U64 = 0
-    var more = true
+    let Reader(socket, made) = reader
+    let mut buffer = made
+    let mut total: U64 = 0
+    let mut more = true
     while more:
         match socket.read(buffer.as_mut_slice()):
             Ok(count):
@@ -36,19 +36,19 @@ fn reader(allocator: &Allocator, socket: Socket) -> Result<Task, U64>:
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 64, zero) else Err(code):
         socket.close()
         return Err(code)
-    match Task.spawn(allocator, 2048, drain, Reader(move socket, move buffer)):
+    match Task.spawn(allocator, 2048, drain, Reader(socket, buffer)):
         Ok(task):
-            return Ok(move task)
+            return Ok(task)
         Err(back):
-            let Reader(lost, bytes) = move back
+            let Reader(lost, bytes) = back
             lost.close()
             bytes.close()
             return Err(1)
 
 fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
-    match move made:
+    match made:
         Ok(task):
-            match tasks.push_spare_mut(move task):
+            match tasks.push_spare_mut(task):
                 Ok:
                     return
                 Err(back):
@@ -57,7 +57,7 @@ fn keep(tasks: &mut Vec<Task>, made: Result<Task, U64>):
             return
 
 fn close_tasks(tasks: Vec<Task>):
-    var left = move tasks
+    let mut left = tasks
     while left.len() > 0:
         match left.take_last_mut():
             Ok(task):
@@ -69,9 +69,9 @@ fn close_tasks(tasks: Vec<Task>):
 // Both connections at once: a reader task for each, made by `main` (a task cannot share
 // main's allocator), joined.
 fn both(readers: Vec<Task>) suspends:
-    var tasks = move readers
+    let mut tasks = readers
     let joined = join(tasks.as_mut_slice())
-    close_tasks(move tasks)
+    close_tasks(tasks)
 
 fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Allocator):
     let Ok(one): Socket = net.connect("127.0.0.1:47613") else Err(error):
@@ -96,25 +96,25 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         one.close()
         two.close()
         return
-    var readers = move made
-    keep(&mut readers, reader(&allocator, move first))
-    keep(&mut readers, reader(&allocator, move second))
+    let mut readers = made
+    keep(&mut readers, reader(&allocator, first))
+    keep(&mut readers, reader(&allocator, second))
     let Ok(waited): Waiting = Waiting.new(&allocator, &listener) else Err(code):
-        close_tasks(move readers)
+        close_tasks(readers)
         one.close()
         two.close()
         return
-    var waiting = move waited
-    let Ok(task): Task = Task.spawn(&allocator, 4096, both, move readers) else Err(back):
-        close_tasks(move back)
+    let mut waiting = waited
+    let Ok(task): Task = Task.spawn(&allocator, 4096, both, readers) else Err(back):
+        close_tasks(back)
         one.close()
         two.close()
         waiting.close()
         return
     // Both readers wait; `both` waits on the two of them.
-    var reported: U64 = 0
-    var finished: U64 = 0
-    match waiting.start(&allocator, move task):
+    let mut reported: U64 = 0
+    let mut finished: U64 = 0
+    match waiting.start(&allocator, task):
         Ok(started):
             reported += started.reported
             finished += started.finished
@@ -130,7 +130,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     two.close()
     // Rounds until the second reader has finished (one or two: a short read may be followed by
     // a "nothing yet" before the end shows); `both` then waits on the first alone.
-    var rounds: U64 = 0
+    let mut rounds: U64 = 0
     while reported < 3 && rounds < 5:
         let round = waiting.step_ready(&allocator, &listener)
         reported += round.reported

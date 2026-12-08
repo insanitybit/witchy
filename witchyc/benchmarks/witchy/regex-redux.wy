@@ -5,11 +5,11 @@ import vec
 
 fn accepts(pattern: &[U8], start: U64, end: U64, byte: U8) -> Bool:
     if pattern[start] == '[':
-        var at = start + 1
+        let mut at = start + 1
         let negated = pattern[at] == '^'
         if negated:
             at += 1
-        var present = false
+        let mut present = false
         while at + 1 < end:
             if pattern[at] == byte:
                 present = true
@@ -23,7 +23,7 @@ fn accepts(pattern: &[U8], start: U64, end: U64, byte: U8) -> Bool:
 fn sequence(input: &[U8], from: U64, pattern: &[U8], start: U64, end: U64) -> Result<U64, U64>:
     if start == end:
         return Ok(from)
-    var next = start + 1
+    let mut next = start + 1
     if pattern[start] == '[':
         while next < end && pattern[next] != ']':
             next += 1
@@ -33,7 +33,7 @@ fn sequence(input: &[U8], from: U64, pattern: &[U8], start: U64, end: U64) -> Re
     else if pattern[start] == '\\':
         next += 1
     if next < end && (pattern[next] == '*' || pattern[next] == '+'):
-        var limit = from
+        let mut limit = from
         while limit < input.len() && accepts(pattern, start, next, input[limit]):
             limit += 1
         let minimum = if pattern[next] == '+':
@@ -54,8 +54,8 @@ fn sequence(input: &[U8], from: U64, pattern: &[U8], start: U64, end: U64) -> Re
     return sequence(input, from + 1, pattern, next, end)
 
 fn match_at(input: &[U8], from: U64, pattern: &[U8]) -> Result<U64, U64>:
-    var start: U64 = 0
-    var at: U64 = 0
+    let mut start: U64 = 0
+    let mut at: U64 = 0
     while at < pattern.len():
         let byte = pattern[at]
         if byte == '\\':
@@ -79,8 +79,8 @@ fn match_at(input: &[U8], from: U64, pattern: &[U8]) -> Result<U64, U64>:
     return sequence(input, from, pattern, start, pattern.len())
 
 fn count(console: &Console<Write>, input: &[U8], pattern: &str):
-    var at: U64 = 0
-    var found: U64 = 0
+    let mut at: U64 = 0
+    let mut found: U64 = 0
     while at < input.len():
         match match_at(input, at, pattern.as_bytes()):
             Ok(end):
@@ -95,8 +95,8 @@ fn count(console: &Console<Write>, input: &[U8], pattern: &str):
 fn replace(allocator: &Allocator, input: &[U8], pattern: &str, replacement: &str) -> Result<Vec<U8>, U64>:
     let Ok(made): Vec<U8> = Vec.with_capacity(allocator, input.len()) else Err(code):
         return Err(code)
-    var output = move made
-    var at: U64 = 0
+    let mut output = made
+    let mut at: U64 = 0
     while at < input.len():
         match match_at(input, at, pattern.as_bytes()):
             Ok(end):
@@ -110,25 +110,25 @@ fn replace(allocator: &Allocator, input: &[U8], pattern: &str, replacement: &str
                     output.close()
                     return Err(1)
                 at += 1
-    return Ok(move output)
+    return Ok(output)
 
 fn substitutions(allocator: &Allocator, input: &[U8]) -> Result<U64, U64>:
     let first = replace(allocator, input, "tHa[Nt]", "<4>")?
     let second_result = replace(allocator, first.as_slice(), "aND|caN|Ha[DS]|WaS", "<3>")
     first.close()
-    let Ok(second): Vec<U8> = move second_result else Err(code):
+    let Ok(second): Vec<U8> = second_result else Err(code):
         return Err(code)
     let third_result = replace(allocator, second.as_slice(), "a[NSt]|BY", "<2>")
     second.close()
-    let Ok(third): Vec<U8> = move third_result else Err(code):
+    let Ok(third): Vec<U8> = third_result else Err(code):
         return Err(code)
     let fourth_result = replace(allocator, third.as_slice(), "<[^>]*>", "|")
     third.close()
-    let Ok(fourth): Vec<U8> = move fourth_result else Err(code):
+    let Ok(fourth): Vec<U8> = fourth_result else Err(code):
         return Err(code)
     let fifth_result = replace(allocator, fourth.as_slice(), "\\|[^|][^|]*\\|", "-")
     fourth.close()
-    let Ok(fifth): Vec<U8> = move fifth_result else Err(code):
+    let Ok(fifth): Vec<U8> = fifth_result else Err(code):
         return Err(code)
     let length = fifth.len()
     fifth.close()
@@ -137,8 +137,8 @@ fn substitutions(allocator: &Allocator, input: &[U8]) -> Result<U64, U64>:
 fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 16384) else Err(code):
         return
-    var raw = move made
-    var reading = true
+    let mut raw = made
+    let mut reading = true
     while reading:
         match input.read_byte():
             Ok(byte):
@@ -151,7 +151,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     // (>[^\n]+)? followed by newline is equivalent to these two alternatives.
     let cleaned_result = replace(&allocator, raw.as_slice(), ">[^\n]+\n|\n", "")
     raw.close()
-    let Ok(cleaned): Vec<U8> = move cleaned_result else Err(code):
+    let Ok(cleaned): Vec<U8> = cleaned_result else Err(code):
         return
     let bytes = cleaned.as_slice()
     count(&console, bytes, "agggtaaa|tttaccct")

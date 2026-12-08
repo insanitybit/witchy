@@ -15,7 +15,7 @@ fn apart(a: Span, b: Span) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
         return
-    var s = move made
+    let mut s = made
     let _ = s.push_text(&allocator, "hello")
     console.print_int(apart(s.span(), s.span()))
     s.close()

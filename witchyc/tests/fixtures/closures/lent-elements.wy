@@ -9,15 +9,15 @@ import vec
 fn word(allocator: &Allocator, text: Text) -> String:
     let Ok(made): String = String.new(allocator) else Err(code):
         unreachable
-    var built = move made
+    let mut built = made
     if let Err(_) = built.push_text(allocator, text):
         unreachable
-    return move built
+    return built
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
-    var words = move made
+    let mut words = made
     for text in ["apple", "kiwi", "banana", "fig"]:
         match words.push_mut(&allocator, word(&allocator, *text)):
             Ok:

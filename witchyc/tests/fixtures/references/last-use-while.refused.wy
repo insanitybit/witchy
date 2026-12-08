@@ -7,9 +7,9 @@ fn first(pair: &Pair) -> &U64:
     return &(*pair).a
 
 fn main(console: Console<Write>):
-    var pair = Pair(4, 5)
+    let mut pair = Pair(4, 5)
     let seen = first(&pair)
-    var n: U64 = 0
+    let mut n: U64 = 0
     while *seen > n:
         pair.a = 0
         n += 1

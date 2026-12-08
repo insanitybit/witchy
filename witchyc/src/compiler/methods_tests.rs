@@ -1,6 +1,6 @@
 //! Methods: `impl` blocks, receivers, and what each refusal says.
 use crate::diagnostic::Diagnostic;
-const TYPES:&str="type Counter:\n    count: U64\n\ntype Holder:\n    data: Box<U8>\n\ntype Pair<T>:\n    first: T\n    second: T\n\nimpl Counter:\n    fn new() -> Counter:\n        return Counter(0)\n\n    fn value(self: &Counter) -> U64:\n        return (*self).count\n\n    fn bump(self: &mut Counter):\n        (*self).count = (*self).count + 1\n\n    fn twice(self: &mut Counter):\n        self.bump()\n        self.bump()\n\nimpl Holder:\n    fn open(self: Holder) -> Box<U8>:\n        return move self.data\n\nimpl<T> Pair<T>:\n    fn swap(self: Pair<T>) -> Pair<T>:\n        return Pair(self.second, self.first)\n\n    fn head(self: &Pair<T>) -> T:\n        return (*self).first\n\n";
+const TYPES:&str="type Counter:\n    count: U64\n\ntype Holder:\n    data: Box<U8>\n\ntype Pair<T>:\n    first: T\n    second: T\n\nimpl Counter:\n    fn new() -> Counter:\n        return Counter(0)\n\n    fn value(self: &Counter) -> U64:\n        return (*self).count\n\n    fn bump(self: &mut Counter):\n        (*self).count = (*self).count + 1\n\n    fn twice(self: &mut Counter):\n        self.bump()\n        self.bump()\n\nimpl Holder:\n    fn open(self: Holder) -> Box<U8>:\n        return self.data\n\nimpl<T> Pair<T>:\n    fn swap(self: Pair<T>) -> Pair<T>:\n        return Pair(self.second, self.first)\n\n    fn head(self: &Pair<T>) -> T:\n        return (*self).first\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let syntax=super::methods::lift(crate::parser::parse(&source)?)?;
@@ -9,7 +9,7 @@ fn checked(rest:&str)->Result<(),Diagnostic>{
 fn refused(rest:&str)->String{checked(rest).expect_err(rest).message.to_string()}
 #[test]
 fn a_receiver_is_lent_moved_or_copied_as_the_method_asks(){
-    checked("fn run() -> U64:\n    var counter = Counter.new()\n    counter.bump()\n    counter.twice()\n    return counter.value()\n").unwrap();
+    checked("fn run() -> U64:\n    let mut counter = Counter.new()\n    counter.bump()\n    counter.twice()\n    return counter.value()\n").unwrap();
     checked("fn run(pair: Pair<U64>) -> U64:\n    let swapped = pair.swap()\n    return swapped.head() + pair.head()\n").unwrap();
     checked("fn run(counter: &mut Counter) -> U64:\n    counter.bump()\n    return counter.value()\n").unwrap();
     checked("fn run(holder: Holder) -> Box<U8>:\n    return holder.open()\n").unwrap();
@@ -41,6 +41,6 @@ fn a_copy_value_with_no_name_is_borrowed_where_it_is_written(){
 }
 #[test]
 fn a_borrowed_temporary_is_shared_and_copy(){
-    assert!(refused("fn bump(value: &mut U64):\n    *value += 1\n\nfn run():\n    bump(&mut 3)\n").contains("bind it with `var`"));
-    assert!(refused("fn run():\n    Counter(1).bump()\n").contains("bind it with `var`"));
+    assert!(refused("fn bump(value: &mut U64):\n    *value += 1\n\nfn run():\n    bump(&mut 3)\n").contains("bind it with `let mut`"));
+    assert!(refused("fn run():\n    Counter(1).bump()\n").contains("bind it with `let mut`"));
 }

@@ -1,1 +1,1 @@
-bind the value with `var` first and lend that
+bind the value with `let mut` first and lend that

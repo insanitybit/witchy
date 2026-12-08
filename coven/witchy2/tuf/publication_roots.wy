@@ -13,16 +13,16 @@ pub fn publication_root(repo: Repository, initial: &String, pin: &[U8; 48], rese
         return Err(error)
     let staged = stage_initial(repo, &path, initial, pin, reserved, allocator)
     path.close()
-    let Ok(root): TrustedRoot = move staged else Err(error):
+    let Ok(root): TrustedRoot = staged else Err(error):
         return Err(error)
-    return advance_after_initial(repo, move root, reserved, allocator)
+    return advance_after_initial(repo, root, reserved, allocator)
 
 fn advance_after_initial(repo: Repository, root: TrustedRoot, reserved: &[U8], allocator: &Allocator) -> Result<TrustedRoot, PublicationError>:
     let counts = latest_root(repo, allocator)
     let Ok(latest): U64 = counts else Err(error):
         root.close()
         return Err(error)
-    return advance_roots(repo, move root, latest, reserved, allocator)
+    return advance_roots(repo, root, latest, reserved, allocator)
 
 fn latest_root(repo: Repository, allocator: &Allocator) -> Result<U64, PublicationError>:
     let from_incoming = count_roots(repo.incoming, allocator)?
@@ -40,7 +40,7 @@ fn stage_initial(repo: Repository, path: &String, initial: &String, pin: &[U8; 4
     if let Err(error) = stage_object(repo.spool, path, initial):
         root.close()
         return Err(error)
-    return Ok(move root)
+    return Ok(root)
 
 fn check_initial(repo: Repository, path: &String, initial: &String, allocator: &Allocator) -> Result<(), PublicationError>:
     compare_published(repo.incoming, path, initial, metadata_limit(Root), allocator)?
@@ -48,11 +48,11 @@ fn check_initial(repo: Repository, path: &String, initial: &String, allocator: &
 
 fn count_roots(dir: &Dir<Read>, allocator: &Allocator) -> Result<U64, PublicationError>:
     let opened = dir.dir("metadata")
-    match move opened:
+    match opened:
         Ok(folder):
             let listing = folder.list(allocator)
             folder.close()
-            let Ok(names): String = move listing else Err(error):
+            let Ok(names): String = listing else Err(error):
                 return Err(InvalidRootChain)
             let latest = last_root(names.span())
             names.close()
@@ -63,7 +63,7 @@ fn count_roots(dir: &Dir<Read>, allocator: &Allocator) -> Result<U64, Publicatio
             return Err(InvalidRootChain)
 
 pub fn last_root(names: Span) -> Result<U64, PublicationError>:
-    var latest: U64 = 1
+    let mut latest: U64 = 1
     let lines = names.lines()
     for line in lines:
         if line.ends_with_text(".root.json/"):
@@ -81,30 +81,30 @@ pub fn last_root(names: Span) -> Result<U64, PublicationError>:
     return Ok(latest)
 
 fn advance_roots(repo: Repository, used: TrustedRoot, latest: U64, reserved: &[U8], allocator: &Allocator) -> Result<TrustedRoot, PublicationError>:
-    var current = move used
+    let mut current = used
     for version in 2..latest + 1:
         let next = read_next(repo, &current, version, reserved, allocator)
         current.close()
-        let Ok(root): TrustedRoot = move next else Err(error):
+        let Ok(root): TrustedRoot = next else Err(error):
             return Err(error)
-        current = move root
-    return Ok(move current)
+        current = root
+    return Ok(current)
 
 fn read_next(repo: Repository, current: &TrustedRoot, version: U64, reserved: &[U8], allocator: &Allocator) -> Result<TrustedRoot, PublicationError>:
     let path = metadata_path(allocator, version, "root")?
     let result = advance_from_file(repo, current, &path, reserved, allocator)
     path.close()
-    return move result
+    return result
 
 fn advance_from_file(repo: Repository, current: &TrustedRoot, path: &String, reserved: &[U8], allocator: &Allocator) -> Result<TrustedRoot, PublicationError>:
     let bytes = read_immutable(repo, path, metadata_limit(Root), allocator)?
     let next = advance_with_bytes(repo, current, path, &bytes, reserved, allocator)
     bytes.close()
-    return move next
+    return next
 
 fn advance_with_bytes(repo: Repository, current: &TrustedRoot, path: &String, bytes: &String, reserved: &[U8], allocator: &Allocator) -> Result<TrustedRoot, PublicationError>:
     let advanced = current.advance(bytes, allocator)
-    let Ok(root): TrustedRoot = move advanced else Err(error):
+    let Ok(root): TrustedRoot = advanced else Err(error):
         return Err(InvalidRootChain)
     if let Err(error) = root.check_reserved(reserved, allocator):
         root.close()
@@ -112,4 +112,4 @@ fn advance_with_bytes(repo: Repository, current: &TrustedRoot, path: &String, by
     if let Err(error) = stage_object(repo.spool, path, bytes):
         root.close()
         return Err(error)
-    return Ok(move root)
+    return Ok(root)

@@ -7,18 +7,18 @@ fn finish_immediately(input: U64) suspends:
 fn fill(allocator: &Allocator) -> Vec<Task>:
     let Ok(empty): Vec<Task> = Vec.with_capacity(allocator, 65) else Err(code):
         unreachable
-    var workers = move empty
+    let mut workers = empty
     for index in 0..65:
         let Ok(worker): Task = Task.spawn(allocator, 1024, finish_immediately, index) else Err(input):
             unreachable
-        if let Err(back) = workers.push_spare_mut(move worker):
+        if let Err(back) = workers.push_spare_mut(worker):
             back.close()
             unreachable
-    return move workers
+    return workers
 
 fn main(console: Console<Write>, allocator: Allocator):
     for run in 0..2:
-        var workers = fill(&allocator)
+        let mut workers = fill(&allocator)
         console.print_int(workers.len())
         for index in 0..workers.len():
             let task = &mut workers[index]

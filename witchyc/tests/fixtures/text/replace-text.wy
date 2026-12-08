@@ -7,7 +7,7 @@ import text
 fn show(console: &Console<Write>, allocator: &Allocator, input: Text, needle: &str, replacement: &str):
     let Ok(made): String = String.new(allocator) else Err(e):
         return
-    var source = move made
+    let mut source = made
     if let Err(_) = source.push_text(allocator, input):
         source.close()
         return

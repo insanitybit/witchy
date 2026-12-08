@@ -10,10 +10,10 @@ fn keep(text: String) -> U64:
     return count
 
 fn work(allocator: &Allocator, number: U64) -> Result<U64, U64>:
-    using var text = String.new(allocator)?:
+    using mut text = String.new(allocator)?:
         if let Err(_) = text.push_u64(allocator, number):
             return Err(1)
-        let count = keep(move text)
+        let count = keep(text)
         if count > 2:
             return Ok(count * 10)
         return Ok(count)

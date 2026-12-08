@@ -7,7 +7,7 @@ nopanic fn finish<T: Any>(slot: Slot<T>):
     ensures memory.released(old(slot.data))
     proof:
         auto
-    memory.release_allocation(move slot.data, 1)
+    memory.release_allocation(slot.data, 1)
     unreachable
 
 fn main():

@@ -6,35 +6,35 @@ import vec
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<String> = Vec.with_capacity(&allocator, 0) else Err(code):
         return
-    var names = move made
+    let mut names = made
     for i in 0..200000:
         let made_name: Result<String, U64> = String.new(&allocator)
-        match move made_name:
+        match made_name:
             Ok(name):
-                match names.push(&allocator, move name):
+                match names.push(&allocator, name):
                     Ok(grown):
-                        names = move grown
+                        names = grown
                     Err(back):
                         console.line("full")
-                        let VecPushError(vector, item) = move back
+                        let VecPushError(vector, item) = back
                         item.close()
-                        names = move vector
+                        names = vector
                         break
             Err(code):
                 console.line("no room")
                 break
     console.print_int(names.len())
-    finish(move names)
+    finish(names)
 
 // A Vec of owners is released once it is empty: `try_release` hands it back if it is not.
 fn finish(names: Vec<String>):
-    var rest = move names
+    let mut rest = names
     drain(&mut rest)
     match rest.try_release():
         Ok:
             return
         Err(stuck):
-            finish(move stuck)
+            finish(stuck)
 
 fn drain(names: &mut Vec<String>):
     while names.len() > 0:

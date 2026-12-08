@@ -52,13 +52,13 @@ fn reply(output: &Console<Write>, arguments: &Args, body: &File<Read>, allocator
         return Err(1)
     let head = build_head(status, media, length, policy.span(), allocator)
     policy.close()
-    let Ok(wire): String = move head else Err(reason):
+    let Ok(wire): String = head else Err(reason):
         return Err(reason)
     let scratch: Result<Vec<U8>, U64> = Vec.filled(allocator, 4096, 0)
-    let Ok(initial): Vec<U8> = move scratch else Err(reason):
+    let Ok(initial): Vec<U8> = scratch else Err(reason):
         wire.close()
         return Err(reason)
-    var buffer = move initial
+    let mut buffer = initial
     output.write_string(&wire)
     wire.close()
     let sent = send_body(output, body, length, &mut buffer)
@@ -68,21 +68,21 @@ fn reply(output: &Console<Write>, arguments: &Args, body: &File<Read>, allocator
 fn build_head(status: U64, media: Text, length: U64, policy: Span, allocator: &Allocator) -> Result<String, U64>:
     let Ok(initial): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(1)
-    var fields = move initial
+    let mut fields = initial
     let result = response_head(&mut fields, status, media, length, policy, allocator)
     fields.close()
-    return move result
+    return result
 
 fn response_head(fields: &mut ResponseHeaders, status: U64, media: Text, length: U64, policy: Span, allocator: &Allocator) -> Result<String, U64>:
     if !policy.is_empty():
         let empty = String.with_capacity(allocator, 128)?
-        var scratch = move empty
+        let mut scratch = empty
         let added = add_web_fields(fields, &mut scratch, policy, allocator)
         scratch.close()
         added?
     let Ok(head): String = http.response_head_for_version(allocator, ResponseHttp10, status, media, length, fields) else Err(reason):
         return Err(1)
-    return Ok(move head)
+    return Ok(head)
 
 fn add_web_fields(fields: &mut ResponseHeaders, scratch: &mut String, policy: Span, allocator: &Allocator) -> Result<(), U64>:
     add_common_fields(fields, scratch, allocator)?
@@ -95,7 +95,7 @@ fn add_web_fields(fields: &mut ResponseHeaders, scratch: &mut String, policy: Sp
     return Ok(())
 
 fn send_body(output: &Console<Write>, body: &File<Read>, length: U64, scratch: &mut Vec<U8>) -> Result<(), U64>:
-    var remaining = length
+    let mut remaining = length
     while remaining > 0:
         let take = if remaining < scratch.len(): remaining else: scratch.len()
         let count = body.read_some(scratch.as_mut_slice().part(0, take))

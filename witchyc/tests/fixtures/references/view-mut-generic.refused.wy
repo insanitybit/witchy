@@ -8,6 +8,6 @@ fn put<T>(slot: &mut T, value: T):
     *slot = value
 fn main():
     let p = Point(1)
-    var s = Seen(&p, 1)
+    let mut s = Seen(&p, 1)
     let q = Point(2)
     put(&mut s, Seen(&q, 2))

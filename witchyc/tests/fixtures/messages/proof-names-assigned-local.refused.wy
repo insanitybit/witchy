@@ -6,8 +6,8 @@ fn sum(n: U64) -> U64:
     ensures true
     proof:
         auto
-    var total: U64 = 0
-    var i: U64 = 0
+    let mut total: U64 = 0
+    let mut i: U64 = 0
     while i < n:
         invariant i <= n
         total = total * 3 + i

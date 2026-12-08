@@ -4,10 +4,10 @@ import console
 import float
 
 fn product(a: &[[F64; 3]; 3], b: &[[F64; 3]; 3]) -> [[F64; 3]; 3]:
-    var out: [[F64; 3]; 3] = [[0.0; 3]; 3]
+    let mut out: [[F64; 3]; 3] = [[0.0; 3]; 3]
     for i in 0..3:
         for j in 0..3:
-            var sum = 0.0
+            let mut sum = 0.0
             for k in 0..3:
                 sum += a[i][k] * b[k][j]
             out[i][j] = sum
@@ -33,7 +33,7 @@ fn show(console: &Console<Write>, m: &[[F64; 3]; 3]):
 fn main(console: Console<Write>):
     let a: [[F64; 3]; 3] = [[2.0, 0.0, 1.0], [1.0, 3.0, 2.0], [1.0, 1.0, 2.0]]
     let b: [[F64; 3]; 3] = [[1.0, 2.0, 0.0], [0.0, 1.0, 4.0], [5.0, 0.0, 1.0]]
-    var c = product(&a, &b)
+    let mut c = product(&a, &b)
     show(&console, &c)
     transpose(&mut c)
     show(&console, &c)

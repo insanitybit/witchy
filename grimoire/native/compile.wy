@@ -4,10 +4,10 @@ import string
 import "diagnostics.wy"
 
 fn show_result(result: Result<Run, ExecError>, err: &Stderr) -> Result<(), U64>:
-    let Ok(done): Run = move result else Err(_):
+    let Ok(done): Run = result else Err(_):
         err.line("could not execute the native Witchy compiler")
         return Err(1)
-    var next = done.raw_err_byte()
+    let mut next = done.raw_err_byte()
     while next < 256:
         err.print_byte(U8.truncate(next))
         next = done.raw_err_byte()
@@ -17,9 +17,9 @@ fn show_result(result: Result<Run, ExecError>, err: &Stderr) -> Result<(), U64>:
     return Err(code)
 
 fn option(allocator: &Allocator, key: &str, value: &str) -> Result<String, U64>:
-    using var arg: String = String.from_str(allocator, key)?:
+    using mut arg: String = String.from_str(allocator, key)?:
         arg.push_text(allocator, value)?
-        return Ok(move arg)
+        return Ok(arg)
 
 fn build_command(exec: &Exec, allocator: &Allocator, sdk: &str, entry: &str, output: &str, manifest: &str, snapshot: &str) -> Result<Command, U64>:
     using manifest_arg: String = option(allocator, "--manifest=", manifest)?:
@@ -34,5 +34,5 @@ pub fn native_build(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir<W
         cwd.close()
         return Err(code)
     if frozen:
-        return show_result(command.arg("--frozen-packages").cwd_writable(move cwd).run(), err)
-    return show_result(command.cwd_writable(move cwd).run(), err)
+        return show_result(command.arg("--frozen-packages").cwd_writable(cwd).run(), err)
+    return show_result(command.cwd_writable(cwd).run(), err)

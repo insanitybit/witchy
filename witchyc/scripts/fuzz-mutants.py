@@ -4,7 +4,7 @@
     python3 scripts/fuzz-mutants.py COMPILER OUT_DIR COUNT [SEED]
 
 Each mutant: one to three of deleting a line, duplicating one, a small textual swap (`&` and
-`&mut`, `move`, operators, `let`/`var`, `Ok`/`Err`, quotes and `${...}` braces, ...), a changed number, or a line spliced from
+`&mut`, `move`, operators, `let`/`let mut`, `Ok`/`Err`, quotes and `${...}` braces, ...), a changed number, or a line spliced from
 another fixture at the same indentation. It is compiled with `wasm-traps`, which checks and lowers
 to IR without proving. A panic, or an exit code other than 0 or 1, is kept in OUT_DIR/crash with
 the compiler's output; a run over 20 s is kept as a timeout. Relative imports are made absolute.

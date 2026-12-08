@@ -10,8 +10,8 @@ gen fn above<T>(items: &Vec<T>, limit: U64) -> U64:
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.filled(&allocator, 5, 9) else Err(code):
         return
-    var v = move made
-    var total: U64 = 0
+    let mut v = made
+    let mut total: U64 = 0
     for i in above(&v, 2):
         total += i
     console.print_int(total)

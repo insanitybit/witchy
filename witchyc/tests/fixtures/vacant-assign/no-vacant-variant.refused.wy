@@ -9,7 +9,7 @@ type Shelf<T>:
     slot: Either<T>
 
 fn put<T: Any>(shelf: &mut Shelf<T>, item: T):
-    (*shelf).slot = Left(move item)
+    (*shelf).slot = Left(item)
 
 fn main(out: Console<Write>):
     out.print_int(1)
