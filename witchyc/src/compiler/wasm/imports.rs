@@ -71,9 +71,8 @@ impl Host {
     pub(super) fn imported(self) -> bool { !matches!(self, Self::Task | Self::Stderr) }
     /// The number the family's authorizer takes for this root: a directory's right, or 3 and 4
     /// for the granted file to read and the granted file to write; 1 for the granted listening
-    /// address, which shares the network family with `Net`; 2 for the one connection an
-    /// instance of a per-connection program is started for (`main(connection: Socket)`).
-    pub(super) fn code(self) -> u64 { match self { Self::Dir(right) => open_right(right), Self::File(Right::Read) => 3, Self::File(Right::Write) => 4, Self::Listener => 1, Self::Socket => 2, _ => 0 } }
+    /// address, which shares the network family with `Net`.
+    pub(super) fn code(self) -> u64 { match self { Self::Dir(right) => open_right(right), Self::File(Right::Read) => 3, Self::File(Right::Write) => 4, Self::Listener => 1, _ => 0 } }
     pub(super) fn authorizer_operand(self, grant: EntryGrant) -> u64 {
         match grant {
             EntryGrant::Default => self.code(),

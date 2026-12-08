@@ -108,8 +108,7 @@ linked regular file. A Wasm build refuses `Stderr`.
 A native `main` may return `Result<(), U64>`. `Ok(())` exits with status 0.
 `Err(code)` exits with `code` in the range 1 through 99, or status 1 for any
 other value. Output is flushed after a normal return. A unit entry returns
-status 0 on normal completion. A per-connection entry's failure ends that
-connection while the supervisor continues serving. WebAssembly's entry
+status 0 on normal completion. WebAssembly's entry
 continues to require unit.
 
 ## Compiler checks
@@ -216,9 +215,7 @@ checked `main`, before proof work:
   for group or other users and no access ACL. It opens the path without
   following symbolic links.
 - `[launch]` siblings: `[limits]` carries `deadline-ms`, `heap-bytes`, `output-bytes`, `input-bytes`,
-  `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes`, `exec-deadline-ms`, and for a socket-entry server
-  `connections`, `waiting-connections`, `connection-deadline-ms`, `net-bytes-per-connection`,
-  `output-bytes-per-connection`, `fs-bytes-per-connection` and `fs-entries-per-connection`.
+  `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes` and `exec-deadline-ms`.
   The manifest fixes these limits and `native-plan` shows them during review.
   For an `Allocator` grant, `heap-bytes` bounds live guest allocations per process
   from 0 to 512 MiB and returns released bytes to the budget. The default is 512 MiB.
@@ -229,42 +226,24 @@ checked `main`, before proof work:
 - An optional argument is `required = false` with `default = SOURCE` (a fixed absolute path,
   home or cwd source); when it is absent, its grant is resolved from that source under the same
   `within`. Only path arguments have defaults: a missing descriptor refuses the launch.
-- A `Socket` or `Listener` grant can take its loopback address from a declared
+- A server takes the `Listener` (`[listen] NAME = "HOST:PORT"`) and accepts its own
+  connections in one sandboxed process, with its other grants beside it. Every budget and the
+  deadline are the run's. A trap ends the service.
+- A `Listener` grant can take its loopback address from a declared
   `type = "endpoint"` argument with `[listen] NAME = { from = "arg", name = ARG }`.
   The native launcher requires `127.0.0.1:PORT` or `[::1]:PORT`, with a decimal port
   from 1 through 65535 and no leading zeros.
-  On a `Socket` entry with no `Console<Write>`, add `ready-stdout = true` to the
-  grant to receive exactly `READY\n` after the supervisor binds and prepares the listener.
-- `main(connection: Socket, ...)` is `[listen] connection = "HOST:PORT"`: one sandboxed worker
-  per connection, with directory grants, `File<Read>`, `Console<Read>`, `Console<Write>`, `Net`,
-  `Exec`, Allocator, Clock, Rand, Args, Env and user capabilities beside it. Each worker is
-  forked from a supervisor that never runs guest code, with a broker of its own forked from the
-  same supervisor, so nothing one connection did is in the next one's memory or descriptors:
-  - `File<Read>` is read whole at launch (run-wide `fs-bytes` pays for it once); every worker
-    reads its own copy from the start.
-  - `Console<Read>` is read to its end once, before the first connection, and needs
-    `[limits] input-bytes` of at most 16 MiB (refused otherwise, at build and launch); every
-    worker reads the same bytes from the start.
-  - `Net`: the endpoints are resolved once at launch, and each connection's broker dials only
-    them, with the run-wide and per-connection network budgets.
-  - `Exec`: the programs are opened once at launch (identities captured then); each broker
-    runs copies of them, against an output budget shared by the run. A worker stopped mid-run
-    has its broker stop the program (session, group, tree) before it goes.
-  - The run-wide file byte and entry budgets are shared by all workers;
-    `fs-bytes-per-connection` and `fs-entries-per-connection` give each connection its own beside
-    them (a read file's bytes count against the connection's). A worker holds no root or program
-    descriptor; only its broker does.
-  - A `TlsSigner` is available to each native socket worker. Its private
-    key is loaded at launch. The worker uses it through the fixed TLS
-    signing operation. Other secret grants, `Listener`, and
-    `File<Write>`/`File` are refused beside a `Socket`.
-  - A `LocalService` binds an inherited connected Unix stream, for example
-    `[local_service]` with `transactions = "fd:5"`. Only the broker keeps the
-    descriptor. Each worker can exchange one message by the connection deadline.
-    The request and reserved reply capacity count against the network budget.
-    `local-service-reply-bytes` in `[limits]` defaults to 16384 and may be set as
-    high as 20971520. An incomplete exchange retires the stream. Later workers
-    receive a failed exchange without sending another request.
+  On a `main` with no `Console<Write>`, add `ready-stdout = true` to the
+  grant: the launcher writes exactly `READY\n` to standard output once the address is
+  bound, then closes standard output.
+- A `LocalService` goes with a `Listener`. It binds an inherited connected Unix stream,
+  for example `[local_service]` with `transactions = "fd:5"`. Only the broker keeps the
+  descriptor. The program has one exchange for each connection it accepts, and the
+  round trip must finish within 20 seconds of the accept.
+  The request and reserved reply capacity count against the network budget.
+  `local-service-reply-bytes` in `[limits]` defaults to 16384 and may be set as
+  high as 20971520. A failed round trip closes the stream: that exchange and every
+  later one fail without sending another request.
 - Source-only fields (comments, review text, the document's path) are stripped. What remains is
   the plan, embedded as `witchy_launch_plan`: read-only data, tab-separated records, one per
   line, beginning `witchy-launch-plan\t1\tMANIFEST_SHA256` and ending `end`. A development build
@@ -393,12 +372,11 @@ guest's bytes out of the secret, is checked on descriptors, never on names. Each
 Checked inside a local Linux 6.8 aarch64 container (Docker's default seccomp profile, no network;
 tests/native-linux/manifest-checks.sh, with `WITCHY_RUNTIME_RUST_ARCHIVE` and AWS-LC mounted, all 30
 checks pass on the Rust runtime as they did on the earlier C one): the milestone binaries (hello, notes-tool),
-Dir<Read> and Dir<Write> with links, `..` and hard links refused, Exec, an orphaned `setsid`
-descendant stopped, and a socket-entry server with a read file, input, outbound Net, Exec and a
-writable directory.
+Dir<Read> and Dir<Write> with links, `..` and hard links refused, Exec, and an orphaned `setsid`
+descendant stopped.
 
 The Rust port also has focused Linux checks (tests/wasm_cli/native_linux.rs) for descriptor-bound
-directory reads, network and Exec brokering, socket-entry execution, mount-boundary refusal, process
+directory reads, network and Exec brokering, mount-boundary refusal, process
 cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
 
 - **Plan and arguments**: the same Rust reader and binder as macOS; inherited
@@ -446,24 +424,19 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   pidfd, opened before confinement, and its seccomp filter allows `pidfd_send_signal` on that
   descriptor number only and `waitid`, and no `pidfd_open` or `kill` (with Landlock ABI 6 or
   later, `LANDLOCK_SCOPE_SIGNAL` too; the tested 6.8 kernel has ABI 4). A broker whose warden
-  could not stop everything exits 4 (3 is a secret's object reached), and the launch then exits 2. A socket-entry supervisor is a
-  subreaper too and does the same after each connection; if it cannot, or a connection's broker
-  exits 4, it stops serving (exit 2) rather than run the next connection beside survivors. A run whose sweep passes its deadline fails
+  could not stop everything exits 4 (3 is a secret's object reached), and the launch then exits 2. A run whose sweep passes its deadline fails
   loudly (a line on standard error; the runner exits and hands the rest to the warden): no loop
   is unbounded. Every process of the launch is non-dumpable (`PR_SET_DUMPABLE` 0 from the first
   instruction, reset only by a program's `execve`), so a program cannot ptrace or read the
-  memory of the runner, broker, guest or supervisor. What stays, as the user accepted in
+  memory of the runner, broker or guest. What stays, as the user accepted in
   choosing no namespaces: a program runs as the launching user, so it can signal the runner and
   the warden by number (`PR_SET_DUMPABLE` 0 stops ptrace, not `kill`). One that stops (SIGSTOP)
-  or kills the warden and kills the runner can leave a descendant running: in a one-shot launch
+  or kills the warden and kills the runner can leave a descendant running:
   the warden's parent, the broker, is not a subreaper (it may signal nothing but the warden), so
   such a descendant ends under init; the broker then kills the warden, fails, and the launch
-  exits 2, but the descendant lives. In a socket-entry server the supervisor (a subreaper) still
-  stops it, unless the program stops or kills the supervisor too. Cleanup holds against
+  exits 2, but the descendant lives. Cleanup holds against
   programs that do not attack the launch's own processes; containing a hostile program needs a
   separate user or a namespace, which the user chose not to rely on (review of this round).
-  The Exec budget a socket-entry server's brokers spend is in a page of its own that each
-  worker unmaps before its sandbox, so guest code cannot write it back.
   Each program also gets `RLIMIT_NPROC` set to the user's process count when it starts plus the
   plan's `[limits] exec-processes` (default 256, shown by `native-plan`); the kernel does not
   apply it to root. A program holds no capability: when the launch has any (run as root), the
@@ -474,7 +447,7 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   Tested under Docker's default seccomp profile, as root (and the process limit as another
   user): 1500 orphaned `setsid` descendants plus one that keeps forking; a guest deadline
   expiring under orphaned `setsid` descendants, with a bystander in the launcher's own group
-  left alone; a program that kills the runner after leaving orphans (the warden stops them; in a socket-entry server, one that kills the runner and the warden too, the supervisor);
+  left alone; a program that kills the runner after leaving orphans (the warden stops them);
   `exec-processes = 20`; no capability and `no_new_privs` in a program.
 - **The Exec builder natively**: `exec.command(name)` (library/wasm-exec.wy, docs/wasm-capabilities.md)
   needs four more operations, the same on both systems: input bytes (sent to the broker as
@@ -515,20 +488,17 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   syscall filter. The native CLI test checks both AES-GCM suites, a bad tag, a
   short nonce, unchanged output on refusal, and 48-byte tag comparison.
 - **no_new_privs and Landlock, by process** (Linux): `no_new_privs` is set at the first
-  instruction of the launch and inherited by every process: the supervisor (socket-entry), the
+  instruction of the launch and inherited by every process: the
   guest, the broker, the runner and every program (so a setuid or file-capability program gains
   no privilege through Exec). Landlock: the guest has an empty ruleset (no file system access at
   all, every handled right denied) plus a seccomp filter of its few relay calls; the broker has
   read rights on a read root, read and write rights on a writable root, write-make-remove-file
   on a written file's directory, and TCP connect to the planned ports only, plus a seccomp
   allow-list (with Exec, also `pidfd_send_signal` on the warden's pidfd only and `waitid`; no
-  `pidfd_open`, no `kill`). The runner, the warden and the supervisor are not Landlock-confined: a Landlock domain is
+  `pidfd_open`, no `kill`). The runner and the warden are not Landlock-confined: a Landlock domain is
   inherited, and the runner's programs run with the user's authority by design (they need the
-  user's system files), as on macOS; the supervisor only forks, waits and signals its own
-  children.
+  user's system files), as on macOS.
   The runner is unconfined by design: what it runs has the user's authority, as on macOS.
-- **Socket-entry servers**: the supervisor, workers and per-connection brokers as on macOS;
-  each connection's broker confines itself and forks its own runner.
 - **Tasks** use the same cooperative scheduler and ARM64 stack switch as macOS.
   Each Linux task has inaccessible guard regions at both ends of its stack.
 - **Refused without the AWS-LC FIPS build**: secrets (`[secrets]`, a store,

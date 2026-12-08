@@ -63,94 +63,6 @@ fn witchy_apply_common_flag(
     1
 }
 
-struct ConnectionFlags {
-    limit: u64,
-    wait: u64,
-    deadline: u64,
-    seen: u32,
-    enabled: bool,
-    ready_stdout: bool,
-    fs_entries: u64,
-}
-
-fn witchy_apply_connection_flag(
-    flag: u32,
-    arg: &CStr,
-    required: u64,
-    options: &mut ConnectionFlags,
-) -> bool {
-    use super::io_budget::witchy_budget_configure;
-    if flag == 16 {
-        return !core::mem::replace(&mut options.enabled, true);
-    }
-    if flag == 49 || flag == 50 {
-        let bit = 1 << (flag - 44);
-        let rights = if flag == 49 {
-            256 | 1024 | 4096 | 8192
-        } else {
-            4096 | 8192
-        };
-        if options.seen & bit != 0 || required & rights == 0 {
-            return false;
-        }
-        let prefix = if flag == 49 {
-            c"--fs-bytes-per-connection="
-        } else {
-            c"--fs-entries-per-connection="
-        };
-        let bytes = after(arg, prefix.count_bytes()).to_bytes();
-        let Some(limit) = super::budget::parse_limit(bytes) else {
-            return false;
-        };
-        if flag == 49 {
-            super::io_budget::set_connection_filesystem(limit);
-        } else {
-            options.fs_entries = limit;
-        }
-        options.seen |= bit;
-        return true;
-    }
-    if !(17..=21).contains(&flag) {
-        return false;
-    }
-    let bit = 1 << (flag - 17);
-    if options.seen & bit != 0 {
-        return false;
-    }
-    if flag >= 20 {
-        let network = flag == 20;
-        if !network && required & OUTPUT_STREAMS == 0 {
-            return false;
-        }
-        let prefix = if network {
-            c"--net-bytes-per-connection="
-        } else {
-            c"--output-bytes-per-connection="
-        };
-        if !witchy_budget_configure(after(arg, prefix.count_bytes()), network, true) {
-            return false;
-        }
-    } else {
-        let (prefix, maximum, target) = match flag {
-            17 => (c"--connections=", u64::MAX, &mut options.limit),
-            18 => (c"--waiting-connections=", 4096, &mut options.wait),
-            _ => (
-                c"--connection-deadline-ms=",
-                86_400_000,
-                &mut options.deadline,
-            ),
-        };
-        let value = after(arg, prefix.count_bytes()).to_bytes();
-        let Some(value) = super::budget::parse_limit(value).filter(|&n| n != 0 && n <= maximum)
-        else {
-            return false;
-        };
-        *target = value;
-    }
-    options.seen |= bit;
-    true
-}
-
 struct BudgetFlags {
     deadline: u64,
     input: u64,
@@ -189,7 +101,7 @@ fn witchy_apply_budget_flag(
         ),
         41 => (
             32,
-            4 | 512 | 131072,
+            4 | 512,
             c"--net-bytes=",
             c"invalid --net-bytes limit\n",
         ),
@@ -200,7 +112,7 @@ fn witchy_apply_budget_flag(
     }
     let value = after(arg, prefix.count_bytes());
     let valid = match flag {
-        36 | 41 => witchy_budget_configure(value, flag == 41, false),
+        36 | 41 => witchy_budget_configure(value, flag == 41),
         40 => witchy_filesystem_limit(value),
         _ => {
             let parsed = super::budget::parse_limit(value.to_bytes());
@@ -345,7 +257,6 @@ const ARGS: u64 = 64;
 const ENV: u64 = 128;
 const LISTENER: u64 = 512;
 const POLICY: u64 = 16384;
-const ENTRY_SOCKET: u64 = 131072;
 
 unsafe extern "C" {
     // The compiler emits both with the entry, and nothing writes either.
@@ -361,7 +272,7 @@ unsafe extern "C" {
         plain: bool,
     ) -> bool;
     #[cfg(target_os = "linux")]
-    safe fn witchy_linux_prepare_supervisor() -> bool;
+    safe fn witchy_linux_prepare_launcher() -> bool;
 }
 
 /// The process CRT supplies the argument array and the standard streams.
@@ -369,7 +280,7 @@ unsafe extern "C" {
 unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     let (out, err, required) = (Stream::stdout(), Stream::stderr(), witchy_entry_grants);
     #[cfg(target_os = "linux")]
-    if !witchy_linux_prepare_supervisor() {
+    if !witchy_linux_prepare_launcher() {
         return 2;
     }
     let mut grants = 0;
@@ -427,12 +338,13 @@ unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
 /// copy, or a static. `run` relies on that, and only this file sets them.
 struct NativeLaunch {
     listener: *const c_char,
+    /// Write `READY\n` to standard output once the listener is bound.
+    ready_stdout: bool,
     paths: PathFlags,
     words: u32,
     arg_bytes: u32,
     budget: BudgetFlags,
     heap_bytes: Option<usize>,
-    connection: ConnectionFlags,
     exec_dir: *const c_char,
     exec_env_seen: bool,
     exec_processes_seen: bool,
@@ -464,6 +376,7 @@ impl NativeLaunch {
         use super::file_identity::Identity;
         Self {
             listener: null,
+            ready_stdout: false,
             paths: PathFlags {
                 read_dir: null,
                 write_dir: null,
@@ -493,15 +406,6 @@ impl NativeLaunch {
                 seen: 0,
             },
             heap_bytes: None,
-            connection: ConnectionFlags {
-                limit: u64::MAX,
-                wait: 16,
-                deadline: 30_000,
-                seen: 0,
-                enabled: false,
-                ready_stdout: false,
-                fs_entries: u64::MAX,
-            },
             exec_dir: null,
             exec_env_seen: false,
             exec_processes_seen: false,
@@ -535,9 +439,6 @@ impl NativeLaunch {
         let handled = witchy_apply_budget_flag(flag, text, required, &mut self.budget, err);
         if handled != 0 {
             return handled;
-        }
-        if witchy_apply_connection_flag(flag, text, required, &mut self.connection) {
-            return 1;
         }
         self.apply_exec_limit(flag, text, required, err)
     }
@@ -615,9 +516,6 @@ impl NativeLaunch {
             witchy_apply_path_flag(flag, text, arg, required, grants, &mut self.paths, err);
         if handled != 0 {
             return handled;
-        }
-        if witchy_apply_connection_flag(flag, text, required, &mut self.connection) {
-            return 1;
         }
         let (grant, bound, diagnostic) = match flag {
             45 if required & 262144 != 0 && !self.exec_env_seen => {
@@ -716,9 +614,9 @@ impl NativeLaunch {
                 unsafe { super::broker_socket::witchy_bind_endpoints(arg.add(6)) },
                 c"invalid native --net endpoint list\n",
             ),
-            43 if required & (LISTENER | ENTRY_SOCKET) != 0 && self.listener.is_null() => {
+            43 if required & LISTENER != 0 && self.listener.is_null() => {
                 self.listener = arg.wrapping_add(9);
-                *grants |= required & (LISTENER | ENTRY_SOCKET);
+                *grants |= LISTENER;
                 return 1;
             }
             _ => return 0,
@@ -748,17 +646,7 @@ impl NativeLaunch {
         if !witchy_validate_secret_grants(required, grants, err) {
             return 2;
         }
-        // SAFETY: the stream is the C runtime's own.
-        if !unsafe {
-            super::connection_queue::witchy_validate_connection_launch(
-                required,
-                grants,
-                self.connection.enabled,
-                !self.listener.is_null(),
-                self.connection.seen != 0,
-                err.as_ptr(),
-            )
-        } || !witchy_directory_grants(
+        if !witchy_directory_grants(
             required,
             &mut grants,
             &mut paths.read_dir,
@@ -892,13 +780,9 @@ impl NativeLaunch {
         unsafe {
             super::witchy_launch_native(
                 grants,
-                self.connection.enabled,
-                self.connection.ready_stdout,
+                self.ready_stdout,
                 self.listener,
-                self.connection.limit,
-                self.connection.deadline,
                 self.budget.deadline,
-                self.connection.wait,
                 paths.read_dir,
                 paths.write_dir,
                 self.dir_fd,
@@ -914,10 +798,7 @@ impl NativeLaunch {
                     core::ptr::null()
                 },
                 self.budget.entries,
-                self.connection.fs_entries,
                 paths.data_only,
-                self.budget.input,
-                self.budget.seen & 4 != 0,
                 out,
                 err,
             )
@@ -971,7 +852,6 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
             _ => 32768,
         },
         b"store" => 65536,
-        b"socket" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" => 131072,
         b"exec" => 262144,
         b"local-service" => super::broker_socket::local_service::GRANT,
         #[cfg(feature = "sqlite")]
@@ -1076,7 +956,7 @@ fn read_manifest(
         let Some(grant) = manifest_grant(record) else {
             return fail();
         };
-        const UNIQUE: u64 = 1024 | 4096 | 8192 | 256 | 2048 | 8 | 64 | 512 | 262144 | 131072
+        const UNIQUE: u64 = 1024 | 4096 | 8192 | 256 | 2048 | 8 | 64 | 512 | 262144
             | super::broker_socket::local_service::GRANT | super::stderr_grant::GRANT;
         if grant & planned & UNIQUE != 0 {
             return fail();
@@ -1207,7 +1087,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"listen-loopback-arg" | b"listen-loopback-ready-arg" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" => {
+            b"listen-loopback-arg" | b"listen-loopback-ready-arg" => {
                 let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
                     .filter(|flag| flag.kind_endpoint)
                 else { return fail(); };
@@ -1217,17 +1097,12 @@ fn read_manifest(
                     return Err(2);
                 };
                 mac.listener = address.as_ptr();
-                mac.connection.enabled = !matches!(tag, b"listen-loopback-arg" | b"listen-loopback-ready-arg");
-                mac.connection.ready_stdout = matches!(tag, b"socket-loopback-ready-arg" | b"listen-loopback-ready-arg");
-                if mac.connection.ready_stdout && required & OUTPUT != 0 {
+                mac.ready_stdout = tag == b"listen-loopback-ready-arg";
+                if mac.ready_stdout && required & OUTPUT != 0 {
                     return fail();
                 }
             }
             b"listen" => mac.listener = record.raw(1),
-            b"socket" => {
-                mac.listener = record.raw(1);
-                mac.connection.enabled = true;
-            }
             b"local-service" => {
                 use super::launch_plan::{descriptor_number, witchy_launch_take};
                 let (Some(kind), Some(descriptor), Some(reply)) = (record.field(1), record.field(2), record.field(3)) else {
@@ -1255,7 +1130,7 @@ fn read_manifest(
                         .and_then(|text| super::budget::parse_limit(text.to_bytes()))
                         .filter(|&wait| wait <= MAX_WAIT_MS)
                     else { return fail(); };
-                    if planned & ENTRY_SOCKET != 0 || state_lock.replace((fd, wait, public, grant & (4096 | 8192) != 0)).is_some() {
+                    if state_lock.replace((fd, wait, public, grant & (4096 | 8192) != 0)).is_some() {
                         return fail();
                     }
                 }
@@ -1288,7 +1163,7 @@ fn read_manifest(
             }
             b"read-alias" => {
                 let Some([name, kind, value, lock]) = four(&record, 1) else { return fail(); };
-                if planned & 1024 == 0 || planned & ENTRY_SOCKET != 0 {
+                if planned & 1024 == 0 {
                     return fail();
                 }
                 let fd = witchy_launch_open(launch, 0, kind, value, c"-", c"-");
@@ -1423,7 +1298,7 @@ fn read_manifest(
                 mac.exec_fd = fd;
             }
             b"limit" | b"limit-arg" => {
-                const KNOWN: [&[u8]; 15] = [
+                const KNOWN: [&[u8]; 8] = [
                     b"deadline-ms",
                     b"output-bytes",
                     b"input-bytes",
@@ -1432,13 +1307,6 @@ fn read_manifest(
                     b"net-bytes",
                     b"exec-bytes",
                     b"exec-processes",
-                    b"connections",
-                    b"waiting-connections",
-                    b"connection-deadline-ms",
-                    b"net-bytes-per-connection",
-                    b"output-bytes-per-connection",
-                    b"fs-bytes-per-connection",
-                    b"fs-entries-per-connection",
                 ];
                 let (Some(name), Some(source)) = (record.field(1), record.field(2)) else {
                     return fail();

@@ -18,8 +18,13 @@ pub(super) struct Grant {
     stream: Arc<Mutex<Option<UnixStream>>>,
     authorized: bool,
     exchanged: bool,
+    /// When the exchange for the connection last accepted must be over.
+    until: Option<Instant>,
     pub(super) reply_limit: usize,
 }
+
+/// How long the exchange for one accepted connection may take, from the accept.
+const ACCEPTED_EXCHANGE: Duration = Duration::from_secs(20);
 
 impl Grant {
     pub(super) fn from_fd(fd: OwnedFd, reply_limit: usize) -> io::Result<Self> {
@@ -31,15 +36,14 @@ impl Grant {
         stream.local_addr()?;
         stream.peer_addr()?;
         stream.set_nonblocking(true)?;
-        Ok(Self { stream: Arc::new(Mutex::new(Some(stream))), authorized: false, exchanged: false, reply_limit })
-    }
-
-    pub(super) fn fresh(&self) -> Self {
-        Self { stream: self.stream.clone(), authorized: false, exchanged: false, reply_limit: self.reply_limit }
+        Ok(Self { stream: Arc::new(Mutex::new(Some(stream))), authorized: false, exchanged: false, until: None, reply_limit })
     }
 
     /// A connection the program accepted: it may ask once more.
-    pub(super) fn renew(&mut self) { self.exchanged = false; }
+    pub(super) fn renew(&mut self) { self.exchanged = false; self.until = Some(Instant::now() + ACCEPTED_EXCHANGE); }
+
+    /// The deadline of this connection's exchange: none before the first accept.
+    pub(super) fn until(&self) -> Option<Instant> { self.until }
 
     pub(super) fn authorize(&mut self) -> bool {
         !std::mem::replace(&mut self.authorized, true)
@@ -84,11 +88,12 @@ pub(super) fn register(linker: &mut Linker<State>, namespace: &str) -> wasmtime:
         let Some(charge) = protocol::exchange_cost(length, capacity, service.reply_limit) else { return Ok(0) };
         let network = &mut state.network;
         if charge > network.budget.saturating_sub(network.used) {
-            Network::full(network.budget, network.share);
+            Network::full(network.budget);
             return Ok(0);
         }
         network.used += charge;
-        let until = network.until.ok_or_else(|| reject("local service needs a connection deadline"))?;
+        // Before the first accepted connection there is no one to ask for.
+        let Some(until) = service.until() else { return Ok(0) };
         let Some(bytes) = service.exchange(&data[at..at + length], capacity, until) else { return Ok(0); };
         data[out..out + bytes.len()].copy_from_slice(&bytes);
         Ok(bytes.len() as i64)
@@ -155,9 +160,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connection_grants_share_the_peer_but_allow_only_one_exchange_each() {
+    fn a_grant_allows_one_exchange_for_each_accepted_connection() {
         let (front, mut peer) = UnixStream::pair().unwrap();
-        let initial = Grant::from_fd(front.into(), REPLY_LIMIT).unwrap();
+        let mut grant = Grant::from_fd(front.into(), REPLY_LIMIT).unwrap();
         let responder = std::thread::spawn(move || {
             let mut frame = [0; 7];
             for _ in 0..2 {
@@ -166,20 +171,18 @@ mod tests {
                 peer.write_all(&frame).unwrap();
             }
         });
-        std::thread::scope(|scope| {
-            for request in [b"one", b"two"] {
-                let mut grant = initial.fresh();
-                scope.spawn(move || {
-                    assert!(!grant.take_exchange(HANDLE));
-                    assert!(grant.authorize());
-                    assert!(!grant.authorize());
-                    assert!(!grant.take_exchange(HANDLE + 1));
-                    assert!(grant.take_exchange(HANDLE));
-                    assert!(!grant.take_exchange(HANDLE));
-                    assert_eq!(grant.exchange(request, 16, Instant::now() + Duration::from_secs(1)).as_deref(), Some(request.as_slice()));
-                });
-            }
-        });
+        assert!(!grant.take_exchange(HANDLE));
+        assert!(grant.until().is_none());
+        assert!(grant.authorize());
+        assert!(!grant.authorize());
+        for request in [b"one", b"two"] {
+            assert!(!grant.take_exchange(HANDLE + 1));
+            assert!(grant.take_exchange(HANDLE));
+            assert!(!grant.take_exchange(HANDLE));
+            assert_eq!(grant.exchange(request, 16, Instant::now() + Duration::from_secs(1)).as_deref(), Some(request.as_slice()));
+            grant.renew();
+            assert!(grant.until().is_some_and(|until| until > Instant::now() + Duration::from_secs(19)));
+        }
         responder.join().unwrap();
     }
 
@@ -195,7 +198,7 @@ mod tests {
         });
         let until = Instant::now() + Duration::from_secs(1);
         assert!(grant.exchange(b"one", 16, until).is_none());
-        assert!(grant.fresh().exchange(b"two", 16, until).is_none());
+        assert!(grant.exchange(b"two", 16, until).is_none());
         responder.join().unwrap();
     }
 

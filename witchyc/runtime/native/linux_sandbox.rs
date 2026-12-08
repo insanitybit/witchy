@@ -100,10 +100,10 @@ fn witchy_close_inherited_descriptors(output: bool, input: bool, relay: c_int) -
 
 static SIGNING: Global<bool> = Global::new(false);
 
-/// Establish process-wide restrictions before the supervisor opens grants or
+/// Establish process-wide restrictions before the launcher opens grants or
 /// creates children, so the broker and Exec descendants inherit them.
 #[unsafe(no_mangle)]
-extern "C" fn witchy_linux_prepare_supervisor() -> bool {
+extern "C" fn witchy_linux_prepare_launcher() -> bool {
     if set_no_new_privs() != 0 || clear_dumpable() != 0 {
         perror(c"witchy: no_new_privs");
         return false;

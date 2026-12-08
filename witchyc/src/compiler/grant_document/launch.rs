@@ -50,8 +50,7 @@ pub(crate) struct LaunchPlan {
 const RESERVED: &[&str] = &[
     "output", "stream-output", "plain-output", "limit-name", "fuel", "fuel-per-accept", "unmetered", "allocator",
     "no-links", "secret", "secret-seal", "secret-slot", "secret-object", "grant", "write-file", "write-dir",
-    "instance-per-connection", "connections", "waiting-connections", "connection-deadline-ms",
-    "net-bytes-per-connection", "output-bytes-per-connection", "data-only", "dir-id", "dir-rights", "dir", "file",
+    "data-only", "dir-id", "dir-rights", "dir", "file",
     "env", "args", "arg", "rand", "clock", "input", "input-stdin", "deadline-ms", "output-bytes", "input-bytes",
     "input-id", "fs-entries", "fs-bytes", "net-bytes", "net", "listen", "exec", "exec-env", "exec-bytes", "exec-deadline-ms", "exec-processes", "help", "version",
 ];

@@ -19,8 +19,6 @@ mod broker_socket;
 mod broker_transport;
 #[path = "../../../runtime/native/budget.rs"]
 mod budget;
-#[path = "../../../runtime/native/connection_queue.rs"]
-mod connection_queue;
 #[path = "../../../runtime/native/clock_random.rs"]
 mod clock_random;
 #[path = "../../../runtime/native/deadline.rs"]
@@ -77,6 +75,8 @@ mod launch_plan_validate;
 mod launch_walk;
 #[path = "../../../runtime/native/limit_labels.rs"]
 mod limit_labels;
+#[path = "../../../runtime/native/net_guest.rs"]
+mod net_guest;
 #[path = "../../../runtime/native/policy_grants.rs"]
 mod policy_grants;
 #[path = "../../../runtime/native/seatbelt.rs"]

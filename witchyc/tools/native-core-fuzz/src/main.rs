@@ -8,9 +8,9 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let mut remaining = 31u64;
     for (i, &byte) in data.iter().enumerate() {
         let charge = u64::from(byte);
-        let next = budget::debit(remaining, u64::MAX, charge);
-        assert_eq!(next, remaining.checked_sub(charge).map(|total| (total, u64::MAX)));
-        if let Some((total, _)) = next {
+        let next = budget::debit(remaining, charge);
+        assert_eq!(next, remaining.checked_sub(charge));
+        if let Some(total) = next {
             remaining = total;
         }
         if i % 7 == 0 {

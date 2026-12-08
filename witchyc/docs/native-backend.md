@@ -202,37 +202,13 @@ rename validates both paths and refuses directory trees containing protected
 names, links, or entries on another device. The tree scan is bounded and
 assumes the granted data root is not concurrently modified by an unrestricted writer.
 
-Native `main(socket: Socket)` requires both `--listen=IP:PORT` and
-`--instance-per-connection`. A supervisor runs one sandboxed child per
-connection, serially. Each worker has a private broker channel, so an
-interrupted request can be discarded and the listener can serve another
-connection. No Witchy code runs in the supervisor. Use
-`--connections=N` for a finite number of attempts and
-`--connection-deadline-ms=N` for the worker timeout (default 30 seconds).
-`--deadline-ms` bounds the whole serve loop, including idle accepts, and
-can shorten an individual worker’s remaining time.
-On macOS a worker's connection deadline starts once it has installed its
-sandbox, just before its guest code runs: Seatbelt's install takes a few
-milliseconds idle but most of a second on a loaded host. The install has its
-own bound (10 seconds, never past `--deadline-ms`). A worker that cannot
-install its sandbox, or does not in time, fails that connection alone: the
-connection is closed, one line on standard error says so, and the next
-connection is served. An install that fails (rather than runs slow) three
-times in a row stops the service. On Linux the connection deadline is armed just before
-Landlock and seccomp, which install in microseconds; the worker's filter
-allows no timer call afterwards.
-The `--net-bytes` and `--output-bytes` budgets apply across all workers.
-Use `--net-bytes-per-connection` and `--output-bytes-per-connection` to cap
-each worker independently within those run-wide budgets.
-Directory grants (`--dir`, with `--dir-rights` or `--write-dir`, and `--data-only`) are
-opened once by the supervisor and handed to each connection's broker. The file byte budget
-(`--fs-bytes`) and entry budget (`--fs-entries`) are the run's, in memory every worker and
-broker shares, as the output and network budgets are: serving another connection never
-spends a fresh budget. File, input, outbound network and `Exec` grants are refused in this
-mode.
-`--waiting-connections=N` configures the accepted-socket queue (default 16,
-maximum 4096, subject to process descriptor limits). The Wasmtime server's
-full budget profile remains open.
+A native server takes the `Listener` and accepts its own connections in one
+sandboxed process. The broker binds the address before the program starts and
+performs each accept, and each accepted `Socket` is a stream the broker holds
+for the program. `--deadline-ms` bounds the whole run, including idle accepts.
+The `--net-bytes`, `--output-bytes`, `--fs-bytes` and `--fs-entries` budgets
+are the run's: serving another connection never spends a fresh budget. A trap
+ends the service.
 
 With `--output --stream-output --plain-output`, native output prefixes every
 line with `| ` and escapes bytes outside printable ASCII other than tabs and
@@ -347,20 +323,16 @@ list a forking parent's children after the event arrives; a parent that forks an
 has already handed its child to launchd, where nothing identifies it once it has left the
 session. The gap is narrowed by no unprivileged mechanism, so the limit stays documented. The same residue as the
 Wasmtime host; a process leaving its session is also outside every check a later run makes.
-A broker killed after its grace period cannot remove its private directory: its supervisor
+A broker killed after its grace period cannot remove its private directory: its launcher
 removes it while the broker is unreaped, and every run with Exec removes, at start, those left by
 brokers that no longer exist (only directories of this user, mode 0700, no link, named exactly as
-a broker names them; a live pid's is left alone). If the broker itself is killed mid-run, the
-program loses its supervisor; the supervisor of
-a socket-entry server therefore closes a stopped worker's channel and gives its broker time
-to stop the program before killing it. The private directory is removed with
+a broker names them; a live pid's is left alone). The private directory is removed with
 whatever the program left in it. The broker refuses any write through a directory or file
 grant that would touch a granted program's opened file, and a secret refuses `Exec` (a
 program runs outside the sandbox with the user's authority). When the guest stops (its
 deadline, a trap), its channel closes and the broker stops the running program as above. The exec directory may
 not contain, or be inside, a writable directory grant. `only` narrows an `Exec` to one
-granted name. A socket-entry server opens the programs once in its supervisor; each
-connection's broker runs copies, against the run's shared output budget.
+granted name.
 
 Native Linux currently implements a smaller subset.
 
@@ -943,9 +915,8 @@ returned bytes and requested lengths. Unscripted calls delegate to libc.
 
 The deadline adapter checks its signal action, signal set and timer
 record layouts against the Rust assertions and both platforms' C
-headers. The macOS ARM64 setup-deadline fixture passed under Seatbelt,
-including re-arming with the connection deadline. The standalone
-Linux ARM64 musl deadline fixture also passed with live libc calls.
+headers. The standalone Linux ARM64 musl deadline fixture passed with
+live libc calls.
 
 The broker resolver's `Address` and `AddrInfo` layouts are checked in
 Rust and against both C headers. The existing endpoint fixture passed
@@ -1108,8 +1079,7 @@ source inventory found no explicit thread creation in shipped Rust
 under `runtime/native/`. Task switching occurs on the calling thread.
 The process-wide single-thread assumption still depends on the linked
 code and entrypoint. The shipped C-ABI `main` is defined in Rust and
-enters the generated guest synchronously in the ordinary launch and
-socket worker paths. An undefined-symbol scan of the tested ARM64
+enters the generated guest synchronously. An undefined-symbol scan of the tested ARM64
 runtime objects and pinned AWS-LC artifacts found no direct imports
 of pthread, C11, Mach, dispatch or clone thread creation entrypoints.
 This checks those direct imports only. Indirect calls and the behavior
@@ -1118,11 +1088,10 @@ closure through its callees also remains open.
 
 The timer ABI confines its `TIMERS` borrows to table lookup, insertion
 or retirement. It copies the deadline before writing to the ABI output.
-The socket worker releases its `SOCKETS` borrow before calling
-`witchy_entry_status`. The socket close and transfer paths retain a table
+The socket close and transfer paths retain a `SOCKETS`
 borrow during synchronous broker I/O and budget accounting. Those
 callee paths use the broker transport and libc I/O, with no task switch
-or guest callback in the worker. Group membership edits nest the
+or guest callback. Group membership edits nest the
 `SOCKETS` borrow inside `GROUPS`, and address assembly returns owned
 copies of its temporary data. The Exec broker moves its state out of
 `BROKER` before dispatch, so a fork during dispatch does not inherit
@@ -1150,30 +1119,17 @@ file and broker calls. The output opener uses the path as a readable
 slice for that call and returns a handle. Exec program setup keeps its
 borrow through descriptor operations and metadata queries. The guest
 Exec dispatcher takes its owned mutable entry out of `HANDLES` before
-using it, and the socket broker takes the shared mapping out of
-`SERVER_ENTRIES` before using it. These observations cover source
+using it. These observations cover source
 paths and depend on the corresponding libc and provider calls
 returning without re-entering the runtime.
 
 The Exec environment cell returns only validation results. Its closures
 call the name policy and inspect or copy bytes. The program cell returns
 copies of its records or scalar metadata. Its descriptor export copies
-descriptor numbers to caller-owned output. Budget reads and writes use
-the stored raw pointer only while the shared word is mapped, which is
-a separate caller obligation. No reference into either cell travels
+descriptor numbers to caller-owned output. Budget reads and writes
+copy one scalar. No reference into either cell travels
 with these results. The mutable Exec entry moved out by
-`Option::take` points to a separate allocation, and the socket broker
-moves ownership of the shared mapping rather than borrowing it from
-the state cell.
-
-For socket launches with Exec, the supervisor obtains the budget word
-from `SharedWord::map` and transfers the mapping out of its owning
-wrapper before storing the raw address. A worker unmaps its inherited
-copy before guest entry and exits if that unmap fails. The supervisor's
-mapping remains live. The worker therefore retains an unusable pointer
-value in its inherited program table. The runtime's budget read and
-spend calls occur in the Exec broker. Keeping those calls out of the
-worker after unmap is a process-role invariant.
+`Option::take` points to a separate allocation.
 
 A Miri-only harness uses the real `State::with` under strict provenance.
 It checks that same-state re-entry panics before running the inner
@@ -1512,7 +1468,7 @@ the cryptographic providers below.
 | Task contexts | `task_switch.rs`, `tasks.rs` | Live stack and context ownership across switches and reclamation, including abnormal termination. |
 | Libc and platform setup | `sys.rs`, `errno.rs`, `linux_stat.rs`, `linux_sandbox.rs`, `seatbelt.rs`, `seatbelt_fds.rs`, `secret_guard.rs`, `deadline.rs`, `clock_random.rs` | FFI argument layout, initialized kernel outputs, signal behavior, and lifetime of process resources. |
 | Launcher and grants | `launch_args.rs`, `launch_env.rs`, `launch_flags.rs`, `launch_plan.rs`, `launch_walk.rs`, `policy_grants_abi.rs` | Bounds and lifetimes for argv, environment and launch-plan buffers, plus grant ownership. |
-| Broker, network, and timers | `broker_directory.rs`, `broker_endpoint.rs`, `broker_loop.rs`, `broker_socket.rs`, `connection_queue.rs`, `socket_primitives.rs`, `timers.rs` | Socket address lengths, descriptor ownership, and buffer and state lifetimes across broker operations. |
+| Broker, network, and timers | `broker_directory.rs`, `broker_endpoint.rs`, `broker_loop.rs`, `broker_socket.rs`, `net_guest.rs`, `socket_primitives.rs`, `timers.rs` | Socket address lengths, descriptor ownership, and buffer and state lifetimes across broker operations. |
 | File and console I/O | `console.rs`, `directory.rs`, `file_reader.rs`, `file_snapshot.rs`, `file_writer.rs`, `input_stream.rs`, `io_budget.rs` | Initialized counts from reads, writable output ranges, and file and descriptor ownership on cleanup. |
 | Child processes and transport | `exec_broker.rs`, `exec_capture.rs`, `exec_grant.rs`, `exec_guest.rs`, `exec_linux_children.rs`, `exec_linux_limits.rs`, `exec_linux_runner.rs`, `exec_linux_security.rs`, `exec_linux_transport.rs`, `exec_pending.rs`, `exec_programs.rs`, `exec_supervision.rs`, `exec_temp.rs` | Child and descriptor lifetime across fork, wait, transfer, cancellation, and partial I/O. |
 | Cryptographic providers | `digest.rs`, `p384.rs`, `p384_slots.rs`, `pkix_abi.rs`, `signer_crypto.rs`, `tls_record.rs`, `tls_signer.rs` | Provider-specific pointer ranges, initialization, ownership, and callback lifetime. |
@@ -1523,8 +1479,8 @@ and count over any six pushes and clears of four places, and that the pointer ha
 every item in use; and that a `State`, the cell for a value changed in place, keeps what a use
 writes and stops the process on a second use inside a first. It does not check the claim the cells rest on: that the runtime has one thread.
 
-`tools/native-logic-kani` checks pure logic the launcher, the supervisor and the guest's broker
-client rest on (27 harnesses; proofs of a file's private functions sit in that file under
+`tools/native-logic-kani` checks pure logic the launcher and the guest's broker
+client rest on (24 harnesses; proofs of a file's private functions sit in that file under
 `cfg(kani)`). Each holds for every input up to the bound given, and each `kani::cover!` in it is
 satisfied:
 
@@ -1536,11 +1492,8 @@ satisfied:
   is its digits' value and no more than its bound, for every bound (11 bytes); the runtime's UTF-8
   check agrees with `core::str::from_utf8` (5 bytes); a limit label belongs to a known flag and is
   1 to 48 plain bytes after the first `=` (61 bytes).
-- connection queue: for any ring of up to 4096 places, a push is taken exactly when there is room
-  and lands after the last descriptor waiting, a pop takes the head, both keep the indices inside
-  the ring, and two pushes onto an empty queue pop in order; the listener's address is written
-  whole or not at all, with the port's digits and brackets round a bare IPv6 host (host text to 5
-  bytes, buffer to 12, every port).
+- listener address: it is written whole or not at all, with the port's digits and brackets round
+  a bare IPv6 host (host text to 5 bytes, buffer to 12, every port).
 - broker: a reply's payload is never longer than the request asked for, for every header; a DNS
   endpoint that is accepted is a host of letters, digits, dots and inner hyphens, a colon and a
   port that is not zero (10 bytes); a staged file's name is digits, a hyphen, digits (43 bytes); a

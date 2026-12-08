@@ -2,7 +2,6 @@
 use super::super::{broker_transport, deadline, errno, global::Global, sys};
 use core::ffi::{c_int, c_void};
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "../../src/compiler/local_service_protocol.rs"]
 #[allow(dead_code)]
@@ -15,7 +14,6 @@ pub(crate) const GRANT: u64 = 1 << 20;
 struct Service {
     fd: c_int,
     reply_limit: usize,
-    busy: NonNull<AtomicBool>,
 }
 
 static SERVICE: Global<Option<Service>> = Global::new(None);
@@ -23,13 +21,11 @@ static END: Global<u64> = Global::new(0);
 static USED: Global<bool> = Global::new(false);
 static REPLY_LIMIT: Global<usize> = Global::new(0);
 static AVAILABLE: Global<bool> = Global::new(false);
-static LISTENING: Global<bool> = Global::new(false);
 static USED_AT: Global<u64> = Global::new(0);
 static RETIRED: Global<bool> = Global::new(false);
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
-    fn munmap(address: *mut c_void, length: usize) -> c_int;
     fn getpeername(fd: c_int, address: *mut c_void, length: *mut u32) -> c_int;
     fn malloc(length: usize) -> *mut c_void;
     fn free(address: *mut c_void);
@@ -79,17 +75,7 @@ pub(crate) fn bind(fd: c_int, reply_limit: usize) -> bool {
         close(fd);
         return false;
     }
-    let Some(busy) = sys::map_shared(size_of::<AtomicBool>()) else {
-        close(fd);
-        return false;
-    };
-    let busy = busy.cast::<AtomicBool>();
-    unsafe { busy.write(AtomicBool::new(false)) };
-    SERVICE.set(Some(Service {
-        fd,
-        reply_limit,
-        busy,
-    }));
+    SERVICE.set(Some(Service { fd, reply_limit }));
     REPLY_LIMIT.set(reply_limit);
     true
 }
@@ -103,36 +89,20 @@ fn close_service() -> bool {
         return true;
     };
     SERVICE.set(None);
-    let closed = close(service.fd) == 0;
-    let unmapped = unsafe { munmap(service.busy.as_ptr().cast(), size_of::<AtomicBool>()) } == 0;
-    closed && unmapped
-}
-
-// Once started, a round trip is unsafe to resume after an I/O failure or if
-// the supervisor had to kill its broker. The shared flag survives that fork.
-pub(crate) fn retire_interrupted() -> bool {
-    if SERVICE
-        .get()
-        .is_some_and(|service| unsafe { service.busy.as_ref() }.load(Ordering::Acquire))
-    {
-        close_service()
-    } else {
-        true
-    }
+    close(service.fd) == 0
 }
 
 /// How long a listening program's exchange for one accepted connection may take.
 const ACCEPTED_EXCHANGE_MS: u64 = 20_000;
 
-/// The broker of a program that accepts its own connections: one exchange for this one.
+/// The broker accepted a connection: the program has one exchange for it.
 pub(crate) fn accepted_by_broker() {
-    LISTENING.set(true);
     if SERVICE.get().is_some() && begin_connection(ACCEPTED_EXCHANGE_MS) {
         USED.set(false);
     }
 }
 
-pub(super) fn begin_connection(milliseconds: u64) -> bool {
+fn begin_connection(milliseconds: u64) -> bool {
     if SERVICE.get().is_none() {
         return true;
     }
@@ -232,8 +202,8 @@ impl Drop for Buffer {
     }
 }
 
-/// A listening program's broker after a round trip failed: the stream is closed, and each
-/// later exchange is read and answered with nothing.
+/// After a round trip failed the stream is closed, and each later exchange is read and
+/// answered with nothing.
 fn refuse_retired(channel: c_int, slot: u32, count: usize) -> bool {
     let mut header = [0u8; 8];
     if slot != 0 || count != header.len() || !broker_transport::witchy_broker_receive(channel, &mut header) {
@@ -276,19 +246,13 @@ pub(crate) fn relay(channel: c_int, slot: u32, count: usize) -> bool {
     if !broker_transport::witchy_broker_receive(channel, request) {
         return false;
     }
-    let busy = unsafe { service.busy.as_ref() };
-    // A broker that serves one connection leaves the flag for its supervisor to see. The
-    // broker of a listening program is the stream's only holder, and closes it itself.
+    // A round trip that fails leaves the stream at an unknown place in the protocol. The
+    // broker is its only holder, and closes it.
     let answer = || {
-        if LISTENING.get() && busy.load(Ordering::Acquire) {
-            RETIRED.set(true);
-            close_service();
-        }
+        RETIRED.set(true);
+        close_service();
         broker_transport::witchy_broker_send(channel, &[0; 4])
     };
-    if busy.swap(true, Ordering::AcqRel) {
-        return answer();
-    }
     let mut prefix = (length as u32).to_be_bytes();
     if !send(service.fd, &mut prefix)
         || !send(service.fd, request)
@@ -306,7 +270,6 @@ pub(crate) fn relay(channel: c_int, slot: u32, count: usize) -> bool {
     if !receive(service.fd, reply) {
         return answer();
     }
-    busy.store(false, Ordering::Release);
     broker_transport::witchy_broker_send(channel, &prefix)
         && broker_transport::witchy_broker_send(channel, reply)
 }
@@ -319,7 +282,7 @@ unsafe extern "C" fn witchy_local_service_exchange(
     reply: *mut u8,
     capacity: usize,
 ) -> u64 {
-    // One exchange for the connection `main` was given, or for each one it has accepted.
+    // One exchange for each connection the program has accepted.
     let accepted = broker_transport::accepted();
     if accepted != USED_AT.get() {
         USED_AT.set(accepted);

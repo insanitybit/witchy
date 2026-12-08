@@ -189,7 +189,6 @@ extern "C" fn witchy_snapshot_byte() -> u64 {
     if file.cursor == file.len {
         return 256;
     }
-    super::io_budget::snapshot_read_length(1);
     // SAFETY: the snapshot owns `len` read bytes at `bytes` until it is
     // closed, and the cursor is short of `len`.
     let byte = unsafe { file.bytes.as_ptr().add(file.cursor).read() };
@@ -203,7 +202,7 @@ extern "C" fn witchy_snapshot_byte() -> u64 {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_snapshot_read(out: *mut u8, count: usize) -> u64 {
     let Some(mut file) = FILE.get() else { trap() };
-    let len = super::io_budget::snapshot_read_length(count.min(file.len - file.cursor));
+    let len = count.min(file.len - file.cursor);
     if len != 0 {
         // SAFETY: len is bounded by the remaining initialized snapshot bytes.
         // The caller supplies a writable, disjoint output for that count.

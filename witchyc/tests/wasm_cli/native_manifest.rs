@@ -63,28 +63,6 @@ fn run(fixture: &Fixture, name: &str, args: &[&str]) -> Output {
     Command::new(fixture.0.join(name)).current_dir(&fixture.0).args(args).output().unwrap()
 }
 
-pub(super) fn await_loopback_listener(server: &mut Child, log: &Path, timeout: Duration) -> SocketAddr {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let diagnostics = fs::read_to_string(log).unwrap();
-        if let Some(endpoint) = diagnostics.lines().find_map(|line| {
-            line.strip_prefix("witchy: listening on ")?.parse::<SocketAddr>().ok()
-        }) {
-            assert!(endpoint.ip().is_loopback() && endpoint.port() != 0, "{endpoint}");
-            return endpoint;
-        }
-        if let Some(status) = server.try_wait().unwrap() {
-            panic!("{log:?}: server exited before listening: {status}: {diagnostics}");
-        }
-        if Instant::now() >= deadline {
-            let _ = server.kill();
-            let _ = server.wait();
-            panic!("{log:?}: server did not report a listener: {diagnostics}");
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 fn refused(output: &Output, why: &str) {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "guest code ran: {output:?}");
@@ -1259,8 +1237,4 @@ fn stale_exec_directories_are_swept_and_nothing_else() {
     assert_eq!(ran.stdout, b"7\ng0\n", "{ran:?}");
     assert!(swept, "a dead broker's directory was left");
     assert!(kept, "the sweep removed something that was not a dead broker's directory");
-}
-
-fn send_signal(pid: u32, signal: &str) {
-    assert!(Command::new("/bin/kill").args([signal, &pid.to_string()]).status().unwrap().success());
 }

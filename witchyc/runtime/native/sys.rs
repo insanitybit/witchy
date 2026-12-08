@@ -515,7 +515,7 @@ const F_DUPFD_CLOEXEC: c_int = 1030;
 // every descriptor number: one that is not open gives a negative result.
 
 // The verified launcher enables the inherited error stream before entering
-// its sandbox, and socket workers inherit that immutable permission.
+// its sandbox.
 static STDERR_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 pub(super) fn enable_stderr() {
@@ -687,46 +687,18 @@ pub fn pidfd_send_signal(fd: c_int, signal: i32) -> core::ffi::c_long {
     unsafe { c_process::syscall(linux_abi::PIDFD_SEND_SIGNAL as _, fd, signal, core::ptr::null::<c_void>(), 0u32) }
 }
 
-// Pages shared with forked children, the input stream's error mark, and a
-// terminal's name.
+// The input stream's error mark, and a terminal's name.
 
 mod c_shared {
     use super::{c_int, c_void};
 
     unsafe extern "C" {
-        pub fn mmap(
-            addr: *mut c_void,
-            size: usize,
-            prot: c_int,
-            flags: c_int,
-            fd: c_int,
-            offset: i64,
-        ) -> *mut c_void;
         #[cfg_attr(target_os = "macos", link_name = "__stdinp")]
         #[cfg_attr(target_os = "linux", link_name = "stdin")]
         pub static mut IN: *mut c_void;
         pub fn ferror(stream: *mut c_void) -> c_int;
         pub fn ttyname_r(fd: c_int, path: *mut super::c_char, len: usize) -> c_int;
     }
-}
-
-/// Maps `size` bytes of fresh zeroed pages, readable and writable, that this
-/// process shares with the children it forks afterwards. `None` when the
-/// kernel refuses. The pages stay mapped until someone unmaps them.
-pub fn map_shared(size: usize) -> Option<core::ptr::NonNull<c_void>> {
-    const READ_WRITE: c_int = 3;
-    #[cfg(target_os = "macos")]
-    const SHARED_ANONYMOUS: c_int = 0x1001;
-    #[cfg(target_os = "linux")]
-    const SHARED_ANONYMOUS: c_int = 0x21;
-    // SAFETY: with no address asked for, the kernel picks a place nothing
-    // else has, and an anonymous mapping reads no descriptor.
-    let mapped =
-        unsafe { c_shared::mmap(core::ptr::null_mut(), size, READ_WRITE, SHARED_ANONYMOUS, -1, 0) };
-    if mapped.addr() == usize::MAX {
-        return None;
-    }
-    core::ptr::NonNull::new(mapped)
 }
 
 /// Whether the C runtime's input stream has its error mark set.
@@ -757,47 +729,6 @@ impl Stream {
     pub fn flush(self) -> c_int {
         // SAFETY: the stream is one of the C runtime's own.
         unsafe { c_flush::fflush(self.0) }
-    }
-}
-
-/// One `u64` on a shared anonymous mapping of its own: this process and every
-/// process forked after `map` read and write the same word. The mapping is
-/// never removed here, so the word is readable and writable while the value
-/// exists. It cannot be copied, so a process holds one way to the word.
-/// The processes that share it are expected to take turns: nothing here
-/// orders a write in one against a read in another.
-pub struct SharedWord(core::ptr::NonNull<u64>);
-
-impl SharedWord {
-    /// Maps the word, which starts at zero. None when the kernel refuses.
-    pub fn map() -> Option<Self> {
-        map_shared(size_of::<u64>()).map(|word| Self(word.cast()))
-    }
-
-    pub fn get(&self) -> u64 {
-        // SAFETY: the mapping holds one readable `u64` and is never removed.
-        unsafe { self.0.read() }
-    }
-
-    pub fn set(&mut self, value: u64) {
-        // SAFETY: the mapping holds one writable `u64` and is never removed.
-        unsafe { self.0.write(value) }
-    }
-
-    /// The word itself, for code that counts a budget down in place.
-    ///
-    /// # Safety
-    /// No other process reads or writes the word while the reference lives.
-    pub unsafe fn as_mut(&mut self) -> &mut u64 {
-        // SAFETY: the mapping holds one writable `u64`, is page-aligned and is
-        // never removed; `self` is the only way to it in this process, and
-        // the caller answers for the others.
-        unsafe { self.0.as_mut() }
-    }
-
-    /// Gives up the value for the address of the word, which stays mapped.
-    pub fn into_raw(self) -> *mut u64 {
-        self.0.as_ptr()
     }
 }
 

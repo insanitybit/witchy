@@ -96,13 +96,13 @@ fn a_pinned_launch_verifies_the_exact_module_before_the_listener_runs() {
     assert!(!malformed.status.success());
     assert!(String::from_utf8_lossy(&malformed.stderr).contains("96 lowercase hex digits"));
 
-    let output = engine(&path).args(["--instance-per-connection", "--listen=127.0.0.1:0", "--output", "--listener-ready-stdout"]).output().unwrap();
+    let output = engine(&path).args(["--listen=127.0.0.1:0", "--output", "--listener-ready-stdout"]).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("exclusive use of standard output"));
     assert!(output.stdout.is_empty());
 
     std::fs::write(&path, b"changed and not a valid module").unwrap();
-    let changed = engine(&path).arg(pin).args(["--listen=127.0.0.1:0", "--instance-per-connection", "--listener-ready-stdout"]).output().unwrap();
+    let changed = engine(&path).arg(pin).args(["--listen=127.0.0.1:0", "--listener-ready-stdout"]).output().unwrap();
     assert!(!changed.status.success());
     assert!(String::from_utf8_lossy(&changed.stderr).contains("module differs from its independent pin"));
     assert!(changed.stdout.is_empty());
@@ -170,7 +170,7 @@ fn a_pinned_module_descriptor_checks_the_complete_unlinked_file() {
     assert!(String::from_utf8_lossy(&shared_object.stderr).contains("module is a secret slot's source"));
 
     file.write_all_at(b"changed", 0).unwrap();
-    let changed = launch(file.into(), &[&pin, "--listen=127.0.0.1:0", "--instance-per-connection", "--listener-ready-stdout"]);
+    let changed = launch(file.into(), &[&pin, "--listen=127.0.0.1:0", "--listener-ready-stdout"]);
     assert!(!changed.status.success());
     assert!(String::from_utf8_lossy(&changed.stderr).contains("module differs from its independent pin"));
     assert!(changed.stdout.is_empty());

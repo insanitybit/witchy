@@ -114,8 +114,8 @@ it with 256 pages.
 | Backend | Fixtures | End to end | |
 | --- | --- | --- | --- |
 | Wasmtime, macOS ARM64 host | whole corpus, 2,156 | HTTP server (`tests/http_server/run.py`), HTTPS client, `t/test rust`, `t/test python` | qualified |
-| Native, macOS ARM64 | borrowed tasks, shared cell, task groups, closures, effects, exchanges, HTTP server: 108, each built three ways by `scripts/native-checked.py` | HTTP server `--native`, HTTPS client, `tests/supervisor/run.py`, the native Rust tests | qualified |
-| Native, Linux ARM64 | 19 directories this work touches, 310 fixtures: 292 pass, 3 unsupported, 13 trap fixtures not run, 2 fail (below); the changed directories again after the last library change, 90 pass | HTTP server `--native`; `tests/supervisor/run.py` | qualified, with the two exceptions |
+| Native, macOS ARM64 | borrowed tasks, shared cell, task groups, closures, effects, exchanges, HTTP server: 108, each built three ways by `scripts/native-checked.py` | HTTP server `--native`, HTTPS client, the native Rust tests | qualified |
+| Native, Linux ARM64 | 19 directories this work touches, 310 fixtures: 292 pass, 3 unsupported, 13 trap fixtures not run, 2 fail (below); the changed directories again after the last library change, 90 pass | HTTP server `--native` | qualified, with the two exceptions |
 | Native, Linux x86-64 | 25 refusal fixtures pass; no fixture that runs could be built | none | not qualified: blocker below |
 
 Linux ARM64 ran in a container on the same machine (Debian 12, glibc, kernel with
@@ -134,6 +134,19 @@ own filter), with the compiler built there and fresh Lean 4.36.0 checks
   five hours. Of the first 48 fixtures, in `arithmetic`, two failed
   (`array-index-order.wy`, `array-large-frame.refused.wy`), which docs/native-backend.md
   covers: "Native Linux currently implements a smaller subset."
+
+### After the supervisor was removed
+
+The supervisor of connection workers is gone (`docs/decisions.md`, "No supervisor"). On the
+commit that deletes it from both hosts, on macOS ARM64: the Rust suite (one failure, which
+also fails on `main`), the host's tests, 2,156 Wasm fixtures, 285 Python tests, the HTTP
+server and socket harnesses on Wasmtime and native, the HTTPS client harness on Wasmtime,
+Coven's 162 tests and its HTTPS witness. A `LocalService` exchange for each accepted
+connection was driven end to end on both. On Linux ARM64, in a container: the compiler and
+runtime build, the library tests pass, and 54 of 55 `wasm_cli` tests pass, all 26
+`native_linux` tests among them; the one failure needs clang, which the image lacks. The
+fixtures, harnesses and benchmarks were not rerun on Linux, and the benchmarks were not
+rerun anywhere.
 
 ### Linux x86-64: the blocker
 

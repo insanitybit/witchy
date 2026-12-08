@@ -48,10 +48,8 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 struct State { edge_limit: usize, hits: std::collections::BTreeSet<u16>, test_control: bool, limits: Counted,
     /// What the instruction count was last set to (the start's `--fuel`, then each refill).
     interval: u64, interval_started: bool, output: Vec<u8>, output_limit: usize, streamed: Option<usize>, refill: Option<u64>, active: bool, input: Vec<u8>, taken: usize,
-    /// Whose the output budget is (`Share`). `lines`: streamed output is put together here and
-    /// passed on a whole line at a time (an instance for each connection: no line of one is
-    /// mixed with another's). `source`: standard input as a stream (`InputSource`).
-    output_share: Share, lines: Option<Vec<u8>>, source: Option<InputSource>, files: Files, network: Network, programs: Programs, secrets: Secrets,
+    /// `source`: standard input as a stream (`InputSource`).
+    source: Option<InputSource>, files: Files, network: Network, programs: Programs, secrets: Secrets,
     sqlite: Option<sqlite::Invocation>,
     local_service: Option<local_service::Grant>,
     agreements: key_agreement::Pending,
@@ -78,14 +76,6 @@ impl wasmtime::ResourceLimiter for Counted {
     fn tables(&self) -> usize { self.inner.tables() }
     fn memories(&self) -> usize { self.inner.memories() }
 }
-/// Whose a budget is, where the program runs once for each connection: said when it is
-/// reached. `Run`: the whole run's (always, for a program run once). `Connection`: this
-/// instance's own (`--…-per-connection`); reaching it ends nothing but what this instance
-/// may still do. `Rest(ceiling)`: what was left of the whole run's `ceiling` when this
-/// instance began, which was less than a connection's own.
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-enum Share { #[default] Run, Connection, Rest(u64) }
-impl Share { fn of_run(self, budget: u64) -> u64 { match self { Share::Rest(ceiling) => ceiling, _ => budget } } }
 /// `--usage`: what the run used of each of its limits, said in one `limit: used:` line when
 /// it ends, so an operator can size them. The counts are the store's; they are copied here
 /// when the program accepts a connection and when it ends (a few stores of a number: nothing
@@ -99,37 +89,23 @@ mod usage {
     static START: AtomicU64 = AtomicU64::new(0); static PEAK: AtomicU64 = AtomicU64::new(0);
     static NET: AtomicU64 = AtomicU64::new(0); static FILES: AtomicU64 = AtomicU64::new(0); static MADE: AtomicU64 = AtomicU64::new(0);
     static OUTPUT: AtomicU64 = AtomicU64::new(0); static MEMORY: AtomicU64 = AtomicU64::new(0);
-    static CONNECTIONS: AtomicU64 = AtomicU64::new(0); static FAILED: AtomicU64 = AtomicU64::new(0);
-    /// The most one connection's instance used of each budget, and the input taken so far.
-    static NET_MOST: AtomicU64 = AtomicU64::new(0); static FILES_MOST: AtomicU64 = AtomicU64::new(0); static MADE_MOST: AtomicU64 = AtomicU64::new(0); static OUTPUT_MOST: AtomicU64 = AtomicU64::new(0);
+    /// The input taken so far.
     static INPUT: AtomicU64 = AtomicU64::new(0);
     /// The limits themselves, set once before the program starts: what each count is out of.
     /// `fuel`: the start's count and each connection's, if counted. A `None` is not granted.
-    pub struct Limits { pub fuel: Option<(u64, Option<u64>)>, pub each: bool, pub net: Option<u64>, pub files: Option<(u64, u64)>, pub output: Option<u64>, pub memory: u64,
-        /// A streamed input's budget, and each connection's own budgets: network bytes, file
-        /// bytes, names made, output bytes.
-        pub input: Option<u64>, pub own: [Option<u64>; 4] }
+    pub struct Limits { pub fuel: Option<(u64, Option<u64>)>, pub net: Option<u64>, pub files: Option<(u64, u64)>, pub output: Option<u64>, pub memory: u64,
+        /// A streamed input's budget.
+        pub input: Option<u64> }
     static LIMITS: std::sync::OnceLock<Limits> = std::sync::OnceLock::new();
     pub fn limits(limits: Limits) { let _ = LIMITS.set(limits); }
     /// The instructions of one interval: the start (`first`), or the work after one accepted
     /// connection, of which the most is kept.
     pub fn interval(first: bool, used: u64) { if first { START.store(used, Relaxed); } else { PEAK.fetch_max(used, Relaxed); } }
-    pub fn connection(failed: bool) { CONNECTIONS.fetch_add(1, Relaxed); if failed { FAILED.fetch_add(1, Relaxed); } }
     pub fn copy(state: &super::State, ended: bool) {
         NET.store(state.network.used, Relaxed); FILES.store(state.files.used, Relaxed); MADE.store(state.files.made, Relaxed);
         OUTPUT.store(state.streamed.unwrap_or(state.output.len()) as u64, Relaxed); MEMORY.fetch_max(state.limits.bytes as u64, Relaxed);
         COPIED.store(true, Relaxed); if ended { ENDED.store(true, Relaxed); }
     }
-    /// One connection's instance is over: the run's totals so far (the ledger's, which only
-    /// grow), what this instance used of each, and the memory it had.
-    pub fn settled(totals: [u64; 4], own: [u64; 4], memory: u64) {
-        for (count, value) in [&NET, &FILES, &MADE, &OUTPUT].into_iter().zip(totals) { count.fetch_max(value, Relaxed); }
-        for (count, value) in [&NET_MOST, &FILES_MOST, &MADE_MOST, &OUTPUT_MOST].into_iter().zip(own) { count.fetch_max(value, Relaxed); }
-        MEMORY.fetch_max(memory, Relaxed);
-        COPIED.store(true, Relaxed);
-    }
-    /// The run is over: the counts are final.
-    pub fn ended() { COPIED.store(true, Relaxed); ENDED.store(true, Relaxed); }
     /// Bytes of a streamed input handed to the program so far.
     pub fn input(taken: u64) { INPUT.store(taken, Relaxed); }
     /// A budget's size as said: a number, or `unlimited`.
@@ -149,27 +125,23 @@ mod usage {
                 None => "limit: used: not counted: the run was stopped before it ended or accepted a connection".to_owned(),
             };
         }
-        // A connection's own budget beside the run's: the most one instance used of it.
-        let own = |at: usize, most: &AtomicU64, flag: &'static str, unit: &str| limits.own[at].map_or_else(String::new, |each| format!(", at most {} of {each}{unit} in one connection ({})", most.load(Relaxed), name(flag)));
         let mut parts = Vec::new();
         match limits.fuel {
             None => parts.push("instructions not counted".to_owned()),
-            Some((count, _)) if limits.each => parts.push(format!("instructions at most {} of {count} in one connection ({})", PEAK.load(Relaxed), name("--fuel"))),
             Some((start, Some(each))) => parts.push(format!("instructions {} of {start} at the start ({}), at most {} of {each} after one accepted connection ({})", START.load(Relaxed), name("--fuel"), PEAK.load(Relaxed), name("--fuel-per-accept"))),
             Some((count, None)) => parts.push(format!("instructions {} of {count} ({})", START.load(Relaxed), name("--fuel"))),
         }
-        if limits.each { parts.push(format!("connections {}, of which {} ended early", CONNECTIONS.load(Relaxed), FAILED.load(Relaxed))); }
-        if let Some(net) = limits.net { parts.push(format!("network {} of {} bytes ({}){}", NET.load(Relaxed), amount(net), name("--net-bytes"), own(0, &NET_MOST, "--net-bytes-per-connection", ""))); }
-        if let Some((bytes, entries)) = limits.files { parts.push(format!("files {} of {} bytes ({}){}, {} of {} made ({}){}", FILES.load(Relaxed), amount(bytes), name("--fs-bytes"), own(1, &FILES_MOST, "--fs-bytes-per-connection", ""),
-            MADE.load(Relaxed), amount(entries), name("--fs-entries"), own(2, &MADE_MOST, "--fs-entries-per-connection", " made"))); }
-        if let Some(output) = limits.output { parts.push(format!("output {} of {} bytes ({}){}", OUTPUT.load(Relaxed), amount(output), name("--output-bytes"), own(3, &OUTPUT_MOST, "--output-bytes-per-connection", ""))); }
+        if let Some(net) = limits.net { parts.push(format!("network {} of {} bytes ({})", NET.load(Relaxed), amount(net), name("--net-bytes"))); }
+        if let Some((bytes, entries)) = limits.files { parts.push(format!("files {} of {} bytes ({}), {} of {} made ({})", FILES.load(Relaxed), amount(bytes), name("--fs-bytes"),
+            MADE.load(Relaxed), amount(entries), name("--fs-entries"))); }
+        if let Some(output) = limits.output { parts.push(format!("output {} of {} bytes ({})", OUTPUT.load(Relaxed), amount(output), name("--output-bytes"))); }
         if let Some(input) = limits.input { parts.push(format!("input {} of {} bytes ({})", INPUT.load(Relaxed), amount(input), name("--input-bytes"))); }
         parts.push(format!("memory {} of {} pages", MEMORY.load(Relaxed).div_ceil(65536), limits.memory));
-        format!("limit: used: {}{}", parts.join("; "), if ENDED.load(Relaxed) { "" } else if limits.each { " (as of the last connection that ended)" } else { " (as of the last accepted connection)" })
+        format!("limit: used: {}{}", parts.join("; "), if ENDED.load(Relaxed) { "" } else { " (as of the last accepted connection)" })
     }
     pub fn say() { if let Some(line) = line() { crate::said::line(&line); } }
     #[cfg(test)]
-    pub fn forget() { for flag in [&ASKED, &COPIED, &ENDED] { flag.store(false, Relaxed); } for count in [&START, &PEAK, &NET, &FILES, &MADE, &OUTPUT, &MEMORY, &CONNECTIONS, &FAILED, &NET_MOST, &FILES_MOST, &MADE_MOST, &OUTPUT_MOST, &INPUT] { count.store(0, Relaxed); } }
+    pub fn forget() { for flag in [&ASKED, &COPIED, &ENDED] { flag.store(false, Relaxed); } for count in [&START, &PEAK, &NET, &FILES, &MADE, &OUTPUT, &MEMORY, &INPUT] { count.store(0, Relaxed); } }
 }
 /// The directory a run may reach and what it has opened there. Handles are indices into
 /// `entries` plus `FIRST_HANDLE`; the guest only ever holds numbers, and every operation
@@ -187,8 +159,6 @@ struct Files { named_dirs: Vec<(Dir, u8)>, read_aliases: Vec<(Vec<u8>, Dir)>, al
     file_read: Option<(Dir, std::ffi::OsString)>, file_write: Option<(Dir, std::ffi::OsString)>, read: bool, write: bool, budget: u64, used: u64,
     /// Names this run has made (files and directories), and the most it may make (`--fs-entries`).
     made: u64, entry_limit: u64, entries: Vec<Entry>,
-    /// Whose the byte budget and the count of names are, for the line said when one is reached.
-    share: Share, entry_share: Share,
     /// Each `fd:` secret source's device and inode (`Secrets::objects`, with any
     /// `--secret-object` a launcher gave): a file that is one of them is never read, replaced,
     /// removed or renamed through a grant, whatever its name or link (one source, one route).
@@ -407,30 +377,7 @@ mod sys {
         let _ = STOPPED.compare_exchange(NO_ONE, writer.into_raw_fd(), std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
         Some(move || { use std::io::Read; let mut byte = [0u8]; loop { match reader.read(&mut byte) { Ok(1) => return byte[0], Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}, _ => loop { std::thread::park() } } } })
     }
-    unsafe extern "C" { fn write(fd: c_int, buffer: *const c_void, count: usize) -> isize; fn listen(fd: c_int, backlog: c_int) -> c_int; fn getrlimit(resource: c_int, limit: *mut [u64; 2]) -> c_int; fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int; }
-    /// Asks the system to queue up to `waiting` connections not yet accepted on a socket that
-    /// already listens (std asks for 128). The system's own most still applies
-    /// (`kern.ipc.somaxconn`, 128 by default on macOS; `net.core.somaxconn` on Linux), which
-    /// is why the engine also accepts ahead of its instances. A refusal changes nothing.
-    pub fn listen_again(fd: c_int, waiting: usize) { let _ = unsafe { listen(fd, c_int::try_from(waiting).unwrap_or(c_int::MAX)) }; }
-    /// How many of `wanted` descriptors this process can hold beside `others`: its soft limit
-    /// on open files is raised toward its hard limit for them (a shell's default of 256 would
-    /// hold fewer waiting connections than a service is asked for), never above 10240, and
-    /// what still does not fit is not promised. At least one.
-    pub fn room_for_descriptors(wanted: usize, others: usize) -> usize {
-        const NOFILE: c_int = if cfg!(target_os = "linux") { 7 } else { 8 };
-        let mut limit = [0u64; 2];
-        if unsafe { getrlimit(NOFILE, &raw mut limit) } != 0 { return wanted.min(64); }
-        let needed = (wanted + others) as u64;
-        if limit[0] < needed {
-            let raised = [needed.min(limit[1]).min(10_240).max(limit[0]), limit[1]];
-            if unsafe { setrlimit(NOFILE, &raw const raised) } == 0 { limit = raised; }
-        }
-        wanted.min((limit[0] as usize).saturating_sub(others)).max(1)
-    }
-    /// What `accept` may fail with for a while and then succeed: the connection was gone before
-    /// it was accepted, or the process or system has no descriptor or memory for it now.
-    pub const TRANSIENT_ACCEPT: [i32; 6] = if cfg!(target_os = "linux") { [103, 24, 23, 105, 12, 71] } else { [53, 24, 23, 55, 12, 100] };
+    unsafe extern "C" { fn write(fd: c_int, buffer: *const c_void, count: usize) -> isize; }
     /// Stop every process in the group `group` leads (SIGKILL).
     /// One descriptor to wait on, as `poll(2)` takes it (the same layout on macOS and Linux).
     #[repr(C)]
@@ -760,23 +707,17 @@ impl Files {
         if Self::guarded(name) { return Err(INVALID_PATH); }
         if new && self.made >= self.entry_limit {
             let granted = self.entry_limit;
-            match self.entry_share {
-                Share::Connection => limit::reached(limit::ENTRIES_EACH, || format!("file entries: a connection's instance has made its {granted} files and directories ({}); that instance makes no more, and the server goes on", limit::name("--fs-entries-per-connection"))),
-                share => { let granted = share.of_run(granted); limit::reached(limit::ENTRIES, || format!("file entries: the run has made its {granted} granted files and directories ({}); no more are made", limit::name("--fs-entries"))) }
-            }
+            limit::reached(limit::ENTRIES, || format!("file entries: the run has made its {granted} granted files and directories ({}); no more are made", limit::name("--fs-entries")));
             return Err(TOO_LARGE);
         }
-        if Self::ENTRY_COST > self.budget.saturating_sub(self.used) { return Err(Self::full(self.budget, self.share)); }
+        if Self::ENTRY_COST > self.budget.saturating_sub(self.used) { return Err(Self::full(self.budget)); }
         self.used += Self::ENTRY_COST;
         if new { self.made += 1; }
         Ok(())
     }
     /// The byte budget is used up: said once, and the code the program gets.
-    fn full(budget: u64, share: Share) -> i64 {
-        match share {
-            Share::Connection => limit::reached(limit::FILES_EACH, || format!("file bytes: a connection's instance has read and written its {budget} bytes ({}); that instance reads and writes nothing more, and the server goes on", limit::name("--fs-bytes-per-connection"))),
-            _ => { let budget = share.of_run(budget); limit::reached(limit::FILES, || format!("file bytes: the run has read and written its {budget} granted bytes ({}); nothing more is read or written", limit::name("--fs-bytes"))) }
-        }
+    fn full(budget: u64) -> i64 {
+        limit::reached(limit::FILES, || format!("file bytes: the run has read and written its {budget} granted bytes ({}); nothing more is read or written", limit::name("--fs-bytes")));
         TOO_LARGE
     }
     fn entry(&mut self, handle: i64) -> wasmtime::Result<&mut Entry> {
@@ -956,7 +897,7 @@ impl Files {
         let room = self.budget - self.used;
         let mut data = Vec::new();
         if file.take(room.saturating_add(1)).read_to_end(&mut data).is_err() { return Ok(Err(IO)); }
-        if data.len() as u64 > room { return Ok(Err(Self::full(self.budget, self.share))); }
+        if data.len() as u64 > room { return Ok(Err(Self::full(self.budget))); }
         self.used += data.len() as u64;
         Ok(Ok(data))
     }
@@ -1025,8 +966,7 @@ impl Files {
     /// scan knows exactly this name.
     const STAGING: &str = ".witchy-staging";
     /// The `N` of the next temporary's name (`PID-N`): one count for the process, not for a
-    /// `Files`, so that no two instances of one run (`--instance-per-connection`), each with a
-    /// `Files` of its own, ever stage two files under one name.
+    /// `Files`, so that no two `Files` of one process ever stage two files under one name.
     fn ordinal() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
@@ -1166,7 +1106,7 @@ impl Files {
                 }).collect();
                 names.sort();
                 let data: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain(std::iter::once(b'\n'))).collect();
-                if data.len() as u64 > self.budget - self.used { Entry::Failed(Self::full(self.budget, self.share)) } else { self.used += data.len() as u64; Entry::Reading { data, at: 0 } }
+                if data.len() as u64 > self.budget - self.used { Entry::Failed(Self::full(self.budget)) } else { self.used += data.len() as u64; Entry::Reading { data, at: 0 } }
             }
         };
         self.issue(entry)
@@ -1296,19 +1236,11 @@ impl Drop for Unblocked<'_> { fn drop(&mut self) { let _ = self.0.set_nonblockin
 /// connection is made only to an address in the set. Bytes cross one per call.
 #[derive(Default)]
 struct Network { allowed: Vec<String>, budget: u64, used: u64, entries: Vec<NetEntry>,
-    /// Whose the byte budget is, for the line said when it is reached.
-    share: Share,
-
     /// The one address the run may listen on (`--listen`), bound before the program starts.
     listening: Option<std::net::TcpListener>,
     /// What a request to that address names in its `Host` header: the granted host (an IPv6
     /// literal in brackets) and the bound port. From the grant alone.
-    authority: Option<String>,
-    /// `--instance-per-connection`: the one connection this instance of the program was started
-    /// for, until `main` takes it (`net_authorize(2)`, once).
-    connection: Option<NetEntry>,
-    /// When that connection's time is up (`--connection-deadline-ms`): no wait goes past it.
-    until: Option<std::time::Instant> }
+    authority: Option<String> }
 enum NetEntry {
     /// A set of connections the program waits on together (`Group`): the sockets moved into it,
     /// each kept with the handle it had, and the listener it was made from, if any.
@@ -1336,11 +1268,8 @@ const WOULD_BLOCK: i64 = 7;
 const LISTENER_SLOT: u64 = 0xFF_FFFF;
 impl Network {
     /// The byte budget is used up: said once, and the code the program gets.
-    fn full(budget: u64, share: Share) -> i64 {
-        match share {
-            Share::Connection => limit::reached(limit::NET_EACH, || format!("network bytes: a connection's instance has sent and received its {budget} bytes ({}); that instance sends and receives nothing more, and the server goes on", limit::name("--net-bytes-per-connection"))),
-            _ => { let budget = share.of_run(budget); limit::reached(limit::NET, || format!("network bytes: the run has sent and received its {budget} granted bytes ({}); nothing more is sent or received", limit::name("--net-bytes"))) }
-        }
+    fn full(budget: u64) -> i64 {
+        limit::reached(limit::NET, || format!("network bytes: the run has sent and received its {budget} granted bytes ({}); nothing more is sent or received", limit::name("--net-bytes")));
         NET_TOO_LARGE
     }
     fn entry(&mut self, handle: i64) -> wasmtime::Result<&mut NetEntry> {
@@ -1423,7 +1352,7 @@ impl Network {
             let wanted = *entry & 3;
             let events = if wanted & 1 != 0 { sys::POLLIN } else { 0 } | if wanted & 2 != 0 { sys::POLLOUT } else { 0 };
             let mut due = 0;
-            // 0 is a hole: passed over, never ready (`Waiting` keeps its listener's place so).
+            // 0 is a hole: passed over, never ready.
             if *entry == 0 { dues.push(0); fds.push(sys::PollFd { fd: -1, events: 0, revents: 0 }); continue; }
             // Polling only looks: it never writes (a blocking flush here could outlast the run's
             // deadline), and a socket's own operations flush what it has queued.
@@ -1445,7 +1374,7 @@ impl Network {
         for f in fds.iter_mut().filter(|f| f.fd < 0) { f.fd = -1; f.revents = 0; }
         let run_left = DEADLINE_AT.get().map(|at| at.saturating_duration_since(std::time::Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(1000);
         let timer_left = soonest.map(|due| due.saturating_sub(now_ms()).min(i32::MAX as u64) as i32);
-        let left = if at_once { 0 } else { self.within(timer_left.map_or(run_left, |t| t.min(run_left))) };
+        let left = if at_once { 0 } else { timer_left.map_or(run_left, |t| t.min(run_left)) };
         sys::poll(&mut fds, left).map_err(|_| reject("waiting on the network failed"))?;
         let after = if soonest.is_some() { now_ms() } else { 0 };
         let mut ready = 0;
@@ -1494,7 +1423,6 @@ impl Network {
         let empty: Vec<bool> = fds.iter().map(|f| f.fd == -3).collect();
         for f in fds.iter_mut().filter(|f| f.fd == -3) { f.fd = -1; }
         let left = if empty.contains(&true) { 0 } else { DEADLINE_AT.get().map(|at| at.saturating_duration_since(std::time::Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(1000) };
-        let left = self.within(left);
         sys::poll(&mut fds, left).map_err(|_| reject("waiting on the group failed"))?;
         let mut ready = 0;
         let NetEntry::Group { members, .. } = self.entry(group)? else { return Err(reject("invalid network capability")) };
@@ -1514,11 +1442,11 @@ impl Network {
     /// 0 at the end, `WOULD_BLOCK << 32` when nothing has come.
     fn try_receive(&mut self, handle: i64, buffer: &mut [u8]) -> wasmtime::Result<i64> {
         use std::os::fd::AsRawFd;
-        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget); let share = self.share;
+        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget);
         let NetEntry::Socket { stream, out, input, at, ended, drained, .. } = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         match Self::flush_now(stream, out) { 0 => {}, code => return Ok(code << 32) }
         let limit = buffer.len().min(usize::try_from(room).unwrap_or(usize::MAX)).min(65_536);
-        if limit == 0 { return Ok(if room == 0 { Self::full(budget, share) << 32 } else { 0 }); }
+        if limit == 0 { return Ok(if room == 0 { Self::full(budget) << 32 } else { 0 }); }
         let count = if *at < input.len() {
             let end = (*at + limit).min(input.len());
             buffer[..end - *at].copy_from_slice(&input[*at..end]);
@@ -1543,11 +1471,11 @@ impl Network {
     /// As much of `bytes` as the socket takes now: `count | error << 32`.
     fn try_send(&mut self, handle: i64, bytes: &[u8]) -> wasmtime::Result<i64> {
         use std::os::fd::AsRawFd;
-        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget); let share = self.share;
+        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget);
         let NetEntry::Socket { stream, out, .. } = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         match Self::flush_now(stream, out) { 0 => {}, code => return Ok(code << 32) }
         let allowed = bytes.len().min(usize::try_from(room).unwrap_or(usize::MAX));
-        if allowed == 0 && !bytes.is_empty() { return Ok(Self::full(budget, share) << 32); }
+        if allowed == 0 && !bytes.is_empty() { return Ok(Self::full(budget) << 32); }
         let sent = { let _apart = Unblocked::new(stream); sys::try_send(stream.as_raw_fd(), &bytes[..allowed]) };
         let result = match sent {
             Ok(count) => { self.used += count as u64; count as i64 }
@@ -1559,11 +1487,11 @@ impl Network {
     /// The next waiting connection, without waiting: a socket, or one whose status is
     /// `WOULD_BLOCK`.
     fn try_accept(&mut self, handle: i64) -> wasmtime::Result<i64> {
-        let (used, budget) = (self.used, self.budget); let share = self.share;
+        let (used, budget) = (self.used, self.budget);
         let NetEntry::Listener(listener) = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         // As `accept`: with the budget used up no connection is taken (it could be neither
         // read nor answered), and the program is told so, at once and by the budget's own code.
-        if used >= budget { let code = Self::full(budget, share); return self.issue(NetEntry::Failed(code)); }
+        if used >= budget { let code = Self::full(budget); return self.issue(NetEntry::Failed(code)); }
         let timeout = std::time::Duration::from_secs(2);
         let entry = match listener.accept() {
             Ok((stream, _)) => {
@@ -1626,20 +1554,6 @@ impl Network {
         };
         self.issue(entry)
     }
-    /// A wait of `ms`, cut to what is left of this connection's time, if it has one.
-    fn within(&self, ms: i32) -> i32 {
-        match self.until { Some(at) => ms.min(at.saturating_duration_since(std::time::Instant::now()).as_millis().min(i32::MAX as u128) as i32), None => ms }
-    }
-    /// A connection just accepted, as the program holds it: blocking, with the two-second
-    /// read and write waits every socket has, and no Nagle delay (the host buffers).
-    fn accepted(stream: std::net::TcpStream) -> NetEntry {
-        let timeout = std::time::Duration::from_secs(2);
-        // An accepted socket may inherit the listener's non-blocking mode.
-        let ready = stream.take_error().and_then(|pending| pending.map_or(Ok(()), Err))
-            .and_then(|()| stream.set_nonblocking(false)).and_then(|()| stream.set_read_timeout(Some(timeout)))
-            .and_then(|()| stream.set_write_timeout(Some(timeout))).and_then(|()| stream.set_nodelay(true));
-        if ready.is_ok() { NetEntry::Socket { stream, out: Vec::new(), input: Vec::new(), at: 0, ended: false, drained: false, accepted: true } } else { NetEntry::Failed(NET_IO) }
-    }
     /// Sleeps until `listener` has a connection waiting or `until` has passed: whether there is
     /// time left to try again. Never longer than `until`, rounded up to a millisecond.
     fn await_readable(listener: &std::net::TcpListener, until: std::time::Instant) -> std::io::Result<bool> {
@@ -1661,7 +1575,7 @@ impl Network {
         // ignores it turns once in two seconds, not as fast as it can).
         if self.used >= self.budget && matches!(self.entry(handle)?, NetEntry::Listener(_)) {
             std::thread::sleep(wait);
-            return self.issue(NetEntry::Failed(Self::full(self.budget, self.share)));
+            return self.issue(NetEntry::Failed(Self::full(self.budget)));
         }
         let NetEntry::Listener(listener) = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         let timeout = std::time::Duration::from_secs(2);
@@ -1696,19 +1610,19 @@ impl Network {
     }
     fn send(&mut self, handle: i64, byte: i64) -> wasmtime::Result<i64> {
         if !(0..256).contains(&byte) { return Err(reject("invalid network capability")); }
-        let (full, budget) = (self.used >= self.budget, self.budget); let share = self.share;
+        let (full, budget) = (self.used >= self.budget, self.budget);
         let NetEntry::Socket { stream, out, .. } = self.entry(handle)? else { return Err(reject("invalid network capability")) };
-        if full { return Ok(Self::full(budget, share)); }
+        if full { return Ok(Self::full(budget)); }
         out.push(byte as u8);
         let code = if out.len() >= 65_536 { Self::flush(stream, out) } else { 0 };
         self.used += 1;
         Ok(code)
     }
     fn receive(&mut self, handle: i64) -> wasmtime::Result<i64> {
-        let (full, budget) = (self.used >= self.budget, self.budget); let share = self.share;
+        let (full, budget) = (self.used >= self.budget, self.budget);
         let NetEntry::Socket { stream, out, input, at, ended, .. } = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         // The budget counts every byte handed over, buffered or not.
-        if full { let _ = Self::full(budget, share); return Ok(257); }
+        if full { let _ = Self::full(budget); return Ok(257); }
         if *at == input.len() {
             // What was queued goes out before an answer is awaited (and only then: a byte
             // already received needs no flush, which would be a write per byte echoed).
@@ -1729,12 +1643,12 @@ impl Network {
     /// Send `bytes`, after whatever was queued a byte at a time: as many as the connection
     /// accepts, `count | error << 32`. A failed write still reports how much went out before it.
     fn send_bulk(&mut self, handle: i64, bytes: &[u8]) -> wasmtime::Result<i64> {
-        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget); let share = self.share;
+        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget);
         let NetEntry::Socket { stream, out, .. } = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         if !out.is_empty() && Self::flush(stream, out) != 0 { return Ok(NET_IO << 32); }
         let allowed = bytes.len().min(usize::try_from(room).unwrap_or(usize::MAX));
         let mut sent = 0;
-        let mut code = if allowed < bytes.len() { Self::full(budget, share) } else { 0 };
+        let mut code = if allowed < bytes.len() { Self::full(budget) } else { 0 };
         while sent < allowed {
             match stream.write(&bytes[sent..allowed]) {
                 Ok(0) => { code = NET_IO; break; }
@@ -1750,11 +1664,11 @@ impl Network {
     /// Up to `limit` bytes received: what was already buffered, or one read. 0 at the end;
     /// `count | error << 32`.
     fn receive_bulk(&mut self, handle: i64, limit: usize) -> wasmtime::Result<(Vec<u8>, i64)> {
-        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget); let share = self.share;
+        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget);
         let NetEntry::Socket { stream, out, input, at, ended, .. } = self.entry(handle)? else { return Err(reject("invalid network capability")) };
         if !out.is_empty() && Self::flush(stream, out) != 0 { return Ok((Vec::new(), NET_IO << 32)); }
         let limit = limit.min(usize::try_from(room).unwrap_or(usize::MAX)).min(65_536);
-        if limit == 0 { return Ok((Vec::new(), if room == 0 { Self::full(budget, share) << 32 } else { 0 })); }
+        if limit == 0 { return Ok((Vec::new(), if room == 0 { Self::full(budget) << 32 } else { 0 })); }
         let taken = if *at < input.len() {
             let end = (*at + limit).min(input.len());
             let part = input[*at..end].to_vec();
@@ -1858,19 +1772,6 @@ const SECRET_READ: std::time::Duration = std::time::Duration::from_secs(1);
 const SECRET_READ_MARGIN: std::time::Duration = std::time::Duration::from_millis(100);
 const MAX_MESSAGE: usize = 1 << 20;
 impl Secrets {
-    // A worker starts each connection with fresh handles and slot state.
-    fn for_connection(&self) -> Self {
-        let slots = self.slots.iter().filter_map(|slot| {
-            let Some(SigningKey::Tls(key)) = &slot.signer else { return None; };
-            Some(SecretSlot {
-                name: slot.name.clone(), kind: slot.kind, role: String::new(),
-                source: None, label: String::new(), value: Vec::new(), slot: slot.slot,
-                taken: false, signer: Some(SigningKey::Tls(key.clone())),
-            })
-        }).collect();
-        Self { slots, ..Self::default() }
-    }
-
     fn entry(&mut self, handle: i64) -> wasmtime::Result<&mut SecretEntry> {
         let index = handle.checked_sub(FIRST_HANDLE).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| reject("invalid secret capability"))?;
         self.entries.get_mut(index).ok_or_else(|| reject("invalid secret capability"))
@@ -2329,9 +2230,9 @@ fn write_guest(caller: &mut Caller<'_, State>, packed: i64, bytes: &[u8]) -> was
 /// the engine's; a Grimoire manifest sets each as a `[run]` key of the same name.
 mod limit {
     use std::sync::atomic::{AtomicU16, Ordering};
-    pub const NET: u16 = 1; pub const FILES: u16 = 2; pub const OUTPUT: u16 = 4; pub const FUEL: u16 = 8; pub const DEADLINE: u16 = 16; pub const ENTRIES: u16 = 32; pub const CONNECTION: u16 = 64;
-    /// A connection's own budgets (`--…-per-connection`), and the input's.
-    pub const NET_EACH: u16 = 128; pub const FILES_EACH: u16 = 256; pub const ENTRIES_EACH: u16 = 512; pub const OUTPUT_EACH: u16 = 1024; pub const INPUT: u16 = 2048;
+    pub const NET: u16 = 1; pub const FILES: u16 = 2; pub const OUTPUT: u16 = 4; pub const FUEL: u16 = 8; pub const DEADLINE: u16 = 16; pub const ENTRIES: u16 = 32;
+    /// The input's.
+    pub const INPUT: u16 = 2048;
     static SAID: AtomicU16 = AtomicU16::new(0);
     /// True the first time `which` is reached in this process.
     pub fn first(which: u16) -> bool { SAID.fetch_or(which, Ordering::SeqCst) & which == 0 }
@@ -2342,7 +2243,7 @@ mod limit {
     /// operator set it (Grimoire: `--limit-name=--fuel=[run] fuel`). A line that says a limit
     /// was reached then names what the operator can change, not a flag they never wrote.
     /// Only a limit's flag, once each, and a short plain text: it is shown, never interpreted.
-    pub const FLAGS: [&str; 13] = ["--fuel", "--fuel-per-accept", "--deadline-ms", "--net-bytes-per-connection", "--fs-bytes-per-connection", "--fs-entries-per-connection", "--output-bytes-per-connection", "--net-bytes", "--fs-bytes", "--fs-entries", "--output-bytes", "--input-bytes", "--connection-deadline-ms"];
+    pub const FLAGS: [&str; 8] = ["--fuel", "--fuel-per-accept", "--deadline-ms", "--net-bytes", "--fs-bytes", "--fs-entries", "--output-bytes", "--input-bytes"];
     static NAMES: std::sync::Mutex<Vec<(&'static str, String)>> = std::sync::Mutex::new(Vec::new());
     pub fn parse_name(text: &str) -> Option<(&'static str, String)> {
         let (flag, said) = FLAGS.iter().find_map(|flag| Some((*flag, text.strip_prefix(flag)?.strip_prefix('=')?)))?;
@@ -2458,14 +2359,6 @@ mod stream {
         pending.drain(..count);
         Ok(())
     }
-    /// Whole lines of one instance among several (`State::lines`), in one write that no other
-    /// instance's lines come into.
-    pub fn lines(bytes: &[u8]) -> std::io::Result<()> {
-        let _held = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut out = std::io::stdout().lock();
-        pass(&mut out, bytes)?;
-        out.flush()
-    }
     /// The rest (a last line with no newline), when the run ends however it ends. From the
     /// deadline's thread this never waits for a writer stopped on a full pipe.
     pub fn finish(wait: bool) {
@@ -2514,22 +2407,12 @@ fn emit(caller: &mut Caller<'_, State>, bytes: &[u8]) -> wasmtime::Result<()> {
     let used = state.streamed.unwrap_or(state.output.len());
     if used.saturating_add(bytes.len()) > state.output_limit {
         let granted = state.output_limit;
-        match state.output_share {
-            Share::Run => limit::reached(limit::OUTPUT, || format!("output bytes: the program has written its {granted} granted bytes ({}); the run ends", limit::name("--output-bytes"))),
-            Share::Connection => limit::reached(limit::OUTPUT_EACH, || format!("output bytes: a connection's instance has written its {granted} bytes ({}); that connection is closed and the server goes on", limit::name("--output-bytes-per-connection"))),
-            Share::Rest(ceiling) => limit::reached(limit::OUTPUT, || format!("output bytes: the run has written its {ceiling} granted bytes ({}); an instance that writes more is stopped", limit::name("--output-bytes"))),
-        }
+        limit::reached(limit::OUTPUT, || format!("output bytes: the program has written its {granted} granted bytes ({}); the run ends", limit::name("--output-bytes")));
         return Err(reject("output budget exceeded"));
     }
-    match (&mut state.streamed, &mut state.lines) {
-        (None, _) => state.output.extend_from_slice(bytes),
-        (Some(count), None) => { *count += bytes.len(); stream::write(bytes).map_err(|_| reject("standard output is closed"))?; }
-        (Some(count), Some(line)) => {
-            *count += bytes.len();
-            line.extend_from_slice(bytes);
-            let ready = stream::whole(line, stream::ready(line));
-            if ready > 0 { stream::lines(&line[..ready]).map_err(|_| reject("standard output is closed"))?; line.drain(..ready); }
-        }
+    match &mut state.streamed {
+        None => state.output.extend_from_slice(bytes),
+        Some(count) => { *count += bytes.len(); stream::write(bytes).map_err(|_| reject("standard output is closed"))?; }
     }
     Ok(())
 }
@@ -2664,16 +2547,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // (a request, for a server that answers one at a time) and the service as a whole is
     // bounded by its deadline and byte budgets, not by a count that every request eats into.
     let mut fuel_per_accept = None::<u64>;
-    // `--instance-per-connection`: the engine accepts, and runs the program once for each
-    // connection in a fresh instance (`serve_connections`). `--connection-deadline-ms=N`: how
-    // long one connection's instance may run. `--connections=N`: the run ends, well, after N.
-    let (mut per_connection, mut connection_ms, mut connections) = (false, None::<u64>, None::<u64>);
-    // Each connection's own budgets (`--net-bytes-per-connection=N` and the like, in the order
-    // network bytes, file bytes, names made, output bytes): what one instance may use, beside
-    // the whole run's, which may then be `unlimited`. `--waiting-connections=N`: accepted
-    // connections the engine holds while the instance is busy. (One instance at a time.)
-    let mut own = [None::<u64>; 4];
-    let mut waiting = None::<u64>;
     let mut input_unlimited = false;
     // `--args=COUNT:BYTES`: the program is granted the launch's words, at most so many and so
     // many bytes in all. `--arg=WORD`: one word, in order; the rest of the flag is the word,
@@ -2705,8 +2578,8 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let mut module_pin = None;
     let mut ready_stdout = false;
     let number = |text: &str, low: u64, high: u64| text.parse::<u64>().ok().filter(|n| (low..=high).contains(n)).ok_or_else(|| reject("invalid grant"));
-    // A whole run's budget: a number, or `unlimited` (`u64::MAX`; allowed only beside a
-    // connection's own budget, checked once every flag is read).
+    // A whole run's budget: a number, or `unlimited` (`u64::MAX`; allowed only for a program
+    // that listens, checked once every flag is read).
     let ceiling = |text: &str, high: u64| if text == "unlimited" { Ok(u64::MAX) } else { number(text, 0, high) };
     let once = |slot: &mut Option<u64>, value: u64| if slot.replace(value).is_some() { Err(reject("invalid grant")) } else { Ok(()) };
     // `--no-links`: every granted directory, and each granted file's directory, is opened by its
@@ -2733,7 +2606,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             "--plain-output" if !plain => plain = true,
             "--data-only" if !data_only => data_only = true,
             "--usage" => usage::ASKED.store(true, std::sync::atomic::Ordering::Relaxed),
-            "--instance-per-connection" if !per_connection => per_connection = true,
             "--listener-ready-stdout" if !ready_stdout => ready_stdout = true,
             "--clock" if !clock => clock = true,
             "--rand" if !rand => rand = true,
@@ -2786,23 +2658,10 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     if args_grant.is_some() { return Err(reject("invalid grant")); }
                     args_grant = Some((number(count, 0, 256)?, number(bytes, 0, 65_536)?));
                 }
-                else if let Some(text) = other.strip_prefix("--connection-deadline-ms=") {
-                    if connection_ms.is_some() { return Err(reject("invalid grant")); }
-                    connection_ms = Some(number(text, 1, 600_000)?);
-                }
-                else if let Some(text) = other.strip_prefix("--connections=") {
-                    if connections.is_some() { return Err(reject("invalid grant")); }
-                    connections = Some(number(text, 1, 1_000_000_000_000)?);
-                }
                 else if let Some(text) = other.strip_prefix("--input-bytes=") {
                     // More than 16 MiB, or `unlimited`: standard input only (checked below).
                     if text == "unlimited" { input_unlimited = true; } else { input_unlimited = false; input_bytes = number(text, 0, BYTE_BUDGET_MAX)?; }
                 }
-                else if let Some(text) = other.strip_prefix("--net-bytes-per-connection=") { once(&mut own[0], number(text, 0, BYTE_BUDGET_MAX)?)?; }
-                else if let Some(text) = other.strip_prefix("--fs-bytes-per-connection=") { once(&mut own[1], number(text, 0, BYTE_BUDGET_MAX)?)?; }
-                else if let Some(text) = other.strip_prefix("--fs-entries-per-connection=") { once(&mut own[2], number(text, 0, 1_000_000)?)?; }
-                else if let Some(text) = other.strip_prefix("--output-bytes-per-connection=") { once(&mut own[3], number(text, 0, 268_435_456)?)?; }
-                else if let Some(text) = other.strip_prefix("--waiting-connections=") { once(&mut waiting, number(text, 1, 4096)?)?; }
                 // The directory a run may reach, and the rights it may hand to `main`.
                 else if let Some(path) = other.strip_prefix("--dir=") {
                     if dir.is_some() || !std::path::Path::new(path).is_absolute() { return Err(reject("invalid grant")); }
@@ -3051,23 +2910,10 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             return Err(reject(&format!("invalid grant: the launch gives {} words of {} bytes, and the program is granted at most {count} words and {bytes} bytes", words.len(), words.iter().map(Vec::len).sum::<usize>()))),
         _ => {}
     }
-    // An instance per connection: what each instance is given is exactly what the first was
-    // (`State::renew`), so only grants that can be given again whole are taken. Refused, not
-    // ignored: a count for every instance (so no `--unmetered`), no accept of the program's own
-    // to refill (`--fuel-per-accept`), and nothing read once or held open across instances (an
-    // input, a secret, a started program, a dialled address, the test session).
-    if !per_connection && (connection_ms.is_some() || connections.is_some()) { return Err(reject("invalid grant: --connection-deadline-ms and --connections are for --instance-per-connection")); }
-    if !per_connection && (own.iter().any(Option::is_some) || waiting.is_some()) { return Err(reject("invalid grant: a budget per connection and --waiting-connections are for --instance-per-connection")); }
-    // No ceiling on a whole run's budget only where each connection has its own: a run is
-    // never without a bound on what one piece of work may use. Fails closed for a program run
-    // once, and for a budget whose own was not given.
-    for (at, (flag, budget)) in [("--net-bytes", net_bytes), ("--fs-bytes", fs_bytes), ("--fs-entries", fs_entries), ("--output-bytes", output_bytes)].into_iter().enumerate() {
-        // A program that listens is a service: it runs until it is stopped, and what bounds
-        // it is what its operator puts around the process. A program run once has a ceiling.
-        if budget == u64::MAX && per_connection && own[at].is_none() {
-            return Err(reject(&format!("invalid grant: {flag}=unlimited needs --instance-per-connection and {flag}-per-connection=N (with no ceiling on the run, each connection has its own)")));
-        }
-        if budget == u64::MAX && !per_connection && listen.is_none() {
+    // A program that listens is a service: it runs until it is stopped, and what bounds
+    // it is what its operator puts around the process. A program run once has a ceiling.
+    for (flag, budget) in [("--net-bytes", net_bytes), ("--fs-bytes", fs_bytes), ("--fs-entries", fs_entries), ("--output-bytes", output_bytes)] {
+        if budget == u64::MAX && listen.is_none() {
             return Err(reject(&format!("invalid grant: {flag}=unlimited is for a program that listens (--listen); a program run once has a ceiling")));
         }
     }
@@ -3093,12 +2939,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             else if secret_granted { "invalid grant: --input-bytes above 16777216, or unlimited, is for a standard input read as a stream, which is never granted beside a secret" }
             else { "invalid grant: --input-bytes above 16777216, or unlimited, is for --input-stdin (an input file is read whole before the program starts)" }));
     }
-    if per_connection {
-        let refused = if listen.is_none() { Some("needs --listen") } else if unmetered { Some("with --unmetered") } else if fuel_per_accept.is_some() { Some("with --fuel-per-accept (each instance is given --fuel)") }
-            else if net.is_some() { Some("with --net") } else if read_file.is_some() || write_file.is_some() { Some("with --file or --write-file (a single file is handed over once; grant its directory)") } else if exec.is_some() { Some("with --exec") } else if !secrets.granted.is_empty() || secrets.slots.iter().any(|slot| slot.kind != 3) { Some("with a secret other than TlsSigner") }
-            else if input.is_some() || args.iter().any(|arg| arg == "--input-stdin") { Some("with an input") } else if test.is_some() || fuel || timed || partial { Some("with a test session, --fuel, --time or --partial-output") } else { None };
-        if let Some(why) = refused { return Err(reject(&format!("invalid grant: --instance-per-connection {why}"))); }
-    }
     let sqlite = match sqlite_path {
         Some(path) => {
             let sealed_slot = secrets.granted.is_empty() && secrets.slots.len() == 1
@@ -3109,7 +2949,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             if sqlite_request && (sqlite_rights.provision() || input_id.is_some()) {
                 return Err(reject("SQLite request input is for data transactions on a pipe"));
             }
-            if per_connection || test.is_some() || (secret_granted && !sealed_slot) || net.is_some() || listen.is_some()
+            if test.is_some() || (secret_granted && !sealed_slot) || net.is_some() || listen.is_some()
                 || dir.is_some() || write_dir.is_some() || read_file.is_some() || write_file.is_some() || exec.is_some()
                 || (input.is_some() && !sqlite_request)
             {
@@ -3363,15 +3203,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // `WITCHY_TIME_PHASES=1` with `--time`: startup split into its phases (the `--time` line
     // itself is unchanged, for tools that read it).
     let admitted = std::time::Instant::now();
-    // An instance per connection is stopped at its deadline by the engine's epoch, which only
-    // this mode compiles in (a check at each loop and call): compiled here, for this run.
-    let (engine, module) = if per_connection {
-        let mut config = engine_config(unmetered, reservation, false);
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config)?;
-        let module = Module::new(&engine, bytes)?;
-        (engine, module)
-    } else { compile(unmetered, reservation, &bytes)? };
+    let (engine, module) = compile(unmetered, reservation, &bytes)?;
     let compiled = std::time::Instant::now();
     let mut linker = Linker::new(&engine);
     // Only closed scalar/frame/buffer capabilities. Wasmtime validates signatures.
@@ -3442,7 +3274,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // there, and then `--dir` cannot also grant it.
     let (read_right, write_right) = if dir.is_some() { dir_rights.unwrap_or((true, false)) } else { (false, false) };
     if !alias_specs.is_empty() && (!read_right || write_right || !no_links || data_only || exec.is_some()
-        || per_connection || test.is_some() || secret_granted) {
+        || test.is_some() || secret_granted) {
         return Err(reject("read directory aliases require a read-only --dir with --no-links and a single run without secrets or Exec"));
     }
     let read_aliases = alias_specs.into_iter().map(|(name, number)| {
@@ -3571,9 +3403,9 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             linker.func_wrap(namespace, "fs_write_u8", |mut caller: Caller<'_, State>, handle: i64, byte: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active || !(0..256).contains(&byte) { return Err(reject("invalid file capability")); }
                 let files = &mut caller.data_mut().files;
-                let (full, budget) = (files.used >= files.budget, files.budget); let share = files.share;
+                let (full, budget) = (files.used >= files.budget, files.budget);
                 let Entry::Writing { data, .. } = files.entry(handle)? else { return Err(reject("invalid file capability")) };
-                if full { return Ok(Files::full(budget, share)); }
+                if full { return Ok(Files::full(budget)); }
                 data.push(byte as u8);
                 files.used += 1;
                 Ok(0)
@@ -3594,12 +3426,12 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 if !caller.data().active { return Err(reject("invalid file capability")); }
                 let bytes = read_guest(&mut caller, packed)?;
                 let files = &mut caller.data_mut().files;
-                let (room, budget) = (files.budget.saturating_sub(files.used), files.budget); let share = files.share;
+                let (room, budget) = (files.budget.saturating_sub(files.used), files.budget);
                 let Entry::Writing { data, .. } = files.entry(handle)? else { return Err(reject("invalid file capability")) };
                 let taken = bytes.len().min(usize::try_from(room).unwrap_or(usize::MAX));
                 data.extend_from_slice(&bytes[..taken]);
                 files.used += taken as u64;
-                Ok(taken as i64 | if taken < bytes.len() { Files::full(budget, share) << 32 } else { 0 })
+                Ok(taken as i64 | if taken < bytes.len() { Files::full(budget) << 32 } else { 0 })
             })?;
             linker.func_wrap(namespace, "fs_close", |mut caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid file capability")); }
@@ -3981,8 +3813,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                         let listener = network.listening.as_ref().ok_or_else(|| reject("ungranted listening address"))?.try_clone().map_err(|_| reject("listening address unavailable"))?;
                         network.issue(NetEntry::Listener(listener))
                     }
-                    // The connection this instance was started for, once.
-                    2 => { let connection = network.connection.take().ok_or_else(|| reject("ungranted network capability"))?; network.issue(connection) }
                     _ => Err(reject("ungranted network capability")),
                 }
             })?;
@@ -4144,32 +3974,15 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         }
     };
     let limits = Counted::new(reservation);
-    usage::limits(usage::Limits { fuel: (!unmetered).then_some((budget, fuel_per_accept)), each: per_connection, net: (net.is_some() || listen.is_some()).then_some(net_bytes),
+    usage::limits(usage::Limits { fuel: (!unmetered).then_some((budget, fuel_per_accept)), net: (net.is_some() || listen.is_some()).then_some(net_bytes),
         files: granted_dir.then_some((fs_bytes, fs_entries)), output: output.then_some(output_bytes), memory: pages,
-        input: source.is_some().then_some(input_granted), own });
+        input: source.is_some().then_some(input_granted) });
     let state = State { interval: budget, interval_started: false, hits: Default::default(), edge_limit: test.as_ref().map_or(0, |t| t.edges), test_control: test.is_some() && input_data.first()==Some(&255), limits, output: Vec::new(), output_limit: output_bytes as usize, streamed: stream.then_some(0), refill: fuel_per_accept, active: false, input: input_data, taken: 0,
-        output_share: Share::Run, lines: (stream && per_connection).then(Vec::new), source, files,
+        source, files,
         network: Network { allowed: net.clone().unwrap_or_default(), budget: net_bytes, listening, authority, ..Network::default() },
         programs, secrets, sqlite, local_service, agreements: Default::default(),
         env_variables: variables, env_name: Vec::new(), env_value: None, grants: grants.clone(), grant_name: Vec::new(), words: words.clone(), word: None,
         #[cfg(feature = "guest-profile")] samples: profile_guest::Samples::default() };
-    if per_connection {
-        let mut state = state;
-        // The listener is the engine's in this mode: the program is handed connections, and
-        // has no listener to ask for.
-        let listener = state.network.listening.take().ok_or_else(|| reject("ungranted listening address"))?;
-        // Connections that wait for an instance are held by the engine, not left to the
-        // system's queue (128 on macOS, whatever is asked): as many as were asked for, or as
-        // this process may have open.
-        let waiting = sys::room_for_descriptors(waiting.unwrap_or(1024) as usize, 64 + 16);
-        { use std::os::fd::AsRawFd; sys::listen_again(listener.as_raw_fd(), waiting); }
-        let ledger = Ledger { net: Pool::new(net_bytes, own[0]), files: Pool::new(fs_bytes, own[1]), entries: Pool::new(fs_entries, own[2]), output: Pool::new(output_bytes, own[3]) };
-        let plan = PerConnection { ready_stdout, fuel: budget, deadline: std::time::Duration::from_millis(connection_ms.unwrap_or(10_000)), deadline_ms: connection_ms.unwrap_or(10_000), most: connections, reservation, waiting, ledger };
-        let (mut state, _served) = serve_connections(&engine, &module, &linker, &listener, state, &plan)?;
-        if stream { stream::finish(true); }
-        usage::ended();
-        return Ok(std::mem::take(&mut state.output));
-    }
     // The address is bound: a program that accepts its own connections is ready to be reached.
     if ready_stdout {
         let mut ready = std::io::stdout().lock();
@@ -4235,363 +4048,6 @@ fn call_run(store: &mut Store<State>, instance: &wasmtime::Instance) -> wasmtime
     let (tag, code) = run.typed::<(), (i32, i64)>(&*store)?.call(&mut *store, ())?;
     if tag == 0 { Ok(()) } else { Err(MainFailed { code: code as u64, output: Vec::new() }.into()) }
 }
-/// `--instance-per-connection`: what each connection's instance is given. `waiting`: how
-/// many accepted connections the engine holds while the instance is busy. `ledger`: the whole run's budgets, and each connection's own.
-struct PerConnection { ready_stdout: bool, fuel: u64, deadline: std::time::Duration, deadline_ms: u64, most: Option<u64>, reservation: u64, waiting: usize, ledger: Ledger }
-/// One budget of a run that starts an instance for each connection: the whole run's `ceiling`
-/// (`u64::MAX`: unlimited), each connection's `own` if it has one, and under the lock what
-/// instances that have ended used, and what those running now have set aside. An instance
-/// takes its share when it starts (`take`) and gives back what it did not use when it ends
-/// (`settle`), so instances at once can never use more than the ceiling between them, and
-/// none waits on another: a budget is not counted byte by byte across threads.
-struct Pool { ceiling: u64, own: Option<u64>, counts: std::sync::Mutex<(u64, u64)> }
-impl Pool {
-    fn new(ceiling: u64, own: Option<u64>) -> Self { Self { ceiling, own, counts: std::sync::Mutex::new((0, 0)) } }
-    fn counts(&self) -> std::sync::MutexGuard<'_, (u64, u64)> { self.counts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
-    /// One instance's share, set aside: a connection's own, or what is left of the run's if
-    /// that is less (or there is no own), and whose it is said to be when it is reached.
-    fn take(&self) -> (u64, Share) {
-        let mut counts = self.counts();
-        let room = self.ceiling.saturating_sub(counts.0.saturating_add(counts.1));
-        let (amount, share) = match self.own { Some(own) if own <= room => (own, Share::Connection), _ => (room, Share::Rest(self.ceiling)) };
-        counts.1 = counts.1.saturating_add(amount);
-        (amount, share)
-    }
-    /// An instance that took `taken` has ended, having used `used` of it.
-    fn settle(&self, taken: u64, used: u64) {
-        let mut counts = self.counts();
-        counts.1 = counts.1.saturating_sub(taken);
-        counts.0 = counts.0.saturating_add(used.min(taken));
-    }
-    fn used(&self) -> u64 { self.counts().0 }
-    /// Nothing is left that an instance not yet started could be given, once those running end.
-    fn spent(&self) -> bool { self.counts().0 >= self.ceiling }
-}
-/// The budgets of a run that starts an instance for each connection.
-struct Ledger { net: Pool, files: Pool, entries: Pool, output: Pool }
-/// How many connections were answered, and how many of those ended in a trap or at a limit.
-#[derive(Default, Debug, PartialEq)]
-struct Served { connections: u64, failed: u64 }
-impl State {
-    /// The state for the next connection's instance: the grants, and nothing else. Every
-    /// table of handles is empty (dropping the old ones closes the sockets, and abandons a
-    /// file being written: its bytes never reached the directory), every scratch buffer is
-    /// empty, every count is zero (the run's are the ledger's, `Pool`), and the memory limit
-    /// is new. Written field by field, with no `..`: a field added to any of these has to be
-    /// decided here.
-    fn renew(self, reservation: u64) -> State {
-        let State { edge_limit: _, hits: _, test_control: _, limits: _, interval: _, interval_started: _, output: _, output_limit: _, streamed, refill: _, active: _, input: _, taken: _, output_share: _, lines, source: _, files, network, programs: _, secrets, sqlite: _, local_service, agreements: _,
-            env_variables, env_name: _, env_value: _, grants, grant_name: _, words, word: _,
-            #[cfg(feature = "guest-profile")] samples } = self;
-        let Files { named_dirs, root, write_root, file_read, file_write, read, write, secret_objects, data_root, staging, .. } = files;
-        let files = Files { named_dirs, root, write_root, file_read, file_write, read, write, secret_objects, data_root, staging, ..Files::default() };
-        let Network { allowed, budget: _, used: _, entries: _, share: _, listening: _, authority, connection: _, until: _ } = network;
-        let network = Network { allowed, budget: 0, used: 0, entries: Vec::new(), share: Share::Run, listening: None, authority, connection: None, until: None };
-        State { edge_limit: 0, hits: Default::default(), test_control: false,
-            limits: Counted::new(reservation), interval: 0, interval_started: false,
-            output: Vec::new(), output_limit: 0, streamed: streamed.map(|_| 0), refill: None, active: false, input: Vec::new(), taken: 0,
-            output_share: Share::Run, lines: lines.map(|_| Vec::new()), source: None, files, network, programs: Programs::default(), secrets: secrets.for_connection(), sqlite: None, local_service: local_service.map(|grant| grant.fresh()), agreements: Default::default(),
-            env_variables, env_name: Vec::new(), env_value: None, grants, grant_name: Vec::new(), words, word: None,
-            #[cfg(feature = "guest-profile")] samples }
-    }
-    /// The grants again, for the worker thread that runs the instances while this thread
-    /// accepts: each directory is the same directory through a descriptor of its own, and
-    /// everything else is as `renew` leaves it. What is handed over once (a single file, a test's directories) is not
-    /// given: a run with an instance for each connection has none.
-    fn fork(&self, reservation: u64) -> std::io::Result<State> {
-        let again = |dir: &Option<Dir>| dir.as_ref().map(Dir::try_clone).transpose();
-        let files = Files { named_dirs: Vec::new(), root: again(&self.files.root)?, write_root: again(&self.files.write_root)?, file_read: None, file_write: None, read: self.files.read, write: self.files.write,
-            secret_objects: self.files.secret_objects.clone(), data_root: again(&self.files.data_root)?, staging: again(&self.files.staging)?, ..Files::default() };
-        let network = Network { allowed: self.network.allowed.clone(), budget: 0, used: 0, entries: Vec::new(), share: Share::Run, listening: None, authority: self.network.authority.clone(), connection: None, until: None };
-        Ok(State { edge_limit: 0, hits: Default::default(), test_control: false,
-            limits: Counted::new(reservation), interval: 0, interval_started: false,
-            output: Vec::new(), output_limit: 0, streamed: self.streamed.map(|_| 0), refill: None, active: false, input: Vec::new(), taken: 0,
-            output_share: Share::Run, lines: self.lines.as_ref().map(|_| Vec::new()), source: None, files, network, programs: Programs::default(), secrets: self.secrets.for_connection(), sqlite: None, local_service: self.local_service.as_ref().map(local_service::Grant::fresh), agreements: Default::default(),
-            env_variables: self.env_variables.clone(), env_name: Vec::new(), env_value: None, grants: self.grants.clone(), grant_name: Vec::new(), words: self.words.clone(), word: None,
-            #[cfg(feature = "guest-profile")] samples: Default::default() })
-    }
-}
-/// The clock for one instance at a time (each of the run's workers has one). One thread;
-/// `begin` gives it a time and the connection's socket, and when that time comes it raises
-/// the engine's epoch and shuts the socket down (a read or write the instance is waiting in
-/// returns). The epoch is the engine's, raised for every instance at once: each store asks
-/// its own deadline when it is (`epoch_deadline_callback` in `serve_one`) and only the one
-/// whose time has come stops. `end` takes the time away under the same lock the thread holds
-/// while it acts, so it never shuts a socket for a connection that is over.
-struct ConnectionClock { shared: std::sync::Arc<(std::sync::Mutex<ClockSlot>, std::sync::Condvar)> }
-#[derive(Default)]
-struct ClockSlot { due: Option<(std::time::Instant, Option<std::net::TcpStream>)>, fired: bool, closed: bool }
-impl ConnectionClock {
-    fn start(engine: &Engine) -> Self {
-        let shared = std::sync::Arc::new((std::sync::Mutex::new(ClockSlot::default()), std::sync::Condvar::new()));
-        let (watched, engine) = (shared.clone(), engine.clone());
-        std::thread::spawn(move || {
-            let (slot, changed) = &*watched;
-            let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            loop {
-                // Ends with its clock: a run's workers end when the run does.
-                if slot.closed { return; }
-                let left = slot.due.as_ref().map(|(at, _)| at.saturating_duration_since(std::time::Instant::now()));
-                slot = match left {
-                    None => changed.wait(slot).unwrap_or_else(|poisoned| poisoned.into_inner()),
-                    Some(left) if !left.is_zero() => changed.wait_timeout(slot, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0,
-                    Some(_) => {
-                        if let Some((_, Some(stream))) = slot.due.take() { let _ = stream.shutdown(std::net::Shutdown::Both); }
-                        slot.fired = true;
-                        engine.increment_epoch();
-                        slot
-                    }
-                };
-            }
-        });
-        Self { shared }
-    }
-    fn begin(&self, at: std::time::Instant, stream: Option<std::net::TcpStream>) {
-        let mut slot = self.shared.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *slot = ClockSlot { due: Some((at, stream)), fired: false, closed: false };
-        self.shared.1.notify_all();
-    }
-    /// The connection is over: whether its time ran out.
-    fn end(&self) -> bool {
-        let mut slot = self.shared.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        slot.due = None;
-        std::mem::take(&mut slot.fired)
-    }
-}
-impl Drop for ConnectionClock { fn drop(&mut self) { self.shared.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true; self.shared.1.notify_all(); } }
-/// What the acceptor and the workers of `serve_connections` share: the accepted connections
-/// no instance has been started for yet, in the order they came; `closed`, no more will come;
-/// `failed`, the run's error (the first), which ends it; what instances that finished wrote,
-/// where output is kept for the end of the run; and the counts.
-#[derive(Default)]
-struct Waiting { held: std::sync::Mutex<Held>, changed: std::sync::Condvar, connections: std::sync::atomic::AtomicU64, failed: std::sync::atomic::AtomicU64 }
-#[derive(Default)]
-struct Held { queue: std::collections::VecDeque<NetEntry>, closed: bool, failed: Option<wasmtime::Error>, kept: Vec<u8> }
-impl Waiting {
-    fn held(&self) -> std::sync::MutexGuard<'_, Held> { self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
-    /// The run's error: the first is kept, nothing that waits is answered, and everyone wakes.
-    fn fail(&self, error: wasmtime::Error, wake: &std::io::PipeWriter) {
-        let mut held = self.held();
-        if held.failed.is_none() { held.failed = Some(error); }
-        held.queue.clear();
-        drop(held);
-        self.changed.notify_all();
-        let _ = (&*wake).write(&[1]);
-    }
-}
-/// `--instance-per-connection`: the engine accepts on the granted address and runs the program
-/// (`run`, its `main`) once for each connection, in a store and instance made for it: new
-/// memory, new handle tables, its own instruction count (`--fuel`), its own deadline
-/// (`--connection-deadline-ms`) and its own share of each budget (`Pool`). `main` takes the
-/// connection as its `Socket` parameter (`net_authorize(2)`). A trap, the count or the
-/// deadline ends that instance and closes that connection; the next connection starts from
-/// the module as built, so nothing a stopped instance left half done is ever seen again
-/// (docs/decisions.md, 2026-11-22, "An instance for each connection"). Between connections
-/// there is only what the host holds: files in a granted directory, and the run's budgets.
-///
-/// This thread accepts, and holds up to `plan.waiting` connections (beyond the system's own
-/// queue, which may be as small as 128) for one worker, which runs one instance at a time.
-///
-/// Ends: after `most` connections; with an error when the network budget is used up (no
-/// connection could be answered) or accepting keeps failing; otherwise with the process (the
-/// run's deadline, the lifeline). An instance that cannot be made at all is the run's error.
-fn serve_connections(engine: &Engine, module: &Module, linker: &Linker<State>, listener: &std::net::TcpListener, mut state: State, plan: &PerConnection) -> wasmtime::Result<(State, Served)> {
-    use std::os::fd::AsRawFd;
-    use std::sync::atomic::Ordering::SeqCst;
-    let worker = state.fork(plan.reservation).map_err(|_| reject("the granted directory cannot be opened again for an instance"))?;
-    let waiting = Waiting::default();
-    // A worker that ends the run wakes this thread from its wait for a connection.
-    let (woken, wake) = std::io::pipe().map_err(|_| reject("no pipe for the run's workers"))?;
-    if plan.ready_stdout {
-        let mut ready = std::io::stdout().lock();
-        ready.write_all(b"READY\n").and_then(|()| ready.flush()).map_err(|_| reject("listener readiness could not be reported"))?;
-    }
-    let far = 3_600_000;
-    let ended = std::thread::scope(|scope| {
-        {
-            let (waiting, wake) = (&waiting, &wake);
-            scope.spawn(move || {
-                // A worker that panics ends the run, as an error does, rather than leave the
-                // acceptor waiting for a worker that is gone (review).
-                struct Gone<'a>(&'a Waiting, &'a std::io::PipeWriter);
-                impl Drop for Gone<'_> { fn drop(&mut self) { if std::thread::panicking() { self.0.fail(reject("the instance's worker stopped"), self.1); } } }
-                let _gone = Gone(waiting, wake);
-                serve_from(engine, module, linker, worker, plan, waiting, wake)
-            });
-        }
-        let accept = || -> wasmtime::Result<()> {
-            let (mut failing, mut accepted) = (0, 0u64);
-            loop {
-                {
-                    // Room for one more, or the run has ended.
-                    let mut held = waiting.held();
-                    loop {
-                        if held.failed.is_some() { return Ok(()); }
-                        if held.queue.len() < plan.waiting.max(1) { break; }
-                        held = waiting.changed.wait(held).unwrap_or_else(|poisoned| poisoned.into_inner());
-                    }
-                }
-                if plan.most.is_some_and(|most| accepted >= most) { return Ok(()); }
-                let stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        let mut fds = [sys::PollFd { fd: listener.as_raw_fd(), events: sys::POLLIN, revents: 0 }, sys::PollFd { fd: woken.as_raw_fd(), events: sys::POLLIN, revents: 0 }];
-                        if sys::poll(&mut fds, far).is_err() { failing += 1; if failing >= 64 { return Err(reject("waiting for connections failed 64 times in a row")); } }
-                        continue;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    // A connection gone before it was accepted, or no descriptor or memory for one
-                    // now (the instance at work holds descriptors too: its directories), is no
-                    // failure of the listener: it waits a little and tries again, uncounted, so
-                    // one instance cannot end the service this way (review). One that fails
-                    // otherwise every time is, and the run does not spin on it.
-                    Err(e) if matches!(e.raw_os_error(), Some(code) if sys::TRANSIENT_ACCEPT.contains(&code)) => { std::thread::sleep(std::time::Duration::from_millis(10)); continue; }
-                    Err(_) => {
-                        failing += 1;
-                        if failing >= 64 { return Err(reject("accepting connections failed 64 times in a row")); }
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                        continue;
-                    }
-                };
-                failing = 0;
-                // A connection already gone (reset before it was accepted) starts no instance: the
-                // program is never handed a `Socket` that is not one.
-                let connection = Network::accepted(stream);
-                if !matches!(connection, NetEntry::Socket { .. }) { continue; }
-                accepted += 1;
-                waiting.held().queue.push_back(connection);
-                waiting.changed.notify_all();
-            }
-        };
-        let ended = accept();
-        // No more connections: the workers answer what waits (nothing, after an error), and end.
-        let mut held = waiting.held();
-        held.closed = true;
-        if ended.is_err() { held.queue.clear(); }
-        drop(held);
-        waiting.changed.notify_all();
-        ended
-    });
-    let served = Served { connections: waiting.connections.load(SeqCst), failed: waiting.failed.load(SeqCst) };
-    let mut held = waiting.held.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
-    ended?;
-    if let Some(error) = held.failed.take() { return Err(error); }
-    // What the run used, in the state its caller reads, and what its instances wrote.
-    (state.network.used, state.files.used, state.files.made) = (plan.ledger.net.used(), plan.ledger.files.used(), plan.ledger.entries.used());
-    state.output = held.kept;
-    Ok((state, served))
-}
-/// One worker: an instance for each connection it takes from those that wait, one at a time.
-fn serve_from(engine: &Engine, module: &Module, linker: &Linker<State>, mut state: State, plan: &PerConnection, waiting: &Waiting, wake: &std::io::PipeWriter) {
-    let clock = ConnectionClock::start(engine);
-    let used_up = || {
-        let _ = Network::full(plan.ledger.net.ceiling, Share::Run);
-        reject("the network budget is used up: no further connection can be answered, and the run ends")
-    };
-    loop {
-        let connection = {
-            let mut held = waiting.held();
-            loop {
-                if held.failed.is_some() { return; }
-                if let Some(connection) = held.queue.pop_front() { break connection; }
-                if held.closed { return; }
-                held = waiting.changed.wait(held).unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
-        };
-        // There is room for the acceptor's next.
-        waiting.changed.notify_all();
-        if plan.ledger.net.spent() { return waiting.fail(used_up(), wake); }
-        match serve_one(engine, module, linker, state, connection, plan, &clock, waiting) {
-            Ok(next) => state = next,
-            Err(error) => return waiting.fail(error, wake),
-        }
-        if plan.ledger.net.spent() { return waiting.fail(used_up(), wake); }
-    }
-}
-/// One connection: its instance, from the module as built, with its own share of each
-/// budget, until `main` returns or the instance is stopped. Everything it held is closed
-/// when this returns, its connection first. The error is the run's (an instance that cannot
-/// be made), never the connection's: that is said, counted, and the server goes on.
-#[allow(clippy::too_many_arguments)]
-fn serve_one(engine: &Engine, module: &Module, linker: &Linker<State>, state: State, connection: NetEntry, plan: &PerConnection, clock: &ConnectionClock, waiting: &Waiting) -> wasmtime::Result<State> {
-    use std::sync::atomic::Ordering::SeqCst;
-    let watched = match &connection { NetEntry::Socket { stream, .. } => stream.try_clone().ok(), _ => None };
-    let mut state = state.renew(plan.reservation);
-    let ledger = &plan.ledger;
-    let (net, files, entries, output) = (ledger.net.take(), ledger.files.take(), ledger.entries.take(), ledger.output.take());
-    (state.network.budget, state.network.share) = net;
-    (state.files.budget, state.files.share) = files;
-    (state.files.entry_limit, state.files.entry_share) = entries;
-    (state.output_limit, state.output_share) = (usize::try_from(output.0).unwrap_or(usize::MAX), output.1);
-    let until = std::time::Instant::now() + plan.deadline;
-    state.network.connection = Some(connection);
-    state.network.until = Some(until);
-    let mut store = Store::new(engine, state);
-    store.limiter(|state| &mut state.limits);
-    // An instance that cannot be made (an import the run does not grant) is the same for
-    // every connection: the run's error, not this connection's.
-    let made = (|| -> wasmtime::Result<_> {
-        store.set_fuel(plan.fuel)?;
-        store.set_epoch_deadline(1);
-        // The epoch is raised when any instance's time is up: this one stops only at its own.
-        store.epoch_deadline_callback(move |_| if std::time::Instant::now() >= until { Err(wasmtime::Trap::Interrupt.into()) } else { Ok(wasmtime::UpdateDeadline::Continue(1)) });
-        let instance = linker.instantiate(&mut store, module)?;
-        Ok(instance)
-    })();
-    let ran = made.map(|instance| {
-        clock.begin(until, watched);
-        store.data_mut().active = true;
-        let ended = call_run(&mut store, &instance);
-        (ended, clock.end())
-    });
-    let instructions = plan.fuel.saturating_sub(store.get_fuel().unwrap_or(0));
-    let mut state = store.into_data();
-    // Output is committed only for an instance that finished (when it is kept at all); what
-    // was streamed has gone out, and a last line with no end is given one, so that no line
-    // of this connection's runs into the next one's.
-    let finished = matches!(&ran, Ok((Ok(()), _)));
-    let wrote = match state.streamed {
-        Some(count) => {
-            if let Some(line) = state.lines.as_mut().filter(|line| !line.is_empty()) { line.push(b'\n'); let _ = stream::lines(line); line.clear(); }
-            count as u64
-        }
-        None if finished => { let kept = std::mem::take(&mut state.output); let count = kept.len() as u64; waiting.held().kept.extend_from_slice(&kept); count }
-        None => 0,
-    };
-    // What this instance used leaves its share; the rest goes back to the run.
-    let used = [state.network.used, state.files.used, state.files.made, wrote];
-    for (pool, taken, used) in [(&ledger.net, net.0, used[0]), (&ledger.files, files.0, used[1]), (&ledger.entries, entries.0, used[2]), (&ledger.output, output.0, used[3])] { pool.settle(taken, used); }
-    usage::settled([ledger.net.used(), ledger.files.used(), ledger.entries.used(), ledger.output.used()], used, state.limits.bytes as u64);
-    // Everything the instance held is closed now, its connection first, not when the next
-    // connection comes: a client of a stopped instance is not left waiting on an open socket.
-    let state = state.renew(plan.reservation);
-    let (ended, timed_out) = ran?;
-    usage::interval(false, instructions);
-    usage::connection(ended.is_err());
-    let number = waiting.connections.fetch_add(1, SeqCst) + 1;
-    if let Err(error) = ended {
-        let failed = waiting.failed.fetch_add(1, SeqCst) + 1;
-        let trap = error.downcast_ref::<wasmtime::Trap>().copied();
-        if timed_out || trap == Some(wasmtime::Trap::Interrupt) {
-            let ms = plan.deadline_ms;
-            limit::reached(limit::CONNECTION, || format!("connection deadline: a connection's instance was stopped after its {ms} ms ({}); that connection is closed and the server goes on", limit::name("--connection-deadline-ms")));
-        } else if trap == Some(wasmtime::Trap::OutOfFuel) {
-            let count = plan.fuel;
-            limit::reached(limit::FUEL, || format!("instructions: a connection's instance ran out of its {count} ({}); that connection is closed and the server goes on", limit::name("--fuel")));
-        } else if failed <= 8 {
-            // The engine's own words (a trap's kind, or the host's refusal), then where the
-            // program stopped and at which check, as a program run once is told. Made plain
-            // as output is (a refusal may quote a name the module sent): no control,
-            // reordering or hidden character, one line, 200 characters.
-            let why: String = match trap { Some(trap) => trap.to_string(), None => error.root_cause().to_string() };
-            let mut lines = vec![format!("connection {number} ended: {}; it is closed and the server goes on{}", shown_plainly(why.lines().next().unwrap_or("")), if failed == 8 { " (further ones are counted, not said)" } else { "" })];
-            lines.extend(stopped_where(&error, &format!("connection {number}")));
-            // One write: the lines of two connections that ended together stay apart.
-            said::line(&lines.join("\n"));
-        }
-    }
-    Ok(state)
-}
 /// Text the engine quotes in a line of its own, made plain as output is, on one line, 200 characters.
 fn shown_plainly(text: &str) -> String {
     let plain = String::from_utf8_lossy(&stream::plain(text.as_bytes(), &mut true)).into_owned();
@@ -4599,8 +4055,8 @@ fn shown_plainly(text: &str) -> String {
 }
 /// Where a trap stopped the program, in the program's words, from the module's function names
 /// (the compiler's `name` section): the function that stopped and, when that was one of the
-/// compiler's own checks (`witchy.overflow +`), why; then its callers. `what`: `the run`, or
-/// `connection N`. Nothing for an error that is not a trap, or a module without names.
+/// compiler's own checks (`witchy.overflow +`), why; then its callers. `what`: `the run`.
+/// Nothing for an error that is not a trap, or a module without names.
 fn stopped_where(error: &wasmtime::Error, what: &str) -> Vec<String> {
     use std::borrow::Cow;
 
@@ -5218,7 +4674,7 @@ mod tests {
         assert!(!limit::first(limit::NET), "the network budget's refusal was not said");
         assert_eq!(network.send_bulk(dialled, b"again").unwrap() >> 32, NET_TOO_LARGE);
         assert!(limit::first(limit::FILES), "nothing has reached the file budget yet");
-        assert_eq!(Files::full(7, Share::Run), TOO_LARGE);
+        assert_eq!(Files::full(7), TOO_LARGE);
         assert!(!limit::first(limit::FILES) && limit::first(limit::OUTPUT));
         limit::forget();
         // A name costs the byte budget a fixed amount whatever it holds, and a run makes only
@@ -5573,10 +5029,10 @@ mod tests {
         let flags = |flag: &'static str| flag.to_owned();
         assert_eq!(limit::fuel_lines(None, &flags), ["the instruction budget ran out: raise it (--fuel=N), or run with --unmetered".to_owned(),
             "instructions: the program executed its whole count (--fuel); the run ends".to_owned()]);
-        let keys = |flag: &'static str| match flag { "--fuel" => "[run] fuel".to_owned(), "--fuel-per-accept" => "[run] fuel-per-connection".to_owned(), other => other.to_owned() };
+        let keys = |flag: &'static str| match flag { "--fuel" => "[run] fuel".to_owned(), "--fuel-per-accept" => "[run] fuel-per-accept".to_owned(), other => other.to_owned() };
         let [advice, reached] = limit::fuel_lines(Some("2000000"), &keys);
-        assert_eq!(advice, "the instruction budget ran out: raise [run] fuel-per-connection (the work after one accepted connection), or [run] fuel (the start, before the first)");
-        assert!(reached.starts_with("instructions: the program ran out of its count ([run] fuel at the start, then 2000000 from each accepted connection, [run] fuel-per-connection); the whole run ends, not only that connection"), "{reached}");
+        assert_eq!(advice, "the instruction budget ran out: raise [run] fuel-per-accept (the work after one accepted connection), or [run] fuel (the start, before the first)");
+        assert!(reached.starts_with("instructions: the program ran out of its count ([run] fuel at the start, then 2000000 from each accepted connection, [run] fuel-per-accept); the whole run ends, not only that connection"), "{reached}");
         assert!(!advice.contains("--") && !reached.contains("--"), "an engine flag is named to an operator who set a manifest key");
         assert!(limit::fuel_lines(Some("5"), &flags)[1].contains("the whole run ends, not only that connection"));
         assert_eq!(limit::fuel_lines(None, &keys)[0], "the instruction budget ran out: raise [run] fuel");
@@ -5584,47 +5040,7 @@ mod tests {
         assert_eq!(limit::parse_name("--fs-bytes=[run] file-bytes"), Some(("--fs-bytes", "[run] file-bytes".to_owned())));
         for refused in ["--dir=x", "--fuel", "--fuel=", "--fuel=a\u{1b}[31m", "--fuel=limit reached: x", "--fuelx=y", &format!("--fuel={}", "n".repeat(49))] { assert_eq!(limit::parse_name(refused), None, "{refused:?}"); }
     }
-    /// A measurement, not a check (`cargo test --release -- --ignored --nocapture
-    /// what_an_instance_per_connection_would_cost`, with WITCHY_MEASURE_MODULE=MODULE.wasm): what
-    /// ending one connection alone would cost, by a fresh instance for each or by putting the
-    /// memory back as it was (docs/decisions.md, 2026-11-22).
-    #[test]
-    #[ignore]
-    fn what_an_instance_per_connection_would_cost() {
-        let Ok(path) = std::env::var("WITCHY_MEASURE_MODULE") else { return };
-        let bytes = std::fs::read(path).unwrap();
-        let started = std::time::Instant::now();
-        let (engine, module) = compile_fresh(false, 16 * 65536, &bytes).unwrap();
-        let compiled = started.elapsed();
-        let mut linker = Linker::<()>::new(&engine);
-        linker.define_unknown_imports_as_traps(&module).unwrap();
-        let rounds = 2000u32;
-        let started = std::time::Instant::now();
-        let mut pages = 0;
-        for _ in 0..rounds {
-            let mut store = Store::new(&engine, ());
-            store.set_fuel(1_000_000).unwrap();
-            let instance = linker.instantiate(&mut store, &module).unwrap();
-            let found: Vec<_> = instance.exports(&mut store).filter_map(|export| export.into_memory()).collect();
-            pages = found.iter().map(|memory| memory.size(&store)).sum::<u64>().max(pages);
-        }
-        let instantiated = started.elapsed() / rounds;
-        // Snapshot and restore: the module's memories copied out before a request and back after.
-        let mut store = Store::new(&engine, ());
-        store.set_fuel(1_000_000).unwrap();
-        let instance = linker.instantiate(&mut store, &module).unwrap();
-        let memories: Vec<_> = instance.exports(&mut store).filter_map(|export| export.into_memory()).collect();
-        let started = std::time::Instant::now();
-        let mut held = 0;
-        for _ in 0..rounds {
-            let saved: Vec<Vec<u8>> = memories.iter().map(|memory| memory.data(&store).to_vec()).collect();
-            for (memory, saved) in memories.iter().zip(&saved) { memory.data_mut(&mut store).copy_from_slice(saved); }
-            held = saved.iter().map(Vec::len).sum();
-        }
-        let restored = started.elapsed() / rounds;
-        println!("module {} bytes: compiled once in {compiled:?}; a fresh store and instance {instantiated:?} ({pages} exported pages); snapshot and restore of {held} bytes {restored:?}", bytes.len());
-    }
-    /// The per-connection count starts again for a connection, and for a whole wait with no
+    /// The count given at each accept (`--fuel-per-accept`) starts again for a connection, and for a whole wait with no
     /// one there; never for an accept that did not wait, or one that failed.
     #[test]
     fn the_count_starts_again_only_for_a_connection_or_a_whole_wait() {
@@ -5674,146 +5090,11 @@ mod tests {
         let waited = started.elapsed();
         assert!(waited >= wait && waited < std::time::Duration::from_secs(1), "{waited:?}");
     }
-    /// A module for `serve_connections`, by hand (the engine's tests have no compiler): `run`
-    /// adds one to a global that starts at 0, takes its connection, reads a byte, and then
-    /// loops for ever on `s`, traps on `t`, and otherwise sends the digit of the global and
-    /// closes. Imports `e.take`, `e.recv`, `e.send`, `e.shut`.
-    fn connection_module() -> Vec<u8> {
-        fn section(id: u8, body: &[u8]) -> Vec<u8> { let mut out = vec![id, body.len() as u8]; out.extend_from_slice(body); out }
-        let mut module = b"\0asm\x01\0\0\0".to_vec();
-        module.extend(section(1, &[4, 0x60, 0, 1, 0x7e, 0x60, 1, 0x7e, 1, 0x7e, 0x60, 2, 0x7e, 0x7e, 1, 0x7e, 0x60, 0, 0]));
-        let mut imports = vec![4];
-        for (name, ty) in [("take", 0u8), ("recv", 1), ("send", 2), ("shut", 1)] { imports.extend([1, b'e', 4]); imports.extend(name.as_bytes()); imports.extend([0, ty]); }
-        module.extend(section(2, &imports));
-        module.extend(section(3, &[1, 3]));
-        module.extend(section(6, &[1, 0x7e, 1, 0x42, 0, 0x0b]));
-        module.extend(section(7, &[1, 3, b'r', b'u', b'n', 0, 4]));
-        let body = [1, 2, 0x7e,
-            0x23, 0, 0x42, 1, 0x7c, 0x24, 0,
-            0x10, 0, 0x21, 0,
-            0x20, 0, 0x10, 1, 0x21, 1,
-            0x20, 1, 0x42, 0xf3, 0, 0x51, 0x04, 0x40, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b,
-            0x20, 1, 0x42, 0xf4, 0, 0x51, 0x04, 0x40, 0x00, 0x0b,
-            0x20, 0, 0x42, 0x30, 0x23, 0, 0x7c, 0x10, 2, 0x1a,
-            0x20, 0, 0x10, 3, 0x1a,
-            0x0b];
-        let mut code = vec![1, body.len() as u8]; code.extend(body);
-        module.extend(section(10, &code));
-        module
-    }
-    fn connection_state(listening: std::net::TcpListener, authority: String, net_bytes: u64) -> State {
+    fn listening_state(listening: std::net::TcpListener, authority: String, net_bytes: u64) -> State {
         State { hits: Default::default(), edge_limit: 0, test_control: false, limits: Counted::new(65536), interval: 0, interval_started: false, output: Vec::new(), output_limit: 0, streamed: None, refill: None, active: false, input: Vec::new(), taken: 0,
-            output_share: Share::Run, lines: None, source: None, files: Files::default(), network: Network { budget: net_bytes, listening: Some(listening), authority: Some(authority), ..Network::default() }, programs: Programs::default(), secrets: Secrets::default(), sqlite: None, local_service: None, agreements: Default::default(),
+            source: None, files: Files::default(), network: Network { budget: net_bytes, listening: Some(listening), authority: Some(authority), ..Network::default() }, programs: Programs::default(), secrets: Secrets::default(), sqlite: None, local_service: None, agreements: Default::default(),
             env_variables: Default::default(), env_name: Vec::new(), env_value: None, grants: Default::default(), grant_name: Vec::new(), words: Vec::new(), word: None,
             #[cfg(feature = "guest-profile")] samples: profile_guest::Samples::default() }
-    }
-    /// What one client is answered: it sends `first` (nothing, for an empty one), and reads to the end.
-    fn ask(address: &str, first: &[u8]) -> Vec<u8> {
-        let Ok(mut stream) = std::net::TcpStream::connect(address) else { return Vec::new() };
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
-        if !first.is_empty() { stream.write_all(first).unwrap(); }
-        let mut answer = Vec::new();
-        let _ = stream.read_to_end(&mut answer);
-        answer
-    }
-    /// An instance for each connection: every connection finds the module as built (the
-    /// global is 1 every time, never 2), and one that traps, runs out of its count, or
-    /// outlasts its deadline (computing, or waiting for a client that sends nothing) ends
-    /// alone: the next is answered. The run's network budget is counted on across instances,
-    /// and ends the run when it is used up.
-    #[test]
-    fn a_connection_that_fails_ends_alone_and_the_next_starts_new() {
-        let serve = |resets: usize, fuel: u64, deadline_ms: u64, net_bytes: u64, asks: Vec<&'static [u8]>| {
-            let mut config = engine_config(false, 16 * 65536, false);
-            config.epoch_interruption(true);
-            let engine = Engine::new(&config).unwrap();
-            let module = Module::new(&engine, connection_module()).unwrap();
-            let mut linker = Linker::<State>::new(&engine);
-            linker.func_wrap("e", "take", |mut caller: Caller<'_, State>| -> wasmtime::Result<i64> {
-                let network = &mut caller.data_mut().network;
-                let connection = network.connection.take().ok_or_else(|| reject("ungranted network capability"))?;
-                network.issue(connection)
-            }).unwrap();
-            linker.func_wrap("e", "recv", |mut caller: Caller<'_, State>, handle: i64| caller.data_mut().network.receive(handle)).unwrap();
-            linker.func_wrap("e", "send", |mut caller: Caller<'_, State>, handle: i64, byte: i64| caller.data_mut().network.send(handle, byte)).unwrap();
-            linker.func_wrap("e", "shut", |mut caller: Caller<'_, State>, handle: i64| caller.data_mut().network.close(handle)).unwrap();
-            let (bound, authority) = bind_granted("127.0.0.1", "0").unwrap();
-            let mut state = connection_state(bound, authority.clone(), net_bytes);
-            let listener = state.network.listening.take().unwrap();
-            let ledger = Ledger { net: Pool::new(net_bytes, None), files: Pool::new(0, None), entries: Pool::new(0, None), output: Pool::new(0, None) };
-            let plan = PerConnection { ready_stdout: false, fuel, deadline: std::time::Duration::from_millis(deadline_ms), deadline_ms, most: Some(asks.len() as u64), reservation: 16 * 65536, waiting: 64, ledger };
-            // Clients that connect and reset at once, all before the first accept.
-            for _ in 0..resets {
-                use std::os::fd::AsRawFd;
-                unsafe extern "C" { fn setsockopt(fd: i32, level: i32, name: i32, value: *const std::ffi::c_void, length: u32) -> i32; }
-                let (level, linger) = if cfg!(target_os = "macos") { (0xffff, 0x80) } else { (1, 13) };
-                let gone = std::net::TcpStream::connect(&authority).unwrap();
-                let now: [i32; 2] = [1, 0];
-                assert_eq!(unsafe { setsockopt(gone.as_raw_fd(), level, linger, now.as_ptr().cast(), 8) }, 0);
-            }
-            if resets > 0 { std::thread::sleep(std::time::Duration::from_millis(50)); }
-            let clients = std::thread::spawn(move || asks.into_iter().map(|first| { let started = std::time::Instant::now(); (ask(&authority, first), started.elapsed()) }).collect::<Vec<_>>());
-            let ended = serve_connections(&engine, &module, &linker, &listener, state, &plan);
-            drop(listener);
-            (ended.map(|(state, served)| (served, state.network.used, state.network.entries.len())), clients.join().unwrap())
-        };
-        let answers = |got: &[(Vec<u8>, std::time::Duration)]| got.iter().map(|(answer, _)| String::from_utf8_lossy(answer).into_owned()).collect::<Vec<_>>();
-        // A trap, and a loop that runs out of its count: each ends alone, and each instance is new.
-        let (ended, got) = serve(0, 100_000, 10_000, 1 << 20, vec![b"k", b"k", b"t", b"k", b"s", b"k"]);
-        assert_eq!(answers(&got), ["1", "1", "", "1", "", "1"]);
-        let (served, used, _) = ended.unwrap();
-        assert_eq!(served, Served { connections: 6, failed: 2 });
-        // A stopped instance's connection is closed at once, not when the next one comes.
-        assert!(got.iter().all(|(_, took)| *took < std::time::Duration::from_secs(5)), "{got:?}");
-        // Four answered (a byte in, a byte out) and two that only read: counted on, never reset.
-        assert_eq!(used, 10);
-        // The deadline: a loop with instructions to spare, and a client that sends nothing
-        // (the read would otherwise wait out the socket's two seconds).
-        let (ended, got) = serve(0, 1_000_000_000_000, 150, 1 << 20, vec![b"s", b"k", b"", b"k"]);
-        assert_eq!(answers(&got)[1], "1");
-        assert_eq!(answers(&got)[3], "1");
-        assert!(answers(&got)[0].is_empty() && got[0].1 >= std::time::Duration::from_millis(140) && got[0].1 < std::time::Duration::from_millis(1500), "{:?}", got[0]);
-        assert!(got[2].1 >= std::time::Duration::from_millis(140) && got[2].1 < std::time::Duration::from_millis(1500), "{:?}", got[2]);
-        assert_eq!(ended.unwrap().0.connections, 4);
-        // Connections reset before they were accepted (macOS hands over a socket that is
-        // none) start no instance and are not counted: both clients after them are answered.
-        let (ended, got) = serve(3, 100_000, 10_000, 1 << 20, vec![b"k", b"k"]);
-        assert_eq!(answers(&got), ["1", "1"]);
-        assert_eq!(ended.unwrap().0, Served { connections: 2, failed: 0 });
-        // The network budget is the run's: five bytes are two answers and a read, and then
-        // the run ends, said once, rather than accept connections it cannot answer.
-        limit::forget();
-        let (ended, got) = serve(0, 100_000, 10_000, 5, vec![b"k", b"k", b"k", b"k"]);
-        assert_eq!(answers(&got), ["1", "1", "", ""]);
-        assert!(format!("{:#}", ended.unwrap_err()).contains("the network budget is used up"));
-        assert!(!limit::first(limit::NET));
-    }
-    /// What the next instance is given: the grants, and no handle, buffer, count or connection
-    /// of the last (the run's counts are the ledger's, `Pool`).
-    #[test]
-    fn a_new_instance_is_given_the_grants_only() {
-        let (bound, authority) = bind_granted("127.0.0.1", "0").unwrap();
-        let mut state = connection_state(bound.try_clone().unwrap(), authority, 1000);
-        let client = std::net::TcpStream::connect(bound.local_addr().unwrap()).unwrap();
-        state.network.connection = Some(Network::accepted(client.try_clone().unwrap()));
-        state.network.issue(Network::accepted(client)).unwrap();
-        state.network.used = 7; state.network.until = Some(std::time::Instant::now());
-        state.files.entries.push(Entry::Reading { data: vec![1, 2, 3], at: 0 });
-        state.files.used = 11; state.files.made = 2; state.files.budget = 20; state.files.share = Share::Connection;
-        state.output_share = Share::Rest(4); state.output_limit = 9; state.lines = Some(b"half a line".to_vec());
-        state.output = b"kept".to_vec(); state.streamed = Some(9);
-        state.env_name = b"NAME".to_vec(); state.env_value = Some(b"value".to_vec()); state.grant_name = b"g".to_vec();
-        state.input = b"in".to_vec(); state.taken = 1; state.active = true; state.refill = Some(5);
-        state.env_variables.insert(b"A".to_vec(), b"b".to_vec()); state.grants.insert(b"T.f".to_vec(), 3);
-        let next = state.renew(65536);
-        assert!(next.network.entries.is_empty() && next.network.connection.is_none() && next.network.until.is_none() && next.network.listening.is_none());
-        assert_eq!((next.network.used, next.network.budget, next.network.share), (0, 0, Share::Run));
-        assert!(next.files.entries.is_empty());
-        assert_eq!((next.files.used, next.files.made, next.files.budget, next.files.share), (0, 0, 0, Share::Run));
-        assert_eq!((next.output.as_slice(), next.streamed, next.output_limit, next.output_share), (b"".as_slice(), Some(0), 0, Share::Run));
-        assert_eq!(next.lines.as_deref(), Some(b"".as_slice()), "no half line of the last instance's is passed on as the next one's");
-        assert!(next.env_name.is_empty() && next.env_value.is_none() && next.grant_name.is_empty() && next.input.is_empty() && next.taken == 0 && !next.active && next.refill.is_none());
-        assert_eq!((next.env_variables.len(), next.grants.len()), (1, 1));
     }
     /// A budget that is used up is told to the program as its own code, at every operation
     /// and never as a failure of the system's: `TooLarge` (3) from a socket and from a file.
@@ -5877,12 +5158,12 @@ mod tests {
     #[test]
     fn what_a_run_used_is_one_line_beside_its_limits() {
         usage::forget();
-        usage::limits(usage::Limits { fuel: Some((1000, Some(500))), each: false, net: Some(4096), files: Some((8192, 16)), output: Some(100), memory: 4, input: None, own: [None; 4] });
+        usage::limits(usage::Limits { fuel: Some((1000, Some(500))), net: Some(4096), files: Some((8192, 16)), output: Some(100), memory: 4, input: None });
         assert_eq!(usage::line(), None, "not asked for");
         usage::ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(usage::line().unwrap(), "limit: used: not counted: the run was stopped before it ended or accepted a connection");
         let (bound, authority) = bind_granted("127.0.0.1", "0").unwrap();
-        let mut state = connection_state(bound, authority, 4096);
+        let mut state = listening_state(bound, authority, 4096);
         state.network.used = 300; state.files.used = 700; state.files.made = 2; state.output = vec![0; 40]; state.limits.bytes = 3 * 65536 + 1;
         usage::interval(true, 250); usage::interval(false, 120); usage::interval(false, 480); usage::interval(false, 90);
         usage::copy(&state, false);
@@ -5891,69 +5172,11 @@ mod tests {
         usage::copy(&state, true);
         assert!(!usage::line().unwrap().contains("as of"));
         usage::forget();
-        // An instance for each connection, with budgets of its own beside the run's (one with
-        // no ceiling), and a streamed input: the most one connection used beside each own.
-        usage::forget();
-        let each = usage::Limits { fuel: Some((1000, None)), each: true, net: Some(u64::MAX), files: Some((8192, u64::MAX)), output: Some(100), memory: 4, input: None, own: [Some(64), None, Some(3), Some(10)] };
-        usage::interval(false, 400); usage::connection(false);
-        usage::settled([50, 700, 2, 9], [50, 700, 2, 9], 65536);
-        usage::interval(false, 300); usage::connection(true);
-        usage::settled([70, 900, 5, 13], [20, 200, 3, 4], 65536);
-        assert_eq!(usage::line_for(&each), "limit: used: instructions at most 400 of 1000 in one connection (--fuel); connections 2, of which 1 ended early; network 70 of unlimited bytes (--net-bytes), at most 50 of 64 in one connection (--net-bytes-per-connection); files 900 of 8192 bytes (--fs-bytes), 5 of unlimited made (--fs-entries), at most 3 of 3 made in one connection (--fs-entries-per-connection); output 13 of 100 bytes (--output-bytes), at most 9 of 10 in one connection (--output-bytes-per-connection); memory 1 of 4 pages (as of the last connection that ended)");
-        usage::forget();
         // A pipe tool stopped part-way: what it read of its input, though nothing else was counted.
-        let piped = usage::Limits { fuel: None, each: false, net: None, files: None, output: None, memory: 4, input: Some(u64::MAX), own: [None; 4] };
+        let piped = usage::Limits { fuel: None, net: None, files: None, output: None, memory: 4, input: Some(u64::MAX) };
         usage::input(123);
         assert_eq!(usage::line_for(&piped), "limit: used: input 123 of unlimited bytes (--input-bytes); nothing else was counted: the run was stopped before it ended");
         usage::forget();
-    }
-    /// Each instance takes its share of a budget when it starts: its own, or what is left of the
-    /// run's where that is less, said as the run's. What it did not use goes back; what it used
-    /// never does, however many instances follow (no budget is renewed by a new instance).
-    #[test]
-    fn an_instance_takes_its_own_share_and_never_more_than_the_run_has_left() {
-        let pool = Pool::new(10, Some(4));
-        assert_eq!(pool.take(), (4, Share::Connection));
-        pool.settle(4, 4);
-        assert_eq!(pool.take(), (4, Share::Connection));
-        pool.settle(4, 1);
-        assert_eq!((pool.used(), pool.spent()), (5, false));
-        assert_eq!(pool.take(), (4, Share::Connection));
-        pool.settle(4, 4);
-        // One left of ten: less than a connection's own.
-        assert_eq!(pool.take(), (1, Share::Rest(10)));
-        // An instance cannot report more than it was given.
-        pool.settle(1, 1000);
-        assert_eq!((pool.used(), pool.spent()), (10, true));
-        assert_eq!(pool.take(), (0, Share::Rest(10)));
-        pool.settle(0, 0);
-        // No own budget: what is left of the run's, each time.
-        let pool = Pool::new(10, None);
-        assert_eq!(pool.take(), (10, Share::Rest(10)));
-        pool.settle(10, 3);
-        assert_eq!(pool.take(), (7, Share::Rest(10)));
-        pool.settle(7, 0);
-        // No ceiling: each connection's own, for ever, and the count still grows.
-        let pool = Pool::new(u64::MAX, Some(5));
-        for _ in 0..1000 { assert_eq!(pool.take(), (5, Share::Connection)); pool.settle(5, 5); }
-        assert_eq!((pool.used(), pool.spent()), (5000, false));
-    }
-    /// A budget a connection's instance used up is said as that instance's, not as the run's:
-    /// each is its own line, said once.
-    #[test]
-    fn a_connection_budget_reached_is_said_as_the_connections() {
-        let _one = DATA_ONLY_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        limit::forget();
-        assert_eq!(Files::full(7, Share::Connection), TOO_LARGE);
-        assert!(!limit::first(limit::FILES_EACH) && limit::first(limit::FILES), "a connection's file bytes were said as the run's");
-        assert_eq!(Network::full(7, Share::Connection), NET_TOO_LARGE);
-        assert!(!limit::first(limit::NET_EACH) && limit::first(limit::NET));
-        assert_eq!(Network::full(3, Share::Rest(100)), NET_TOO_LARGE);
-        assert!(!limit::first(limit::NET), "what was left of the run's was not said as the run's");
-        let mut files = Files { budget: 1 << 20, entry_limit: 0, entry_share: Share::Connection, ..Files::default() };
-        assert_eq!(files.place(true, std::ffi::OsStr::new("new")), Err(TOO_LARGE));
-        assert!(!limit::first(limit::ENTRIES_EACH) && limit::first(limit::ENTRIES));
-        limit::forget();
     }
     /// Standard input as a stream: handed over as it is asked for, its budget a running one; a
     /// read past it is an error then, whatever came before; `unlimited` is not counted down.

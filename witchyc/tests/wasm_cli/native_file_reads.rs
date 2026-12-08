@@ -74,7 +74,7 @@ fn brokered_reads_distinguish_eof_from_failure() {
         let peer = std::thread::spawn(move || serve_read(broker, &reply));
 
         file_reader::bind_channel(guest.as_raw_fd());
-        io_budget::set_connection_filesystem(budget.parse().unwrap());
+        assert!(io_budget::witchy_filesystem_limit(&std::ffi::CString::new(budget).unwrap()));
         const READ_ROOT: u64 = 1024;
         unsafe { witchy_directory(0, READ_ROOT, u64::from(b'f')) };
         let file = unsafe { witchy_directory(1, READ_ROOT, 0) };

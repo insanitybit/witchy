@@ -1,6 +1,6 @@
 //! Socket operations used by the broker.
 
-use super::global::{Global, State, Table};
+use super::global::{Global, Table};
 use super::sys::{self, PollFd};
 use core::ffi::{CStr, c_char, c_int};
 
@@ -90,37 +90,6 @@ use super::socket_primitives::{
 use super::broker_endpoint::witchy_broker_resolve_endpoint;
 pub(super) use super::broker_endpoint::{Address, Endpoint};
 
-#[derive(Clone, Copy)]
-struct ServerRoots {
-    root: c_int,
-    write_root: c_int,
-    combined: bool,
-    data_only: bool,
-    connection_entries: u64,
-}
-
-static SERVER_ROOTS: Global<ServerRoots> = Global::new(ServerRoots {
-    root: -1,
-    write_root: -1,
-    combined: false,
-    data_only: false,
-    connection_entries: u64::MAX,
-});
-/// The directory budget that connection brokers share, when there is one. The
-/// supervisor never reads it: each forked broker takes its own copy of the handle.
-static SERVER_ENTRIES: State<Option<sys::SharedWord>> = State::new(None);
-static SERVER_OUTBOUND: Table<Endpoint, ENDPOINT_CAPACITY> = Table::new(Endpoint::EMPTY);
-
-/// The resolved endpoints of connection brokers, copied to `out`, and their count.
-fn server_outbound(out: &mut [Endpoint; ENDPOINT_CAPACITY]) -> usize {
-    let mut count = 0;
-    for (slot, endpoint) in out.iter_mut().zip(SERVER_OUTBOUND.iter()) {
-        *slot = endpoint;
-        count += 1;
-    }
-    count
-}
-
 static OUTPUT_PARENT: Global<c_int> = Global::new(-1);
 static OUTPUT_EXCLUSIVE: Global<bool> = Global::new(false);
 
@@ -128,51 +97,6 @@ static OUTPUT_EXCLUSIVE: Global<bool> = Global::new(false);
 extern "C" fn witchy_broker_output(parent: c_int, exclusive: bool) {
     OUTPUT_PARENT.set(parent);
     OUTPUT_EXCLUSIVE.set(exclusive);
-}
-
-/// Resolves the launch endpoints for the brokers of connections. False, with
-/// the endpoints in use left as they were, when one does not resolve.
-pub(super) fn witchy_broker_server_endpoints() -> bool {
-    let mut resolved = [Endpoint::EMPTY; ENDPOINT_CAPACITY];
-    let mut count = 0;
-    for (slot, name) in resolved.iter_mut().zip(LAUNCH_ENDPOINTS.iter()) {
-        let Some(endpoint) = witchy_broker_resolve_endpoint(name) else {
-            return false;
-        };
-        *slot = endpoint;
-        count += 1;
-    }
-    SERVER_OUTBOUND.clear();
-    for endpoint in resolved.into_iter().take(count) {
-        SERVER_OUTBOUND.push(endpoint);
-    }
-    true
-}
-
-pub(super) fn witchy_broker_server_connection_entries(entries: u64) {
-    SERVER_ROOTS.set(ServerRoots {
-        connection_entries: entries,
-        ..SERVER_ROOTS.get()
-    });
-}
-
-/// `entries` is the directory budget that connection brokers share and write
-/// through, or `None` for no limit.
-pub(super) fn witchy_broker_server_roots(
-    root: c_int,
-    write_root: c_int,
-    combined: bool,
-    data_only: bool,
-    entries: Option<sys::SharedWord>,
-) {
-    SERVER_ROOTS.set(ServerRoots {
-        root,
-        write_root,
-        combined,
-        data_only,
-        ..SERVER_ROOTS.get()
-    });
-    SERVER_ENTRIES.with(|shared| *shared = entries);
 }
 
 /// The endpoint was initialized by the Rust resolver before broker startup.
@@ -195,135 +119,8 @@ fn witchy_broker_dial_endpoint(endpoint: &Endpoint) -> c_int {
     -1
 }
 
-/// Binds the listener `address` names and writes the bound port on success.
-pub(super) fn witchy_net_listen(address: &CStr, port: &mut u16) -> c_int {
-    let mut bound = Address([0; 128]);
-    let size = witchy_broker_endpoint_address(address, &mut bound.0, true);
-    if size == 0 {
-        return -1;
-    }
-    witchy_broker_bind_listener(&mut bound.0, size, port)
-}
-
-pub(super) fn witchy_net_accept_connection(listener: c_int, timeout: u32) -> c_int {
-    let mut timed_out = false;
-    let stream = witchy_broker_accept_stream(listener, timeout.min(5000) as c_int, &mut timed_out);
-    if stream < 0 {
-        if timed_out { -3 } else { -1 }
-    } else {
-        witchy_broker_private_descriptor(stream)
-    }
-}
-
-/// Consumes an accepted stream. On success returns the private channel and
-/// writes the broker PID. Only the single-threaded supervisor calls this.
 #[path = "local_service.rs"]
 pub(super) mod local_service;
-
-pub(super) fn witchy_net_connection_broker(stream: c_int, slot: u32, relay: &mut c_int, timeout: u64) -> c_int {
-    unsafe extern "C" {
-        fn fork() -> c_int;
-        safe fn dup2(source: c_int, target: c_int) -> c_int;
-        safe fn _exit(code: c_int) -> !;
-    }
-    const AF_UNIX: c_int = 1;
-    const SOCK_STREAM: c_int = 1;
-    const SIGPIPE: c_int = 13;
-
-    let mut channel = [-1; 2];
-    if sys::socketpair(AF_UNIX, SOCK_STREAM, 0, &mut channel) != 0 {
-        close(stream);
-        return -1;
-    }
-    let [parent, worker] = channel.map(|fd| witchy_broker_private_descriptor(fd));
-    if parent < 0 || worker < 0 || !suppress_sigpipe(parent) || !witchy_broker_set_timeout(worker) {
-        close(parent);
-        close(worker);
-        close(stream);
-        return -1;
-    }
-    // SAFETY: the supervisor has one thread, so the child may run any code.
-    let child = unsafe { fork() };
-    if child == 0 {
-        close(parent);
-        let roots = SERVER_ROOTS.get();
-        let mut keep = [-1; 20];
-        keep[0] = worker;
-        keep[1] = roots.root;
-        keep[2] = roots.write_root;
-        keep[3] = local_service::descriptor();
-        let count = super::exec_programs::witchy_exec_descriptors(&mut keep[4..]);
-        if dup2(stream, 0) < 0 || !close_inherited(false, true, &keep[..count + 4])
-            || !local_service::begin_connection(timeout)
-        {
-            _exit(2);
-        }
-        close(2);
-        // The stop signals the supervisor blocked around the fork: 15, 1 and 2.
-        let Some(stops) = super::connection_queue::stop_signal_set() else {
-            _exit(2);
-        };
-        if !sys::ignore_signal(SIGPIPE)
-            || !sys::default_signal(15)
-            || !sys::default_signal(1)
-            || !sys::default_signal(2)
-            || !super::connection_queue::unblock_signals(&stops)
-        {
-            _exit(2);
-        }
-        let staging = if roots.data_only && roots.write_root >= 0 {
-            let fd = super::broker_directory::witchy_broker_open_staging(roots.write_root);
-            if fd < 0 {
-                _exit(2);
-            }
-            fd
-        } else {
-            -1
-        };
-        let mut outbound = [Endpoint::EMPTY; ENDPOINT_CAPACITY];
-        let outbound_count = server_outbound(&mut outbound);
-        let outbound = &outbound[..outbound_count];
-        #[cfg(target_os = "linux")]
-        if !confine_linux(roots.root, roots.write_root, -1, outbound) {
-            _exit(2);
-        }
-        super::entry_budget::set_connection(roots.connection_entries);
-        // This child's copy of the handle. The supervisor is not using the
-        // budget when it forks, and the relay below is this process's one user.
-        let mut entries = SERVER_ENTRIES.with(Option::take);
-        super::broker_loop::relay_connection(
-            worker,
-            slot,
-            outbound,
-            roots.root,
-            roots.write_root,
-            roots.combined,
-            roots.data_only,
-            // SAFETY: the supervisor runs one connection broker at a time and
-            // reaps it before starting the next, and reads the word in none
-            // of that time, so this process is its one user.
-            entries.as_mut().map(|word| unsafe { word.as_mut() }),
-            staging,
-        );
-        #[cfg(target_os = "linux")]
-        {
-            unsafe extern "C" {
-                safe fn witchy_exec_finish() -> bool;
-            }
-            _exit(if witchy_exec_finish() { 0 } else { 4 });
-        }
-        #[cfg(target_os = "macos")]
-        _exit(0);
-    }
-    close(stream);
-    close(worker);
-    if child < 0 {
-        close(parent);
-        return -1;
-    }
-    *relay = child;
-    parent
-}
 
 /// Starts the shared broker before guest entry and writes its bound port and
 /// PID on success. Each pointer argument is null, for a grant that is absent,
@@ -686,13 +483,6 @@ pub(super) fn wait_process(pid: c_int, options: c_int) -> (c_int, c_int) {
     (result, info.pid)
 }
 
-/// The launcher owns this channel and is the only process that reaps relay.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_broker_stop(channel: *mut c_int, relay: c_int, interrupted: bool) {
-    // SAFETY: the caller passes its own channel, which nothing else refers to.
-    witchy_broker_stop_checked(unsafe { &mut *channel }, relay, interrupted);
-}
-
 /// Closes the channel and reaps `relay`. False when the relay reported that
 /// what it started could not be stopped.
 pub(super) fn witchy_broker_stop_checked(
@@ -762,10 +552,6 @@ extern "C" fn stop_launched_broker() {
 const ENDPOINT_CAPACITY: usize = 16;
 // Each is launcher text that lives as long as the process.
 static LAUNCH_ENDPOINTS: Table<&'static CStr, ENDPOINT_CAPACITY> = Table::new(c"");
-
-pub(super) fn launch_endpoint_count() -> usize {
-    LAUNCH_ENDPOINTS.len()
-}
 
 pub(super) fn launch_endpoint(index: usize) -> Option<&'static CStr> {
     LAUNCH_ENDPOINTS.iter().nth(index)
@@ -899,10 +685,10 @@ pub(super) unsafe fn launch_broker(
             fn fprintf(stream: *mut core::ffi::c_void, format: *const c_char, ...) -> c_int;
         }
         let mut address = [0; 256];
-        if super::connection_queue::listener_address(text, port, &mut address[..255]) != 0 {
+        if super::net_guest::listener_address(text, port, &mut address[..255]) != 0 {
             unsafe { fprintf(stderr, c"witchy: listening on %s\n".as_ptr(), address.as_ptr()) };
         }
     }
-    super::connection_queue::configure_network(channel, endpoint_count, listener, port);
+    super::net_guest::configure_network(channel, endpoint_count, listener, port);
     channel
 }

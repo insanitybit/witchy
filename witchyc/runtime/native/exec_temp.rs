@@ -131,8 +131,8 @@ fn temporary_base(buffer: &mut [u8; PATH_MAX]) -> Option<usize> {
 #[cfg(target_os = "linux")]
 static DIRECTORY_OWNER: Global<c_int> = Global::new(0);
 
-/// Set to the broker's PID before the Linux runner is created, so a killed
-/// broker's supervisor can remove the runner's private directories.
+/// Set to the broker's PID before the Linux runner is created, so the launcher
+/// of a killed broker can remove the runner's private directories.
 #[cfg(target_os = "linux")]
 pub(super) fn set_directory_owner(pid: c_int) {
     DIRECTORY_OWNER.set(pid);

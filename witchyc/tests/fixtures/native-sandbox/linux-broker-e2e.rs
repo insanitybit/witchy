@@ -24,8 +24,6 @@ mod broker_transport;
 mod budget;
 #[path = "../../../runtime/native/clock_random.rs"]
 mod clock_random;
-#[path = "../../../runtime/native/connection_queue.rs"]
-mod connection_queue;
 #[path = "../../../runtime/native/tls_grant.rs"]
 mod tls_grant;
 #[path = "../../../runtime/native/deadline.rs"]
@@ -76,6 +74,8 @@ mod io_budget;
 mod launch_args;
 #[path = "../../../runtime/native/limit_labels.rs"]
 mod limit_labels;
+#[path = "../../../runtime/native/net_guest.rs"]
+mod net_guest;
 #[path = "../../../runtime/native/linux_sandbox.rs"]
 mod linux_sandbox;
 #[path = "../../../runtime/native/linux_stat.rs"]
@@ -174,8 +174,8 @@ fn broker_reads_only_the_granted_directory() {
     assert_eq!(unsafe { witchy_broker_file_close(channel, 0) }, 0);
 
     file_reader::bind_channel(channel);
-    let snapshot = |limit| {
-        io_budget::set_connection_filesystem(limit);
+    let snapshot = |limit: u64| {
+        assert!(io_budget::witchy_filesystem_limit(&CString::new(limit.to_string()).unwrap()));
         for &byte in b"allowed" {
             unsafe { witchy_directory(0, 1024, u64::from(byte)) };
         }

@@ -1,4 +1,4 @@
-//! Process deadline setup for the launcher and forked workers.
+//! The process deadline.
 
 use super::global::Global;
 use core::{ffi::c_int, ptr};
@@ -134,36 +134,11 @@ unsafe extern "C" {
     fn setitimer(which: c_int, value: *const Timer, old: *mut Timer) -> c_int;
 }
 
-/// The status a socket-entry worker exits with when its setup bound expires
-/// before its guest code starts.
-pub(super) const SETUP_TIMED_OUT: c_int = 124;
-
-#[cfg(target_os = "macos")]
-extern "C" fn setup_expired(_: c_int) {
-    unsafe extern "C" {
-        safe fn _exit(code: c_int) -> !;
-    }
-    _exit(SETUP_TIMED_OUT)
-}
-
-/// Bounds a socket-entry worker's setup (its sandbox install) by `milliseconds`.
-/// At expiry the worker exits with `SETUP_TIMED_OUT`, so the supervisor can tell
-/// a setup that never reached guest code from a connection deadline. The caller
-/// re-arms with `witchy_arm_deadline` once setup is done, which restores the
-/// default action before guest code runs.
-#[cfg(target_os = "macos")]
-pub(super) fn arm_setup_deadline(milliseconds: u64) -> bool {
-    arm(milliseconds, setup_expired as *const () as usize)
-}
-
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_arm_deadline(milliseconds: u64) -> bool {
-    arm(milliseconds, 0)
-}
-
-fn arm(milliseconds: u64, handler: usize) -> bool {
     const SIG_IGN: usize = 1;
-    let mut action = SignalAction::new(handler);
+    const SIG_DFL: usize = 0;
+    let mut action = SignalAction::new(SIG_DFL);
     let mut ignore = SignalAction::new(SIG_IGN);
     let mut alarm = empty_signal_set();
     let off = Timer {
@@ -176,10 +151,9 @@ fn arm(milliseconds: u64, handler: usize) -> bool {
             micros: 0,
         },
     };
-    // Replace an earlier timer and its handler with no window in which the earlier timer's
-    // signal meets the new handler (or the default action meets a setup timer's signal):
+    // Replace an earlier timer with no window in which its signal meets the default action:
     // stop the earlier timer, discard a signal it left pending (ignoring a signal discards
-    // it), install the handler, and only then start the new timer.
+    // it), restore the default action, and only then start the new timer.
     if unsafe {
         setitimer(ITIMER_REAL, &off, ptr::null_mut()) != 0
             || sigemptyset(&mut ignore.mask) != 0
@@ -218,23 +192,4 @@ fn arm(milliseconds: u64, handler: usize) -> bool {
         });
     }
     armed
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_run_deadline_ns(now: u64, milliseconds: u64) -> u64 {
-    if milliseconds == 0 {
-        0
-    } else {
-        now.saturating_add(milliseconds.saturating_mul(1_000_000))
-    }
-}
-
-/// Returns zero at expiration and MAX for an unlimited run.
-#[unsafe(no_mangle)]
-extern "C" fn witchy_run_deadline_left_ms(end: u64, now: u64) -> u64 {
-    if end == 0 {
-        u64::MAX
-    } else {
-        end.saturating_sub(now).div_ceil(1_000_000)
-    }
 }

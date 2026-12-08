@@ -18,78 +18,8 @@ unsafe extern "C" {
 const SLOTS: usize = 16;
 const CHUNK: usize = 16384;
 
-/// `entries` is the directory budget, or `None` for no limit.
-pub(super) fn relay_connection(
-    channel: c_int,
-    slot: u32,
-    endpoints: &[Endpoint],
-    root: c_int,
-    write_root: c_int,
-    combined: bool,
-    data_only: bool,
-    entries: Option<&mut u64>,
-    staging: c_int,
-) {
-    let mut unlimited = u64::MAX;
-    let entries = entries.unwrap_or(&mut unlimited);
-    relay(
-        channel,
-        endpoints,
-        -1,
-        root,
-        write_root,
-        combined,
-        -1,
-        None,
-        false,
-        entries,
-        if !data_only {
-            0
-        } else if write_root >= 0 {
-            2
-        } else {
-            1
-        },
-        staging,
-        0,
-        slot as usize,
-    )
-}
-
 /// `output_name` names the root output while `output` is a descriptor.
 pub(super) fn relay_shared(
-    channel: c_int,
-    endpoints: &[Endpoint],
-    listener: c_int,
-    root: c_int,
-    write_root: c_int,
-    combined: bool,
-    output: c_int,
-    output_name: Option<&CStr>,
-    output_exclusive: bool,
-    mut entries: u64,
-    mode: u32,
-    staging: c_int,
-) {
-    relay(
-        channel,
-        endpoints,
-        listener,
-        root,
-        write_root,
-        combined,
-        output,
-        output_name,
-        output_exclusive,
-        &mut entries,
-        mode,
-        staging,
-        -1,
-        0,
-    )
-}
-
-fn relay(
     channel: c_int,
     endpoints: &[Endpoint],
     listener: c_int,
@@ -99,12 +29,11 @@ fn relay(
     mut output: c_int,
     output_name: Option<&CStr>,
     output_exclusive: bool,
-    entries: &mut u64,
+    mut entries: u64,
     mode: u32,
     staging: c_int,
-    connection: c_int,
-    connection_slot: usize,
 ) {
+    let entries = &mut entries;
     let mut outputs = [const {
         Output {
             parent: -1,
@@ -122,9 +51,6 @@ fn relay(
     }; SLOTS];
     let mut files = [-1; SLOTS];
     let mut streams = [-1; SLOTS];
-    if let Some(slot) = streams.get_mut(connection_slot) {
-        *slot = connection;
-    }
     let mut scratch = [0u8; CHUNK];
     while let Some((operation, count, frame_slot)) = witchy_broker_read_request(channel) {
         let slot = frame_slot as usize;

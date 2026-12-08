@@ -1,5 +1,4 @@
-//! Per-process ownership of pending P-384 keys. Socket workers fork before
-//! entering guest code and each worker starts with an empty table.
+//! Ownership of the guest's pending P-384 keys.
 
 use core::{cell::UnsafeCell, sync::atomic::{AtomicBool, Ordering}};
 

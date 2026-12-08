@@ -1020,29 +1020,6 @@ fn macos_native_build_session_publishes_edits_and_refuses_stale_identity() {
     assert_eq!(fs::read(app).unwrap(), published);
 }
 
-/// A socket-entry worker's connection deadline starts after its sandbox install (finding
-/// 2026-11-23-socket-worker-setup-inside-connection-deadline): the setup bound ends a stalled
-/// setup with its own status, and the re-arm after `sandbox_init` takes effect.
-#[test]
-fn macos_worker_setup_bound_and_connection_deadline_rearm_under_seatbelt() {
-    let fixture = Fixture::new();
-    let archive = fixture.0.join("setup-deadline.a");
-    let probe = fixture.0.join("setup-deadline");
-    let compiled = Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-        .args(["--edition=2024", "--crate-type=staticlib", "-Adead_code", "-Copt-level=1", "-Cpanic=abort"])
-        .arg("tests/fixtures/native-sandbox/macos-setup-deadline.rs")
-        .arg("-o")
-        .arg(&archive)
-        .output()
-        .unwrap();
-    assert!(compiled.status.success(), "{compiled:?}");
-    let linked = Command::new("/usr/bin/clang").arg("-Wl,-dead_strip").arg(&archive).arg("-o").arg(&probe).output().unwrap();
-    assert!(linked.status.success(), "{linked:?}");
-    let ran = Command::new(&probe).output().unwrap();
-    assert!(ran.status.success(), "{ran:?}");
-    assert_eq!(ran.stdout, b"setup bound exits 124; connection deadline re-armed under Seatbelt\n");
-}
-
 #[test]
 fn macos_native_plain_output_marks_lines_and_escapes_bytes() {
     let fixture = Fixture::new();

@@ -1019,26 +1019,6 @@ fn protected_tree_finds_secrets_inside_nested_directory() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(test)]
-#[test]
-fn per_connection_entry_limit_applies_with_unlimited_run_budget() {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let root = std::env::temp_dir().join(format!("witchy-entry-budget-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let name = CString::new(root.as_os_str().as_bytes()).unwrap();
-    let fd = super::sys::open(&name, DIRECTORY | CLOEXEC);
-    assert!(fd >= 0);
-    super::entry_budget::set_connection(1);
-    let mut run = u64::MAX;
-    assert_eq!(create_directory(fd, c"first", &mut run), 0);
-    assert_eq!(create_directory(fd, c"second", &mut run), 3);
-    assert!(!root.join("second").exists());
-    super::entry_budget::set_connection(u64::MAX);
-    close(fd);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
 /// Appends the staged file to the named one. `scratch` is the copy buffer.
 fn append_output(parent: c_int, name: &CStr, staged: c_int, scratch: &mut [u8; 16384]) -> u8 {
     // O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC.

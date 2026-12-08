@@ -40,8 +40,7 @@ struct Programs {
     count: usize,
     configured: bool,
     granted: bool,
-    own_budget: u64,
-    shared_budget: *mut u64,
+    budget: u64,
 }
 
 impl Programs {
@@ -50,8 +49,7 @@ impl Programs {
         count: 0,
         configured: false,
         granted: false,
-        own_budget: 0,
-        shared_budget: core::ptr::null_mut(),
+        budget: 0,
     };
     fn guarded(&self) -> bool {
         self.granted || self.count != 0
@@ -96,27 +94,11 @@ pub(super) fn program(index: usize) -> Option<Program> {
 }
 
 pub(super) fn budget() -> u64 {
-    PROGRAMS.with(|programs| {
-        if programs.shared_budget.is_null() {
-            programs.own_budget
-        } else {
-            // SAFETY: `witchy_exec_share_budget` was given a mapping that stays readable.
-            unsafe { *programs.shared_budget }
-        }
-    })
+    PROGRAMS.with(|programs| programs.budget)
 }
 
 pub(super) fn spend(amount: u64) {
-    PROGRAMS.with(|programs| {
-        if programs.shared_budget.is_null() {
-            programs.own_budget -= amount;
-        } else {
-            // SAFETY: `witchy_exec_share_budget` was given a mapping that stays writable.
-            unsafe {
-                *programs.shared_budget -= amount;
-            }
-        }
-    })
+    PROGRAMS.with(|programs| programs.budget -= amount)
 }
 
 #[unsafe(no_mangle)]
@@ -132,24 +114,6 @@ extern "C" fn witchy_exec_guarded() -> bool {
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_exec_program(device: u64, inode: u64) -> bool {
     PROGRAMS.with(|programs| programs.protected(device, inode))
-}
-
-/// `shared` is null or stays mapped and writable for the rest of the process.
-pub(super) unsafe fn witchy_exec_share_budget(shared: *mut u64) {
-    if shared.is_null() {
-        return;
-    }
-    PROGRAMS.with(|programs| {
-        let value = if programs.shared_budget.is_null() {
-            programs.own_budget
-        } else {
-            unsafe { *programs.shared_budget }
-        };
-        unsafe {
-            *shared = value;
-        }
-        programs.shared_budget = shared;
-    })
 }
 
 /// Writes the open program descriptors to the front of `out`; returns how many.
@@ -204,14 +168,7 @@ pub(super) fn witchy_exec_setup(directory: c_int, names: &[&CStr], limit: u64) -
     }
     // The opens, the stat and the closes below call nothing that uses `PROGRAMS`.
     PROGRAMS.with(|programs| {
-        if programs.shared_budget.is_null() {
-            programs.own_budget = limit;
-        } else {
-            // SAFETY: `witchy_exec_share_budget` was given a mapping that stays writable.
-            unsafe {
-                *programs.shared_budget = limit;
-            }
-        }
+        programs.budget = limit;
         for (index, name) in names.iter().enumerate() {
             let bytes = name.to_bytes();
             if !super::exec_environment::witchy_exec_plain(bytes) {

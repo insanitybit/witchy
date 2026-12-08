@@ -67,14 +67,10 @@ fn snapshot_reads_only_the_initialized_remainder() {
     remove_file(path).unwrap();
 
     let mut out = [0xA5; 8];
-    io_budget::set_connection_filesystem(2);
     assert_eq!(unsafe { witchy_snapshot_read(ptr::null_mut(), 0) }, 0);
-    assert_eq!(io_budget::witchy_filesystem_remaining(), 2);
-    assert_eq!(unsafe { witchy_snapshot_read(out.as_mut_ptr(), out.len()) }, 2);
-    assert_eq!(io_budget::witchy_filesystem_remaining(), 0);
+    assert_eq!(unsafe { witchy_snapshot_read(out.as_mut_ptr(), 2) }, 2);
     assert_eq!(out, [b'a', 0, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5]);
     assert_eq!(unsafe { witchy_snapshot_read(ptr::null_mut(), 0) }, 0);
-    io_budget::set_connection_filesystem(u64::MAX);
     out.fill(0xA5);
     assert_eq!(unsafe { witchy_snapshot_read(out.as_mut_ptr(), out.len()) }, 3);
     assert_eq!(out, [0xFF, b'b', b'c', 0xA5, 0xA5, 0xA5, 0xA5, 0xA5]);

@@ -1,5 +1,5 @@
 //! Native allocator ABI. Calls are serialized on the guest thread and never
-//! suspend. Forked workers have private heap state. The compiler owns the
+//! suspend. The compiler owns the
 //! lifetime and aliasing discipline for addresses returned to guest code.
 
 #[path = "hardware_trap.rs"]

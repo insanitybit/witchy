@@ -8,7 +8,6 @@ pub(super) fn classify(arg: &[u8]) -> u32 {
         b"--unmetered" => 7,
         b"--allocator" => 8,
         b"--no-links" => 9,
-        b"--instance-per-connection" => 16,
         b"--data-only" => 22,
         b"--dir-rights=read,write" => 24,
         b"--dir-rights=write" => 25,
@@ -24,11 +23,6 @@ pub(super) fn classify(arg: &[u8]) -> u32 {
         _ if arg.starts_with(b"--grant=") => 13,
         _ if arg.starts_with(b"--write-file=") => 14,
         _ if arg.starts_with(b"--write-dir=") => 15,
-        _ if arg.starts_with(b"--connections=") => 17,
-        _ if arg.starts_with(b"--waiting-connections=") => 18,
-        _ if arg.starts_with(b"--connection-deadline-ms=") => 19,
-        _ if arg.starts_with(b"--net-bytes-per-connection=") => 20,
-        _ if arg.starts_with(b"--output-bytes-per-connection=") => 21,
         _ if arg.starts_with(b"--dir-id=") => 23,
         _ if arg.starts_with(b"--dir=") => 26,
         _ if arg.starts_with(b"--file=") => 27,
@@ -50,8 +44,6 @@ pub(super) fn classify(arg: &[u8]) -> u32 {
         _ if arg.starts_with(b"--exec=") => 46,
         _ if arg.starts_with(b"--exec-processes=") => 47,
         _ if arg.starts_with(b"--exec-bytes=") => 48,
-        _ if arg.starts_with(b"--fs-bytes-per-connection=") => 49,
-        _ if arg.starts_with(b"--fs-entries-per-connection=") => 50,
         _ => 0,
     }
 }

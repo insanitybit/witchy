@@ -3,16 +3,13 @@
 use super::global::Global;
 use core::ffi::CStr;
 
-const FLAGS: [&[u8]; 9] = [
+const FLAGS: [&[u8]; 6] = [
     b"--output-bytes",
-    b"--output-bytes-per-connection",
     b"--deadline-ms",
     b"--net-bytes",
-    b"--net-bytes-per-connection",
     b"--input-bytes",
     b"--fs-bytes",
     b"--fs-entries",
-    b"--connection-deadline-ms",
 ];
 
 fn index(flag: &[u8]) -> Option<usize> {
@@ -37,7 +34,7 @@ fn parse(input: &CStr) -> Option<(usize, &CStr)> {
     Some((flag, label))
 }
 
-// The launcher binds labels before any worker starts. argv lives through exit.
+// The launcher binds labels before the guest starts. argv lives through exit.
 static LABELS: Global<[Option<&'static CStr>; FLAGS.len()]> = Global::new([None; FLAGS.len()]);
 
 pub(super) fn witchy_bind_limit_label(input: &'static CStr) -> bool {
@@ -51,13 +48,6 @@ pub(super) fn witchy_bind_limit_label(input: &'static CStr) -> bool {
     *slot = Some(label);
     LABELS.set(labels);
     true
-}
-
-pub(super) fn witchy_limit_label(flag: &'static CStr) -> &'static CStr {
-    let labels = LABELS.get();
-    index(flag.to_bytes())
-        .and_then(|slot| labels.get(slot).copied().flatten())
-        .unwrap_or(flag)
 }
 
 #[cfg(kani)]
@@ -82,7 +72,7 @@ mod proofs {
         if let Some((flag, label)) = parsed {
             let text = label.to_bytes();
             kani::cover!(text.len() == 48);
-            kani::cover!(flag == 8);
+            kani::cover!(flag == 5);
             assert!(flag < FLAGS.len() && (1..=48).contains(&text.len()));
             let equal = FLAGS[flag].len();
             assert!(bytes[..equal] == *FLAGS[flag]);

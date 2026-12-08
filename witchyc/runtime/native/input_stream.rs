@@ -9,16 +9,20 @@ use super::file_identity::Identity;
 use super::linux_stat::stat;
 #[cfg(target_os = "macos")]
 use super::seatbelt::stat;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 
 unsafe extern "C" {
     safe fn dup2(from: c_int, to: c_int) -> c_int;
     safe fn close(fd: c_int) -> c_int;
     safe fn getchar() -> c_int;
     safe fn exit(status: c_int) -> !;
-    fn read(fd: c_int, bytes: *mut c_void, length: usize) -> isize;
-    fn malloc(size: usize) -> *mut c_void;
-    fn free(value: *mut c_void);
+}
+
+#[cfg(feature = "sqlite")]
+unsafe extern "C" {
+    fn read(fd: c_int, bytes: *mut core::ffi::c_void, length: usize) -> isize;
+    fn malloc(size: usize) -> *mut core::ffi::c_void;
+    fn free(value: *mut core::ffi::c_void);
 }
 
 // Initialized before guest entry. Input calls do not suspend or reenter.
@@ -31,9 +35,9 @@ struct Snapshot {
 }
 static SNAPSHOT: Global<Option<Snapshot>> = Global::new(None);
 
-/// Snapshot server input once, before any worker starts. Each fork inherits a
-/// fresh cursor and sees the same bounded bytes.
-pub(super) fn snapshot_input(limit: u64) -> bool {
+/// Read all of standard input, at most `limit` bytes, before the guest starts.
+#[cfg(feature = "sqlite")]
+fn snapshot_input(limit: u64) -> bool {
     if limit > 16 * 1024 * 1024 {
         return false;
     }

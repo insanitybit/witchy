@@ -16,7 +16,6 @@ mod broker_socket;
 mod broker_transport;
 mod budget;
 mod clock_random;
-mod connection_queue;
 mod console;
 mod stderr_grant;
 mod deadline;
@@ -89,6 +88,7 @@ mod launch_plan;
 mod launch_plan_validate;
 mod launch_walk;
 mod limit_labels;
+mod net_guest;
 #[cfg(target_os = "linux")]
 mod linux_sandbox;
 #[cfg(target_os = "linux")]
@@ -247,19 +247,15 @@ fn witchy_validate_grants(
     true
 }
 
-/// Start the admitted native launch mode using live launcher strings and streams.
+/// Start the admitted native launch using live launcher strings and streams.
 ///
 /// Each path and the listener is null or text that lasts for the life of the
 /// process, and `identity` is null or readable for the call.
 unsafe fn witchy_launch_native(
     grants: u64,
-    per_connection: bool,
     ready_stdout: bool,
     listener: *const core::ffi::c_char,
-    connections: u64,
-    connection_ms: u64,
     deadline_ms: u64,
-    waiting: u64,
     read_dir: *const core::ffi::c_char,
     write_dir: *const core::ffi::c_char,
     root_fd: core::ffi::c_int,
@@ -267,42 +263,14 @@ unsafe fn witchy_launch_native(
     output: *const core::ffi::c_char,
     identity: *const file_identity::Identity,
     entries: u64,
-    connection_entries: u64,
     data_only: bool,
-    input_budget: u64,
-    input_budget_set: bool,
     stdout: sys::Stream,
     stderr: sys::Stream,
 ) -> core::ffi::c_int {
-    if per_connection {
-        return unsafe {
-            connection_queue::launch_connections(
-                listener,
-                grants,
-                ready_stdout,
-                connections,
-                connection_ms,
-                deadline_ms,
-                waiting,
-                read_dir,
-                write_dir,
-                root_fd,
-                write_root_fd,
-                identity,
-                entries,
-                connection_entries,
-                data_only,
-                input_budget,
-                input_budget_set,
-                stdout.as_ptr(),
-                stderr.as_ptr(),
-            )
-        };
-    }
     #[cfg(target_os = "macos")]
-    const BROKER_GRANTS: u64 = 4 | 512 | 131072 | 1024 | 2048 | 4096 | 8192 | 262144;
+    const BROKER_GRANTS: u64 = 4 | 512 | 1024 | 2048 | 4096 | 8192 | 262144;
     #[cfg(target_os = "linux")]
-    const BROKER_GRANTS: u64 = 4 | 8 | 16 | 32 | 512 | 131072 | 1024 | 2048 | 4096 | 8192 | 262144;
+    const BROKER_GRANTS: u64 = 4 | 8 | 16 | 32 | 512 | 1024 | 2048 | 4096 | 8192 | 262144;
     let channel = if grants & BROKER_GRANTS != 0 {
         let channel = unsafe {
             broker_socket::launch_broker(
