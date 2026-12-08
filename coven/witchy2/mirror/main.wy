@@ -55,21 +55,22 @@ fn send_file(socket: &Socket, file: &File<Read>, fresh: Bool, metadata: Bool, se
         remaining -= count
     return Ok(())
 
-fn main(connection: Socket, allocator: Allocator, root: Dir<Read>):
-    let Ok(made): Vec<U8> = Vec.filled(&allocator, 8192, 0) else Err(code):
-        connection.close()
-        root.close()
-        return
-    let mut buffer = made
-    let count = read_head(&connection, buffer.as_mut_slice())
+// Serves the mirror's files, one connection at a time, until the run ends.
+fn main(listener: Listener, allocator: Allocator, root: Dir<Read>) -> Result<(), U64>:
+    let mut buffer: Vec<U8> = Vec.filled(&allocator, 8192, 0)?
+    while true:
+        if let Ok(connection) = listener.accept():
+            answer(connection, &allocator, &root, buffer.as_mut_slice())
+    return Ok(())
+
+fn answer(connection: Socket, allocator: &Allocator, root: &Dir<Read>, buffer: &mut [U8]):
+    let count = read_head(&connection, buffer)
     if count > 0:
-        match select_file(&connection, Span.of(buffer.as_slice().part(0, count)), &allocator, &root):
+        match select_file(&connection, Span.of(buffer.part(0, count)), allocator, root):
             Ok(object):
                 let Opened(file, fresh, is_meta, send_body) = object
-                let sent = send_file(&connection, &file, fresh, is_meta, send_body, &allocator, buffer.as_mut_slice())
+                let sent = send_file(&connection, &file, fresh, is_meta, send_body, allocator, buffer)
                 file.close()
             Err(status):
                 let sent = connection.send(routes.status_line(status))
-    buffer.close()
     connection.close()
-    root.close()

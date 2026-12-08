@@ -642,7 +642,7 @@ class RunGrants(unittest.TestCase):
         limits = cli.read_limits(self.manifest)
         with self.assertRaisesRegex(cli.ProjectError, r'\[run\]\.output-bytes = "unlimited" needs \[run\]\.output-bytes-per-connection'):
             cli.applicable_limits(limits, flags, {"output-bytes": "unlimited"})
-        with self.assertRaisesRegex(cli.ProjectError, r'is for a program run once for each connection'):
+        with self.assertRaisesRegex(cli.ProjectError, r'is for a program that listens'):
             cli.applicable_limits(limits, ["--output"], {"output-bytes": "unlimited"})
         # No other word, and no other key.
         for key, value in (("output-bytes", '"none"'), ("memory-pages", '"unlimited"'), ("deadline-ms", '"unlimited"'), ("file-entries-per-connection", '"unlimited"')):

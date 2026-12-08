@@ -92,7 +92,7 @@ def run_listener(host, wasm, listen, tls_key, public, dispatch, request_limit, r
         with client, service, private_tls_key(tls_key) as issuer:
             fd = client.fileno()
             command = (host, os.path.join(os.getcwd(), wasm), f"--module-pin={module_pin}", "--allocator", "--rand", "--no-links", f"--listen={listen}",
-                       f"--dir={public}", "--instance-per-connection", f"--local-service-fd={fd}",
+                       f"--dir={public}", f"--local-service-fd={fd}",
                        f"--secret-slot=issuer:sign/tls13/server-p384:fd:{issuer}", f"--lifeline=fd:{alive}",
                        "--deadline-ms=none", *flags)
             if ready is not None:

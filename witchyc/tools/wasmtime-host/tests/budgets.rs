@@ -360,7 +360,7 @@ fn each_connection_has_its_own_output_and_network_budgets() {
 fn a_run_without_a_ceiling_needs_a_budget_for_each_connection() {
     let path = written("handler", &module(false, HANDLER));
     for (flags, said) in [
-        (&["--output-bytes=unlimited"][..], "--output-bytes=unlimited needs --instance-per-connection and --output-bytes-per-connection=N"),
+        (&["--output-bytes=unlimited"][..], "--output-bytes=unlimited is for a program that listens (--listen)"),
         (&["--instance-per-connection", "--listen=127.0.0.1:1", "--net-bytes=unlimited"][..], "--net-bytes=unlimited needs --instance-per-connection and --net-bytes-per-connection=N"),
         (&["--instance-per-connection", "--listen=127.0.0.1:1", "--fs-entries=unlimited", "--net-bytes-per-connection=5"][..], "--fs-entries=unlimited needs"),
         (&["--output-bytes-per-connection=5"][..], "a budget per connection and --waiting-connections are for --instance-per-connection"),

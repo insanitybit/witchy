@@ -15,7 +15,7 @@
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:61e4647734f17a5407c172fb7bf4c98f6ffb99a33c36e2ec534fe0f63af7bc5ea83ba5b0624ddc09921a894b60246358
-<standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:c50677cda12c3b8659e2f895d4fd1eb1ac2fdd2c5c0bf4e9a508419800217d692d8b36d54285772447c7fbc6819f0db4
+<standard>/wasm-net.wy: Listener, Socket ; no unchecked ; digest sha384:c50677cda12c3b8659e2f895d4fd1eb1ac2fdd2c5c0bf4e9a508419800217d692d8b36d54285772447c7fbc6819f0db4
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:62d37aff7e1cfbcb0ba0f3749a67aa9329d1f4ac27200bb5aeb9b0f5ae1b1f9b9183b4909c1ddfceb6b3921d58562048
 <standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:73766095217beef0f68f243213dd6723f3c5e56b03be630dd99ea9ea04bd10a6aa2423d806702704c49b73ef77baca0a
 ci/http_request.wy: nothing ; no unchecked ; digest sha384:0bb55acdbdcc78259d104366407253099fe4a967d7a030ffbabed0a13545c8752cb1fb4e0145f32fe530bf15d45381d5
@@ -45,7 +45,7 @@ ci/https_stream.wy: Socket ; no unchecked ; digest sha384:91766e5d4e76cbd56a556c
 <standard>/wasm-local-service.wy: LocalService ; no unchecked ; digest sha384:5e6effafa0788f682524da2d7da23e256bd6a50cc826fb8cf0a4d06546185bd541823374f1d1208fb3eab353fe87220d
 ci/https_transaction.wy: Allocator, LocalService, Socket ; no unchecked ; digest sha384:ecb0e2e65ac8a111eb283411d7b818895319425b8fc233ad6bd67e3054a457149de95df2194d325dce31b3fdc44456cd
 <standard>/wasm-tls-server-socket.wy: Allocator, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:a78f3ec784ed983a48246d55f780b997ce3de305da15460e7d8483e34ab8ecf5e199ecde0fd2f30c60bff0ce18ea2850
-ci_https.wy: Allocator, Dir<Read>, LocalService, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:119fc105a2fb4ef2a125d2634f2ddbad74729525a61d7557136031722b0f8293d2983072087d51d38a4869a1a68910f7
+ci_https.wy: Allocator, Dir<Read>, Listener, LocalService, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:8f3927efa61918bda78bfd638768045f8cb6ddda51f78c5556c8344504db1362147d76e699ddd4ceb78459cf8baa3e24
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:a6dcf507324d88494fba657f38709e5958a3f54d1fa9594decfa8fb8ce342997c0bc720e077dff15cb456d99a63c6ec5
 <standard>/wasm-https.wy: Allocator, Socket ; no unchecked ; digest sha384:1d62ba96f3c88adcf97cb6f31871237828fd7fed2f970bb0ddf3fd7668fbd672f1781059fbf3406d46ff687a9362c54f
 https_reply.wy: Allocator, Socket ; no unchecked ; digest sha384:f3081d76840b6c03760eca7ef30ddeaf167695be55287ac436267f72a1c692fb977725476ab098106cd3e9559c4e4d58

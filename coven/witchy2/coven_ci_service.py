@@ -83,8 +83,7 @@ def serve(args, host):
 
 
 def launch(staging, host, args, public):
-    flags = ("--connection-deadline-ms=8000", "--waiting-connections=16",
-             "--memory-pages=42", "--module-bytes=131072", "--fuel=90000000", "--net-bytes=unlimited",
-             "--net-bytes-per-connection=2300000", "--fs-bytes=unlimited", "--fs-bytes-per-connection=70000")
+    flags = ("--memory-pages=42", "--module-bytes=131072", "--fuel-per-accept=90000000", "--net-bytes=unlimited",
+             "--fs-bytes=unlimited")
     run_listener(host, args.module, args.listen, args.tls_key, public, lambda data: dispatch(staging, data),
                  REQUEST_LIMIT, REPLY_LIMIT, flags, module_pin=args.module_pin)

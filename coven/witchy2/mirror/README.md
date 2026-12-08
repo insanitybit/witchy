@@ -29,11 +29,10 @@ flags shown below. Grimoire is only needed at build time for this launch.
 
 ```sh
 witchy-wasmtime-host target/main.wasm \
-  --allocator --no-links --listen=127.0.0.1:8418 --instance-per-connection \
+  --allocator --no-links --listen=127.0.0.1:8418 \
   --dir="$PWD/published" --dir-rights=read \
-  --deadline-ms=300000 --connection-deadline-ms=2000 --fuel=20000000 \
-  --net-bytes=unlimited --net-bytes-per-connection=2113536 \
-  --fs-bytes=unlimited --fs-bytes-per-connection=2105344
+  --deadline-ms=300000 --fuel-per-accept=20000000 \
+  --net-bytes=unlimited --fs-bytes=unlimited
 ```
 
 ## HTTPS mirror
@@ -86,11 +85,12 @@ routes expose only the catalog, its four assets, and release pages listed
 in the active table. Deploy new catalog snapshots by repeating the install.
 The publication operator owns this tree and its local route table.
 
-The provided grants bind a loopback listener. The host starts a new
-instance for each connection with a read-only tree and an opaque TLS
-signer. It bounds time, instructions, and bytes. The host runs one
-instance at a time and holds at most 16 waiting connections. Key-source
-aliases are refused at file open.
+The provided grants bind a loopback listener. The mirror accepts its own
+connections and serves them one at a time, with a read-only tree and an
+opaque TLS signer. The host sets the instruction count back at each
+accepted connection. Nothing bounds one connection's time or bytes apart
+from the socket's own timeouts, and a trap ends the service: the operator
+restarts it. Key-source aliases are refused at file open.
 
 For a supervised deployment, provision the prebuilt module and its
 independent SHA-384 pin. The host checks the pin against the bytes it will

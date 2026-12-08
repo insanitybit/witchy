@@ -38,6 +38,9 @@ impl Grant {
         Self { stream: self.stream.clone(), authorized: false, exchanged: false, reply_limit: self.reply_limit }
     }
 
+    /// A connection the program accepted: it may ask once more.
+    pub(super) fn renew(&mut self) { self.exchanged = false; }
+
     pub(super) fn authorize(&mut self) -> bool {
         !std::mem::replace(&mut self.authorized, true)
     }

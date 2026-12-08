@@ -955,7 +955,7 @@ impl Files {
         if !meta.is_file() { return Ok(Err(WRONG_KIND)); }
         let room = self.budget - self.used;
         let mut data = Vec::new();
-        if file.take(room + 1).read_to_end(&mut data).is_err() { return Ok(Err(IO)); }
+        if file.take(room.saturating_add(1)).read_to_end(&mut data).is_err() { return Ok(Err(IO)); }
         if data.len() as u64 > room { return Ok(Err(Self::full(self.budget, self.share))); }
         self.used += data.len() as u64;
         Ok(Ok(data))
@@ -2487,6 +2487,8 @@ mod stream {
 /// with nothing there) gives nothing, or a loop of them would be a count without end. Never
 /// added to what is left: unused fuel is not saved up.
 fn refill_on_accept(caller: &mut Caller<'_, State>, handle: i64) -> wasmtime::Result<()> {
+    // One exchange with the local service for each connection the program accepts.
+    if matches!(caller.data_mut().network.entry(handle)?, NetEntry::Socket { .. }) && let Some(service) = caller.data_mut().local_service.as_mut() { service.renew(); }
     let Some(grant) = caller.data().refill else {
         // No count to start again: what the run has used so far is still copied for the
         // `limit: used:` line, so a service stopped from outside can say it.
@@ -3060,8 +3062,13 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // never without a bound on what one piece of work may use. Fails closed for a program run
     // once, and for a budget whose own was not given.
     for (at, (flag, budget)) in [("--net-bytes", net_bytes), ("--fs-bytes", fs_bytes), ("--fs-entries", fs_entries), ("--output-bytes", output_bytes)].into_iter().enumerate() {
-        if budget == u64::MAX && !(per_connection && own[at].is_some()) {
+        // A program that listens is a service: it runs until it is stopped, and what bounds
+        // it is what its operator puts around the process. A program run once has a ceiling.
+        if budget == u64::MAX && per_connection && own[at].is_none() {
             return Err(reject(&format!("invalid grant: {flag}=unlimited needs --instance-per-connection and {flag}-per-connection=N (with no ceiling on the run, each connection has its own)")));
+        }
+        if budget == u64::MAX && !per_connection && listen.is_none() {
+            return Err(reject(&format!("invalid grant: {flag}=unlimited is for a program that listens (--listen); a program run once has a ceiling")));
         }
     }
     // An input above 16 MiB, or with no bound: only standard input, which is handed over as the
@@ -3128,8 +3135,8 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         Some(fd) => {
             use std::os::unix::fs::MetadataExt;
             let fd = fd as u32;
-            if !per_connection || test.is_some() || secrets.descriptor_selected(fd) {
-                return Err(reject("local service requires its own descriptor and a connection instance"));
+            if listen.is_none() || test.is_some() || secrets.descriptor_selected(fd) {
+                return Err(reject("local service requires its own descriptor and a program that listens"));
             }
             let file = sys::take_descriptor(fd).map(std::fs::File::from)
                 .map_err(|_| reject("local service descriptor is unavailable"))?;
@@ -3144,8 +3151,8 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         None if local_service_reply.is_some() => return Err(reject("local service reply limit requires a descriptor")),
         None => None,
     };
-    if ready_stdout && (!per_connection || output || test.is_some()) {
-        return Err(reject("--listener-ready-stdout requires connection instances and exclusive use of standard output by the host"));
+    if ready_stdout && (listen.is_none() || output || test.is_some()) {
+        return Err(reject("--listener-ready-stdout requires a program that listens and exclusive use of standard output by the host"));
     }
     let granted_input = input.is_some() || test.is_some();
     // Bounded file I/O as well as module checks: reading one byte past the grant detects an
@@ -4162,6 +4169,11 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         if stream { stream::finish(true); }
         usage::ended();
         return Ok(std::mem::take(&mut state.output));
+    }
+    // The address is bound: a program that accepts its own connections is ready to be reached.
+    if ready_stdout {
+        let mut ready = std::io::stdout().lock();
+        ready.write_all(b"READY\n").and_then(|()| ready.flush()).map_err(|_| reject("listener readiness could not be reported"))?;
     }
     let mut store = Store::new(&engine, state);
     #[cfg(feature = "guest-profile")]

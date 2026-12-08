@@ -190,7 +190,7 @@ def shipped_module(filename, digest, imports=None):
     return sys.modules[name]
 
 
-RUN_LIMITS_DIGEST = "584acfb61c6ef718daaf207b9875c0ade9be9cf840bd3603d103d06164d878a6a8483e5f963e0554fcc66fa6594429b6"
+RUN_LIMITS_DIGEST = "c6024851e4af73bb735a26d0ce52099d2bc40ac0c6f5dda5f187bbea032ac4930999053002be479313c7568b499b0ca3"
 limits_policy = shipped_module("grimoire_limits.py", RUN_LIMITS_DIGEST)
 ProjectError = limits_policy.ProjectError
 BYTE_BUDGET_MOST = limits_policy.BYTE_BUDGET_MOST

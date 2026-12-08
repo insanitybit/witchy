@@ -9,25 +9,20 @@ import tls_certificates
 import tls_server_socket
 import vec
 
-fn main(socket: Socket, certificates: Dir<Read>, allocator: Allocator, random: Rand, issuer: TlsSigner):
-    let Ok(file): File<Read> = certificates.open("chain.bin") else Err(reason):
-        socket.close()
-        return
-    let chain_file = file
-    let Ok(buffer): Vec<U8> = Vec.filled(&allocator, 4096, 0) else Err(reason):
-        chain_file.close()
-        socket.close()
-        return
-    let mut certificate_bytes = buffer
+// Reads the certificate chain once, then accepts connections and serves them one at a time.
+fn main(listener: Listener, certificates: Dir<Read>, allocator: Allocator, random: Rand, issuer: TlsSigner) -> Result<(), U64>:
+    let Ok(chain_file): File<Read> = certificates.open("chain.bin") else Err(reason):
+        return Err(1)
+    let mut certificate_bytes: Vec<U8> = Vec.filled(&allocator, 4096, 0)?
     let count = read_chain(&chain_file, certificate_bytes.as_mut_slice())
     chain_file.close()
-    let parsed = tls_certificates.from_der_list(&allocator, certificate_bytes.as_slice().part(0, count))
-    certificate_bytes.close()
-    let Ok(chain): CertificateChain = parsed else Err(reason):
-        socket.close()
-        return
-    serve(socket, &allocator, &random, &issuer, &chain)
+    let Ok(chain): CertificateChain = tls_certificates.from_der_list(&allocator, certificate_bytes.as_slice().part(0, count)) else Err(reason):
+        return Err(2)
+    while true:
+        if let Ok(socket) = listener.accept():
+            serve(socket, &allocator, &random, &issuer, &chain)
     chain.close()
+    return Ok(())
 
 fn read_chain(file: &File<Read>, bytes: &mut [U8]) -> U64:
     let mut used: U64 = 0

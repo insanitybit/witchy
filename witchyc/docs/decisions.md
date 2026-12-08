@@ -4327,3 +4327,30 @@ function that takes the owner by value.
 Every source in the tree was rewritten: the library, 2,150 fixtures, the
 programs inside the Rust and Python tests, Coven, Grimoire and the
 examples. Policy digests were repinned with `wasm-caps --repin`.
+
+## A service accepts its own connections (2026-12-08)
+
+A server takes the `Listener` and runs its accept loop: `while true:` over
+`listener.accept()`, each connection served in a function. Coven's four
+workers, the socket harness's server and `examples/https-server.wy` are
+written that way. This is the first step of removing the host's supervisor
+(`main(connection: Socket)`, one new instance for each connection); the
+`Socket` entry is still accepted until a native `Listener` program has a
+`LocalService` and a readiness line.
+
+The Wasm host serves such a program as a service. A program that listens may
+have `--net-bytes`, `--fs-bytes`, `--fs-entries` and `--output-bytes` at
+`unlimited`; `--fuel-per-accept` sets the instruction count back at each
+connection. A `LocalService` goes with a `Listener` and allows one exchange
+for each accepted connection. `--listener-ready-stdout` reports readiness
+once the address is bound. Grimoire accepts an `"unlimited"` budget for a
+program with a `[listen]` grant.
+
+What the accept loop does not give that the supervisor did: no deadline for
+one connection beyond the socket's own timeouts, no byte or entry budget for
+one connection, no new memory for each connection, and a trap ends the whole
+service instead of one connection. An operator restarts the service.
+
+Found on the way: with `--fs-bytes=unlimited` and no budget for each
+connection, the host's bounded read asked for `budget + 1` bytes, which
+wrapped to none, and every file read came back empty. It saturates now.

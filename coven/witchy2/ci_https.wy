@@ -14,22 +14,16 @@ import span
 import string
 import vec
 
-fn main(connection: Socket, allocator: Allocator, root: Dir<Read>, random: Rand, issuer: TlsSigner, transactions: LocalService):
-    match server_buffers(&allocator):
-        Err(reason):
-            connection.close()
-        Ok(made):
-            let ServerBuffers(client, flight, plaintext, ciphertext) = made
-            let mut hello = client
-            let mut data = flight
-            let mut scratch = plaintext
-            let mut wire = ciphertext
+// Accepts its own connections and serves them one at a time, with one set of buffers, until
+// the run ends.
+fn main(listener: Listener, allocator: Allocator, root: Dir<Read>, random: Rand, issuer: TlsSigner, transactions: LocalService) -> Result<(), U64>:
+    let Ok(buffers): ServerBuffers = server_buffers(&allocator) else Err(reason):
+        return Err(1)
+    let ServerBuffers(mut hello, mut data, mut scratch, mut wire) = buffers
+    while true:
+        if let Ok(connection) = listener.accept():
             handle(connection, &root, &allocator, &random, &issuer, &transactions, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
-            wire.close()
-            scratch.close()
-            data.close()
-            hello.close()
-    root.close()
+    return Ok(())
 
 fn handle(connection: Socket, root: &Dir<Read>, allocator: &Allocator, random: &Rand, issuer: &TlsSigner, transactions: &LocalService, hello: &mut [U8], data: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]):
     let Ok(origin): String = ci_origin(root, allocator, data.part(0, 261)) else Err(reason):

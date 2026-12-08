@@ -14,14 +14,13 @@ from witchy_release import DIGEST
 MODULE_BYTES = 131072
 TLS_VERIFIED = b"verified\n"
 
-# These are the same per-connection budgets as mirror-https.toml.
+# The mirror accepts its own connections and runs until it is stopped: the instruction count
+# is set back at each connection it accepts, and its byte budgets have no ceiling.
 FLAGS = (
     "--allocator", "--rand", "--no-links", "--data-only", "--dir-rights=read",
-    "--instance-per-connection", "--waiting-connections=16",
-    "--deadline-ms=none", "--connection-deadline-ms=2000", "--memory-pages=11",
-    f"--module-bytes={MODULE_BYTES}", "--fuel=30000000", "--net-bytes=unlimited",
-    "--net-bytes-per-connection=2260992", "--fs-bytes=unlimited",
-    "--fs-bytes-per-connection=2163200",
+    "--deadline-ms=none", "--memory-pages=11",
+    f"--module-bytes={MODULE_BYTES}", "--fuel-per-accept=30000000", "--net-bytes=unlimited",
+    "--fs-bytes=unlimited",
 )
 
 

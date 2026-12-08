@@ -176,9 +176,11 @@ pub(super) fn declarations(
                 }
                 requested.push(ty);
             }
+            // One exchange for each connection: the one `main` is given, or each one it accepts.
             if requested.contains(&Ty::Host(crate::compiler::host::Host::LocalService))
-                && !requested.contains(&Ty::Host(crate::compiler::host::Host::Socket)) {
-                return Err(error("a LocalService requires a Socket entry parameter"));
+                && !requested.contains(&Ty::Host(crate::compiler::host::Host::Socket))
+                && !requested.contains(&Ty::Host(crate::compiler::host::Host::Listener)) {
+                return Err(error("a LocalService requires a Listener (or Socket) entry parameter"));
             }
             main = Some(FunctionId(index as u32));
             vec![]

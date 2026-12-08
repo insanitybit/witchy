@@ -141,19 +141,13 @@ fn handle(socket: Socket, allocator: &Allocator, root: &Dir<Read>, random: &Rand
     chain.close()
     name.close()
 
-fn main(connection: Socket, allocator: Allocator, root: Dir<Read>, random: Rand, issuer: TlsSigner):
-    match server_buffers(&allocator):
-        Err(reason):
-            connection.close()
-        Ok(made):
-            let ServerBuffers(client, flight, plaintext, ciphertext) = made
-            let mut hello_buffer = client
-            let mut data = flight
-            let mut scratch = plaintext
-            let mut wire = ciphertext
-            handle(connection, &allocator, &root, &random, &issuer, hello_buffer.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
-            wire.close()
-            scratch.close()
-            data.close()
-            hello_buffer.close()
-    root.close()
+// Accepts its own connections and serves them one at a time, with one set of buffers, until
+// the run ends.
+fn main(listener: Listener, allocator: Allocator, root: Dir<Read>, random: Rand, issuer: TlsSigner) -> Result<(), U64>:
+    let Ok(buffers): ServerBuffers = server_buffers(&allocator) else Err(reason):
+        return Err(1)
+    let ServerBuffers(mut hello, mut data, mut scratch, mut wire) = buffers
+    while true:
+        if let Ok(connection) = listener.accept():
+            handle(connection, &allocator, &root, &random, &issuer, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
+    return Ok(())

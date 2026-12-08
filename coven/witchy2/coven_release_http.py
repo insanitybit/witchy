@@ -99,10 +99,8 @@ def serve(args, host):
         public = Path(path) / "public"
         public.mkdir(mode=0o700)
         write_assets(public, actions.authority, chain)
-        flags = ("--connection-deadline-ms=20000", "--waiting-connections=16",
-                 "--memory-pages=408", "--module-bytes=131072", "--fuel=250000000",
-                 "--net-bytes=unlimited", "--net-bytes-per-connection=45000000",
-                 "--fs-bytes=unlimited", "--fs-bytes-per-connection=100000",
+        flags = ("--memory-pages=408", "--module-bytes=131072", "--fuel-per-accept=250000000",
+                 "--net-bytes=unlimited", "--fs-bytes=unlimited",
                  f"--local-service-reply-bytes={REPLY_LIMIT}")
         run_listener(host, args.module, args.listen, args.tls_key, public, actions.dispatch,
                      approval.JSON_LIMIT + 1, REPLY_LIMIT, flags, module_pin=args.module_pin)

@@ -144,8 +144,11 @@ def applicable_limits(limits, flags, run):
             raise ProjectError(f"[run].input-bytes = {value} is for standard input ([input] input = {{ stdin = true }}): an input file is read whole before the program starts, at most {INPUT_FILE_MOST} bytes")
         if value == "unlimited" and key in PER_CONNECTION_OWN:
             own = PER_CONNECTION_OWN[key]
+            # A program that listens is a service: it runs until it is stopped.
+            if not each and has("--listen"):
+                continue
             if not each:
-                raise ProjectError(f'[run].{key} = "unlimited" is for a program run once for each connection (main takes a Socket): a program run once has a ceiling on every budget')
+                raise ProjectError(f'[run].{key} = "unlimited" is for a program that listens ([listen]): a program run once has a ceiling on every budget')
             if own not in run:
                 raise ProjectError(f'[run].{key} = "unlimited" needs [run].{own}: with no ceiling on the run, each connection has its own')
     needs = {"--net-bytes": ("a [listen] grant", has("--listen")),

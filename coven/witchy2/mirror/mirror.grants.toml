@@ -1,12 +1,9 @@
 [paths]
 links = false
 
-# The host accepts each connection and runs main for it in a new instance.
-[supervisor]
-worker = "connection"
-
+# The mirror accepts its own connections.
 [listen]
-connection = "127.0.0.1:8418"
+listener = "127.0.0.1:8418"
 
 [dirs]
 root = { root = "published", rights = ["Read"] }

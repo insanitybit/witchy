@@ -335,11 +335,11 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
             ("local_service", Value::Text(endpoint)) => {
                 let descriptor = endpoint.strip_prefix("fd:").and_then(|number| number.parse::<u32>().ok())
                     .filter(|fd| (3..=1023).contains(fd) && endpoint.as_str() == format!("fd:{fd}").as_str());
-                if let Some(fd) = descriptor.filter(|_| parameters.iter().any(|parameter| parameter.ty == "Socket")) {
+                if let Some(fd) = descriptor.filter(|_| parameters.iter().any(|parameter| matches!(parameter.ty.as_str(), "Socket" | "Listener"))) {
                     flags.push(format!("--local-service-fd={fd}"));
                     review.push(format!("{name}: LocalService, one request per connection to an inherited Unix stream fd:{fd}"));
                 } else {
-                    wrong("a LocalService uses a connected Unix stream \"fd:N\" and requires a Socket parameter");
+                    wrong("a LocalService uses a connected Unix stream \"fd:N\" and requires a Listener (or Socket) parameter");
                 }
             }
             ("listen", Value::Text(address)) if ty == "Socket" => match listener(address) {

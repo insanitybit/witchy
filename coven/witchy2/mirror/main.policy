@@ -12,7 +12,7 @@
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:61e4647734f17a5407c172fb7bf4c98f6ffb99a33c36e2ec534fe0f63af7bc5ea83ba5b0624ddc09921a894b60246358
-<standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:c50677cda12c3b8659e2f895d4fd1eb1ac2fdd2c5c0bf4e9a508419800217d692d8b36d54285772447c7fbc6819f0db4
+<standard>/wasm-net.wy: Listener, Socket ; no unchecked ; digest sha384:c50677cda12c3b8659e2f895d4fd1eb1ac2fdd2c5c0bf4e9a508419800217d692d8b36d54285772447c7fbc6819f0db4
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:5b6fd89fd18e65ffa46300c69b9f4236822fea3a2592fdde8b589cbe4cec2f62fcf86795ec3206c18f7bfeb2df655a47
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:235de41a22e9882745df60007766b2f8938905592691d0bc93e772e29cf202050173ac86ef45d12378520419f1295209
@@ -21,4 +21,4 @@
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:a6dcf507324d88494fba657f38709e5958a3f54d1fa9594decfa8fb8ce342997c0bc720e077dff15cb456d99a63c6ec5
 paths.wy: nothing ; no unchecked ; digest sha384:d82837f824ae27688039b9a51c752cbb0c19447a639d5e1df2c216e5a223254fe8576673b5e782075cf2a45068410317
 routes.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:7197fe2e667a875e043da5ff204e21fec4e67d9ae346e1fa5708b459909501429e1f129cd7d709b681973961a79470f1
-main.wy: Allocator, Dir<Read>, File<Read>, Socket ; no unchecked ; digest sha384:8e4d2e1a651cb4f819fe7f4a78fb6ff9bb30d94d0610c1f90ad81bd3fa49feea364a9a5fd235f918b165b2d37fb856bf
+main.wy: Allocator, Dir<Read>, File<Read>, Listener, Socket ; no unchecked ; digest sha384:16e08f983598572287a38d48e63398475ccfc13c889702a1abd5aa2d1d6983f82078c9f77728d0f16ea87cb2a3270130

@@ -12,7 +12,7 @@
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:61e4647734f17a5407c172fb7bf4c98f6ffb99a33c36e2ec534fe0f63af7bc5ea83ba5b0624ddc09921a894b60246358
-<standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:c50677cda12c3b8659e2f895d4fd1eb1ac2fdd2c5c0bf4e9a508419800217d692d8b36d54285772447c7fbc6819f0db4
+<standard>/wasm-net.wy: Listener, Socket ; no unchecked ; digest sha384:c50677cda12c3b8659e2f895d4fd1eb1ac2fdd2c5c0bf4e9a508419800217d692d8b36d54285772447c7fbc6819f0db4
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:5b6fd89fd18e65ffa46300c69b9f4236822fea3a2592fdde8b589cbe4cec2f62fcf86795ec3206c18f7bfeb2df655a47
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:235de41a22e9882745df60007766b2f8938905592691d0bc93e772e29cf202050173ac86ef45d12378520419f1295209
@@ -46,7 +46,7 @@ mirror/web_response.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:5d05
 <standard>/wasm-tls-client-auth.wy: nothing ; no unchecked ; digest sha384:03778218f3adc7aca24a2ab9864d46a7beab662fc7241e31ffdd5b85940e2958ecb5df45ac64e833616970eda9c02676
 <standard>/wasm-tls.wy: Allocator, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:c9a39b99971e58e46ae5d8e3333a281a8cde51f2809064deeaef4cd79a9b22bb00ad1776514e089924a8c732e2cfdd9b
 <standard>/wasm-tls-server-socket.wy: Allocator, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:a78f3ec784ed983a48246d55f780b997ce3de305da15460e7d8483e34ab8ecf5e199ecde0fd2f30c60bff0ce18ea2850
-mirror_https.wy: Allocator, Dir<Read>, File<Read>, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:22a0df99e4b321d7613428bd3d55924a208d55bd3190b1ead77d1c60dff5d3e405b6d94ffba523f63b6c2b000df19387
+mirror_https.wy: Allocator, Dir<Read>, File<Read>, Listener, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:52291a55c70842f11e2116dcf5ae8315b80805495840dc93641ec78935071ac2854cd863980b8ccf9f7ac6fb7b7afae8
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
 response_fields.wy: Allocator ; no unchecked ; digest sha384:82f8165c6d6802a41cf9882292912200aabdf63c73038f152b8320ac25a4e627d937d27b58a4327f3aecce93067ca14c
 <standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:1d62ba96f3c88adcf97cb6f31871237828fd7fed2f970bb0ddf3fd7668fbd672f1781059fbf3406d46ff687a9362c54f

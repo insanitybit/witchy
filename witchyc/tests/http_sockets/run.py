@@ -2,10 +2,10 @@
 import argparse
 import os
 from pathlib import Path
-import select
 import socket
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 
@@ -80,22 +80,29 @@ HEAD_CASES = (
 )
 
 
+def connected(port):
+    """A connection to the program's listener, once it is listening."""
+    for _ in range(100):
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=3)
+        except ConnectionRefusedError:
+            time.sleep(0.03)
+    raise AssertionError("listener did not start")
+
+
 def check_server(work, native):
     program = work / ("server" if native else "server.wasm")
     build(HERE / "server.wy", program, native)
-    with host(program, native, "--instance-per-connection", "--listen=127.0.0.1:0", "--connections=3") as child:
-        ready, _, _ = select.select([child.stderr], [], [], 3)
-        assert ready, "listener did not start"
-        address = child.stderr.readline().decode().strip()
-        prefix = "witchy: listening on 127.0.0.1:"
-        assert address.startswith(prefix), address
-        port = int(address.removeprefix(prefix))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with host(program, native, f"--listen=127.0.0.1:{port}") as child:
         for authority, length, body, reply in (
             (f"127.0.0.1:{port}", 3, "abc", b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
             ("other.test", 0, "", b"HTTP/1.1 421 Misdirected Request\r\nContent-Length: 0\r\n\r\n"),
             (f"127.0.0.1:{port}", 4, "", b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n"),
         ):
-            with socket.create_connection(("127.0.0.1", port), timeout=3) as conn:
+            with connected(port) as conn:
                 conn.sendall(f"POST / HTTP/1.1\r\nHost: {authority}\r\nContent-Length: {length}\r\n\r\n{body}".encode())
                 conn.shutdown(socket.SHUT_WR)
                 with conn.makefile("rb") as stream:
