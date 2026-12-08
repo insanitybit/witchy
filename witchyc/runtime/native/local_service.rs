@@ -23,6 +23,9 @@ static END: Global<u64> = Global::new(0);
 static USED: Global<bool> = Global::new(false);
 static REPLY_LIMIT: Global<usize> = Global::new(0);
 static AVAILABLE: Global<bool> = Global::new(false);
+static LISTENING: Global<bool> = Global::new(false);
+static USED_AT: Global<u64> = Global::new(0);
+static RETIRED: Global<bool> = Global::new(false);
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
@@ -115,6 +118,17 @@ pub(crate) fn retire_interrupted() -> bool {
         close_service()
     } else {
         true
+    }
+}
+
+/// How long a listening program's exchange for one accepted connection may take.
+const ACCEPTED_EXCHANGE_MS: u64 = 20_000;
+
+/// The broker of a program that accepts its own connections: one exchange for this one.
+pub(crate) fn accepted_by_broker() {
+    LISTENING.set(true);
+    if SERVICE.get().is_some() && begin_connection(ACCEPTED_EXCHANGE_MS) {
+        USED.set(false);
     }
 }
 
@@ -218,9 +232,28 @@ impl Drop for Buffer {
     }
 }
 
+/// A listening program's broker after a round trip failed: the stream is closed, and each
+/// later exchange is read and answered with nothing.
+fn refuse_retired(channel: c_int, slot: u32, count: usize) -> bool {
+    let mut header = [0u8; 8];
+    if slot != 0 || count != header.len() || !broker_transport::witchy_broker_receive(channel, &mut header) {
+        return false;
+    }
+    let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+    let capacity = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
+    if protocol::exchange_cost(length, capacity, REPLY_LIMIT.get()).is_none() {
+        return false;
+    }
+    let Some(mut request) = Buffer::new(length) else {
+        return false;
+    };
+    broker_transport::witchy_broker_receive(channel, request.bytes())
+        && broker_transport::witchy_broker_send(channel, &[0; 4])
+}
+
 pub(crate) fn relay(channel: c_int, slot: u32, count: usize) -> bool {
     let Some(service) = SERVICE.get() else {
-        return false;
+        return RETIRED.get() && refuse_retired(channel, slot, count);
     };
     let mut header = [0u8; 8];
     if slot != 0
@@ -244,7 +277,15 @@ pub(crate) fn relay(channel: c_int, slot: u32, count: usize) -> bool {
         return false;
     }
     let busy = unsafe { service.busy.as_ref() };
-    let answer = || broker_transport::witchy_broker_send(channel, &[0; 4]);
+    // A broker that serves one connection leaves the flag for its supervisor to see. The
+    // broker of a listening program is the stream's only holder, and closes it itself.
+    let answer = || {
+        if LISTENING.get() && busy.load(Ordering::Acquire) {
+            RETIRED.set(true);
+            close_service();
+        }
+        broker_transport::witchy_broker_send(channel, &[0; 4])
+    };
     if busy.swap(true, Ordering::AcqRel) {
         return answer();
     }
@@ -278,6 +319,12 @@ unsafe extern "C" fn witchy_local_service_exchange(
     reply: *mut u8,
     capacity: usize,
 ) -> u64 {
+    // One exchange for the connection `main` was given, or for each one it has accepted.
+    let accepted = broker_transport::accepted();
+    if accepted != USED_AT.get() {
+        USED_AT.set(accepted);
+        USED.set(false);
+    }
     if handle != GRANT || USED.get() {
         _exit(2);
     }

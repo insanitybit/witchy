@@ -963,7 +963,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"args" | b"cli-args" => 64,
         b"env" => 128,
         b"file" | b"locked-link" => 256,
-        b"listen" | b"listen-loopback-arg" => 512,
+        b"listen" | b"listen-loopback-arg" | b"listen-loopback-ready-arg" => 512,
         b"write-file" | b"write-file-sync" => 2048,
         b"grant" => 16384,
         b"secret" | b"private-seed" | b"private-tls-key" | b"private-tls-key-id" => match record.field(2).map(CStr::to_bytes) {
@@ -1207,7 +1207,7 @@ fn read_manifest(
                     return fail();
                 }
             }
-            b"listen-loopback-arg" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" => {
+            b"listen-loopback-arg" | b"listen-loopback-ready-arg" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" => {
                 let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
                     .filter(|flag| flag.kind_endpoint)
                 else { return fail(); };
@@ -1217,8 +1217,8 @@ fn read_manifest(
                     return Err(2);
                 };
                 mac.listener = address.as_ptr();
-                mac.connection.enabled = tag != b"listen-loopback-arg";
-                mac.connection.ready_stdout = tag == b"socket-loopback-ready-arg";
+                mac.connection.enabled = !matches!(tag, b"listen-loopback-arg" | b"listen-loopback-ready-arg");
+                mac.connection.ready_stdout = matches!(tag, b"socket-loopback-ready-arg" | b"listen-loopback-ready-arg");
                 if mac.connection.ready_stdout && required & OUTPUT != 0 {
                     return fail();
                 }

@@ -657,29 +657,17 @@ mod diff_tests {
         let syntax = crate::compiler::parse(source).expect("parses");
         super::footprint(&super::super::check::program(&syntax).expect("checks"), super::main_grant(&syntax))
     }
-    /// `main(connection: Socket)` is the program for one connection (the engine accepts, and
-    /// starts a new instance for each): the footprint is a `Socket`, and it takes nothing held
-    /// once or across connections beside it, in either order.
+    /// A program accepts its own connections: `main` takes the `Listener`, never a `Socket`.
     #[test]
-    fn a_main_that_takes_a_socket_is_the_program_for_one_connection() {
-        let each = footprint("fn main(connection: Socket, dir: Dir, allocator: Allocator, clock: Clock):\n    let closed = connection.raw_close()\n");
-        let (report, widened) = super::diff(&footprint("fn main(dir: Dir, allocator: Allocator, clock: Clock):\n    return\n"), &each);
-        assert!(widened && report.contains("Socket"), "{report}");
-        // Granted again whole for each connection: a read file and the input (read once before
-        // the first), Net and Exec. Refused: the rest.
-        for beside in ["net: Net", "exec: Exec", "input: Console<Read>", "config: File<Read>"] {
-            let source = format!("fn main(connection: Socket, {beside}):\n    let closed = connection.raw_close()\n");
-            assert!(super::super::check::program(&crate::compiler::parse(&source).expect("parses")).is_ok(), "{source}");
+    fn main_takes_the_listener_and_never_a_socket() {
+        let listens = footprint("fn main(listener: Listener, dir: Dir, allocator: Allocator, clock: Clock):\n    let connection = listener.raw_accept()\n    let closed = connection.raw_close()\n");
+        let (report, widened) = super::diff(&footprint("fn main(dir: Dir, allocator: Allocator, clock: Clock):\n    return\n"), &listens);
+        assert!(widened && report.contains("Listener"), "{report}");
+        for source in ["fn main(connection: Socket):\n    let closed = connection.raw_close()\n", "fn main(allocator: Allocator, connection: Socket):\n    let closed = connection.raw_close()\n"] {
+            let syntax = crate::compiler::parse(source).expect("parses");
+            let refused = super::super::check::program(&syntax).err().map(|error| format!("{error:?}")).unwrap_or_default();
+            assert!(refused.contains("main does not take a Socket") && refused.contains("listener.accept()"), "{source}: {refused}");
         }
-        for beside in ["listener: Listener", "store: SecretStore", "key: Secret<Seal>", "signer: Signer", "log: File<Write>"] {
-            for source in [format!("fn main(connection: Socket, {beside}):\n    let closed = connection.raw_close()\n"), format!("fn main({beside}, connection: Socket):\n    let closed = connection.raw_close()\n")] {
-                let syntax = crate::compiler::parse(&source).expect("parses");
-                let refused = super::super::check::program(&syntax).err().map(|error| format!("{error:?}")).unwrap_or_default();
-                assert!(refused.contains("run once for each connection"), "{source}: {refused}");
-            }
-        }
-        let syntax = crate::compiler::parse("fn main(one: Socket, other: Socket):\n    let a = one.raw_close()\n    let b = other.raw_close()\n").expect("parses");
-        assert!(super::super::check::program(&syntax).is_err());
     }
     /// A new capability anywhere widens the program; giving rights up does not.
     #[test]

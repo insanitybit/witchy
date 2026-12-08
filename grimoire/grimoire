@@ -190,19 +190,17 @@ def shipped_module(filename, digest, imports=None):
     return sys.modules[name]
 
 
-RUN_LIMITS_DIGEST = "c6024851e4af73bb735a26d0ce52099d2bc40ac0c6f5dda5f187bbea032ac4930999053002be479313c7568b499b0ca3"
+RUN_LIMITS_DIGEST = "db0f757afc6bc63aed727359855bcb841386dd0bb27650fc28d821ebdb18666d06247f570a6ed172c8109c9f5283dfdd"
 limits_policy = shipped_module("grimoire_limits.py", RUN_LIMITS_DIGEST)
 ProjectError = limits_policy.ProjectError
 BYTE_BUDGET_MOST = limits_policy.BYTE_BUDGET_MOST
 RUN_LIMITS = limits_policy.RUN_LIMITS
-PER_CONNECTION_OWN = limits_policy.PER_CONNECTION_OWN
 INPUT_FILE_MOST = limits_policy.INPUT_FILE_MOST
 BUILD_SIZES = limits_policy.BUILD_SIZES
 RUN_KEYS = limits_policy.RUN_KEYS
 read_sizes = limits_policy.read_sizes
 memory_pages_for = limits_policy.memory_pages_for
 applicable_limits = limits_policy.applicable_limits
-PER_CONNECTION = limits_policy.PER_CONNECTION
 limit_names = limits_policy.limit_names
 
 
@@ -739,13 +737,9 @@ def describe_grants(flags, outside=None, outside_files=None):
     rights = {"read": "read-only", "write": "write-only", "read,write": "read and write"}
     rights = rights[next((f.partition("=")[2] for f in flags if f.startswith("--dir-rights=")), "read")]
     lines = []
-    each = PER_CONNECTION in flags
     for flag in flags:
         name, _, value = flag.partition("=")
-        if flag == PER_CONNECTION:
-            # Said in the listener's line.
-            pass
-        elif name == "--args":
+        if name == "--args":
             # The words are shown as given, each in quotes and escaped (`shown_word`).
             given = [f[len("--arg="):] for f in flags if f.startswith("--arg=")]
             most, _, room = value.partition(":")
@@ -754,13 +748,6 @@ def describe_grants(flags, outside=None, outside_files=None):
             lines.append(f"limit: arguments: at most {most} words, {room} bytes in all; a launch with more is refused")
         elif name == "--arg":
             pass
-        elif name == "--listen" and each:
-            lines.append(f"grant: connections: accepts connections on {listener_authority(value)} (loopback only) and runs the program once for each, "
-                         "in a new instance that keeps nothing from the last; dials nothing")
-        elif name == "--fuel" and each:
-            lines.append(f"limit: each connection: stops after {value} instructions (that connection is closed; the server goes on)")
-        elif name == "--connection-deadline-ms":
-            lines.append(f"limit: each connection: stops after {value} ms (that connection is closed; the server goes on)")
         elif flag == "--output":
             lines.append("grant: output: the program writes its standard output")
         elif flag == "--allocator":
@@ -811,7 +798,7 @@ def describe_grants(flags, outside=None, outside_files=None):
             # Loud: the one budget an operator can write with no ceiling, and what still bounds it.
             what, key = {"--net-bytes": ("network", "net-bytes"), "--fs-bytes": ("files", "file-bytes"),
                          "--fs-entries": ("files", "file-entries"), "--output-bytes": ("output", "output-bytes")}[name]
-            lines.append(f'limit: {what}: UNLIMITED for the whole run ([run] {key} = "unlimited"): only each connection\'s own {key}-per-connection bounds it')
+            lines.append(f'limit: {what}: UNLIMITED for the whole run ([run] {key} = "unlimited"): a service that runs until it is stopped')
         elif name == "--net-bytes":
             lines.append(f"limit: network: {value} bytes sent and received in the whole run")
         elif name == "--fs-bytes":
@@ -820,14 +807,6 @@ def describe_grants(flags, outside=None, outside_files=None):
             lines.append(f"limit: files: {value} files and directories made in the whole run (each one made or moved also costs 256 of the file bytes)")
         elif name == "--output-bytes":
             lines.append(f"limit: output: {value} bytes written in the whole run")
-        elif name == "--net-bytes-per-connection":
-            lines.append(f"limit: each connection: {value} bytes sent and received (that instance sends and receives no more; the server goes on)")
-        elif name == "--fs-bytes-per-connection":
-            lines.append(f"limit: each connection: {value} file bytes read and written (that instance reads and writes no more; the server goes on)")
-        elif name == "--fs-entries-per-connection":
-            lines.append(f"limit: each connection: {value} files and directories made (that instance makes no more; the server goes on)")
-        elif name == "--output-bytes-per-connection":
-            lines.append(f"limit: each connection: {value} output bytes (that connection is closed; the server goes on)")
         elif name == "--memory-pages":
             lines.append(f"limit: memory: {value} pages of 64 KiB, the program and its heap together")
         elif name == "--module-bytes":
@@ -3327,7 +3306,7 @@ def unpinned_files(policy_text, releases, stale=True):
 # texts: each is a scaffold, not a policy anyone reviewed.
 SCAFFOLD_POLICY = "# What each file of the program may use; every build applies it.\n<standard>/: *\nmain.wy: Console<Write>\n"
 SERVICE_POLICY = ("# What each file of the program may use; every build applies it.\n<standard>/: *\n"
-                  "main.wy: Allocator, Dir, Socket\nreply.wy: nothing\n")
+                  "main.wy: Allocator, Dir, Listener, Socket\nreply.wy: nothing\n")
 TOOL_POLICY = "# What each file of the program may use; every build applies it.\n<standard>/: *\nmain.wy: Allocator, Args, Console<Read>, Console<Write>\n"
 SCAFFOLD_POLICIES = (SCAFFOLD_POLICY, SERVICE_POLICY, TOOL_POLICY)
 OWN_PIN = re.compile(r"\s*;\s*digest sha384:[0-9a-f]{96}")
@@ -4025,14 +4004,6 @@ def run_project(project, record=None, binds=(), launch=None, build_only=False, o
                 # this launch's, added below, never the compiler's or the manifest's.
                 if any(f.startswith("--args=") for f in flags):
                     raise ProjectError(f"{document}: a run is granted its arguments once")
-            elif flag == PER_CONNECTION:
-                # `main(connection: Socket)`: only with the one listener, once. Nothing a
-                # program holds once or across connections goes with it (the engine refuses
-                # them too): no secret, and no input.
-                if flag in flags or not any(f.startswith("--listen=") for f in flags):
-                    raise ProjectError(f"{document}: the compiler proposes a program for each connection without its one listener")
-                if declared or store or any(f.startswith("--input") for f in flags):
-                    raise ProjectError(f"{document}: a program run once for each connection (main takes a Socket) is granted no secret and no input")
             elif flag.startswith("--write-dir="):
                 # A second directory, for writing, beside one to read: one directory a run.
                 raise ProjectError(f"{document}: [dirs]: a run is granted one directory, and main takes one to read and another to write; "
@@ -5039,7 +5010,7 @@ def test_project(project, *, project_data=None):
 
 
 def service_files(name):
-    """`grimoire new NAME --service`: a program run once for each connection, its state in a
+    """`grimoire new NAME --service`: a program that accepts its own connections, its state in a
     granted directory, its answer a pure function a native test checks."""
     body = f"hello from {name}\n"
     return {
@@ -5047,57 +5018,44 @@ def service_files(name):
                        "# Limits, never authority; each is shown as a `limit:` line before the run.\n"
                        "# A service runs until it is stopped (Ctrl-C, SIGTERM) or its launcher ends.\n"
                        'deadline-ms = "none"\n'
-                       "# Each connection's own: reaching one closes that connection, and the service goes on.\n"
+                       "# The instruction count is set back at each connection the service accepts.\n"
                        "fuel-per-connection = 1000000\n"
-                       "connection-deadline-ms = 10000\n"
-                       "# The byte budgets are the whole run's unless a connection is given its own:\n"
-                       "# net-bytes-per-connection = 65536\n"
-                       "# file-bytes-per-connection = 65536\n"
-                       "# file-entries-per-connection = 16\n"
-                       "# output-bytes-per-connection = 4096\n"
-                       "# and beside a connection's own, the run's may be \"unlimited\":\n"
-                       '# net-bytes = "unlimited"\n'
-                       '# file-bytes = "unlimited"\n'
-                       "# How many connections' instances run at once (default 1):\n"
-                       "# connections-in-parallel = 1\n\n"
+                       "# A service's byte budgets have no ceiling unless one is set here.\n"
+                       'net-bytes = "unlimited"\n'
+                       'file-bytes = "unlimited"\n\n'
                        '[grants]\ndocument = "main.grants.toml"\nallocator = true\n'
                        "# output = true   # with console: Console<Write> in main, for a log on standard output\n",
         "main.grants.toml": "# Everything a run may reach, bound to main's parameters by name.\n"
-                            "[supervisor]\n"
-                            "# Said here, never inferred: the host accepts connections and runs main once for each,\n"
-                            "# in a new instance. A program that accepts its own takes a Listener and omits this.\n"
-                            'worker = "connection"\n\n'
                             "[listen]\n"
-                            "# The address the host accepts on for main(connection: Socket).\n"
-                            'connection = "127.0.0.1:8080"\n'
+                            "# The address main(listener: Listener) accepts on.\n"
+                            'listener = "127.0.0.1:8080"\n'
                             "[dirs]\n"
-                            "# main(data: Dir): what outlives a connection. Nothing is kept in memory between them.\n"
+                            "# main(data: Dir): what outlives a run.\n"
                             'data = { root = "data", rights = ["Read", "Write"] }\n',
         "main.policy": SERVICE_POLICY,
-        "main.wy": f"// {name}: a service. Its grant document declares a supervisor of connection workers, so the host\n"
-                   "// accepts each connection and runs main once for it, in a new instance: memory, heap and handles\n"
-                   "// are new each time. A connection that traps, or runs out of its instructions or its time,\n"
-                   "// ends alone, and the service goes on. State that outlives a connection is kept in `data`.\n"
-                   "//\n"
-                   "// The other shape is a Listener loop: main(listener: Listener) accepts in a loop of its own,\n"
-                   "// in one instance, and may keep state in memory across requests. Choose it only for that.\n"
-                   "// Its cost: a trap, a request that spins, or a slow client takes the whole service down,\n"
-                   "// since one instance stopped part-way is never run again. Here each connection is isolated,\n"
-                   "// and state is only what the granted directory holds.\n"
-                   "import fs\nimport net\nimport span\nimport vec\nimport \"reply.wy\"\n\n"
-                   "fn main(connection: Socket, data: Dir, allocator: Allocator):\n"
+        "main.wy": f"// {name}"+": a service. It takes the Listener and accepts its own connections, one at a time, in one\n"
+                   "// instance. A trap, or a request that runs out of its instructions, ends the service, and whoever\n"
+                   "// runs it starts it again. State that outlives a run is kept in `data`.\n"
+                   "import fs\n"
+                   "import net\n"
+                   "import span\n"
+                   "import vec\n"
+                   "import \"reply.wy\"\n"
+                   "\n"
+                   "fn main(listener: Listener, data: Dir, allocator: Allocator) -> Result<(), U64>:\n"
                    "    let zero: U8 = 0\n"
-                   "    let Ok(room): Vec<U8> = Vec.filled(&allocator, 1024, zero) else Err(_):\n"
+                   "    let mut request: Vec<U8> = Vec.filled(&allocator, 1024, zero)?\n"
+                   "    while true:\n"
+                   "        if let Ok(connection) = listener.accept():\n"
+                   "            answer(connection, &data, request.as_mut_slice())\n"
+                   "    return Ok(())\n"
+                   "\n"
+                   "fn answer(connection: Socket, data: &Dir, request: &mut [U8]):\n"
+                   "    let Ok(got): U64 = connection.read_some(request) else Err(_):\n"
                    "        connection.close()\n"
                    "        return\n"
-                   "    let mut request = room\n"
-                   "    let Ok(got): U64 = connection.read_some(request.as_mut_slice()) else Err(_):\n"
-                   "        request.close()\n"
-                   "        connection.close()\n"
-                   "        return\n"
-                   "    let status = reply.status(Span.of(request.as_slice().part(0, got)))\n"
-                   "    request.close()\n"
-                   "    // What outlives this connection goes to the granted directory: a line for each request.\n"
+                   "    let status = reply.status(Span.of(request.part(0, got)))\n"
+                   "    // What outlives the run goes to the granted directory: a line for each request.\n"
                    "    if let Ok(log) = data.append(\"requests.log\"):\n"
                    "        let _ = log.write(reply.logged(status))\n"
                    "        let _ = log.finish()\n"
@@ -5200,7 +5158,7 @@ def new_project(name, library, shape=None):
     """`grimoire new NAME [--lib|--exe|--service|--tool]`: a project that builds and whose test
     passes, with nothing granted that it does not use. An executable gets its manifest, grant
     document, policy and a declared test; a library its manifest, source and a native test. A
-    service (`shape="service"`) is run once for each connection, with a native test of its
+    service (`shape="service"`) accepts its own connections, with a native test of its
     answer; a tool (`shape="tool"`) takes an argument and standard input, with a declared test."""
     if not NAME.fullmatch(name):
         raise ProjectError("a project name is a lowercase letter, then up to 63 lowercase letters, digits or `-`")

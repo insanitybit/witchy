@@ -6,12 +6,9 @@ binding = { type = "endpoint" }
 identity = { type = "path" }
 key = { type = "path" }
 
-# The host accepts each connection and runs main for it in a new instance.
-[supervisor]
-worker = "connection"
-
+# The worker accepts its own connections.
 [listen]
-connection = { from = "arg", name = "binding", ready-stdout = true }
+listener = { from = "arg", name = "binding", ready-stdout = true }
 
 [dirs]
 root = { root = { from = "arg", name = "identity" }, rights = ["Read"], policy = "data-only" }
@@ -26,8 +23,4 @@ issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key" }
 transactions = "fd:9"
 
 [limits]
-waiting-connections = 16
-connection-deadline-ms = 8000
-net-bytes-per-connection = 2300000
-fs-bytes-per-connection = 70000
 heap-bytes = 3000000

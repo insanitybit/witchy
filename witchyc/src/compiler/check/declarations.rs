@@ -150,22 +150,12 @@ pub(super) fn declarations(
                 let slot = matches!(ty, Ty::Host(host) if host.slot_kind().is_some());
                 let named_dir = program.test_adapter == Some(f.module) && matches!(ty, Ty::Host(crate::compiler::host::Host::Dir(_)));
                 if !(matches!(ty, Ty::Console | Ty::Input | Ty::Allocator) || root) || (!slot && !named_dir && requested.contains(&ty)) {
-                    return Err(error("main accepts only distinct Console<Write>, Console<Read>, Allocator, Dir, Dir<Read>, Dir<Write>, File<Read>, File<Write>, Clock, Rand, Env, Args, Net, Listener, Socket, Sqlite, Exec and SecretStore parameters, and any number of Secret<Seal>, Secret<Reveal>, Signer, TlsSigner and Mldsa87Signer ones"));
+                    return Err(error("main accepts only distinct Console<Write>, Console<Read>, Allocator, Dir, Dir<Read>, Dir<Write>, File<Read>, File<Write>, Clock, Rand, Env, Args, Net, Listener, Sqlite, Exec and SecretStore parameters, and any number of Secret<Seal>, Secret<Reveal>, Signer, TlsSigner and Mldsa87Signer ones"));
                 }
-                // `main(connection: Socket)` is the program for one connection: the engine accepts and
-                // starts a new instance for each, and each instance holds only what it can be given
-                // again whole. What is read once or held open across connections is not that
-                // (docs/decisions.md, 2026-11-22, "An instance for each connection").
-                let per_connection = |ty: &Ty| *ty == Ty::Host(crate::compiler::host::Host::Socket);
-                // Granted again whole since round 3 of the native launch (docs/decisions.md,
-                // 2026-11-23): a `File<Read>` and the input, read once before the first
-                // connection, each instance reading its own copy from the start; `Net` and
-                // `Exec`, policies whose objects the launch opened once. Still refused: what one
-                // connection would change for the next (a written file), the engine's own
-                // listener, and secrets. An engine that cannot grant one again refuses the launch.
-                let once = |ty: &Ty| matches!(ty, Ty::Host(host) if matches!(host, crate::compiler::host::Host::Listener | crate::compiler::host::Host::SecretStore | crate::compiler::host::Host::File(crate::compiler::host::Right::Write | crate::compiler::host::Right::All)) || (*host != crate::compiler::host::Host::TlsSigner && host.slot_kind().is_some()));
-                if (per_connection(&ty) && requested.iter().any(once)) || (once(&ty) && requested.iter().any(per_connection)) {
-                    return Err(error("a main that takes a Socket is run once for each connection, in a new instance: it takes no Listener, File<Write>, File, SecretStore, Secret or Signer beside it (a written file is reached through a Dir)"));
+                // A program accepts its own connections: `main` takes the `Listener`, and a
+                // `Socket` is what `accept` gives it (docs/decisions.md, "No supervisor").
+                if ty == Ty::Host(crate::compiler::host::Host::Socket) {
+                    return Err(error("main does not take a Socket: take the `Listener` and accept connections from it (`listener.accept()`), one at a time or each in a task"));
                 }
                 if let Ty::Host(host) = ty && let Some(kind) = host.slot_kind() {
                     // The name reaches the module's slot section and the host's flags: a plain one.
@@ -176,11 +166,10 @@ pub(super) fn declarations(
                 }
                 requested.push(ty);
             }
-            // One exchange for each connection: the one `main` is given, or each one it accepts.
+            // One exchange for each connection the program accepts.
             if requested.contains(&Ty::Host(crate::compiler::host::Host::LocalService))
-                && !requested.contains(&Ty::Host(crate::compiler::host::Host::Socket))
                 && !requested.contains(&Ty::Host(crate::compiler::host::Host::Listener)) {
-                return Err(error("a LocalService requires a Listener (or Socket) entry parameter"));
+                return Err(error("a LocalService requires a Listener entry parameter"));
             }
             main = Some(FunctionId(index as u32));
             vec![]

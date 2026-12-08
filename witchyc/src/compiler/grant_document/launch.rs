@@ -85,7 +85,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut review = vec![format!("manifest sha256 {digest}, launch plan version {PLAN_VERSION}")];
     for section in document.keys() {
-        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite" | "stderr" | "supervisor") {
+        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite" | "stderr") {
             errors.push(format!("[{section}] is not a grant section"));
         }
     }
@@ -229,10 +229,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
 
     let mut used: BTreeMap<(&str, &str), bool> = BTreeMap::new();
     for (section, entries) in document {
-        if matches!(section.as_str(), "launch" | "flags" | "paths" | "limits" | "supervisor") { continue; }
+        if matches!(section.as_str(), "launch" | "flags" | "paths" | "limits") { continue; }
         for key in entries.keys() { used.insert((section.as_str(), key.as_str()), false); }
     }
-    super::supervisor(document, parameters, &mut errors, &mut review);
     let mut kinds: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut env_names: Vec<String> = Vec::new();
     let mut secret_sources: Vec<(String, String, String)> = Vec::new();
@@ -249,7 +248,6 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "Env" => "env", "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" | "SecretStore" => "secrets", "Clock" => "clock", "Rand" => "rand",
             "Console<Read>" => "input", "Args" => "args",
             "Exec" => "exec",
-            "Socket" => "listen",
             "LocalService" => "local_service",
             "Sqlite" => "sqlite",
             "Stderr" => "stderr",
@@ -602,14 +600,13 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 records.push(vec!["local-service".into(), "fd".into(), fd.to_string(), reply.to_string()]);
                 review.push(format!("{name}: LocalService, one request per connection to inherited Unix stream fd:{fd}, at most {reply} reply bytes"));
             }
-            // `main(connection: Socket)`: the executable listens and runs `main` once for each
-            // connection it accepts, in a new sandboxed worker.
+            // A listener whose address is an argument of the executable.
             ("listen", Value::Table(table)) => {
                 let mut address = table.clone();
                 let ready_stdout = match address.remove("ready-stdout") {
                     None => false,
-                    Some(Value::Bool(true)) if ty == "Socket" && !parameters.iter().any(|p| p.ty == "Console<Write>") => true,
-                    _ => { wrong("`ready-stdout = true` requires a Socket entry without Console<Write>"); continue }
+                    Some(Value::Bool(true)) if !parameters.iter().any(|p| p.ty == "Console<Write>") => true,
+                    _ => { wrong("`ready-stdout = true` requires a main without Console<Write>"); continue }
                 };
                 let Ok(Source::Arg(argument)) = source(&Value::Table(address)) else {
                     wrong("an argument-sourced listener is `{ from = \"arg\", name = \"...\" }`");
@@ -622,19 +619,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     continue;
                 };
                 flag.used_by = Some(name.to_owned());
-                let record = match (ty, ready_stdout) {
-                    ("Socket", true) => "socket-loopback-ready-arg",
-                    ("Socket", false) => "socket-loopback-arg",
-                    _ => "listen-loopback-arg",
-                };
+                let record = if ready_stdout { "listen-loopback-ready-arg" } else { "listen-loopback-arg" };
                 records.push(vec![record.into(), argument.clone()]);
                 review.push(format!("{name}: {ty}, listening only on 127.0.0.1 or [::1], at the address given as --{argument}"));
-                if ready_stdout { review.push("the launcher writes READY and a newline to standard output when the socket server is ready".into()); }
+                if ready_stdout { review.push("the launcher writes READY and a newline to standard output when the address is bound".into()); }
             }
-            ("listen", Value::Text(address)) if ty == "Socket" => match listener(address) {
-                Some((flag, shown)) => { records.push(vec!["socket".into(), flag]); review.push(format!("{name}: Socket, one connection accepted on {shown}; main runs once for each, in a new worker")); }
-                None => wrong("a connection is accepted on `\"HOST:PORT\"`, an IPv6 address in brackets (`\"[::1]:8080\"`)"),
-            },
             ("listen", Value::Text(address)) => match listener(address) {
                 Some((flag, shown)) => { records.push(vec!["listen".into(), flag]); review.push(format!("{name}: Listener on {shown}")); }
                 None => wrong("a listener is `\"HOST:PORT\"`, an IPv6 address in brackets (`\"[::1]:8080\"`)"),
@@ -770,24 +759,17 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "directory-write-file-bytes" => (takes(&["Dir", "Dir<Write>"]), file_limits::MAX_DIRECTORY_WRITE_BYTES),
             "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_ROOT_WRITE_BYTES),
             "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
-            "net-bytes" => (takes(&["Net", "Listener", "Socket"]), 1 << 40),
+            "net-bytes" => (takes(&["Net", "Listener"]), 1 << 40),
             "exec-bytes" => (takes(&["Exec"]), 256 << 20),
             "exec-request-bytes" => (takes(&["Exec"]), exec_request_limits::MAX_BYTES as u64),
             "exec-deadline-ms" => (takes(&["Exec"]), u64::from(exec_deadline::MAX_MS)),
             // Linux: each program's RLIMIT_NPROC is the user's process count when it starts plus
             // this (not enforced for root, which the kernel exempts).
             "exec-processes" => (takes(&["Exec"]), 65_536),
-            "connections" | "net-bytes-per-connection" => (takes(&["Socket"]), 1 << 40),
-            "waiting-connections" => (takes(&["Socket"]), 4096),
-            "connection-deadline-ms" => (takes(&["Socket"]), 86_400_000),
-            "output-bytes-per-connection" => (takes(&["Socket"]) && (takes(&["Console<Write>"]) || takes(&["Stderr"])), 1 << 40),
-            // Beside the run's own: each connection's worker and broker start with this much.
-            "fs-bytes-per-connection" => (takes(&["Socket"]) && takes(&["File<Read>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
-            "fs-entries-per-connection" => (takes(&["Socket"]) && takes(&["Dir", "Dir<Write>"]), 1 << 40),
-            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, write-file-bytes, directory-write-file-bytes, fs-entries, net-bytes, exec-bytes, exec-request-bytes, exec-deadline-ms, exec-processes, connections, waiting-connections, connection-deadline-ms, net-bytes-per-connection, output-bytes-per-connection, fs-bytes-per-connection, fs-entries-per-connection)")); continue }
+            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, write-file-bytes, directory-write-file-bytes, fs-entries, net-bytes, exec-bytes, exec-request-bytes, exec-deadline-ms, exec-processes)")); continue }
         };
         if !applies { errors.push(format!("[limits].{key} limits a grant main does not take")); continue; }
-        let positive = matches!(key.as_str(), "deadline-ms" | "connections" | "waiting-connections" | "connection-deadline-ms" | "exec-deadline-ms" | "exec-processes" | "file-bytes" | "write-file-bytes" | "directory-write-file-bytes");
+        let positive = matches!(key.as_str(), "deadline-ms" | "exec-deadline-ms" | "exec-processes" | "file-bytes" | "write-file-bytes" | "directory-write-file-bytes");
         match value {
             Value::Number(n) if *n <= most && (!positive || *n > 0) => {
                 records.push(vec!["limit".into(), key.clone(), n.to_string()]);
@@ -825,25 +807,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         shown_limits.push(format!("exec-request-bytes = {} (default)", exec_request_limits::DEFAULT_BYTES));
     }
     if !shown_limits.is_empty() { review.push(format!("limits: {}", shown_limits.join(", "))); }
-    // Each connection runs in a new worker from a supervisor that never ran guest code, with a
-    // broker of its own: a read file and the input are read once at launch and each worker reads
-    // its own copy from the start; outbound endpoints and programs are the launch's. A written
-    // file is one object every connection would share. TlsSigner handles are
-    // usable in workers. Each signs through the fixed TLS server operation.
-    if kinds.contains_key("LocalService") && !kinds.contains_key("Socket") {
-        errors.push("a LocalService requires a Socket entry".into());
-    }
-    if (locks_directory || records.iter().any(|r| r[0] == "read-alias")) && kinds.contains_key("Socket") {
-        errors.push("a directory lock or alias requires a process entry, without a Socket parameter".into());
-    }
-    if kinds.contains_key("Socket") && kinds.keys().any(|k| !matches!(*k, "Socket" | "Console<Write>" | "Stderr" | "Allocator" | "Clock" | "Rand" | "Args" | "Env" | "grantable" | "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "Console<Read>" | "Net" | "Exec" | "TlsSigner" | "LocalService")) {
-        errors.push("a socket-entry server takes only directories, File<Read>, Console<Read>, Console<Write>, Net, Exec, Allocator, Clock, Rand, Args, Env, TlsSigner and user capabilities beside its Socket".into());
-    }
-    if kinds.contains_key("Socket") && kinds.contains_key("Console<Read>") {
-        let bounded = records.iter().any(|r| r[0] == "limit" && r[1] == "input-bytes" && r[2].parse::<u64>().is_ok_and(|n| n <= 16 << 20));
-        if !bounded {
-            errors.push("a socket-entry server reads its input once, before the first connection: [limits].input-bytes (at most 16777216) is required".into());
-        }
+    // One exchange for each connection the program accepts.
+    if kinds.contains_key("LocalService") && !kinds.contains_key("Listener") {
+        errors.push("a LocalService requires a Listener entry".into());
     }
     if let Some(sqlite) = records.iter().find(|record| record[0] == "sqlite") {
         let provision = sqlite[6] != "-";
@@ -851,7 +817,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             && kinds.get("Secret<Seal>").is_some_and(|params| params.len() == 1);
         if kinds.keys().any(|kind| match *kind {
             "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "File<Write>" |
-            "Net" | "Socket" | "Listener" | "LocalService" | "Exec" | "Stderr" |
+            "Net" | "Listener" | "LocalService" | "Exec" | "Stderr" |
             "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" | "SecretStore" => true,
             "Secret<Seal>" => !one_sealed_descriptor || provision,
             _ => false,
@@ -1064,21 +1030,13 @@ mod tests {
     #[test]
     fn listener_arguments_emit_numeric_loopback_records() {
         let text = "[launch]\nversion = 1\n[flags]\nbinding = { type = \"endpoint\" }\n[listen]\nserver = { from = \"arg\", name = \"binding\" }\n";
-        let declared = "[supervisor]\nworker = \"connection\"\n";
-        for (ty, tag) in [("Socket", "socket-loopback-arg"), ("Listener", "listen-loopback-arg")] {
-            let entry = [parameter("server", ty)];
-            let text = &if ty == "Socket" { format!("{declared}{text}") } else { text.to_owned() };
-            let wire = planned(text, &entry).unwrap();
-            assert!(wire.contains(&format!("{tag}\tbinding\n")));
-            let wrong_type = text.replace("type = \"endpoint\"", "type = \"path\"");
-            assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
-        }
+        let entry = [parameter("server", "Listener")];
+        assert!(planned(text, &entry).unwrap().contains("listen-loopback-arg\tbinding\n"));
+        let wrong_type = text.replace("type = \"endpoint\"", "type = \"path\"");
+        assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
         let ready = text.replace("name = \"binding\"", "name = \"binding\", ready-stdout = true");
-        let socket = parameter("server", "Socket");
-        let supervised = format!("{declared}{ready}");
-        assert!(planned(&supervised, &[socket]).unwrap().contains("socket-loopback-ready-arg\tbinding\n"));
-        assert!(planned(&ready, &[parameter("server", "Listener")]).unwrap_err().contains("requires a Socket"));
-        assert!(planned(&supervised, &[parameter("server", "Socket"), parameter("output", "Console<Write>")])
+        assert!(planned(&ready, &entry).unwrap().contains("listen-loopback-ready-arg\tbinding\n"));
+        assert!(planned(&ready, &[parameter("server", "Listener"), parameter("output", "Console<Write>")])
             .unwrap_err().contains("without Console<Write>"));
     }
 
@@ -1286,17 +1244,9 @@ deadline-ms = 5000
         assert!(refused("[limits]\nnet-bytes = 64\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("limits a grant main does not take"));
         assert!(refused("[limits]\nfuel = 64\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("not a launch limit"));
         assert!(refused("[limits]\ndeadline-ms = 0\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("deadline-ms"));
-        // A socket-entry server: outbound Net, a read file, input and Exec beside its Socket,
-        // per-connection file budgets; a written file and an unbounded input refused.
-        let server = [parameter("connection", "Socket"), parameter("api", "Net"), parameter("data", "Dir<Write>")];
-        let served = planned(&format!("{head}[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:1\"\n[net]\napi = [\"a.example:1\"]\n[dirs]\ndata = {{ root = \"/srv\" }}\n[limits]\nfs-bytes-per-connection = 64\nfs-entries-per-connection = 2\n"), &server).unwrap();
-        assert!(served.contains("limit\tfs-bytes-per-connection\t64\n") && served.contains("limit\tfs-entries-per-connection\t2\n"), "{served}");
-        assert!(refused("[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:1\"\n[files]\nout = { path = \"/srv/o\" }\n", &[parameter("connection", "Socket"), parameter("out", "File<Write>")]).contains("socket-entry server"));
-        assert!(refused("[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:1\"\n[input]\nin = { stdin = true }\n", &[parameter("connection", "Socket"), parameter("in", "Console<Read>")]).contains("input-bytes"));
-        assert!(refused("[limits]\nfs-entries-per-connection = 2\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("limits a grant main does not take"));
         assert!(refused("[flags]\nx = { type = \"path\", secret = true }\n[dirs]\ndata = { root = { from = \"arg\", name = \"x\" } }\n", &dir).contains("a secret argument is a descriptor"));
         // Kinds the runtime cannot bind or keep apart.
-        assert!(refused("", &[parameter("connection", "Socket")]).contains("grants none"));
+        assert!(refused("", &[parameter("server", "Listener")]).contains("grants none"));
         assert!(refused("[files]\nout = { from = \"fd\", number = 4 }\n", &[parameter("out", "File<Write>")]).contains("named by a path"));
         assert!(refused("[files]\nout = { path = \"/tmp/x\", mode = \"append\" }\n", &[parameter("out", "File<Write>")]).contains("`mode`"));
         assert!(refused("[flags]\nd = { type = \"path\" }\n[exec]\nrun = { dir = { from = \"arg\", name = \"d\" }, programs = [\"git\"] }\n", &[parameter("run", "Exec")]).contains("an argument cannot choose it"));
@@ -1339,12 +1289,12 @@ deadline-ms = 5000
         assert!(refused("[secrets]\na = { use = \"seal\", from = \"fd:4\" }\nb = { use = \"reveal-bytes\", from = { from = \"fd\", number = 4 } }\n", &[parameter("a", "Secret<Seal>"), parameter("b", "Secret<Reveal>")]).contains("one source reaches one slot"));
         assert!(refused("[flags]\nk = { type = \"fd\", secret = true }\n[dirs]\nd = { root = { from = \"arg\", name = \"k\" } }\n", &[parameter("d", "Dir<Read>")]).contains("reaches only a secret"));
 
-        let tls = "[supervisor]\nworker = \"connection\"\n[listen]\nsocket = \"127.0.0.1:0\"\n[secrets]\nissuer = { use = \"sign/tls13/server-p384\", from = \"fd:3\" }\n";
-        let server = [parameter("socket", "Socket"), parameter("issuer", "TlsSigner")];
+        let tls = "[listen]\nsocket = \"127.0.0.1:0\"\n[secrets]\nissuer = { use = \"sign/tls13/server-p384\", from = \"fd:3\" }\n";
+        let server = [parameter("socket", "Listener"), parameter("issuer", "TlsSigner")];
         let wire = planned(&format!("{head}{tls}"), &server).unwrap();
         assert!(wire.contains("secret\tissuer\tsign/tls13/server-p384\tfd\t3\n"), "{wire}");
         assert!(refused(&tls.replace("fd:3", "env:KEY"), &server).contains("never a variable"));
-        let writable = [parameter("socket", "Socket"), parameter("issuer", "TlsSigner"), parameter("data", "Dir<Write>")];
+        let writable = [parameter("socket", "Listener"), parameter("issuer", "TlsSigner"), parameter("data", "Dir<Write>")];
         assert!(refused(&format!("{tls}[dirs]\ndata = {{ root = \"/srv\" }}\n"), &writable).contains("without Exec or writable"));
     }
 

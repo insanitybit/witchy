@@ -153,24 +153,24 @@ name, verification time and signed bytes.
 
 [The echo server](../examples/https-server.wy) serves HTTP/1.1 over TLS
 1.3 using P-384 key agreement, ECDSA P-384 server authentication, and
-AES-256-GCM. Each guest instance receives one accepted socket. The
-server takes a read-only directory with `chain.bin`, a sequence of
+AES-256-GCM. The program takes the `Listener` and accepts its own
+connections. The server takes a read-only directory with `chain.bin`, a sequence of
 big-endian 24-bit lengths followed by their DER certificates. Put the
 leaf first, followed by any intermediates. Use a leaf whose DNS SAN
 contains `localhost` for this example.
 
 The `TlsSigner` grant loads a PKCS#8 DER P-384 private key from an
 inherited file descriptor. Its only operation signs the TLS 1.3 server
-CertificateVerify context with a 48-byte transcript digest. The host
-issues a fresh handle in each connection instance. Keep the key file
+CertificateVerify context with a 48-byte transcript digest. One handle
+signs for every connection the program accepts. Keep the key file
 outside the guest's certificate directory.
 
 ```sh
 witchyc build examples/https-server.wy -o echo.wasm --heap-pages=8
 witchy-wasmtime-host echo.wasm --allocator --rand \
-  --listen=127.0.0.1:19473 --instance-per-connection --connections=3 \
-  --dir="$certs" --no-links --deadline-ms=10000 --fuel=100000000 \
-  --memory-pages=64 --module-bytes=262144 --net-bytes=65536 \
+  --listen=127.0.0.1:19473 \
+  --dir="$certs" --no-links --deadline-ms=10000 --fuel-per-accept=100000000 \
+  --memory-pages=64 --module-bytes=262144 --net-bytes=unlimited \
   --secret-slot=issuer:sign/tls13/server-p384:fd:3 3<"$server_key"
 ```
 
@@ -182,8 +182,8 @@ to have the host pick a port and print the bound address to stderr.
 
 Build the same server with a compiler configured with the pinned AWS-LC
 provider. The launcher reads the inherited descriptor and imports the
-key before accepting connections. Each sandboxed worker can use the
-signing handle for its connection. The key's source file is protected
+key before the program runs. The sandboxed program signs through the
+handle for each connection it accepts. The key's source file is protected
 by the native broker's descriptor identity checks. Launches with a
 `TlsSigner` require read-only file and directory grants and exclude
 `Exec`.
@@ -191,8 +191,7 @@ by the native broker's descriptor identity checks. Launches with a
 ```sh
 witchyc build examples/https-server.wy -o echo --target=macos-arm64
 ./echo --allocator --rand --dir="$certs" \
-  --listen=127.0.0.1:19473 --instance-per-connection --connections=3 \
-  --deadline-ms=10000 --net-bytes=65536 \
+  --listen=127.0.0.1:19473 --deadline-ms=10000 \
   --secret-slot=issuer:sign/tls13/server-p384:fd:3 3<"$server_key"
 ```
 

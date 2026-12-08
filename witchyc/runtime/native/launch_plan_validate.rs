@@ -28,7 +28,7 @@ fn record_width(tag: &[u8]) -> Option<usize> {
     Some(match tag {
         b"flag" => 6,
         b"limit" | b"args" | b"cli-args" | b"store" | b"object" | b"identity" => 3,
-        b"socket" | b"env" | b"grant" | b"net" | b"net-arg" | b"listen-loopback-arg" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" | b"listen" | b"exec-env" | b"locked-link" | b"locked-owner-file" => 2,
+        b"socket" | b"env" | b"grant" | b"net" | b"net-arg" | b"listen-loopback-arg" | b"listen-loopback-ready-arg" | b"socket-loopback-arg" | b"socket-loopback-ready-arg" | b"listen" | b"exec-env" | b"locked-link" | b"locked-owner-file" => 2,
         b"output" | b"stderr" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
         b"file" | b"input" | b"secret" | b"private-seed" | b"private-tls-key" | b"sqlite-publish" | b"read-alias" => 5,

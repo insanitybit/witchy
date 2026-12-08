@@ -609,48 +609,6 @@ fn linux_native_uses_embedded_directory_grant() {
     assert!(refused.stdout.is_empty());
 }
 
-#[test]
-fn linux_native_serves_a_sandboxed_connection() {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::time::{Duration, Instant};
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("server");
-    link_runtime_probe("tests/fixtures/native-sandbox/linux-server-guest.rs", &executable, &[]);
-    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = reserved.local_addr().unwrap();
-    drop(reserved);
-    let mut server = Command::new(executable)
-        .args([
-            format!("--listen={endpoint}"),
-            "--instance-per-connection".into(),
-            "--connections=1".into(),
-            "--deadline-ms=3000".into(),
-        ])
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut client = loop {
-        match TcpStream::connect(endpoint) {
-            Ok(client) => break client,
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Err(error) => {
-                let _ = server.kill();
-                let _ = server.wait();
-                panic!("{error}");
-            }
-        }
-    };
-    client
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
-    client.write_all(b"x").unwrap();
-    let mut reply = [0];
-    client.read_exact(&mut reply).unwrap();
-    assert_eq!(&reply, b"x");
-    assert!(server.wait().unwrap().success());
-}
-
 #[cfg(witchy_native_aws_lc)]
 #[test]
 fn linux_native_tls_record_crypto_preserves_output_on_failed_authentication() {

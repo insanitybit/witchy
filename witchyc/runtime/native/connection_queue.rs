@@ -1108,7 +1108,7 @@ fn take_address(index: usize) -> Option<PendingAddress> {
     })
 }
 
-fn listener_address(host_port: &core::ffi::CStr, port: u16, output: &mut [u8]) -> usize {
+pub(super) fn listener_address(host_port: &core::ffi::CStr, port: u16, output: &mut [u8]) -> usize {
     let bytes = host_port.to_bytes();
     let Some(separator) = bytes.iter().rposition(|&byte| byte == b':') else {
         return 0;

@@ -169,8 +169,8 @@ class PublicCommands(unittest.TestCase):
             self.assertFalse(policy.exists())
             self.assertIn("wrote tide-table/main.policy (a draft)", self.run_cli("review", "--write-policy", "tide-table").stdout)
 
-    def test_a_new_service_is_run_once_for_each_connection_and_tests_its_answer(self):
-        """`grimoire new NAME --service`: main takes a Socket and a directory to read and write,
+    def test_a_new_service_accepts_its_own_connections_and_tests_its_answer(self):
+        """`grimoire new NAME --service`: main takes a Listener and a directory to read and write,
         the document grants them, and the project's own native test checks its answer as a
         function of the request's bytes. It passes, and reviews, as written."""
         import contextlib
@@ -182,10 +182,10 @@ class PublicCommands(unittest.TestCase):
                              ["test.wy::another_path_is_not_found", "test.wy::answers_the_root", "test.wy::anything_else_is_a_bad_request"], tested.stdout)
             reviewed = self.run_cli("review", "tide-desk")
             self.assertEqual(reviewed.returncode, 0, reviewed.stdout + reviewed.stderr)
-            self.assertIn("grant: connections: accepts connections on 127.0.0.1:8080 (loopback only) and runs the program once for each", reviewed.stdout)
+            self.assertIn("grant: listener: accepts connections on 127.0.0.1:8080 (loopback only), and dials nothing", reviewed.stdout)
             self.assertRegex(reviewed.stdout, r"(?m)^grant: directory: .*/tide-desk/data, read and write")
             self.assertRegex(reviewed.stdout, r"(?m)^limit: no deadline")
-            self.assertRegex(reviewed.stdout, r"(?m)^limit: each connection: stops after \d+ instructions")
+            self.assertRegex(reviewed.stdout, r"(?m)^limit: stops after \d+ instructions between accepted connections")
             # Its scaffold policy is drafted over, as an executable's is.
             self.assertIn("in place of the one `grimoire new` wrote", self.run_cli("review", "--write-policy", "tide-desk").stdout)
 

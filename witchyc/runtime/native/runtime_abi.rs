@@ -325,5 +325,22 @@ unsafe fn witchy_launch_native(
     } else {
         -1
     };
+    // The broker holds the local service from here: the program reaches it only through
+    // the broker, once for each connection it accepts.
+    if !broker_socket::local_service::start_worker() {
+        return 2;
+    }
+    // The broker has bound the address: a program that accepts its own connections can be
+    // reached.
+    if ready_stdout {
+        let written = sys::write(1, b"READY\n");
+        unsafe extern "C" {
+            safe fn close(fd: core::ffi::c_int) -> core::ffi::c_int;
+        }
+        close(1);
+        if written != 6 {
+            return 2;
+        }
+    }
     witchy_run_guest(grants, channel, deadline_ms, stdout, stderr)
 }

@@ -390,19 +390,18 @@ class LocalRun(unittest.TestCase):
         self.assertNotEqual(self.manifest.read_bytes(), original)
         self.assertEqual(json.loads(record.read_text())["manifest"], "sha384:" + hashlib.sha384(original).hexdigest())
 
-    def test_a_main_that_takes_a_socket_is_launched_once_for_each_connection(self):
-        """`main(connection: Socket)`, a declared supervisor and a `[listen]` grant: the launch
-        is per connection, said in a `grant:` line, with the
-        connection's deadline as a `limit:` line; each connection is answered by a new instance."""
+    def test_a_main_that_takes_a_listener_accepts_its_own_connections(self):
+        """`main(listener: Listener)` and a `[listen]` grant: the program accepts each
+        connection itself, in one instance, and the instruction count starts again at each."""
         import socket
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        (self.app / "main.wy").write_text('import console\nimport net\n\nfn main(console: Console<Write>, connection: Socket):\n    let _ = connection.send("hi\\n")\n    connection.close()\n')
+        (self.app / "main.wy").write_text('import console\nimport net\n\nfn main(console: Console<Write>, listener: Listener):\n    while true:\n        if let Ok(connection) = listener.accept():\n            let _ = connection.send("hi\\n")\n            connection.close()\n')
         (self.app / "main.packages").unlink()
         (self.app / "main.policy").unlink()
-        (self.app / "main.grants.toml").write_text(f'[supervisor]\nworker = "connection"\n[listen]\nconnection = "127.0.0.1:{port}"\n')
-        self.manifest.write_text('[run]\nentry = "main.wy"\ndeadline-ms = 20000\nconnection-deadline-ms = 250\nfuel-per-connection = 50000\n[grants]\ndocument = "main.grants.toml"\noutput = true\n')
+        (self.app / "main.grants.toml").write_text(f'[listen]\nlistener = "127.0.0.1:{port}"\n')
+        self.manifest.write_text('[run]\nentry = "main.wy"\ndeadline-ms = 20000\nfuel-per-connection = 50000\n[grants]\ndocument = "main.grants.toml"\noutput = true\n')
         server = subprocess.Popen([ROOT / "grimoire", "run", self.manifest], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         answers = []
         try:
@@ -417,10 +416,8 @@ class LocalRun(unittest.TestCase):
             server.terminate()
             said = server.communicate(timeout=10)[1]
         self.assertEqual(answers, [b"hi\n", b"hi\n"], said)
-        self.assertIn(f"grimoire: grant: connections: accepts connections on 127.0.0.1:{port} (loopback only) and runs the program once for each, "
-                      "in a new instance that keeps nothing from the last; dials nothing\n", said)
-        self.assertIn("grimoire: limit: each connection: stops after 250 ms (that connection is closed; the server goes on)\n", said)
-        self.assertIn("grimoire: limit: each connection: stops after 50000 instructions (that connection is closed; the server goes on)\n", said)
+        self.assertIn(f"grimoire: grant: listener: accepts connections on 127.0.0.1:{port} (loopback only), and dials nothing\n", said)
+        self.assertIn("grimoire: limit: stops after 50000 instructions between accepted connections", said)
 
     def test_what_a_program_prints_cannot_pass_for_the_launchers_own_lines(self):
         """A line the program begins as the launcher begins its own is marked, unless the

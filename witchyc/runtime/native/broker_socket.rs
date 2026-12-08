@@ -396,10 +396,10 @@ pub(super) unsafe fn witchy_net_start(
         };
         let output_parent = OUTPUT_PARENT.get();
         let lock = launch_lock::descriptor();
-        const FIXED: usize = 5 + super::read_aliases::CAPACITY;
+        const FIXED: usize = 6 + super::read_aliases::CAPACITY;
         let mut keep = [-1; FIXED + super::exec_programs::MAX_PROGRAMS];
-        keep[..5].copy_from_slice(&[worker, root_fd, write_root_fd, output_parent, lock]);
-        keep[5..FIXED].copy_from_slice(&super::read_aliases::descriptors());
+        keep[..6].copy_from_slice(&[worker, root_fd, write_root_fd, output_parent, lock, local_service::descriptor()]);
+        keep[6..FIXED].copy_from_slice(&super::read_aliases::descriptors());
         let count = super::exec_programs::witchy_exec_descriptors(&mut keep[FIXED..]);
         if worker < 0
             || [root_fd, write_root_fd, output_parent, lock]
@@ -568,6 +568,9 @@ pub(super) fn witchy_broker_stream_request(
                 if operation == 5 { 5000 } else { 0 },
                 &mut timed_out,
             );
+            if stream >= 0 {
+                local_service::accepted_by_broker();
+            }
             (
                 if stream >= 0 {
                     0
@@ -887,6 +890,19 @@ pub(super) unsafe fn launch_broker(
         return -1;
     }
     super::file_reader::bind_channel(channel);
+    // A listener on port 0 has the port the system chose: say which.
+    if let Some(text) = listener
+        && text.to_bytes().rsplit(|&byte| byte == b':').next()
+            .is_some_and(|number| number.iter().all(|&digit| digit == b'0'))
+    {
+        unsafe extern "C" {
+            fn fprintf(stream: *mut core::ffi::c_void, format: *const c_char, ...) -> c_int;
+        }
+        let mut address = [0; 256];
+        if super::connection_queue::listener_address(text, port, &mut address[..255]) != 0 {
+            unsafe { fprintf(stderr, c"witchy: listening on %s\n".as_ptr(), address.as_ptr()) };
+        }
+    }
     super::connection_queue::configure_network(channel, endpoint_count, listener, port);
     channel
 }

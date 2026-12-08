@@ -31,27 +31,31 @@ fn with_service(command: &mut Command, fd: i32) {
 fn native_local_service_retires_a_malformed_reply() {
     let fixture = Fixture::new();
     let manifest = format!(
-        "[launch]\nversion = 1\n[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:0\"\n[local_service]\nservice = \"fd:{SERVICE_FD}\"\n[limits]\nconnections = 3\ndeadline-ms = 5000\nconnection-deadline-ms = 2000\nlocal-service-reply-bytes = 2\nnet-bytes-per-connection = 11\n"
+        "[launch]\nversion = 1\n[listen]\nlistener = \"127.0.0.1:0\"\n[local_service]\nservice = \"fd:{SERVICE_FD}\"\n[limits]\ndeadline-ms = 5000\nlocal-service-reply-bytes = 2\n"
     );
     fs::write(fixture.0.join("service.toml"), manifest).unwrap();
+    // One exchange for each connection the program accepts.
     let source = r#"import local_service
 
-fn main(out: Console<Write>, connection: Socket, service: LocalService) -> Result<(), U64>:
+fn answer(out: &Console<Write>, connection: Socket, service: &LocalService):
     let request: [U8; 1] = [65; 1]
     let mut reply: [U8; 2] = [90; 2]
-    let mut failed = false
     match service.exchange(request.slice(), reply.slice_mut()):
         Ok(size):
             out.print_int(size)
         Err(code):
             out.print_int(0)
-            failed = true
     out.print_int(U8.to_u64(reply[0]))
     out.print_int(U8.to_u64(reply[1]))
     let closed = connection.raw_close()
-    if failed:
-        return Err(42)
-    return Ok(())
+
+fn main(out: Console<Write>, listener: Listener, service: LocalService):
+    let mut served = 0
+    while served < 3:
+        let connection = listener.raw_accept()
+        if connection.raw_status() == 0:
+            answer(&out, connection, &service)
+            served = served + 1
 "#;
     fs::write(fixture.0.join("service.wy"), source).unwrap();
     let built = Command::new(super::compiler_path())
@@ -129,6 +133,4 @@ fn main(out: Console<Write>, connection: Socket, service: LocalService) -> Resul
         fs::read_to_string(log).unwrap()
     );
     assert_eq!(result.stdout, b"2\n66\n67\n0\n90\n90\n0\n90\n90\n");
-    let diagnostics = fs::read_to_string(log).unwrap();
-    assert_eq!(diagnostics.matches("a connection's program returned an error").count(), 2, "{diagnostics}");
 }

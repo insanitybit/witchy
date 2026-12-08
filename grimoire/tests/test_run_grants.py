@@ -400,16 +400,16 @@ class RunGrants(unittest.TestCase):
         cli = self.cli
         self.assertEqual(cli.read_limits(self.manifest),
                          ["--deadline-ms=1000", "--fuel=1000000", "--net-bytes=1048576", "--fs-bytes=1048576",
-                          "--fs-entries=256", "--output-bytes=65536", "--input-bytes=65536", "--memory-pages=4", "--module-bytes=65536", "--connection-deadline-ms=10000"])
+                          "--fs-entries=256", "--output-bytes=65536", "--input-bytes=65536", "--memory-pages=4", "--module-bytes=65536"])
         self.manifest.write_text('[run]\nentry = "main.wy"\ndeadline-ms = "none"\nfuel = 2000000\nfuel-per-connection = 500000\n'
                                  "net-bytes = 1099511627776\nfile-bytes = 0\nfile-entries = 12\noutput-bytes = 4096\nmemory-pages = 8\nmodule-bytes = 131072\n")
         limits = cli.read_limits(self.manifest)
         self.assertEqual(limits, ["--deadline-ms=none", "--fuel=2000000", "--net-bytes=1099511627776", "--fs-bytes=0",
-                                  "--fs-entries=12", "--output-bytes=4096", "--input-bytes=65536", "--memory-pages=8", "--module-bytes=131072", "--fuel-per-accept=500000", "--connection-deadline-ms=10000"])
+                                  "--fs-entries=12", "--output-bytes=4096", "--input-bytes=65536", "--memory-pages=8", "--module-bytes=131072", "--fuel-per-accept=500000"])
         run = {"net-bytes": 1, "file-bytes": 1, "file-entries": 1, "output-bytes": 1, "memory-pages": 8, "module-bytes": 1, "fuel-per-connection": 1}
         flags = ["--output", "--listen=127.0.0.1:8080", "--dir=/srv/data", "--dir-rights=read,write", "--no-links", "--stream-output", "--plain-output"]
         kept = cli.applicable_limits(limits, flags, run)
-        self.assertEqual(kept, [limit for limit in limits if not limit.startswith(("--input-bytes", "--connection-deadline-ms"))])  # no input, no Socket: not passed
+        self.assertEqual(kept, [limit for limit in limits if not limit.startswith("--input-bytes")])  # no input: not passed
         self.assertEqual(cli.describe_grants(flags + kept), [
             "grant: output: the program writes its standard output",
             "grant: listener: accepts connections on 127.0.0.1:8080 (loopback only), and dials nothing",
@@ -445,37 +445,6 @@ class RunGrants(unittest.TestCase):
                                     ("output-bytes", [], r"\[run\]\.output-bytes bounds the output grant")):
             with self.subTest(key=key), self.assertRaisesRegex(cli.ProjectError, message):
                 cli.applicable_limits(limits, flags, {key: 1})
-
-    def test_a_program_for_each_connection_has_its_limits_a_connection(self):
-        """`main(connection: Socket)`: the same listener grant, said as what it is, and the
-        instruction count and the deadline are each connection's."""
-        cli = self.cli
-        self.manifest.write_text('[run]\nentry = "main.wy"\ndeadline-ms = "none"\nfuel = 2000000\nfuel-per-connection = 500000\nconnection-deadline-ms = 250\n')
-        limits = cli.read_limits(self.manifest)
-        run = {"fuel": 2000000, "fuel-per-connection": 500000, "connection-deadline-ms": 250}
-        flags = ["--listen=127.0.0.1:8080", "--instance-per-connection"]
-        kept = cli.applicable_limits(limits, flags, run)
-        self.assertEqual(kept, ["--deadline-ms=none", "--fuel=500000", "--net-bytes=1048576", "--memory-pages=4", "--connection-deadline-ms=250"])
-        self.assertEqual(cli.describe_grants(flags + kept), [
-            "grant: connections: accepts connections on 127.0.0.1:8080 (loopback only) and runs the program once for each, in a new instance that keeps nothing from the last; dials nothing",
-            "limit: no deadline: runs until it ends, is stopped, or its launcher ends",
-            "limit: each connection: stops after 500000 instructions (that connection is closed; the server goes on)",
-            "limit: network: 1048576 bytes sent and received in the whole run",
-            "limit: memory: 4 pages of 64 KiB, the program and its heap together",
-            "limit: each connection: stops after 250 ms (that connection is closed; the server goes on)"])
-        self.assertEqual(cli.limit_names(flags + kept, run), ["--limit-name=--fuel=[run] fuel-per-connection", "--limit-name=--deadline-ms=[run] deadline-ms",
-                                                              "--limit-name=--net-bytes=[run] net-bytes", "--limit-name=--connection-deadline-ms=[run] connection-deadline-ms"])
-        # Without the key each instance has `fuel`, and the default deadline is shown.
-        self.manifest.write_text('[run]\nentry = "main.wy"\n')
-        kept = cli.applicable_limits(cli.read_limits(self.manifest), flags, {})
-        self.assertEqual(kept, ["--deadline-ms=1000", "--fuel=1000000", "--net-bytes=1048576", "--memory-pages=4", "--connection-deadline-ms=10000"])
-        self.assertEqual(cli.limit_names(flags + kept, {})[0], "--limit-name=--fuel=[run] fuel")
-        # Every instance is counted; and the deadline is no key of a program that accepts for itself.
-        self.manifest.write_text('[run]\nentry = "main.wy"\nfuel = "unmetered"\n')
-        with self.assertRaisesRegex(cli.ProjectError, r'a program run once for each connection has a count for each'):
-            cli.applicable_limits(cli.read_limits(self.manifest), flags, {"fuel": "unmetered"})
-        with self.assertRaisesRegex(cli.ProjectError, r"\[run\]\.connection-deadline-ms bounds a \[listen\] grant taken as a Socket"):
-            cli.applicable_limits(limits, ["--listen=127.0.0.1:8080"], {"connection-deadline-ms": 250})
 
     def test_the_words_of_a_launch_are_checked_and_shown_escaped(self):
         """`launch_words`: one `--arg=` each, only for a program granted them, within the grant;
@@ -589,63 +558,30 @@ class RunGrants(unittest.TestCase):
         with self.assertRaisesRegex(cli.ProjectError, r'\[run\]\.input-bytes is a whole number from 0 to 1099511627776 or "unlimited" \(standard input only\)'):
             cli.read_limits(self.manifest)
 
-    def test_each_connection_may_have_its_own_budgets(self):
-        """`[run] *-per-connection`: what one connection's instance may use, beside the run's,
-        each a `limit: each connection:` line and named to the engine as its key."""
+    def test_a_run_budget_is_unlimited_only_for_a_program_that_listens(self):
+        """`"unlimited"` for a whole run's byte budget: only for a program that listens, and
+        shown as what it is."""
         cli = self.cli
-        self.manifest.write_text('[run]\nentry = "main.wy"\ndeadline-ms = "none"\nnet-bytes-per-connection = 65536\nfile-bytes-per-connection = 1048576\n'
-                                 'file-entries-per-connection = 4\noutput-bytes-per-connection = 512\n')
-        limits = cli.read_limits(self.manifest)
-        run = {"net-bytes-per-connection": 1, "file-bytes-per-connection": 1, "file-entries-per-connection": 1, "output-bytes-per-connection": 1}
-        flags = ["--output", "--listen=127.0.0.1:8080", "--instance-per-connection", "--dir=/srv/data", "--dir-rights=read,write", "--no-links"]
-        kept = cli.applicable_limits(limits, flags, run)
-        self.assertEqual(kept[-4:], ["--net-bytes-per-connection=65536", "--fs-bytes-per-connection=1048576", "--fs-entries-per-connection=4", "--output-bytes-per-connection=512"])
-        lines = cli.describe_grants(flags + kept)
-        for line in ("limit: each connection: 65536 bytes sent and received (that instance sends and receives no more; the server goes on)",
-                     "limit: each connection: 1048576 file bytes read and written (that instance reads and writes no more; the server goes on)",
-                     "limit: each connection: 4 files and directories made (that instance makes no more; the server goes on)",
-                     "limit: each connection: 512 output bytes (that connection is closed; the server goes on)",
-                     "limit: network: 1048576 bytes sent and received in the whole run"):
-            self.assertIn(line, lines)
-        named = cli.limit_names(flags + kept, run)
-        for flag, key in (("--net-bytes-per-connection", "net-bytes-per-connection"), ("--fs-bytes-per-connection", "file-bytes-per-connection"),
-                          ("--fs-entries-per-connection", "file-entries-per-connection"), ("--output-bytes-per-connection", "output-bytes-per-connection")):
-            self.assertIn(f"--limit-name={flag}=[run] {key}", named)
-        # A connection's own budget for a program that is run once, or for a grant it lacks: refused.
-        for key, flags, message in (("net-bytes-per-connection", ["--listen=127.0.0.1:8080"], r"\[run\]\.net-bytes-per-connection bounds a \[listen\] grant taken as a Socket"),
-                                    ("output-bytes-per-connection", ["--listen=127.0.0.1:8080", "--instance-per-connection"], r"bounds the output grant to a program run once for each connection"),
-                                    ("file-entries-per-connection", ["--listen=127.0.0.1:8080", "--instance-per-connection", "--dir=/srv/data"], r"with the right to write"),
-                                    ("file-bytes-per-connection", ["--output"], r"bounds a \[dirs\] grant to a program run once for each connection")):
-            with self.subTest(key=key), self.assertRaisesRegex(cli.ProjectError, message):
-                cli.applicable_limits(limits, flags, {key: 1})
-
-    def test_a_run_budget_is_unlimited_only_beside_each_connections_own(self):
-        """`"unlimited"` for a whole run's byte budget: only for a program run once for each
-        connection, only with that connection's own budget set, and shown as what it is."""
-        cli = self.cli
-        flags = ["--output", "--listen=127.0.0.1:8080", "--instance-per-connection", "--dir=/srv/data", "--dir-rights=read,write", "--no-links"]
-        self.manifest.write_text('[run]\nentry = "main.wy"\nnet-bytes = "unlimited"\nnet-bytes-per-connection = 4096\nfile-bytes = "unlimited"\nfile-bytes-per-connection = 8192\n'
-                                 'file-entries = "unlimited"\nfile-entries-per-connection = 2\noutput-bytes = "unlimited"\noutput-bytes-per-connection = 100\n')
+        flags = ["--output", "--listen=127.0.0.1:8080", "--dir=/srv/data", "--dir-rights=read,write", "--no-links"]
+        self.manifest.write_text('[run]\nentry = "main.wy"\nnet-bytes = "unlimited"\nfile-bytes = "unlimited"\nfile-entries = "unlimited"\noutput-bytes = "unlimited"\n')
         with self.manifest.open("rb") as source:
             run = cli.tomllib.load(source)["run"]
         kept = cli.applicable_limits(cli.read_limits(self.manifest), flags, run)
         for flag in ("--net-bytes=unlimited", "--fs-bytes=unlimited", "--fs-entries=unlimited", "--output-bytes=unlimited"):
             self.assertIn(flag, kept)
         lines = cli.describe_grants(flags + kept)
-        for line in ('limit: network: UNLIMITED for the whole run ([run] net-bytes = "unlimited"): only each connection\'s own net-bytes-per-connection bounds it',
-                     'limit: files: UNLIMITED for the whole run ([run] file-bytes = "unlimited"): only each connection\'s own file-bytes-per-connection bounds it',
-                     'limit: files: UNLIMITED for the whole run ([run] file-entries = "unlimited"): only each connection\'s own file-entries-per-connection bounds it',
-                     'limit: output: UNLIMITED for the whole run ([run] output-bytes = "unlimited"): only each connection\'s own output-bytes-per-connection bounds it'):
+        for line in ('limit: network: UNLIMITED for the whole run ([run] net-bytes = "unlimited"): a service that runs until it is stopped',
+                     'limit: files: UNLIMITED for the whole run ([run] file-bytes = "unlimited"): a service that runs until it is stopped',
+                     'limit: files: UNLIMITED for the whole run ([run] file-entries = "unlimited"): a service that runs until it is stopped',
+                     'limit: output: UNLIMITED for the whole run ([run] output-bytes = "unlimited"): a service that runs until it is stopped'):
             self.assertIn(line, lines)
-        # Without a connection's own beside it, or for a program run once: refused.
+        # For a program run once: refused.
         self.manifest.write_text('[run]\nentry = "main.wy"\noutput-bytes = "unlimited"\n')
         limits = cli.read_limits(self.manifest)
-        with self.assertRaisesRegex(cli.ProjectError, r'\[run\]\.output-bytes = "unlimited" needs \[run\]\.output-bytes-per-connection'):
-            cli.applicable_limits(limits, flags, {"output-bytes": "unlimited"})
         with self.assertRaisesRegex(cli.ProjectError, r'is for a program that listens'):
             cli.applicable_limits(limits, ["--output"], {"output-bytes": "unlimited"})
         # No other word, and no other key.
-        for key, value in (("output-bytes", '"none"'), ("memory-pages", '"unlimited"'), ("deadline-ms", '"unlimited"'), ("file-entries-per-connection", '"unlimited"')):
+        for key, value in (("output-bytes", '"none"'), ("memory-pages", '"unlimited"'), ("deadline-ms", '"unlimited"'), ("net-bytes-per-connection", "4096"), ("connection-deadline-ms", "250")):
             self.manifest.write_text(f'[run]\nentry = "main.wy"\n{key} = {value}\n')
             with self.subTest(key=key), self.assertRaises(cli.ProjectError):
                 cli.read_limits(self.manifest)
@@ -887,7 +823,7 @@ class RunGrants(unittest.TestCase):
 
     def test_new_service_and_tool_write_what_the_other_commands_read(self):
         """A service's and a tool's project: what they grant is what main takes (the listener as
-        a connection and a writable directory inside the project; arguments and standard input),
+        a listener and a writable directory inside the project; arguments and standard input),
         their limits are read, and the shapes cannot be asked for together."""
         cli = self.cli
         with contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()):
@@ -897,13 +833,13 @@ class RunGrants(unittest.TestCase):
             self.assertTrue(Path("tide-desk/data").is_dir())
             entry, document, grants = cli.read_project(Path("tide-desk/witchy.toml").resolve())
             granted = cli.tomllib.loads(document.read_text())
-            self.assertEqual(granted["supervisor"], {"worker": "connection"})
-            self.assertEqual(granted["listen"], {"connection": "127.0.0.1:8080"})
+            self.assertNotIn("supervisor", granted)
+            self.assertEqual(granted["listen"], {"listener": "127.0.0.1:8080"})
             self.assertEqual(cli.read_directory_grants(document, granted), {"data": ("data", "read,write")})
-            self.assertIn("fn main(connection: Socket, data: Dir, allocator: Allocator):", entry.read_text())
+            self.assertIn("fn main(listener: Listener, data: Dir, allocator: Allocator) -> Result<(), U64>:", entry.read_text())
             limits = cli.read_limits(Path("tide-desk/witchy.toml"))
             self.assertIn("--deadline-ms=none", limits)
-            self.assertIn("--connection-deadline-ms=10000", limits)
+            self.assertIn("--fuel-per-accept=1000000", limits)
             entry, document, grants = cli.read_project(Path("tide-pipe/witchy.toml").resolve())
             self.assertEqual(cli.tomllib.loads(document.read_text()), {"args": {"args": {"count": 1, "max-bytes": 256}}, "input": {"input": {"stdin": True}}})
             self.assertEqual((grants.get("output"), grants.get("allocator")), (True, True))

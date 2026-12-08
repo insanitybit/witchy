@@ -295,40 +295,28 @@ engine's `--args=COUNT:BYTES`; the words are the launcher's `--arg=WORD`, one ea
 without the grant or over it (`host/args.wy`, `host/args-over.traps.wy`). A word is bytes:
 never a flag, never a path the engine opens.
 
-**A program for one connection: `main(connection: Socket)`.** No parameter type selects how
-a program is run. A `main` that takes a `Socket` is a connection worker, and its grant
-document says who runs it: `[supervisor]` with `worker = "connection"`
-([supervisor.md](supervisor.md)); a document without it is refused, and a run by hand says
-it with `--instance-per-connection`. The engine then listens on the granted
-address (`[listen] connection = "127.0.0.1:8080"`, the same grant as a listener's), accepts, and starts a new instance of the module for each
-connection, with that connection as the `Socket` and everything else `main` takes granted
-again. Memory, the heap and every handle are new each time: nothing is in memory between
-connections, and state that outlives one is kept where the host holds it, in a granted `Dir`.
-An instance that traps, runs out of its instruction count (`--fuel`, each instance's own) or
-outlasts `--connection-deadline-ms` (default 10000) ends alone: its connection is closed,
-one line says so (with the function it stopped in and the check, as a run that traps alone
-is told), and the next connection starts from the module as built. The byte budgets are the
-run's and are counted on across instances; beside each, an operator may give each connection
-its own (`--net-bytes-per-connection`, `--fs-bytes-per-connection`,
-`--fs-entries-per-connection`, `--output-bytes-per-connection`), which ends only that
-instance's use of it, and then may write the run's as `unlimited` (refused without its own
-beside it, and for a program run once). An instance starts with its own share, or what is left
-of the run's where that is less. One connection at a time; the engine accepts ahead of it and
-holds up to `--waiting-connections` (default 1024) waiting, so a burst past the system's own
-queue (128 on macOS) is not reset. Such a `main`
-takes no `Listener`, `Net`, `Exec`, `File`, `Console<Read>`, `SecretStore`, `Secret` or `Signer`
-(refused by the compiler and the engine): each is read once or held across connections,
-which an instance made again for each connection cannot be given whole. A `main(listener:
-Listener)` server is unchanged: one instance, its own accept loop, its state in memory, and
-a limit that ends the run (docs/decisions.md, 2026-11-22, "An instance for each connection").
-A `TlsSigner` is available to per-connection instances, with a fresh handle for each.
-The host holds the key and exposes only the TLS 1.3 server CertificateVerify operation.
-See [HTTPS on Wasmtime](wasm-tls.md#serve-https-on-wasmtime) for the launch profile.
+**A service accepts its own connections.** `main` takes the `Listener`, never a `Socket`:
+the compiler refuses `main(connection: Socket)` and says to accept from the listener. The
+program runs its accept loop in one instance, `while true:` over `listener.accept()`, each
+connection served in a function or a task, with its state in memory for as long as it runs.
+The engine has no supervisor: nothing accepts for the program, starts an instance for each
+connection, or gives one connection its own deadline or byte budget (docs/decisions.md,
+"No supervisor").
 
-A supervisor can pass `--listener-ready-stdout` for a per-connection
-service. The host writes one `READY\n` line after checking and compiling the
-module, opening the grants, and binding the listener. Reserve standard
-output for this signal. The flag is refused with a console output grant.
+A program that listens is a service, and may have `--net-bytes`, `--fs-bytes`,
+`--fs-entries` and `--output-bytes` at `unlimited` (refused for a program run once).
+`--fuel-per-accept=N` sets the instruction count back at each connection it accepts. What
+bounds one connection is the socket's own timeouts and what the program does with a clock;
+a trap, or the instruction count running out, ends the service, and whoever runs it starts
+it again. A `LocalService` goes with a `Listener` and allows one exchange for each accepted
+connection. A `TlsSigner` signs for every connection: the host holds the key and exposes
+only the TLS 1.3 server CertificateVerify operation. See
+[HTTPS on Wasmtime](wasm-tls.md#serve-https-on-wasmtime) for the launch profile.
+
+A launcher can pass `--listener-ready-stdout` for a program that listens. The host writes
+one `READY\n` line after checking and compiling the module, opening the grants, and
+binding the listener. Reserve standard output for this signal. The flag is refused with a
+console output grant.
 
 `Listener`: the one address a run may accept connections on, `--listen=HOST:PORT`,
 bound by the engine before the program starts (an address it cannot bind stops

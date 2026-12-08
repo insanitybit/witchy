@@ -134,7 +134,19 @@ extern "C" fn witchy_net_connect(channel: c_int, slot: u32, endpoint: u32) -> c_
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_net_accept(channel: c_int, slot: u32, wait: bool) -> c_int {
-    exchange(channel, if wait { 5 } else { 6 }, slot, Count(0), None)
+    let status = exchange(channel, if wait { 5 } else { 6 }, slot, Count(0), None);
+    if status == 0 {
+        ACCEPTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    status
+}
+
+/// How many connections this program has accepted.
+static ACCEPTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[allow(dead_code)]
+pub(super) fn accepted() -> u64 {
+    ACCEPTED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 #[unsafe(no_mangle)]

@@ -6,12 +6,9 @@ binding = { type = "endpoint", required = true }
 published-id = { type = "object", required = true }
 key-fd = { type = "fd", secret = true, required = true }
 
-# The host accepts each connection and runs main for it in a new instance.
-[supervisor]
-worker = "connection"
-
+# The worker accepts its own connections.
 [listen]
-connection = { from = "arg", name = "binding", ready-stdout = true }
+listener = { from = "arg", name = "binding", ready-stdout = true }
 
 [dirs]
 root = { root = { from = "cwd", path = "published" }, rights = ["Read"], policy = "data-only", identity = { from = "arg", name = "published-id" } }
@@ -23,8 +20,4 @@ random = true
 issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key-fd" } }
 
 [limits]
-waiting-connections = 16
-connection-deadline-ms = 2000
-net-bytes-per-connection = 2260992
-fs-bytes-per-connection = 2163200
 heap-bytes = 589824

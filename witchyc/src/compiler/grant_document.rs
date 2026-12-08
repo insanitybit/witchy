@@ -172,42 +172,13 @@ pub(super) struct Parameter { pub name: String, pub ty: String, pub grantable: b
 #[derive(Debug)]
 pub(super) struct Granted { pub flags: Vec<String>, pub review: Vec<String>, pub warnings: Vec<String> }
 
-/// What a `Socket` program whose document declares no supervisor is told. No parameter type
-/// selects how a program is run: the document says it (docs/decisions.md, "No implicit supervisor").
-pub(super) const UNDECLARED_SUPERVISOR: &str = "main takes a Socket, so the host accepts connections and runs main once for each in a new instance, and the document does not say so: declare it, `[supervisor]` with `worker = \"connection\"`. A program that accepts its own connections takes a `Listener` instead";
-
-/// `[supervisor]`: who accepts connections and how `main` is run for them, stated where the
-/// grants are reviewed. `worker = "connection"`: the host listens, holds accepted connections
-/// in a bounded queue, and runs `main` once for each in a new instance, one at a time, with
-/// the grants and limits of this document. It is declared exactly when `main` takes a `Socket`.
-pub(super) fn supervisor(document: &Document, parameters: &[Parameter], errors: &mut Vec<String>, review: &mut Vec<String>) {
-    let socket = parameters.iter().any(|parameter| parameter.ty == "Socket");
-    let Some(entries) = document.get("supervisor") else {
-        if socket { errors.push(format!("[supervisor]: {UNDECLARED_SUPERVISOR}")); }
-        return;
-    };
-    for key in entries.keys().filter(|key| key.as_str() != "worker") {
-        errors.push(format!("[supervisor].{key}: the only entry is `worker = \"connection\"`; a queue bound and a deadline are [limits] (`waiting-connections`, `connection-deadline-ms`)"));
-    }
-    match entries.get("worker") {
-        Some(Value::Text(kind)) if kind == "connection" => {}
-        Some(_) => { errors.push("[supervisor].worker: the one kind of worker is `\"connection\"`: main is run once for each accepted connection, in a new instance".into()); return; }
-        None => { errors.push("[supervisor]: says which worker, `worker = \"connection\"`".into()); return; }
-    }
-    if !socket {
-        errors.push("[supervisor]: `worker = \"connection\"` hands each accepted connection to a new instance of main, and main takes no Socket. A server that accepts its own connections takes a Listener and declares no supervisor".into());
-        return;
-    }
-    review.push("supervisor: declared. The host accepts connections and holds them in a bounded queue; main is run once for each, in a new instance, one at a time, with this document's grants and limits. A worker that traps, runs out of fuel or outlasts its deadline ends alone".into());
-}
-
 pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::path::Path) -> Result<Granted, Vec<String>> {
     let mut errors = Vec::new();
     let mut flags = Vec::new();
     let mut review = Vec::new();
     let mut used: BTreeMap<(&str, &str), bool> = BTreeMap::new();
     for (section, entries) in document {
-        if !matches!(section.as_str(), "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "sqlite" | "local_service" | "launch" | "flags" | "limits" | "supervisor") {
+        if !matches!(section.as_str(), "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "sqlite" | "local_service" | "launch" | "flags" | "limits") {
             errors.push(format!("[{section}] is not a grant section"));
         }
         for key in entries.keys() { used.insert((section.as_str(), key.as_str()), false); }
@@ -228,13 +199,11 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
         for key in launch.keys() { used.insert(("launch", key.as_str()), true); }
         if let Err(why) = launch_version(launch) { errors.push(why); }
     }
-    for key in document.get("supervisor").into_iter().flatten().map(|(key, _)| key) { used.insert(("supervisor", key.as_str()), true); }
-    supervisor(document, parameters, &mut errors, &mut review);
     // `[limits]` are the engine's limit flags of those names (a launch plan checks which apply).
     for (key, value) in document.get("limits").into_iter().flatten() {
         used.insert(("limits", key.as_str()), true);
         match value {
-            Value::Number(n) if matches!(key.as_str(), "deadline-ms" | "output-bytes" | "input-bytes" | "fs-bytes" | "fs-entries" | "net-bytes" | "exec-bytes" | "connections" | "waiting-connections" | "connection-deadline-ms" | "net-bytes-per-connection" | "output-bytes-per-connection") => {
+            Value::Number(n) if matches!(key.as_str(), "deadline-ms" | "output-bytes" | "input-bytes" | "fs-bytes" | "fs-entries" | "net-bytes" | "exec-bytes") => {
                 flags.push(format!("--{key}={n}"));
                 review.push(format!("limit: {key} = {n}"));
             }
@@ -262,7 +231,7 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
         if ty == "Console<Write>" { flags.push("--output".into()); review.push(format!("{name}: Console<Write>, the program's output")); continue; }
         if ty == "Allocator" { review.push(format!("{name}: Allocator, heap memory")); continue; }
         let section = if parameter.grantable { "user_caps" } else { match ty {
-            "Dir" | "Dir<Read>" | "Dir<Write>" => "dirs", "File<Read>" | "File<Write>" => "files", "Net" => "net", "Listener" | "Socket" => "listen",
+            "Dir" | "Dir<Read>" | "Dir<Write>" => "dirs", "File<Read>" | "File<Write>" => "files", "Net" => "net", "Listener" => "listen",
             "Env" => "env", "Exec" => "exec", "SecretStore" | "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" => "secrets", "Clock" => "clock", "Rand" => "rand", "Console<Read>" => "input", "Args" => "args",
             "Sqlite" => "sqlite",
             "LocalService" => "local_service",
@@ -330,22 +299,17 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
                 }
                 review.push(format!("{name}: Sqlite, one transaction on {} with {rights:?}", path(file)));
             }
-            // `main(connection: Socket)`: the engine listens, and the program is run once for
-            // each connection it accepts, in a new instance.
+            // One exchange for each connection the program accepts.
             ("local_service", Value::Text(endpoint)) => {
                 let descriptor = endpoint.strip_prefix("fd:").and_then(|number| number.parse::<u32>().ok())
                     .filter(|fd| (3..=1023).contains(fd) && endpoint.as_str() == format!("fd:{fd}").as_str());
-                if let Some(fd) = descriptor.filter(|_| parameters.iter().any(|parameter| matches!(parameter.ty.as_str(), "Socket" | "Listener"))) {
+                if let Some(fd) = descriptor.filter(|_| parameters.iter().any(|parameter| parameter.ty == "Listener")) {
                     flags.push(format!("--local-service-fd={fd}"));
                     review.push(format!("{name}: LocalService, one request per connection to an inherited Unix stream fd:{fd}"));
                 } else {
-                    wrong("a LocalService uses a connected Unix stream \"fd:N\" and requires a Listener (or Socket) parameter");
+                    wrong("a LocalService uses a connected Unix stream \"fd:N\" and requires a Listener parameter");
                 }
             }
-            ("listen", Value::Text(address)) if ty == "Socket" => match listener(address) {
-                Some((flag, shown)) => { flags.push(format!("--listen={flag}")); flags.push("--instance-per-connection".into()); review.push(format!("{name}: Socket, one connection accepted on {shown}; the program is run once for each, in a new instance")); }
-                None => wrong("a connection is accepted on `\"HOST:PORT\"`, an IPv6 address in brackets (`\"[::1]:8080\"`)"),
-            },
             ("listen", Value::Text(address)) => match listener(address) {
                 Some((flag, shown)) => { flags.push(format!("--listen={flag}")); review.push(format!("{name}: Listener on {shown}")); }
                 None => wrong("a listener is `\"HOST:PORT\"`, an IPv6 address in brackets (`\"[::1]:8080\"`)"),
@@ -802,9 +766,6 @@ mod tests {
         let over = check(&parse("[args]\nwords = true\n").unwrap(), &[], std::path::Path::new("/")).unwrap();
         assert_eq!((over.flags, over.warnings.len()), (vec!["--allocator".to_owned()], 1));
         assert!(check(&parse("").unwrap(), &[parameter("words", "Args")], std::path::Path::new("/")).is_err());
-        // A `Socket` parameter is the same grant, served an instance at a time.
-        let each = check(&parse("[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:8080\"\n").unwrap(), &[parameter("connection", "Socket")], std::path::Path::new("/")).unwrap();
-        assert_eq!((each.flags, each.review), (vec!["--allocator".to_owned(), "--listen=127.0.0.1:8080".to_owned(), "--instance-per-connection".to_owned()], vec!["supervisor: declared. The host accepts connections and holds them in a bounded queue; main is run once for each, in a new instance, one at a time, with this document's grants and limits. A worker that traps, runs out of fuel or outlasts its deadline ends alone".to_owned(), "connection: Socket, one connection accepted on 127.0.0.1:8080; the program is run once for each, in a new instance".to_owned()]));
         let four = granted("127.0.0.1:8080").unwrap();
         assert_eq!((four.flags.as_slice(), four.review.as_slice()), (["--allocator".to_string(), "--listen=127.0.0.1:8080".into()].as_slice(), ["server: Listener on 127.0.0.1:8080".to_string()].as_slice()));
         let six = granted("[::1]:8417").unwrap();
@@ -893,33 +854,6 @@ mod tests {
         assert!(refused("[secrets]\nkey = { use = \"sign/witchy-2/targets\", from = \"fd:4\" }\n", &seal).contains("whose use is \"seal\""));
         // Declared for no parameter: an error.
         assert!(refused("[secrets]\ntargets = { use = \"sign/witchy-2/targets\", from = \"fd:4\" }\n", &[]).contains("a fixed secret is declared"));
-    }
-    #[test]
-    fn a_supervisor_is_declared_exactly_when_main_takes_a_socket() {
-        let socket = [parameter("connection", "Socket")];
-        let listener = [parameter("server", "Listener")];
-        let declared = "[supervisor]\nworker = \"connection\"\n[listen]\nconnection = \"127.0.0.1:8080\"\n";
-        // Declared: the same flags as before, said in the review, and no warning.
-        let granted = check(&parse(declared).unwrap(), &socket, std::path::Path::new("/")).unwrap();
-        assert_eq!(granted.flags, ["--allocator", "--listen=127.0.0.1:8080", "--instance-per-connection"]);
-        assert!(granted.review.iter().any(|line| line.starts_with("supervisor: declared")), "{:?}", granted.review);
-        assert!(granted.warnings.is_empty(), "{:?}", granted.warnings);
-        // Undeclared: refused, with what to add. The parameter alone selects nothing.
-        let undeclared = "[listen]\nconnection = \"127.0.0.1:8080\"\n";
-        let refused = check(&parse(undeclared).unwrap(), &socket, std::path::Path::new("/")).unwrap_err();
-        assert!(refused.iter().any(|e| e.starts_with("[supervisor]") && e.contains("worker = \"connection\"") && e.contains("Listener")), "{refused:?}");
-        // A server that accepts its own connections declares none.
-        let own = "[supervisor]\nworker = \"connection\"\n[listen]\nserver = \"127.0.0.1:8080\"\n";
-        let refused = check(&parse(own).unwrap(), &listener, std::path::Path::new("/")).unwrap_err();
-        assert!(refused.iter().any(|e| e.contains("main takes no Socket")), "{refused:?}");
-        let plain = check(&parse("[listen]\nserver = \"127.0.0.1:8080\"\n").unwrap(), &listener, std::path::Path::new("/")).unwrap();
-        assert!(plain.warnings.is_empty() && !plain.flags.contains(&"--instance-per-connection".to_owned()));
-        // Nothing else is said there.
-        for (wrong, why) in [("worker = \"thread\"", "the one kind of worker"), ("worker = \"connection\"\nwaiting = 4", "[limits]"), ("queue = 4", "says which worker")] {
-            let text = format!("[supervisor]\n{wrong}\n[listen]\nconnection = \"127.0.0.1:8080\"\n");
-            let refused = check(&parse(&text).unwrap(), &socket, std::path::Path::new("/")).unwrap_err();
-            assert!(refused.iter().any(|e| e.contains(why)), "{wrong}: {refused:?}");
-        }
     }
 
 }

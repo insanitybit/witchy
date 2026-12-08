@@ -103,21 +103,6 @@ sleep 4
 after=$(count)
 [ ! -e /w/killed ] && [ "$after" -le "$before" ] && echo "ok   a program that kills the runner leaves nothing: the warden stops its orphans ($before -> $after)" || { echo "FAIL killed runner: $before -> $after, $(cat /w/killed 2>/dev/null)"; fail=1; }
 
-# In a socket-entry server, a program that kills the runner and the warden after leaving
-# orphans: the supervisor, a subreaper too, stops them before serving on.
-cp /w/chainkill.sh /w/bin/chainkill && chmod +x /w/bin/chainkill
-build chainkill
-rm -f /w/chainkilled
-before=$(count)
-./chainkill >/dev/null 2>&1 &
-cpid=$!
-sleep 1
-perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new(PeerAddr => "127.0.0.1:47041") or exit; print $s "a"; local $/; <$s>' >/dev/null 2>&1
-wait $cpid
-sleep 4
-after=$(count)
-[ ! -e /w/chainkilled ] && [ "$after" -le "$before" ] && echo "ok   a server's program that kills the runner and warden leaves nothing: the supervisor stops its orphans ($before -> $after)" || { echo "FAIL chain kill: $before -> $after, $(cat /w/chainkilled 2>/dev/null)"; fail=1; }
-
 # RLIMIT_NPROC: the plan's exec-processes beyond the user's own count, for a user that is not
 # root (the kernel exempts root).
 cc -O2 -o /w/bin/forks /w/forks.c
@@ -129,23 +114,6 @@ if id witchyuser >/dev/null 2>&1 || useradd -M witchyuser 2>/dev/null; then
 else
   echo "FAIL could not add a user for the RLIMIT_NPROC check"; fail=1
 fi
-
-# A socket-entry server with a read file, the input, outbound Net, Exec and a writable
-# directory, per-connection entries: two connections, each from the start.
-printf 'FG' > f.txt && mkdir -p sdata
-perl -MIO::Socket::INET -e '$l = IO::Socket::INET->new(LocalAddr => "127.0.0.1:47012", Listen => 5, ReuseAddr => 1) or die; for (1..2) { $c = $l->accept; $c->read($b, 1); print $c chr(ord($b) + 1); close $c }' &
-upstream=$!
-build server
-printf 'IJ' | ./server &
-server=$!
-sleep 1
-replies=""
-for name in a b; do
-  r=$(perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new(PeerAddr => "127.0.0.1:47011") or die; print $s $ARGV[0]; local $/; print scalar <$s>' $name)
-  replies="$replies$r "
-done
-wait $server; wait $upstream
-check "$replies" "FIbh03 FIch03 " "a socket server: file and input from their start, Net, Exec, per-connection entries"
 
 provider=/awslc/lib/libaws_lc_fips_0_14_4_crypto.a
 if [ -f "$provider" ]; then

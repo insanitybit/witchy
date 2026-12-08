@@ -4354,3 +4354,27 @@ service instead of one connection. An operator restarts the service.
 Found on the way: with `--fs-bytes=unlimited` and no budget for each
 connection, the host's bounded read asked for `budget + 1` bytes, which
 wrapped to none, and every file read came back empty. It saturates now.
+
+## No supervisor (2026-12-08)
+
+`main` does not take a `Socket`: the compiler refuses it and says to take the
+`Listener` and accept from it. `[supervisor]`, the Socket entry and every
+limit for one connection (`connections`, `waiting-connections`,
+`connection-deadline-ms`, `*-per-connection`) are gone from the Wasm and the
+native grant documents, from Grimoire's `[run]` keys, and from what
+`grimoire new --service` writes. This reverses "An instance for each
+connection" (2026-11-22) and "No implicit supervisor".
+
+A native `Listener` executable has what the Socket entry had: the readiness
+line (`ready-stdout = true`, record `listen-loopback-ready-arg`), the bound
+address of a listener on port 0 on standard error, a `TlsSigner`, and a
+`LocalService` with one exchange for each accepted connection. The broker
+holds the service's stream; an exchange has 20 seconds from the accept, and a
+round trip that fails closes the stream and every later exchange is answered
+with nothing.
+
+What a service gives up is in "A service accepts its own connections". One
+more: a program that asks its `LocalService` twice for one connection ends
+the whole service, where it used to end one worker.
+
+Checked on macOS ARM64. Nothing native was run on Linux after this change.

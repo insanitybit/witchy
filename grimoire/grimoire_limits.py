@@ -21,20 +21,11 @@ RUN_LIMITS = {
     "memory-pages": ("--memory-pages", 4, 32_768, 4),
     "module-bytes": ("--module-bytes", 8, 16_777_216, 65_536),
     "fuel-per-connection": ("--fuel-per-accept", 1, 1_000_000_000_000, None),
-    "connection-deadline-ms": ("--connection-deadline-ms", 1, 600_000, 10_000),
-    # A program run once for each connection: what one connection's instance may use of each
-    # byte budget, beside the whole run's (which may then be "unlimited", `PER_CONNECTION_OWN`).
-    "net-bytes-per-connection": ("--net-bytes-per-connection", 0, BYTE_BUDGET_MOST, None),
-    "file-bytes-per-connection": ("--fs-bytes-per-connection", 0, BYTE_BUDGET_MOST, None),
-    "file-entries-per-connection": ("--fs-entries-per-connection", 0, 1_000_000, None),
-    "output-bytes-per-connection": ("--output-bytes-per-connection", 0, 268_435_456, None),
 }
-# A whole run's budget written "unlimited", and the key of each connection's own that must be
-# set beside it: a run is never without a bound on what one piece of work may use. Only in the
-# executable's own manifest (`read_limits` reads no other: a package's manifest is never a
-# run's), only for a program run once for each connection, and shown on a line of its own.
-PER_CONNECTION_OWN = {"net-bytes": "net-bytes-per-connection", "file-bytes": "file-bytes-per-connection",
-                      "file-entries": "file-entries-per-connection", "output-bytes": "output-bytes-per-connection"}
+# A whole run's budget may be written "unlimited" for a program that listens: a service runs
+# until it is stopped. Only in the executable's own manifest (`read_limits` reads no other: a
+# package's manifest is never a run's), and shown on a line of its own.
+SERVICE_UNLIMITED = ("net-bytes", "file-bytes", "file-entries", "output-bytes")
 # Standard input is a stream: `input-bytes` is a running budget, and may be "unlimited". An
 # input file is read whole before the program starts, and has the engine's 16 MiB at most.
 INPUT_FILE_MOST = 16_777_216
@@ -104,11 +95,11 @@ def read_limits(run):
         value = run.get(key, needed if key == "memory-pages" else default)
         if value is None:
             continue
-        if value == "unlimited" and (key in PER_CONNECTION_OWN or key == "input-bytes"):
+        if value == "unlimited" and (key in SERVICE_UNLIMITED or key == "input-bytes"):
             limits.append(f"{flag}=unlimited")
             continue
         if type(value) is not int or not least <= value <= most:
-            unlimited = ' or "unlimited" (for a program run once for each connection, beside [run].' + PER_CONNECTION_OWN[key] + ")" if key in PER_CONNECTION_OWN else \
+            unlimited = ' or "unlimited" (for a program that listens)' if key in SERVICE_UNLIMITED else \
                 ' or "unlimited" (standard input only)' if key == "input-bytes" else ""
             raise ProjectError(f"[run].{key} is a whole number from {least} to {most}{unlimited}")
         if key == "memory-pages" and value < needed and any(size in run for size in BUILD_SIZES):
@@ -124,15 +115,6 @@ def applicable_limits(limits, flags, run):
     not shown; set in the manifest all the same, it is refused, as a grant no parameter takes is."""
     def has(*prefixes):
         return any(flag == prefix or flag.startswith(prefix + "=") for flag in flags for prefix in prefixes)
-    # A program run once for each connection (`main(connection: Socket)`): each instance has
-    # its own count, which is `fuel-per-connection` where the manifest sets it and `fuel`
-    # otherwise, passed as the engine's `--fuel`; there is no count between accepts to set.
-    each = PER_CONNECTION in flags
-    if each:
-        if "--unmetered" in limits:
-            raise ProjectError('[run].fuel is "unmetered", and a program run once for each connection has a count for each: set fuel-per-connection (or fuel)')
-        own = next((limit.partition("=")[2] for limit in limits if limit.startswith("--fuel-per-accept=")), None)
-        limits = [f"--fuel={own}" if own is not None and limit.startswith("--fuel=") else limit for limit in limits if not limit.startswith("--fuel-per-accept=")]
     writes = "write" in next((f.partition("=")[2] for f in flags if f.startswith("--dir-rights=")), "")
     stdin = "--input-stdin" in flags
     # "unlimited", or an input past what a file may hold: refused where it does not apply,
@@ -142,21 +124,10 @@ def applicable_limits(limits, flags, run):
         key = next((key for key, (flag, *_) in RUN_LIMITS.items() if flag == name), None)
         if key == "input-bytes" and has("--input") and not stdin and (value == "unlimited" or int(value) > INPUT_FILE_MOST):
             raise ProjectError(f"[run].input-bytes = {value} is for standard input ([input] input = {{ stdin = true }}): an input file is read whole before the program starts, at most {INPUT_FILE_MOST} bytes")
-        if value == "unlimited" and key in PER_CONNECTION_OWN:
-            own = PER_CONNECTION_OWN[key]
-            # A program that listens is a service: it runs until it is stopped.
-            if not each and has("--listen"):
-                continue
-            if not each:
-                raise ProjectError(f'[run].{key} = "unlimited" is for a program that listens ([listen]): a program run once has a ceiling on every budget')
-            if own not in run:
-                raise ProjectError(f'[run].{key} = "unlimited" needs [run].{own}: with no ceiling on the run, each connection has its own')
+        # A program that listens is a service: it runs until it is stopped.
+        if value == "unlimited" and key in SERVICE_UNLIMITED and not has("--listen"):
+            raise ProjectError(f'[run].{key} = "unlimited" is for a program that listens ([listen]): a program run once has a ceiling on every budget')
     needs = {"--net-bytes": ("a [listen] grant", has("--listen")),
-             "--net-bytes-per-connection": ("a [listen] grant taken as a Socket (a program run once for each connection)", each),
-             "--fs-bytes-per-connection": ("a [dirs] grant to a program run once for each connection", each and has("--dir")),
-             "--fs-entries-per-connection": ("a [dirs] grant with the right to write to a program run once for each connection", each and writes),
-             "--output-bytes-per-connection": ("the output grant to a program run once for each connection", each and has("--output")),
-             "--connection-deadline-ms": ("a [listen] grant taken as a Socket (a program run once for each connection)", each),
              "--fuel-per-accept": ("a [listen] grant", has("--listen")),
              "--fs-bytes": ("a [dirs] or [files] grant", has("--dir", "--file")),
              "--fs-entries": ("a [dirs] grant with the right to write", has("--dir-rights")),
@@ -178,19 +149,11 @@ def applicable_limits(limits, flags, run):
     return kept
 
 
-# The compiler's flag for `main(connection: Socket)`: the engine accepts, and runs the program
-# once for each connection in a new instance.
-PER_CONNECTION = "--instance-per-connection"
-
-
 def limit_names(flags, run=None):
     """For each limit passed to the engine, what its operator calls it: the `[run]` key. The
     engine says so when the limit is reached (`--limit-name=FLAG=TEXT`), so its line names
     what can be changed in the manifest, not an engine flag the operator never wrote."""
     keys = {"--fuel": "fuel", "--deadline-ms": "deadline-ms"} | {flag: key for key, (flag, *_) in RUN_LIMITS.items()}
-    if PER_CONNECTION in flags and "fuel-per-connection" in (run or {}):
-        keys["--fuel"] = "fuel-per-connection"
-    engine_names = ("--fuel", "--fuel-per-accept", "--deadline-ms", "--net-bytes", "--fs-bytes", "--fs-entries", "--output-bytes", "--input-bytes", "--connection-deadline-ms",
-                    "--net-bytes-per-connection", "--fs-bytes-per-connection", "--fs-entries-per-connection", "--output-bytes-per-connection")
+    engine_names = ("--fuel", "--fuel-per-accept", "--deadline-ms", "--net-bytes", "--fs-bytes", "--fs-entries", "--output-bytes", "--input-bytes")
     passed = {flag.partition("=")[0] for flag in flags}
     return [f"--limit-name={name}=[run] {keys[name]}" for name in engine_names if name in passed]
