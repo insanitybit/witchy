@@ -1,0 +1,86 @@
+// A reply is an owned, bounded copy: a borrowed value is converted into it while its loan
+// lasts, and the byte limit is enforced as it is converted. A reply that would pass its
+// limit stops being ok and takes nothing more; `Result` answers by whichever arm it holds.
+import console
+import string
+import vec
+import discard_core
+import discard
+import json_typed
+import http_server
+
+type User:
+    id: U64
+    name: String
+
+impl Discard for User:
+    fn discard(self: User):
+        let User(id, name) = move self
+        name.close()
+
+impl ToJson for User:
+    fn to_json(self: &User, out: &mut JsonWriter):
+        out.begin_object()
+        out.field("id")
+        out.u64((*self).id)
+        out.field("name")
+        out.string(&(*self).name)
+        out.end_object()
+
+fn find(users: &Vec<User>, id: U64) -> Result<&User, NotFound>:
+    for user in users:
+        if user.id == id:
+            return Ok(user)
+    return Err(NotFound("no such user"))
+
+fn show(console: &Console<Write>, allocator: &Allocator, users: &Vec<User>, id: U64, limit: U64):
+    let Ok(made): Reply = Reply.new(allocator, limit) else Err(code):
+        console.line("no memory")
+        return
+    var reply = move made
+    match find(users, id):
+        Ok(user):
+            reply.json(user)
+        Err(missing):
+            reply.send(missing)
+    console.print("user ${id} within ${limit}: status ${reply.status()} bytes ${reply.len()} ok ${reply.ok()}")
+    reply.discard()
+
+fn limit(console: &Console<Write>, allocator: &Allocator):
+    let Ok(made): Reply = Reply.new(allocator, 8) else Err(code):
+        return
+    var reply = move made
+    reply.text("12345")
+    reply.text("678")
+    console.print("at the limit: bytes ${reply.len()} ok ${reply.ok()}")
+    reply.text("9")
+    reply.text("ab")
+    console.print("past it: ok ${reply.ok()}")
+    reply.discard()
+
+fn outcome(console: &Console<Write>, allocator: &Allocator, given: Result<Created<Text>, Conflict>):
+    let Ok(made): Reply = Reply.new(allocator, 64) else Err(code):
+        return
+    var reply = move made
+    reply.send(given)
+    console.print("result: status ${reply.status()} bytes ${reply.len()}")
+    reply.discard()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Vec<User> = Vec.with_capacity(&allocator, 1) else Err(code):
+        return
+    var users = move made
+    let Ok(name): String = String.from_str(&allocator, "Ada") else Err(code):
+        users.discard()
+        return
+    if let Err(back) = users.push_spare_mut(User(1, move name)):
+        back.discard()
+    show(&console, &allocator, &users, 1, 64)
+    show(&console, &allocator, &users, 2, 64)
+    // `{"id":1,"name":"Ada"}` is 21 bytes.
+    show(&console, &allocator, &users, 1, 21)
+    show(&console, &allocator, &users, 1, 20)
+    limit(&console, &allocator)
+    outcome(&console, &allocator, Ok(Created("made")))
+    outcome(&console, &allocator, Err(Conflict("taken")))
+    users.discard()

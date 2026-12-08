@@ -4098,3 +4098,37 @@ A port is disposable without pausing, so work that holds one can be dropped
 unstarted; the exchange's drain therefore polls with `pass` in the one case
 where a port outlives the group's block, which correct nesting excludes.
 
+## The HTTP server applies commands from outside the tasks (2026-12-07)
+
+`http_server.serve` is called from `main`, owns the scheduler and the task
+exchange, and steps the connection tasks itself. Applying a command is a
+plain call between two steps, so no task can run during it, and `Apply.apply`
+is not `suspends`, so an implementation that waits is refused when compiled.
+The alternative, an owner task under a group, would have made the state a
+value moved into a task and its synchrony a convention. The exchange gained
+`try_next_on`, `reply_on` and `shut_on` for an owner that is not a task.
+
+Dispatch is written by the application as the `if` chain of
+`Extract.extract` over `Route` values, with `check_routes` run at startup.
+The design's `.get(path, handler)` table needs a list of handlers of
+different types, which needs impls over type-level lists or associated
+types; the trait system has neither, and closures cannot capture generic
+values. The written chain is statically dispatched and keeps extraction in
+the connection's task, away from the state.
+
+A reply crosses the exchange as owned bytes with a status and a content
+type, since an allocation cannot hold a capability; `apply` is passed the
+allocator for the same reason. The packages are `http_server` and
+`json_typed`; `http` and `json` remain the framing and the tree. `Display`
+lives in `console`, apart from `ToJson` and `Respond`.
+
+## A native non-blocking transfer does not wait on macOS (2026-12-07)
+
+macOS waits inside `send(MSG_DONTWAIT)` on a blocking socket with a send
+timeout when part of the bytes fit, for up to the timeout. One connection
+whose peer had stopped reading held the broker, and so every connection, for
+five seconds at a time. The broker now sets `O_NONBLOCK` on the descriptor
+for the length of a `try` transfer and restores it. Linux is unchanged:
+`MSG_DONTWAIT` there does not wait. Found by the native run of the Pengi
+server test.
+

@@ -1,0 +1,59 @@
+// Routes are checked when they are made and against each other before a server starts:
+// each bad pattern has its own reason, and two routes some request would match both are
+// named by their places.
+import console
+import http_server
+
+fn code(made: Result<Route, RouteError>) -> U64:
+    match made:
+        Ok(route):
+            return 0
+        Err(error):
+            match error:
+                BadMethod:
+                    return 1
+                NoLeadingSlash:
+                    return 2
+                EmptySegment:
+                    return 3
+                BadCapture:
+                    return 4
+                DuplicateCapture:
+                    return 5
+                TooManySegments:
+                    return 6
+                BadByte:
+                    return 7
+                Ambiguous(first, second):
+                    return 8
+
+fn pair(first: Result<Route, RouteError>, second: Result<Route, RouteError>) -> U64:
+    let Ok(a): Route = first else Err(error):
+        return 900
+    let Ok(b): Route = second else Err(error):
+        return 901
+    let both: [Route; 2] = [a, b]
+    match check_routes(both.slice()):
+        Ok(fine):
+            return 0
+        Err(error):
+            match error:
+                Ambiguous(one, other):
+                    return 100 + one * 10 + other
+                _:
+                    return 902
+
+fn main(console: Console<Write>):
+    console.print("ok ${code(Route.get("/users/{id}/posts"))} ${code(Route.get("/"))}")
+    console.print("method ${code(Route.new("get", "/"))}")
+    console.print("slash ${code(Route.get("users"))}")
+    console.print("empty ${code(Route.get("/users//posts"))}")
+    console.print("capture ${code(Route.get("/users/{id"))} ${code(Route.get("/users/{}"))} ${code(Route.get("/users/a{id}"))}")
+    console.print("duplicate ${code(Route.get("/{id}/{id}"))}")
+    console.print("many ${code(Route.get("/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q"))}")
+    console.print("byte ${code(Route.get("/users?x"))}")
+    console.print("same ${pair(Route.get("/users/{id}"), Route.get("/users/{name}"))}")
+    console.print("capture over literal ${pair(Route.get("/users/{id}"), Route.get("/users/me"))}")
+    console.print("methods differ ${pair(Route.get("/users/{id}"), Route.post("/users/{id}"))}")
+    console.print("lengths differ ${pair(Route.get("/users/{id}"), Route.get("/users"))}")
+    console.print("literals differ ${pair(Route.get("/users/{id}"), Route.get("/posts/{id}"))}")

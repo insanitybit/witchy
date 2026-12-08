@@ -37,6 +37,7 @@ steps every task registered since, until all have finished.
 | `pass()` | In a task: lets every task already queued run first. |
 | `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
 | `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered until the scheduler next waits on its host, so a wait that begins in the same round still sees it. |
+| `scheduler.raise(&allocator, key)` | The same, from the code that owns the scheduler and is not one of its tasks. |
 
 Rules the scheduler keeps:
 

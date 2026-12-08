@@ -6,6 +6,6 @@
 <standard>/wasm-discard.wy: nothing ; no unchecked ; digest sha384:6d061add8d8385896a93123e6729737ce5e91b563a9e58e28928f5e3ef419bc08fa1ba23b16c38e844f1bbd34319568d
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:b16da1218ad867cf3bc6513fc8f82fee36f9d74a9025f8a2b17a90848e039b27cc0e65fdc7db38acb23ec70bfee0990d
-<standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:dc4bf38c27711c491145cdbba99b356d30239943c18cc1b4c958fc723ff5e7a60c072c206f451005b3adb4e08033edf3
+<standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:42451ddbb30a0fbb24c3aa3d9561488e0ea429c23a7a6a8976120c162ea3aab55d4573f4e4eb898b7ba8297344d55956
 @sqlite: Sqlite ; no unchecked ; digest sha384:9163e5c382011b4807298892fb2569c55b14eb9e124b6ccae5a09b45f73ecca547f89a5eab9f42788465f6f8ed0ebc33
 staging_recovery.wy: Allocator, Console<Read>, Console<Write>, Sqlite ; no unchecked ; digest sha384:362bb02cfdd6fbf8cbc9cb20cd803f0d439179f8eaddd556581abf87bc39fdcb72cc695b26507a6a06d4e62243c80453

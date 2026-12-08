@@ -405,6 +405,35 @@ impl Console<Write>:
     pub fn write_format<F: Format>(console: &Console<Write>, message: F):
         message.write_to(console)
 
+// A value that writes itself on a console through a reference: what a type that owns
+// something (a record holding a `String`) implements, since `Show` takes its value. How a
+// value reads here is its own choice, apart from its JSON (`ToJson`) and from how it answers
+// an HTTP request (`Respond`).
+pub trait Display:
+    fn display(self: &Self, console: &Console<Write>)
+
+impl Display for U64:
+    fn display(self: &U64, console: &Console<Write>):
+        console.write_u64(*self)
+
+impl Display for Bool:
+    fn display(self: &Bool, console: &Console<Write>):
+        (*self).show_on(console)
+
+impl Display for String:
+    fn display(self: &String, console: &Console<Write>):
+        console.write_string(self)
+
+impl Console<Write>:
+    // One value, lent, by its `Display`: `console.display(&user)`.
+    pub fn display<T: Any + Display>(console: &Console<Write>, value: &T):
+        value.display(console)
+
+    // The same and the end of the line: `console.println(&user)`.
+    pub fn println<T: Any + Display>(console: &Console<Write>, value: &T):
+        value.display(console)
+        console.print_byte(10)
+
 impl String:
     // Appends a format's text. Err(1): no room (part may have been added).
     pub fn push_format<F: Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>:

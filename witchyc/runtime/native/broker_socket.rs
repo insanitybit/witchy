@@ -534,6 +534,8 @@ pub(super) fn witchy_broker_stream_request(
     const DONTWAIT: c_int = 0x80;
     #[cfg(target_os = "linux")]
     const DONTWAIT: c_int = 0x40;
+    #[cfg(target_os = "macos")]
+    const NONBLOCK: c_int = 4;
     let mut stream = *slot;
     let accepting = matches!(operation, 5 | 6);
     let opening = operation == 1 || accepting;
@@ -590,7 +592,19 @@ pub(super) fn witchy_broker_stream_request(
             if count == 0 && operation != 3 {
                 (0, 0)
             } else {
-                loop {
+                // macOS waits in a `MSG_DONTWAIT` send on a blocking socket when some of the
+                // bytes fit and the rest do not, for as long as the send timeout: one
+                // connection whose peer stopped reading held every other one up. The
+                // descriptor is made non-blocking for the length of a `try` transfer.
+                #[cfg(target_os = "macos")]
+                let restore = if matches!(operation, 7 | 8) {
+                    let flags = sys::status_flags(stream);
+                    (flags >= 0 && sys::set_status_flags(stream, flags | NONBLOCK) >= 0)
+                        .then_some(flags)
+                } else {
+                    None
+                };
+                let outcome = loop {
                     // The first check keeps `count` within the scratch.
                     let result = match operation {
                         2 => sys::send(stream, &bytes[..count], 0),
@@ -617,7 +631,12 @@ pub(super) fn witchy_broker_stream_request(
                         },
                         0,
                     );
+                };
+                #[cfg(target_os = "macos")]
+                if let Some(flags) = restore {
+                    sys::set_status_flags(stream, flags);
                 }
+                outcome
             }
         }
         _ => return false,

@@ -1,0 +1,25 @@
+// Refused: `apply` holds the server's state and runs to its end without another task
+// between. It is not `suspends`, so it cannot wait, and a state that waited would be seen
+// half changed.
+import tasks
+import discard_core
+import http_server
+
+type Command:
+    Tick
+
+impl Discard for Command:
+    fn discard(self: Command):
+        return
+
+type Counter:
+    ticks: U64
+
+impl Apply<Command> for Counter:
+    fn apply(self: &mut Counter, command: Command, reply: &mut Reply, allocator: &Allocator):
+        (*self).ticks += 1
+        pause(0)
+        reply.number((*self).ticks)
+
+fn main(allocator: Allocator):
+    let x = 1

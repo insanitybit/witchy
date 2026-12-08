@@ -1,0 +1,291 @@
+// Typed JSON: a program's own types written as JSON and read back
+// (`import json_typed`, docs/wasm-json.md).
+//
+//     impl ToJson for User:
+//         fn to_json(self: &User, out: &mut JsonWriter):
+//             out.begin_object()
+//             out.field("id")
+//             out.u64((*self).id)
+//             out.field("name")
+//             out.string(&(*self).name)
+//             out.end_object()
+//
+//     impl FromJson for User:
+//         fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
+//             let id = field_u64(value, "id")?
+//             let name = field_string(value, "name", allocator)?
+//             return Ok(User(id, move name))
+//
+//     let text = to_json_text(&user, &allocator, 4096)?
+//     let user: User = from_json_text(&text, &allocator)?
+//
+// A writer holds no more than the bytes it was made for: what would pass that is not
+// written, and the writer says so when it is finished. Writing JSON, showing a value on a
+// console (`Show`) and answering an HTTP request with one (`Respond`) are separate traits: a
+// type chooses each on its own.
+import "wasm-string.wy"
+import "wasm-text.wy"
+import "wasm-vec.wy"
+import "wasm-json.wy"
+import "wasm-json-strings.wy"
+import "wasm-json-tree.wy"
+import "wasm-discard-core.wy"
+import "wasm-tasks.wy"
+
+// Why a value was not written.
+pub type JsonWriteError:
+    // No memory for the text.
+    WriteNoMemory
+    // The text would be longer than the writer holds.
+    WriteTooLarge
+
+// Why a value was not read.
+pub type JsonError:
+    // The text is not JSON: the parser's code (docs/wasm-json.md).
+    Malformed(U64)
+    // An object has no member of this name.
+    Missing(Text)
+    // A value is not of the kind wanted here.
+    WrongKind(Text)
+    // No memory for what the value holds.
+    ReadNoMemory
+
+// Compact JSON text of bounded length, built a value at a time.
+pub sealed type JsonWriter:
+    text: String
+    allocator: Allocator
+    limit: U64
+    // 0 while all was written; 1 no memory; 2 over the limit.
+    failed: U64
+    // Whether the next member or element is the first of its object or array.
+    first: Bool
+
+pub trait ToJson:
+    fn to_json(self: &Self, out: &mut JsonWriter)
+
+pub trait FromJson:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<Self, JsonError>
+
+impl JsonWriter:
+    // A writer that holds up to `limit` bytes. Err: no memory.
+    pub fn new(allocator: &Allocator, limit: U64) -> Result<JsonWriter, JsonWriteError>:
+        let Ok(text): String = String.new(allocator) else Err(code):
+            return Err(WriteNoMemory)
+        return Ok(JsonWriter(move text, allocator.share(), limit, 0, true))
+
+    // How many bytes it holds.
+    pub fn len(self: &JsonWriter) -> U64:
+        return (*self).text.byte_len()
+
+    // Whether everything asked of it so far was written.
+    pub fn ok(self: &JsonWriter) -> Bool:
+        return (*self).failed == 0
+
+    // The text, or why it is not all there.
+    pub fn finish(self: JsonWriter) -> Result<String, JsonWriteError>:
+        let JsonWriter(text, allocator, limit, failed, first) = move self
+        if failed == 0:
+            return Ok(move text)
+        text.close()
+        if failed == 1:
+            return Err(WriteNoMemory)
+        return Err(WriteTooLarge)
+
+    // Whether `more` bytes fit: marks the writer when they do not.
+    fn room(self: &mut JsonWriter, more: U64) -> Bool:
+        if (*self).failed != 0:
+            return false
+        let used = (*self).text.byte_len()
+        if used > (*self).limit || more > (*self).limit - used:
+            (*self).failed = 2
+            return false
+        return true
+
+    fn raw(self: &mut JsonWriter, source: &str):
+        if !(*self).room(source.byte_len()):
+            return
+        if let Err(_) = (*self).text.push_text(&(*self).allocator, source):
+            (*self).failed = 1
+
+    pub fn null(self: &mut JsonWriter):
+        (*self).raw("null")
+        (*self).first = false
+
+    pub fn boolean(self: &mut JsonWriter, value: Bool):
+        if value:
+            (*self).raw("true")
+        else:
+            (*self).raw("false")
+        (*self).first = false
+
+    pub fn u64(self: &mut JsonWriter, value: U64):
+        var digits: U64 = 1
+        var rest = value / 10
+        while rest > 0:
+            digits += 1
+            rest = rest / 10
+        if (*self).room(digits):
+            if let Err(_) = (*self).text.push_decimal(&(*self).allocator, value):
+                (*self).failed = 1
+        (*self).first = false
+
+    // A quoted string, escaped as JSON requires.
+    pub fn string(self: &mut JsonWriter, value: &String):
+        // Before writing: every byte may become a six-byte escape at most.
+        let most = value.byte_len() * 6 + 2
+        if (*self).failed == 0:
+            let used = (*self).text.byte_len()
+            if used + most <= (*self).limit:
+                if let Err(_) = append_json_string(&mut (*self).text, &(*self).allocator, value, JsonUtf8):
+                    (*self).failed = 1
+            else:
+                // Written, then measured: over the limit it is taken back.
+                match append_json_string(&mut (*self).text, &(*self).allocator, value, JsonUtf8):
+                    Ok:
+                        if (*self).text.byte_len() > (*self).limit:
+                            (*self).text.cut(used)
+                            (*self).failed = 2
+                    Err(code):
+                        (*self).failed = 1
+        (*self).first = false
+
+    // A quoted string from text in the program.
+    pub fn text(self: &mut JsonWriter, value: &str):
+        if (*self).failed == 0:
+            match String.from_str(&(*self).allocator, value):
+                Ok(owned):
+                    (*self).string(&owned)
+                    owned.close()
+                Err(code):
+                    (*self).failed = 1
+        (*self).first = false
+
+    pub fn begin_object(self: &mut JsonWriter):
+        (*self).raw("{")
+        (*self).first = true
+
+    // The name of the next member of the object being written; its value follows.
+    pub fn field(self: &mut JsonWriter, name: &str):
+        if !(*self).first:
+            (*self).raw(",")
+        (*self).text(name)
+        (*self).raw(":")
+        (*self).first = true
+
+    pub fn end_object(self: &mut JsonWriter):
+        (*self).raw("}")
+        (*self).first = false
+
+    pub fn begin_array(self: &mut JsonWriter):
+        (*self).raw("[")
+        (*self).first = true
+
+    // Before each element of the array being written.
+    pub fn element(self: &mut JsonWriter):
+        if !(*self).first:
+            (*self).raw(",")
+        (*self).first = true
+
+    pub fn end_array(self: &mut JsonWriter):
+        (*self).raw("]")
+        (*self).first = false
+
+    // A value by its `ToJson`.
+    pub fn value<T: Any + ToJson>(self: &mut JsonWriter, value: &T):
+        value.to_json(self)
+        (*self).first = false
+
+impl ToJson for U64:
+    fn to_json(self: &U64, out: &mut JsonWriter):
+        out.u64(*self)
+
+impl ToJson for Bool:
+    fn to_json(self: &Bool, out: &mut JsonWriter):
+        out.boolean(*self)
+
+impl ToJson for String:
+    fn to_json(self: &String, out: &mut JsonWriter):
+        out.string(self)
+
+impl FromJson for U64:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<U64, JsonError>:
+        match value:
+            Whole(number):
+                return Ok(*number)
+            _:
+                return Err(WrongKind("a whole number"))
+
+impl FromJson for Bool:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<Bool, JsonError>:
+        match value:
+            Boolean(flag):
+                return Ok(*flag)
+            _:
+                return Err(WrongKind("true or false"))
+
+impl FromJson for String:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<String, JsonError>:
+        match value:
+            Str(text):
+                match String.from_str(allocator, text.as_str()):
+                    Ok(copy):
+                        return Ok(move copy)
+                    Err(code):
+                        return Err(ReadNoMemory)
+            _:
+                return Err(WrongKind("a string"))
+
+// The member `name` of an object.
+pub fn field(value: &Json, name: Text) -> Result<&Json, JsonError>:
+    match value.field(name.as_str()):
+        Ok(found):
+            return Ok(found)
+        Err(code):
+            if code == 1:
+                return Err(WrongKind("an object"))
+            return Err(Missing(name))
+
+// A member that is a whole number.
+pub fn field_u64(value: &Json, name: Text) -> Result<U64, JsonError>:
+    let found = field(value, name)?
+    match found:
+        Whole(number):
+            return Ok(*number)
+        _:
+            return Err(WrongKind(name))
+
+// A member that is `true` or `false`.
+pub fn field_bool(value: &Json, name: Text) -> Result<Bool, JsonError>:
+    let found = field(value, name)?
+    match found:
+        Boolean(flag):
+            return Ok(*flag)
+        _:
+            return Err(WrongKind(name))
+
+// A member that is a string, copied.
+pub fn field_string(value: &Json, name: Text, allocator: &Allocator) -> Result<String, JsonError>:
+    let found = field(value, name)?
+    match found:
+        Str(text):
+            match String.from_str(allocator, text.as_str()):
+                Ok(copy):
+                    return Ok(move copy)
+                Err(code):
+                    return Err(ReadNoMemory)
+        _:
+            return Err(WrongKind(name))
+
+// The compact JSON text of `value`, of at most `limit` bytes.
+pub fn to_json_text<T: Any + ToJson>(value: &T, allocator: &Allocator, limit: U64) -> Result<String, JsonWriteError>:
+    var out = JsonWriter.new(allocator, limit)?
+    value.to_json(&mut out)
+    return out.finish()
+
+// A value read from JSON text.
+pub fn from_json_text<T: Any + FromJson>(text: &String, allocator: &Allocator) -> Result<T, JsonError>:
+    let Ok(document): Json = json_tree(text, allocator) else Err(code):
+        return Err(Malformed(code))
+    let read: Result<T, JsonError> = FromJson.from_json(&document, allocator)
+    document.discard()
+    return move read

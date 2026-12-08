@@ -25,4 +25,4 @@ tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd90239917
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:d2b03f9e6c0475c5ee5d3d8a014d3a66916e857a2eb4a97341fb035aff82b82b6c6c226c123dda7381413cc67bb3d717
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:d02c75c371dcf813db9e86464e301fd457743262349e4c24e83fd5c860c24686e9bc87eb149c7bbe43a85d23aa6f1416
 tls_prepare_native.wy: Allocator, Args, Clock, Console<Read>, Console<Write>, File<Read>, Stderr, TlsSigner ; no unchecked ; digest sha384:4e14c78a48f39cf9c54456ae760be6f49f993af1837d03f9c543ee81885d4f30da19ad75a1e6ce4b1104f4179c3a0be3
-<standard>/wasm-console.wy: Console<Read> ; no unchecked ; digest sha384:dc4bf38c27711c491145cdbba99b356d30239943c18cc1b4c958fc723ff5e7a60c072c206f451005b3adb4e08033edf3
+<standard>/wasm-console.wy: Console<Read> ; no unchecked ; digest sha384:42451ddbb30a0fbb24c3aa3d9561488e0ea429c23a7a6a8976120c162ea3aab55d4573f4e4eb898b7ba8297344d55956

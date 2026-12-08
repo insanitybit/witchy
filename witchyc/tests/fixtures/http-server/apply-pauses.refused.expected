@@ -1,0 +1,1 @@
+`Counter.apply` may pause, but `Apply.apply` does not allow its implementations to

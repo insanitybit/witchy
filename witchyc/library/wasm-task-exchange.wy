@@ -336,26 +336,48 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
     // The next command, if one waits: the one handed over first. A command whose task has
     // gone is disposed of here, unapplied, and the one after it is looked at.
     pub fn try_next(exchange: &mut Exchange<C, R>) -> Result<Option<(Ticket, C)>, TakeError> suspends:
+        var freed = false
+        let found = (*exchange).take(&mut freed)
+        if freed:
+            if let Err(_) = raise((*exchange).request, room_key((*exchange).desk)):
+                match move found:
+                    Some(pair):
+                        let (ticket, command) = move pair
+                        command.discard()
+                        return Err(Unscheduled)
+                    None:
+                        return Err(Unscheduled)
+        return Ok(move found)
+
+    // `try_next` for an owner that is not a task but the code stepping them: it holds the
+    // scheduler itself.
+    pub fn try_next_on(exchange: &mut Exchange<C, R>, scheduler: &mut Scheduler, allocator: &Allocator) -> Option<(Ticket, C)>:
+        var freed = false
+        let found = (*exchange).take(&mut freed)
+        if freed:
+            scheduler.raise(allocator, room_key((*exchange).desk))
+        return move found
+
+    fn take(exchange: &mut Exchange<C, R>, freed: &mut Bool) -> Option<(Ticket, C)>:
         let desk = (*exchange).desk
         let count = desk_capacity(desk)
         while true:
             let slot = desk_first(desk)
             if slot == count:
-                return Ok(None)
+                return None
             let taken = cell_take(desk_get(desk, slot, COMMAND), (*exchange).commands)
             if desk_get(desk, slot, STATE) == WITHDRAWN:
                 taken.discard()
                 desk_free(desk, slot)
-                if let Err(_) = raise((*exchange).request, room_key(desk)):
-                    return Err(Unscheduled)
+                *freed = true
             else:
                 match move taken:
                     Some(command):
                         desk_set(desk, slot, STATE, TAKEN)
-                        return Ok(Some((Ticket(slot, desk_get(desk, slot, GENERATION)), move command)))
+                        return Some((Ticket(slot, desk_get(desk, slot, GENERATION)), move command))
                     None:
                         unreachable
-        return Ok(None)
+        return None
 
     // Waits for the next command and takes it. Err(Stopped): the task waiting was told to stop.
     pub fn next(exchange: &mut Exchange<C, R>) -> Result<(Ticket, C), TakeError> suspends:
@@ -371,28 +393,62 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
     // Answers the request a ticket names. If its task has gone, or the ticket names a
     // request that has ended, the reply is disposed of here.
     pub fn reply(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) suspends:
+        let key = (*exchange).answer(ticket, move reply)
+        if key != 0:
+            let raised = raise((*exchange).request, key)
+
+    // `reply` for an owner that is the code stepping the tasks.
+    pub fn reply_on(exchange: &mut Exchange<C, R>, scheduler: &mut Scheduler, allocator: &Allocator, ticket: Ticket, reply: R):
+        let key = (*exchange).answer(ticket, move reply)
+        if key != 0:
+            scheduler.raise(allocator, key)
+
+    // Places or disposes of a reply: the signal to raise, or 0 for none.
+    fn answer(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) -> U64:
         let desk = (*exchange).desk
         if ticket.slot >= desk_capacity(desk) || desk_get(desk, ticket.slot, GENERATION) != ticket.generation:
             reply.discard()
-            return
+            return 0
         let state = desk_get(desk, ticket.slot, STATE)
         if state == TAKEN:
             cell_put(desk_get(desk, ticket.slot, REPLY), move reply)
             desk_set(desk, ticket.slot, STATE, REPLIED)
-            let raised = raise((*exchange).request, desk_get(desk, ticket.slot, COMMAND))
-            return
+            return desk_get(desk, ticket.slot, COMMAND)
         reply.discard()
         if state == ABANDONED:
             desk_free(desk, ticket.slot)
-            let raised = raise((*exchange).request, room_key(desk))
+            return room_key(desk)
+        return 0
 
     // Stops taking commands: every call from now on fails `Closed`, every command still
     // waiting is disposed of unapplied (`Dropped`), and a request already taken is left
     // unanswered (`Dropped`).
     pub fn shut(exchange: &mut Exchange<C, R>) suspends:
         let desk = (*exchange).desk
-        if !desk_open(desk):
+        if !(*exchange).shut_slots():
             return
+        var slot: U64 = 0
+        while slot < desk_capacity(desk):
+            let raised = raise((*exchange).request, desk_get(desk, slot, COMMAND))
+            slot += 1
+        let raised = raise((*exchange).request, room_key(desk))
+
+    // `shut` for an owner that is the code stepping the tasks.
+    pub fn shut_on(exchange: &mut Exchange<C, R>, scheduler: &mut Scheduler, allocator: &Allocator):
+        let desk = (*exchange).desk
+        if !(*exchange).shut_slots():
+            return
+        var slot: U64 = 0
+        while slot < desk_capacity(desk):
+            scheduler.raise(allocator, desk_get(desk, slot, COMMAND))
+            slot += 1
+        scheduler.raise(allocator, room_key(desk))
+
+    // Marks the exchange shut and settles every slot: false when it had shut already.
+    fn shut_slots(exchange: &mut Exchange<C, R>) -> Bool:
+        let desk = (*exchange).desk
+        if !desk_open(desk):
+            return false
         desk_shut(desk)
         let count = desk_capacity(desk)
         var slot: U64 = 0
@@ -403,11 +459,10 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                 waiting.discard()
             if state == QUEUED || state == TAKEN:
                 desk_set(desk, slot, STATE, SHUT)
-                let raised = raise((*exchange).request, desk_get(desk, slot, COMMAND))
             if state == WITHDRAWN || state == ABANDONED:
                 desk_free(desk, slot)
             slot += 1
-        let raised = raise((*exchange).request, room_key(desk))
+        return true
 
     // Gives back an exchange that has shut, with no port open and no request held.
     // Err(the exchange) otherwise.

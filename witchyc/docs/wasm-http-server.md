@@ -1,0 +1,183 @@
+# HTTP server
+
+An HTTP/1.1 server over a granted `Listener`. `import http_server`. One piece of state is
+owned by the code that calls `serve`. Each connection is a task that reads a request,
+makes an owned command from it, hands the command over, and writes the owned reply it
+gets back. The state is never lent to a task, and nothing runs while a command is applied
+to it. Working programs: [`examples/pengi/pengi.wy`](../examples/pengi/pengi.wy) and
+[`examples/http/users.wy`](../examples/http/users.wy).
+
+```
+type Command:
+    Show(U64)
+    Add(NewUser)
+
+impl Extract<Command> for Routes:            // in the connection's task
+    fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Command, Direct>:
+        if (*self).show.matches(request):
+            let id: U64 = request.param(&(*self).show, "id", allocator)?
+            return Ok(Show(id))
+        if (*self).add.matches(request):
+            let new: NewUser = request.json(allocator)?
+            return Ok(Add(move new))
+        return Err(not_found())
+
+impl Apply<Command> for Store:               // in `serve`, with the state lent
+    fn apply(self: &mut Store, command: Command, reply: &mut Reply, allocator: &Allocator):
+        match move command:
+            Show(id):
+                match find(&(*self).users, id):      // Result<&User, NotFound>
+                    Ok(user):
+                        reply.json(user)             // copied while the loan lasts
+                    Err(missing):
+                        reply.send(missing)
+            ...
+
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
+    ...
+    var state = Store.new(&allocator)?               // made once
+    let served = serve(&listener, &allocator, &clock, routes, &mut state, limits())
+```
+
+## The three phases of an exchange
+
+1. **Read and extract, in the connection's task.** The task reads what the socket has
+   without blocking, pauses until there is more, and feeds the bytes to the incremental
+   request framing of [HTTP](wasm-http.md). When a request is whole, `extract` makes an
+   owned command from it. `Err(Direct)` is an answer given on the spot: a refusal (400,
+   404, 405) or a route that needs no state. Such a request never reaches the state.
+2. **Apply, in `serve`.** `serve` steps the tasks and is not one. It takes commands one
+   at a time, in the order they were handed over, and calls `apply` with the state. `apply`
+   is not `suspends`: an implementation that pauses is refused at compile time, so the
+   state is never seen half changed. `apply` has no socket. Its `Reply` is owned text
+   with a byte limit.
+3. **Write, in the connection's task.** The task writes the reply, pausing while the
+   socket takes no more.
+
+A client that is slow to send or slow to read holds up its own task and nothing else.
+
+## Requests
+
+`Route.get("/users/{id}")`, `.post`, `.put`, `.delete`, or `Route.new(method, pattern)`
+makes a route. A `{name}` stands for one whole segment. A pattern is checked when the
+route is made (`RouteError`), and `check_routes(&[Route])` refuses two routes that some
+request would match both, naming their places: call it once at startup.
+
+`route.matches(&request)` compares the method and the path's segments. The query is not
+part of the path. Dispatch is the `if` chain in `extract`, in the order written: it is
+ordinary code, statically dispatched, and the compiler checks that every route's command
+is handled by `apply`'s `match`.
+
+| Call | Gives |
+| --- | --- |
+| `request.param(&route, "id", allocator)` | The segment at `{id}`, percent-decoded and converted by `PathParam`. `Err`: a 400 `Direct`. |
+| `request.json(allocator)` | The body, parsed and converted by `FromJson` ([JSON](wasm-json.md)). `Err`: a 400 `Direct`, or 503 with no memory. |
+| `request.method()`, `target()`, `path()`, `query()`, `header(name)`, `body()` | Spans of the request, valid while `extract` runs. |
+
+`PathParam` is implemented for `U64` (decimal digits only, no overflow) and `String`
+(UTF-8). A program implements it for its own types: `from_segment(segment, allocator) ->
+Result<Self, ()>`. A percent sign not followed by two hex digits is a 400.
+
+A command is owned: it holds nothing of the request's buffers. It implements `Discard`,
+which runs when a command is withdrawn before it is applied.
+
+## Replies
+
+`apply` writes its answer into `reply`:
+
+| Call | Effect |
+| --- | --- |
+| `reply.text(&str)`, `reply.string(&String)`, `reply.number(U64)` | Appends to the body. |
+| `reply.json(&value)` | Appends the value's JSON by `ToJson`, and sets `application/json`. |
+| `reply.send(value)` | Answers with an owned value by `Respond`. |
+| `reply.set_status(code)`, `reply.set_kind(text)` | The status (200 unless set) and content type. |
+| `reply.stop_server()` | `serve` returns once this reply is on its way. |
+| `reply.ok()`, `reply.len()`, `reply.status()` | What it holds so far. |
+
+`Respond` is implemented for `Text`, `String`, `Direct`, `JsonBody<T>`, `NotFound`,
+`BadRequest`, `Conflict`, `Created<T>` and `Result<T, E>`, which answers by whichever arm
+it holds. A program implements it for its own types.
+
+`Respond`, `ToJson` and `Display` ([console](wasm-console.md)) are three traits. A type
+chooses each on its own: how it prints is not its JSON, and neither is its HTTP answer.
+
+**Borrowed results.** A function may return a reference into the state, such as
+`Result<&User, NotFound>`. `reply.json(user)` copies it into the reply while the loan
+lasts. Nothing borrowed leaves `apply`: the borrow checker ends the loan with the
+`match`, and a `Reply` holds only owned bytes.
+
+**The byte limit.** A reply holds at most `Limits.reply_bytes`. The limit is enforced as
+the value is converted, not afterwards: a write that would pass it is not made, the reply
+becomes a 500 with an empty body, and later writes do nothing. A string is the one value
+written before it is measured, since its escaped length is not known beforehand; it is
+taken back if it passed the limit. No memory for the reply is a 503.
+
+## Limits
+
+`limits()` gives the defaults; set fields to change them.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `connections` | 64 | Connections served at once. One more is answered 503 and closed. |
+| `queue` | 16 | Commands waiting for the state. One more waits in its task. |
+| `head_bytes` | 8192 | Longest request head (431 past it). |
+| `body_bytes` | 65536 | Longest request body (413 past it). |
+| `reply_bytes` | 65536 | Longest reply body (500 past it). |
+| `exchange_ms` | 10000 | Time to send a request and take its answer, and the idle time between requests. |
+| `stack_bytes` | 32768 | Each connection task's stack. |
+| `requests` | 0 | Stop after this many commands; 0 for no such limit. |
+
+A connection holds `stack_bytes + head_bytes + body_bytes` while it is open, and its
+reply while one is being written. A Wasm module's heap is fixed when it is built
+(`--heap-pages=N`, 64 KiB each; the default of three holds one default connection), so
+size it for `connections` times that. A connection with no memory for its buffers is
+answered 503 and closed.
+
+What a connection is answered without `extract`:
+
+| Status | When |
+| --- | --- |
+| 400 | The request is malformed, or the other side closed in the middle of it. |
+| 408 | The request was begun and not finished within `exchange_ms`. |
+| 413, 431 | The body or the head passed its limit. |
+| 417, 501 | An `Expect` or a transfer coding the framing does not support. |
+| 421 | The `Host` is not the address the connection was accepted on. |
+| 503 | Past `connections`, no memory, or the server is stopping. |
+
+HTTP/1.1 connections are kept open between requests unless either side says `close`;
+requests sent together on one connection are answered in order.
+
+## Requests, cancellation and stopping
+
+A command in the queue is a slot and a generation of the [task exchange](wasm-task-exchange.md).
+A connection that ends while its command waits withdraws it: the command is discarded
+when `serve` reaches it and is not applied. Once `apply` has run, a reply whose
+connection has gone is discarded. A late reply never reaches a later request in the same
+slot.
+
+`serve` returns when `apply` calls `reply.stop_server()` or `Limits.requests` is
+reached. No more commands are taken; requests in flight are answered 503; connections
+have the rest of `exchange_ms` to finish writing, and are then cancelled. Every task has
+ended and every buffer is returned before `serve` returns `Served`: commands applied,
+connections accepted and refused, and requests answered.
+
+`serve` must be called from code that is not a task (`ServeInsideTask`), such as `main`.
+
+## What is not here
+
+- **A route table of handlers.** The design sketches `.get(path, handler)`. A list of
+  handlers of different types needs trait impls over type-level lists, which the trait
+  system does not have. Routes are values and dispatch is written in `extract`.
+- **State that holds a capability.** A type argument cannot hold a capability, so a
+  state type cannot hold an `Allocator`; `apply` is given one.
+- **Streaming bodies, chunked replies and TLS.** A reply is whole before it is written.
+  TLS serving is [`wasm-tls`](wasm-tls.md).
+
+## Tests
+
+`tests/http_server/run.py [--native]` drives both examples over loopback on Wasmtime or
+as a native executable: one client stalled in the middle of a request, one that does not
+read a multi-megabyte answer, and a third served meanwhile that sees the shared state;
+typed path and JSON extraction; refusals that never reach the state; the reply limit.
+`tests/fixtures/http-server/` covers route checks, bounded replies, and the refusal of an
+`apply` that pauses.

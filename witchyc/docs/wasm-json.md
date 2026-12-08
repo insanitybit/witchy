@@ -97,3 +97,41 @@ Use the ordinary `json_tree` when the source member order matters.
 The sorted parser leaves number representation and output escaping to
 the serializer. Coven uses it before producing its protocol-specific
 signature bytes.
+
+## Typed values
+
+`import json_typed` converts a program's own types to and from JSON through two traits.
+
+```
+impl ToJson for User:
+    fn to_json(self: &User, out: &mut JsonWriter):
+        out.begin_object()
+        out.field("id")
+        out.u64((*self).id)
+        out.field("name")
+        out.string(&(*self).name)
+        out.end_object()
+
+impl FromJson for User:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<User, JsonError>:
+        let id = field_u64(value, "id")?
+        let name = field_string(value, "name", allocator)?
+        return Ok(User(id, move name))
+
+let text = to_json_text(&user, &allocator, 4096)?          // Result<String, JsonWriteError>
+let back: Result<User, JsonError> = from_json_text(&text, &allocator)
+```
+
+A `JsonWriter` is bounded: `JsonWriter.new(&allocator, limit)` holds at most `limit`
+bytes. A write that would pass the limit is not made and marks the writer; `finish()`
+then gives `Err(WriteTooLarge)` and no partial text (`WriteNoMemory` when the allocator
+refused). Its calls are `null`, `boolean`, `u64`, `string`, `text`, `begin_object`,
+`field`, `end_object`, `begin_array`, `element`, `end_array`, and `value(&T)` for a
+nested `ToJson`. Commas are placed by `field` and `element`.
+
+`from_json` reads a parsed `Json` tree. `field`, `field_u64`, `field_bool` and
+`field_string` read an object's members. `JsonError` tells apart text that is not JSON
+(`Malformed(code)`), a missing member (`Missing(name)`), a member of another kind
+(`WrongKind(name)`) and no memory (`ReadNoMemory`). `U64`, `Bool` and `String` implement
+both traits. Fixture: `json/typed.wy`. The [HTTP server](wasm-http-server.md) uses these
+for request bodies and replies.

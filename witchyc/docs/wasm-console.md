@@ -166,6 +166,24 @@ Input is one file or the launch's standard input, read whole before the program 
 interactive input, and no command-line arguments (design: docs/decisions.md, 2026-11-22; files a program names go through
 `Dir` and `File`: docs/wasm-files.md). `write_u64` writes a number without a newline.
 
+## `Display`: a program's own value on the console
+
+```
+impl Display for User:
+    fn display(self: &User, console: &Console<Write>):
+        console.write("user #")
+        console.write_u64((*self).id)
+
+console.println(&user)        // the value and a newline
+console.display(&user)        // the value alone
+```
+
+`Display` takes the value by reference, so a type that owns something (a `String` field)
+can be shown; `Show`, below, is for copied values inside interpolated text. `U64`, `Bool`
+and `String` implement it. It is separate from `ToJson` ([JSON](wasm-json.md)) and from
+`Respond` ([HTTP server](wasm-http-server.md)): a type picks how it prints, how it is
+encoded and how it answers a request independently. Fixture: `json/typed.wy`.
+
 ## Interpolated text: a value
 
 ```

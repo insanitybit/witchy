@@ -1,0 +1,8 @@
+user 1 within 64: status 200 bytes 21 ok true
+user 2 within 64: status 404 bytes 12 ok true
+user 1 within 21: status 200 bytes 21 ok true
+user 1 within 20: status 500 bytes 0 ok false
+at the limit: bytes 8 ok true
+past it: ok false
+result: status 201 bytes 4
+result: status 409 bytes 5

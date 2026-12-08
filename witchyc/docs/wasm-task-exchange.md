@@ -43,6 +43,22 @@ inside the exchange's, and has drained before the exchange does.
 | `desk.len()`, `desk.capacity()`, `desk.ports()` | Requests held, the most it holds, and ports open. |
 | `desk.close()` | Gives back an exchange that has shut, with no port open and no request held; `Err(the exchange)` otherwise. |
 
+### An owner that is not a task
+
+`desk.next`, `reply` and `shut` are for an owner that is itself a task of the scheduler.
+An owner that steps the scheduler from outside, as `main` or the
+[HTTP server](wasm-http-server.md) does, uses the forms that take it:
+
+| | |
+| --- | --- |
+| `desk.try_next_on(&mut scheduler, &allocator)` | The next command, or `None`. Wakes a task that waited for room. |
+| `desk.reply_on(&mut scheduler, &allocator, ticket, reply)` | Answers, and wakes the task that asked. |
+| `desk.shut_on(&mut scheduler, &allocator)` | Stops taking commands, and wakes every task that waits. |
+
+Between two of these calls no task runs: the owner decides when tasks step
+(`scheduler.step_ready`), so applying a command to its state is synchronous by
+construction.
+
 ## A task's end
 
 | | |

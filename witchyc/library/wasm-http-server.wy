@@ -1,0 +1,991 @@
+// An HTTP/1.1 server over a granted listener (`import http_server`,
+// docs/wasm-http-server.md).
+//
+//     type Command:
+//         ShowUser(UserId)
+//
+//     impl Extract<Command> for Routes:           // in the connection's task
+//         fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Command, Direct>:
+//             if (*self).show.matches(request):
+//                 return Ok(ShowUser(request.param(&(*self).show, "id", allocator)?))
+//             return Err(not_found())
+//
+//     impl Apply<Command> for Api:                // in `serve`, with the state lent
+//         fn apply(self: &mut Api, command: Command, reply: &mut Reply, allocator: &Allocator):
+//             match move command:
+//                 ShowUser(id):
+//                     reply.send(show_user(id, &(*self).users))
+//
+//     fn main(listener: Listener, allocator: Allocator, clock: Clock):
+//         ...
+//         let served = serve(&listener, &allocator, &clock, routes, &mut api, limits())
+//
+// One exchange has three phases. The connection's task reads and frames the request, a
+// pause at a time, and extracts an owned command from it; a request it cannot make a
+// command of is answered there and never reaches the state. `serve`, which steps the tasks
+// and is not one, takes commands one at a time in the order they were handed over and
+// applies each to the state: `apply` has no socket, runs to its end with nothing else
+// running, and its reply is owned text of bounded length. The task then writes the reply.
+// Nothing borrowed from the state reaches a task: what `apply` reads from the state is
+// written into the reply before `apply` returns.
+//
+// A connection that is slow to send or slow to read holds up only its own task, and is
+// closed at its time limit. Connections past the limit are refused, and commands past the
+// queue's wait for room in their tasks.
+import "wasm-vec.wy"
+import "wasm-string.wy"
+import "wasm-text.wy"
+import "wasm-span.wy"
+import "wasm-option.wy"
+import "wasm-net.wy"
+import "wasm-tasks.wy"
+import "wasm-scheduler.wy"
+import "wasm-task-exchange.wy"
+import "wasm-http-head.wy"
+import "wasm-http.wy"
+import "wasm-http-framing.wy"
+import "wasm-json-tree.wy"
+import "wasm-json-typed.wy"
+import "wasm-discard-core.wy"
+
+// The bounds a server keeps.
+pub type Limits:
+    // Connections served at once; one more is answered 503 and closed.
+    connections: U64
+    // Commands waiting for the state at once; one more waits in its task.
+    queue: U64
+    // The longest request head, and the longest request body.
+    head_bytes: U64
+    body_bytes: U64
+    // The longest reply body.
+    reply_bytes: U64
+    // How long a connection may take to send a request, and then to take its answer; also
+    // how long one may sit idle between requests.
+    exchange_ms: U64
+    // Each connection task's stack.
+    stack_bytes: U64
+    // Stop after this many commands were applied; 0 for no such limit.
+    requests: U64
+
+// 64 connections, 16 queued commands, 8 KiB heads, 64 KiB bodies and replies, 10 seconds.
+pub fn limits() -> Limits:
+    return Limits(64, 16, 8192, 65536, 65536, 10000, 32768, 0)
+
+// --- Routes ---
+
+// Why a route was not made.
+pub type RouteError:
+    // The method is not capital letters.
+    BadMethod
+    // The pattern does not begin with `/`.
+    NoLeadingSlash
+    // A segment between two `/` is empty.
+    EmptySegment
+    // A `{` or `}` out of place, or a capture with no name.
+    BadCapture
+    // Two captures of one pattern share a name.
+    DuplicateCapture
+    // More than sixteen segments.
+    TooManySegments
+    // A byte that is not printable ASCII, or a `?` or `#`.
+    BadByte
+    // Two routes would match the same request: their places in the list given.
+    Ambiguous(U64, U64)
+
+// A method and a path pattern: `/users/{id}/posts`. A `{name}` stands for one whole
+// segment. Checked when it is made, so a program's routes are known good before it serves.
+pub sealed type Route:
+    method: Text
+    pattern: Text
+    segments: U64
+
+fn segment_end(bytes: &[U8], from: U64) -> U64:
+    var at = from
+    while at < bytes.len() && bytes[at] != 47:
+        at += 1
+    return at
+
+// Whether a pattern's segment is a capture, `{name}`.
+fn is_capture(segment: &[U8]) -> Bool:
+    return segment.len() >= 2 && segment[0] == 123 && segment[segment.len() - 1] == 125
+
+fn same_bytes(a: &[U8], b: &[U8]) -> Bool:
+    if a.len() != b.len():
+        return false
+    for index in 0..a.len():
+        if a[index] != b[index]:
+            return false
+    return true
+
+impl Route:
+    pub fn new(method: Text, pattern: Text) -> Result<Route, RouteError>:
+        let name = method.as_str().as_bytes()
+        if name.len() == 0 || name.len() > 16:
+            return Err(BadMethod)
+        for byte in name:
+            if *byte < 65 || *byte > 90:
+                return Err(BadMethod)
+        let bytes = pattern.as_str().as_bytes()
+        if bytes.len() == 0 || bytes[0] != 47:
+            return Err(NoLeadingSlash)
+        for byte in bytes:
+            if *byte <= 32 || *byte >= 127 || *byte == 63 || *byte == 35:
+                return Err(BadByte)
+        var segments: U64 = 0
+        var at: U64 = 1
+        // `/` alone has no segment.
+        while at < bytes.len() || (at == bytes.len() && bytes.len() > 1 && bytes[at - 1] == 47):
+            if at == bytes.len():
+                return Err(EmptySegment)
+            let end = segment_end(bytes, at)
+            if end == at:
+                return Err(EmptySegment)
+            let segment = bytes.part(at, end)
+            var braces: U64 = 0
+            for byte in segment:
+                if *byte == 123 || *byte == 125:
+                    braces += 1
+            if braces != 0:
+                if !is_capture(segment) || braces != 2 || segment.len() == 2:
+                    return Err(BadCapture)
+                // The same name twice: looked for among the segments before this one.
+                var before: U64 = 1
+                while before < at:
+                    let stop = segment_end(bytes, before)
+                    if same_bytes(bytes.part(before, stop), segment):
+                        return Err(DuplicateCapture)
+                    before = stop + 1
+            segments += 1
+            if segments > 16:
+                return Err(TooManySegments)
+            at = end + 1
+        return Ok(Route(method, pattern, segments))
+
+    pub fn get(pattern: Text) -> Result<Route, RouteError>:
+        return Route.new("GET", pattern)
+
+    pub fn post(pattern: Text) -> Result<Route, RouteError>:
+        return Route.new("POST", pattern)
+
+    pub fn put(pattern: Text) -> Result<Route, RouteError>:
+        return Route.new("PUT", pattern)
+
+    pub fn delete(pattern: Text) -> Result<Route, RouteError>:
+        return Route.new("DELETE", pattern)
+
+    // Whether the request is for this route: its method, and its path segment by segment.
+    // The path is matched as it was sent; captures are decoded when they are read.
+    pub fn matches(self: &Route, request: &Request) -> Bool:
+        if !(*request).method.equals_text((*self).method.as_str()):
+            return false
+        return (*self).path_matches((*request).path().as_bytes())
+
+    fn path_matches(self: &Route, path: &[U8]) -> Bool:
+        let pattern = (*self).pattern.as_str().as_bytes()
+        if path.len() == 0 || path[0] != 47:
+            return false
+        var p: U64 = 1
+        var q: U64 = 1
+        while p < pattern.len():
+            if q >= path.len():
+                return false
+            let pe = segment_end(pattern, p)
+            let qe = segment_end(path, q)
+            if qe == q:
+                return false
+            if !is_capture(pattern.part(p, pe)) && !same_bytes(pattern.part(p, pe), path.part(q, qe)):
+                return false
+            p = pe + 1
+            q = qe + 1
+        return q >= path.len() && !(path.len() > 1 && path[path.len() - 1] == 47 && pattern.len() > 1)
+
+    // Whether some request could match both routes.
+    fn overlaps(self: &Route, other: &Route) -> Bool:
+        if !same_bytes((*self).method.as_str().as_bytes(), (*other).method.as_str().as_bytes()) || (*self).segments != (*other).segments:
+            return false
+        let a = (*self).pattern.as_str().as_bytes()
+        let b = (*other).pattern.as_str().as_bytes()
+        var p: U64 = 1
+        var q: U64 = 1
+        while p < a.len() && q < b.len():
+            let pe = segment_end(a, p)
+            let qe = segment_end(b, q)
+            if !is_capture(a.part(p, pe)) && !is_capture(b.part(q, qe)) && !same_bytes(a.part(p, pe), b.part(q, qe)):
+                return false
+            p = pe + 1
+            q = qe + 1
+        return true
+
+// Checks a program's routes against each other at startup: Err(Ambiguous) names the first
+// two that some request would match both.
+pub fn check_routes(routes: &[Route]) -> Result<(), RouteError>:
+    for first in 0..routes.len():
+        for second in (first + 1)..routes.len():
+            if routes[first].overlaps(&routes[second]):
+                return Err(Ambiguous(first, second))
+    return Ok(())
+
+// --- Requests ---
+
+// A request, lent to `extract` while its bytes are in the connection's buffers.
+pub sealed type Request:
+    method: Span
+    target: Span
+    headers: Span
+    content: Span
+
+// A value read from one decoded path segment. Err: the segment is not one.
+pub trait PathParam:
+    fn from_segment(segment: &[U8], allocator: &Allocator) -> Result<Self, ()>
+
+impl PathParam for U64:
+    fn from_segment(segment: &[U8], allocator: &Allocator) -> Result<U64, ()>:
+        if segment.len() == 0 || segment.len() > 20:
+            return Err(())
+        var value: U64 = 0
+        for byte in segment:
+            if *byte < 48 || *byte > 57:
+                return Err(())
+            let digit = U8.to_u64(*byte) - 48
+            if value > (18446744073709551615 - digit) / 10:
+                return Err(())
+            value = value * 10 + digit
+        return Ok(value)
+
+impl PathParam for String:
+    fn from_segment(segment: &[U8], allocator: &Allocator) -> Result<String, ()>:
+        match String.from_utf8_bytes(allocator, segment):
+            Ok(text):
+                return Ok(move text)
+            Err(code):
+                return Err(())
+
+fn hex(byte: U8) -> U64:
+    if byte >= 48 && byte <= 57:
+        return U8.to_u64(byte) - 48
+    if byte >= 65 && byte <= 70:
+        return U8.to_u64(byte) - 55
+    if byte >= 97 && byte <= 102:
+        return U8.to_u64(byte) - 87
+    return 16
+
+impl Request:
+    pub fn method(self: &Request) -> Span:
+        return (*self).method
+
+    // The target as sent: the path, and the query after a `?`.
+    pub fn target(self: &Request) -> Span:
+        return (*self).target
+
+    // The path as sent, before any `?`.
+    pub fn path(self: &Request) -> Span:
+        match (*self).target.find_byte(63):
+            Ok(at):
+                return (*self).target.part(0, at)
+            Err(none):
+                return (*self).target
+
+    // What follows the `?`, or nothing.
+    pub fn query(self: &Request) -> Span:
+        match (*self).target.find_byte(63):
+            Ok(at):
+                return (*self).target.part(at + 1, (*self).target.len())
+            Err(none):
+                return (*self).target.part(0, 0)
+
+    // The first header of this name, any case. Err(1): there is none.
+    pub fn header(self: &Request, name: &str) -> Result<Span, U64>:
+        return header((*self).headers, name)
+
+    pub fn body(self: &Request) -> Span:
+        return (*self).content
+
+    // The capture `name` of a route this request matches, decoded and read as a `T`.
+    // Err: 400, for a `%` not followed by two hex digits, a decoded `/` or NUL, a segment of
+    // more than 256 bytes, or a segment that is no `T`; 404 if the route does not match.
+    pub fn param<T: Any + PathParam>(self: &Request, route: &Route, name: &str, allocator: &Allocator) -> Result<T, Direct>:
+        let pattern = (*route).pattern.as_str().as_bytes()
+        let sent = (*self).path()
+        let path = sent.as_bytes()
+        if !(*route).path_matches(path):
+            return Err(not_found())
+        let wanted = name.as_bytes()
+        var p: U64 = 1
+        var q: U64 = 1
+        while p < pattern.len():
+            let pe = segment_end(pattern, p)
+            let qe = segment_end(path, q)
+            if is_capture(pattern.part(p, pe)) && same_bytes(pattern.part(p + 1, pe - 1), wanted):
+                var decoded: [U8; 256] = [0; 256]
+                var used: U64 = 0
+                var at = q
+                while at < qe:
+                    if used == 256:
+                        return Err(bad_request("a path segment is too long"))
+                    var byte = path[at]
+                    at += 1
+                    if byte == 37:
+                        if at + 2 > qe:
+                            return Err(bad_request("a path segment is not percent-encoded"))
+                        let high = hex(path[at])
+                        let low = hex(path[at + 1])
+                        if high == 16 || low == 16:
+                            return Err(bad_request("a path segment is not percent-encoded"))
+                        byte = U8.truncate(high * 16 + low)
+                        at += 2
+                        // Neither can be part of one segment's value.
+                        if byte == 47 || byte == 0:
+                            return Err(bad_request("a path segment holds a byte it may not"))
+                    decoded[used] = byte
+                    used += 1
+                let read: Result<T, ()> = PathParam.from_segment(decoded.slice().part(0, used), allocator)
+                match move read:
+                    Ok(value):
+                        return Ok(move value)
+                    Err(none):
+                        return Err(bad_request("a path segment is not what this route takes"))
+            p = pe + 1
+            q = qe + 1
+        return Err(not_found())
+
+    // The body read as JSON into a `T`. Err: 400.
+    pub fn json<T: Any + FromJson>(self: &Request, allocator: &Allocator) -> Result<T, Direct>:
+        let Ok(text): String = String.from_utf8_bytes(allocator, (*self).content.as_bytes()) else Err(code):
+            return Err(bad_request("the body is not UTF-8 text"))
+        let read: Result<T, JsonError> = from_json_text(&text, allocator)
+        text.close()
+        match move read:
+            Ok(value):
+                return Ok(move value)
+            Err(error):
+                match error:
+                    Malformed(code):
+                        return Err(bad_request("the body is not JSON"))
+                    ReadNoMemory:
+                        return Err(Direct(503, "text/plain", "no memory for this request"))
+                    _:
+                        return Err(bad_request("the body is not the JSON this route takes"))
+
+// --- Answers ---
+
+// An answer given from the connection's task, without the state: a status and fixed text.
+// What `extract` gives in place of a command: a refusal, or a route that needs no state.
+pub type Direct:
+    status: U64
+    kind: Text
+    body: Text
+
+pub fn direct(status: U64, kind: Text, body: Text) -> Direct:
+    return Direct(status, kind, body)
+
+pub fn bad_request(why: Text) -> Direct:
+    return Direct(400, "text/plain", why)
+
+pub fn not_found() -> Direct:
+    return Direct(404, "text/plain", "not found")
+
+pub fn method_not_allowed() -> Direct:
+    return Direct(405, "text/plain", "method not allowed")
+
+// The answer `apply` writes: a status, a content type and an owned body of bounded length.
+pub sealed type Reply:
+    status: U64
+    kind: Text
+    body: String
+    allocator: Allocator
+    limit: U64
+    // 0 while all was written; 1 no memory; 2 over the limit.
+    failed: U64
+    stop: Bool
+
+impl Reply:
+    // An empty 200 `text/plain` reply that holds up to `limit` bytes. It takes no memory
+    // until something is written.
+    pub fn new(allocator: &Allocator, limit: U64) -> Result<Reply, U64>:
+        let body = String.new(allocator)?
+        return Ok(Reply(200, "text/plain", move body, allocator.share(), limit, 0, false))
+
+    pub fn status(self: &Reply) -> U64:
+        return (*self).status
+
+    pub fn set_status(self: &mut Reply, status: U64):
+        (*self).status = status
+
+    pub fn set_kind(self: &mut Reply, kind: Text):
+        (*self).kind = kind
+
+    pub fn len(self: &Reply) -> U64:
+        return (*self).body.byte_len()
+
+    // Whether everything written so far fit.
+    pub fn ok(self: &Reply) -> Bool:
+        return (*self).failed == 0
+
+    // Adds text to the body. Past the limit nothing is added, and the reply becomes a 500.
+    pub fn text(self: &mut Reply, more: &str):
+        if (*self).failed != 0:
+            return
+        let used = (*self).body.byte_len()
+        if used > (*self).limit || more.byte_len() > (*self).limit - used:
+            (*self).fail(2)
+            return
+        if let Err(_) = (*self).body.push_text(&(*self).allocator, more):
+            (*self).fail(1)
+
+    pub fn string(self: &mut Reply, more: &String):
+        (*self).text(more.as_str())
+
+    pub fn number(self: &mut Reply, value: U64):
+        if (*self).failed != 0:
+            return
+        let used = (*self).body.byte_len()
+        if used > (*self).limit || 20 > (*self).limit - used:
+            (*self).fail(2)
+            return
+        if let Err(_) = (*self).body.push_decimal(&(*self).allocator, value):
+            (*self).fail(1)
+
+    // The body as the JSON of `value`, lent: written here, within the reply's limit, so
+    // nothing of `value` is kept.
+    pub fn json<T: Any + ToJson>(self: &mut Reply, value: &T):
+        if (*self).failed != 0:
+            return
+        let used = (*self).body.byte_len()
+        let room = if used > (*self).limit:
+            0
+        else:
+            (*self).limit - used
+        let Ok(made): JsonWriter = JsonWriter.new(&(*self).allocator, room) else Err(error):
+            (*self).fail(1)
+            return
+        var out = move made
+        value.to_json(&mut out)
+        match out.finish():
+            Ok(text):
+                (*self).kind = "application/json"
+                (*self).text(text.as_str())
+                text.close()
+            Err(error):
+                match error:
+                    WriteNoMemory:
+                        (*self).fail(1)
+                    WriteTooLarge:
+                        (*self).fail(2)
+
+    // Answers with `value`, by its `Respond`.
+    pub fn send<T: Any + Respond>(self: &mut Reply, value: T):
+        value.respond(self)
+
+    // Asks the server to stop once this reply is on its way.
+    pub fn stop_server(self: &mut Reply):
+        (*self).stop = true
+
+    fn fail(self: &mut Reply, why: U64):
+        (*self).failed = why
+        (*self).body.clear()
+        (*self).status = 500
+        (*self).kind = "text/plain"
+
+impl Discard for Reply:
+    fn discard(self: Reply):
+        let Reply(status, kind, body, allocator, limit, failed, stop) = move self
+        body.close()
+
+// A finished reply on its way to the connection's task: what a `Reply` holds, without the
+// allocator it was written with (nothing that crosses to a task holds a capability).
+type Sent:
+    status: U64
+    kind: Text
+    body: String
+
+impl Discard for Sent:
+    fn discard(self: Sent):
+        let Sent(status, kind, body) = move self
+        body.close()
+
+fn sent(reply: Reply) -> Sent:
+    let Reply(status, kind, body, allocator, limit, failed, stop) = move reply
+    return Sent(status, kind, move body)
+
+// How a value answers a request: its status, its content type and its body. Apart from how
+// it is shown (`Display`) and from its JSON (`ToJson`).
+pub trait Respond:
+    fn respond(self: Self, reply: &mut Reply)
+
+impl Respond for Text:
+    fn respond(self: Text, reply: &mut Reply):
+        reply.text(self.as_str())
+
+impl Respond for String:
+    fn respond(self: String, reply: &mut Reply):
+        reply.string(&self)
+        self.close()
+
+impl Respond for Direct:
+    fn respond(self: Direct, reply: &mut Reply):
+        reply.set_status(self.status)
+        reply.set_kind(self.kind)
+        reply.text(self.body.as_str())
+
+// An owned value answered as its JSON.
+pub type JsonBody<T>:
+    value: T
+
+impl<T: Any + ToJson + Discard> Respond for JsonBody<T>:
+    fn respond(self: JsonBody<T>, reply: &mut Reply):
+        let JsonBody(value) = move self
+        reply.json(&value)
+        value.discard()
+
+// 404 with a reason.
+pub type NotFound:
+    why: Text
+
+impl Respond for NotFound:
+    fn respond(self: NotFound, reply: &mut Reply):
+        reply.set_status(404)
+        reply.text(self.why.as_str())
+
+// 400 with a reason.
+pub type BadRequest:
+    why: Text
+
+impl Respond for BadRequest:
+    fn respond(self: BadRequest, reply: &mut Reply):
+        reply.set_status(400)
+        reply.text(self.why.as_str())
+
+// 409 with a reason.
+pub type Conflict:
+    why: Text
+
+impl Respond for Conflict:
+    fn respond(self: Conflict, reply: &mut Reply):
+        reply.set_status(409)
+        reply.text(self.why.as_str())
+
+// 201 with a value.
+pub type Created<T>:
+    value: T
+
+impl<T: Any + Respond> Respond for Created<T>:
+    fn respond(self: Created<T>, reply: &mut Reply):
+        let Created(value) = move self
+        value.respond(reply)
+        if reply.status() == 200:
+            reply.set_status(201)
+
+// A handler's `Result`: whichever arm it gave answers.
+impl<T: Any + Respond, E: Any + Respond> Respond for Result<T, E>:
+    fn respond(self: Result<T, E>, reply: &mut Reply):
+        match move self:
+            Ok(value):
+                value.respond(reply)
+            Err(error):
+                error.respond(reply)
+
+// --- The two halves an application writes ---
+
+// From a request to an owned command, in the connection's task. Err(Direct): the answer,
+// given there; the state never sees the request.
+pub trait Extract<C>:
+    fn extract(self: &Self, request: &Request, allocator: &Allocator) -> Result<C, Direct>
+
+// A command applied to the state, and the reply written, in `serve`. It runs to its end
+// with no task running: it cannot pause, and holds no socket. The state holds no
+// capability (no type argument does), so the allocator for what it builds is lent here.
+pub trait Apply<C>:
+    fn apply(self: &mut Self, command: C, reply: &mut Reply, allocator: &Allocator)
+
+// --- A connection ---
+
+type Conn<C, X>:
+    socket: Socket
+    port: Port<C, Sent>
+    // The routes, in a box `serve` owns until every connection has finished.
+    routes: U64
+    like: *const X
+    allocator: Allocator
+    clock: Clock
+    limits: Limits
+
+fn reason(status: U64) -> Text:
+    match status:
+        200:
+            return "OK"
+        201:
+            return "Created"
+        204:
+            return "No Content"
+        400:
+            return "Bad Request"
+        404:
+            return "Not Found"
+        405:
+            return "Method Not Allowed"
+        408:
+            return "Request Timeout"
+        409:
+            return "Conflict"
+        413:
+            return "Content Too Large"
+        417:
+            return "Expectation Failed"
+        421:
+            return "Misdirected Request"
+        431:
+            return "Request Header Fields Too Large"
+        500:
+            return "Internal Server Error"
+        501:
+            return "Not Implemented"
+        503:
+            return "Service Unavailable"
+        _:
+            return "Status"
+
+// The head of a response with a body of `length` bytes.
+fn head_text(allocator: &Allocator, status: U64, kind: &str, length: U64, keep: Bool) -> Result<String, U64>:
+    var head = String.with_capacity(allocator, 160)?
+    if let Err(code) = head_into(&mut head, allocator, status, kind, length, keep):
+        head.close()
+        return Err(code)
+    return Ok(move head)
+
+fn head_into(head: &mut String, allocator: &Allocator, status: U64, kind: &str, length: U64, keep: Bool) -> Result<(), U64>:
+    head.push_text(allocator, "HTTP/1.1 ")?
+    head.push_decimal(allocator, status)?
+    head.push_text(allocator, " ")?
+    head.push_text(allocator, reason(status).as_str())?
+    head.push_text(allocator, "\r\nContent-Type: ")?
+    head.push_text(allocator, kind)?
+    head.push_text(allocator, "\r\nContent-Length: ")?
+    head.push_decimal(allocator, length)?
+    if keep:
+        return head.push_text(allocator, "\r\nConnection: keep-alive\r\n\r\n")
+    return head.push_text(allocator, "\r\nConnection: close\r\n\r\n")
+
+// Waits until the socket is ready (`entry`) or the timer is due. false: told to stop, or
+// out of time.
+fn ready(clock: &Clock, timer: U64, due: U64, entry: U64) -> Bool suspends:
+    pause(ALSO + timer)
+    if pause_for(entry) == CANCELLED:
+        return false
+    return clock.now_ms() < due
+
+// Writes all of `bytes` before the timer is due. false: it did not.
+fn write_by(socket: &Socket, clock: &Clock, timer: U64, due: U64, bytes: &[U8]) -> Bool suspends:
+    var done: U64 = 0
+    while done < bytes.len():
+        match socket.try_write(bytes.part(done, bytes.len())):
+            Ok(count):
+                done += count
+            Err(error):
+                match error:
+                    WouldBlock:
+                        if !ready(clock, timer, due, wait_entry(socket.raw_handle(), false, true)):
+                            return false
+                    _:
+                        return false
+    return true
+
+// Writes a whole response before the timer is due.
+fn respond_by(socket: &Socket, clock: &Clock, allocator: &Allocator, timer: U64, due: U64, status: U64, kind: &str, body: &[U8], keep: Bool) -> Bool suspends:
+    let Ok(head): String = head_text(allocator, status, kind, body.len(), keep) else Err(code):
+        return false
+    var sent = write_by(socket, clock, timer, due, head.as_bytes())
+    head.close()
+    if sent:
+        sent = write_by(socket, clock, timer, due, body)
+    return sent
+
+// The status that answers a request the framing refused.
+fn framing_status(reason: FramingError) -> U64:
+    match reason:
+        HeaderLimit:
+            return 431
+        BodyLimit:
+            return 413
+        WrongAuthority:
+            return 421
+        UnsupportedTransferCoding:
+            return 501
+        UnsupportedExpectation:
+            return 417
+        _:
+            return 400
+
+fn extract_with<C: Any, X: Any + Extract<C>>(routes: U64, like: *const X, request: &Request, allocator: &Allocator) -> Result<C, Direct>:
+    let owner: Box<X> = memory.box_from_word(routes)
+    let lent: &X = memory.box_ref(&owner)
+    let outcome: Result<C, Direct> = lent.extract(request, allocator)
+    let kept = memory.box_into_word(move owner)
+    return move outcome
+
+// Serves one connection: request after request until it closes, is told to stop, or runs
+// out of time. Reports 1 for each request it answered.
+fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>) suspends:
+    let Conn(socket, given, routes, like, allocator, clock, limits) = move input
+    var port = move given
+    if first_word() == CANCELLED:
+        socket.close()
+        port.close()
+        return
+    let zero: U8 = 0
+    let Ok(head): Vec<U8> = Vec.filled(&allocator, limits.head_bytes, zero) else Err(code):
+        refuse(move socket)
+        port.close()
+        return
+    let Ok(content): Vec<U8> = Vec.filled(&allocator, limits.body_bytes, zero) else Err(code):
+        head.close()
+        refuse(move socket)
+        port.close()
+        return
+    var head_space = move head
+    var body_space = move content
+    var line: [U8; 256] = [0; 256]
+    var input_space: [U8; 256] = [0; 256]
+    var start: U64 = 0
+    var end: U64 = 0
+    var accepted: [U8; 64] = [0; 64]
+    let named = socket.accepted_on(accepted.slice_mut())
+    var serving = true
+    while serving:
+        let due = clock.now_ms() + limits.exchange_ms
+        let timer = clock.timer(due)
+        // Read and frame one request, a byte of what has come at a time: the bytes after
+        // its end are the next request's.
+        var decoder = request_decoder()
+        var status: U64 = 0
+        var any = start < end
+        while serving && status == 0 && !decoder.complete():
+            if start == end:
+                match socket.try_read(input_space.slice_mut()):
+                    Ok(count):
+                        if count == 0:
+                            // The other side has finished: mid-request that is a bad request.
+                            if any:
+                                status = 400
+                            serving = false
+                        else:
+                            start = 0
+                            end = count
+                            any = true
+                    Err(error):
+                        match error:
+                            WouldBlock:
+                                if !ready(&clock, timer, due, wait_entry(socket.raw_handle(), true, false)):
+                                    if any && clock.now_ms() >= due:
+                                        status = 408
+                                    serving = false
+                            _:
+                                serving = false
+            else:
+                let fed = decoder.push_bytes(Span.of(accepted.slice().part(0, named)), input_space.slice().part(start, start + 1), head_space.as_mut_slice(), body_space.as_mut_slice(), line.slice_mut())
+                start += 1
+                if let Err(why) = fed:
+                    status = framing_status(why)
+        if status != 0:
+            // Refused by its framing: answered, and the connection closed.
+            let sent = respond_by(&socket, &clock, &allocator, timer, due, status, "text/plain", reason(status).as_str().as_bytes(), false)
+            report(1)
+            serving = false
+        else if serving:
+            var keep = false
+            var answered = false
+            let raw = Span.of(head_space.as_slice().part(0, decoder.head_len()))
+            match http_head.request(raw):
+                Ok(parts):
+                    // HTTP/1.1 keeps the connection unless the request says otherwise.
+                    let version = raw.part(parts.method.len() + parts.target.len() + 2, parts.method.len() + parts.target.len() + 10)
+                    keep = version.equals_text("HTTP/1.1")
+                    if let Ok(option) = header(parts.headers, "connection"):
+                        if option.equals_text_ignore_ascii_case("close"):
+                            keep = false
+                        else if option.equals_text_ignore_ascii_case("keep-alive"):
+                            keep = true
+                    let request = Request(parts.method, parts.target, parts.headers, Span.of(body_space.as_slice().part(0, decoder.body_len())))
+                    let extracted: Result<C, Direct> = extract_with(routes, like, &request, &allocator)
+                    match move extracted:
+                        Err(answer):
+                            answered = respond_by(&socket, &clock, &allocator, timer, due, answer.status, answer.kind.as_str(), answer.body.as_str().as_bytes(), keep)
+                        Ok(command):
+                            match port.call(move command):
+                                Ok(reply):
+                                    answered = respond_by(&socket, &clock, &allocator, timer, due, reply.status, reply.kind.as_str(), reply.body.as_bytes(), keep)
+                                    reply.discard()
+                                Err(why):
+                                    keep = false
+                                    match move why:
+                                        Cancelled(unsent):
+                                            unsent.discard()
+                                        Closed(unsent):
+                                            unsent.discard()
+                                            answered = respond_by(&socket, &clock, &allocator, timer, due, 503, "text/plain", "the server is stopping".as_bytes(), false)
+                                        NoScheduler(unsent):
+                                            unsent.discard()
+                                        Dropped:
+                                            answered = respond_by(&socket, &clock, &allocator, timer, due, 503, "text/plain", "the server is stopping".as_bytes(), false)
+                                        _:
+                                            answered = false
+                Err(bad):
+                    answered = respond_by(&socket, &clock, &allocator, timer, due, 400, "text/plain", "Bad Request".as_bytes(), false)
+            if answered:
+                report(1)
+            serving = answered && keep
+        clock.end_timer(timer)
+    socket.close()
+    port.close()
+    head_space.close()
+    body_space.close()
+
+// --- The server ---
+
+// Why a server did not run.
+pub type ServeError:
+    // No memory to start.
+    ServeNoMemory
+    // Called inside a task: `serve` steps the tasks itself.
+    ServeInsideTask
+    // A limit is zero, or past what a server holds (4096 connections, 4096 queued).
+    BadLimits
+
+// What a server did before it stopped.
+pub type Served:
+    // Commands applied to the state.
+    applied: U64
+    // Connections accepted, and connections refused at the limit.
+    accepted: U64
+    refused: U64
+    // Requests answered, from the state or without it.
+    answered: U64
+
+// Answers 503 to a connection past the limit, or one with no memory for its buffers, with
+// whatever the socket takes at once. Its request is not read.
+fn refuse(socket: Socket):
+    let sent = socket.try_write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_bytes())
+    socket.close()
+
+// Starts a task for every connection that is waiting now; one past the limit is refused.
+fn admit<C: Any + Discard, X: Any + Extract<C> + Discard>(listener: &Listener, allocator: &Allocator, clock: &Clock, scheduler: &mut Scheduler, desk: &mut Exchange<C, Sent>, word: U64, like: *const X, limits: &Limits, served: &mut Served):
+    while true:
+        let Ok(socket): Socket = listener.try_accept() else Err(error):
+            return
+        if scheduler.len() >= (*limits).connections:
+            (*served).refused += 1
+            refuse(move socket)
+        else:
+            match desk.port(allocator):
+                Ok(port):
+                    let input: Conn<C, X> = Conn(move socket, move port, word, like, allocator.share(), clock.share(), *limits)
+                    if start_connection(allocator, scheduler, (*limits).stack_bytes, move input):
+                        (*served).accepted += 1
+                    else:
+                        (*served).refused += 1
+                Err(code):
+                    (*served).refused += 1
+                    refuse(move socket)
+
+fn start_connection<C: Any + Discard, X: Any + Extract<C> + Discard>(allocator: &Allocator, scheduler: &mut Scheduler, bytes: U64, input: Conn<C, X>) -> Bool:
+    match Task.spawn(allocator, bytes, connection, move input):
+        Ok(task):
+            match scheduler.start(allocator, move task):
+                Ok:
+                    return true
+                Err(back):
+                    var lost = move back
+                    let told = lost.cancel()
+                    lost.close()
+                    return false
+        Err(back):
+            let Conn(unserved, unused, routes_word, routes_like, own, time, bounds) = move back
+            unused.close()
+            refuse(move unserved)
+            return false
+
+// Applies every command that waits, one at a time, in the order they were handed over.
+// true: the server is to stop.
+fn apply_waiting<C: Any + Discard, S: Any + Apply<C>>(allocator: &Allocator, scheduler: &mut Scheduler, desk: &mut Exchange<C, Sent>, state: &mut S, limits: &Limits, served: &mut Served) -> Bool:
+    while true:
+        match desk.try_next_on(scheduler, allocator):
+            Some(pair):
+                let (ticket, command) = move pair
+                match Reply.new(allocator, (*limits).reply_bytes):
+                    Ok(empty):
+                        var reply = move empty
+                        state.apply(move command, &mut reply, allocator)
+                        (*served).applied += 1
+                        let stop = reply.stop || ((*limits).requests != 0 && (*served).applied >= (*limits).requests)
+                        desk.reply_on(scheduler, allocator, ticket, sent(move reply))
+                        if stop:
+                            return true
+                    Err(code):
+                        command.discard()
+            None:
+                return false
+    return false
+
+// Serves the listener's connections until a reply asks the server to stop
+// (`reply.stop_server()`), `limits.requests` commands were applied, or the run's deadline
+// ends the wait for a connection. The routes are lent to every connection's task, and
+// disposed of when the server has stopped; the
+// state is lent to `apply` alone, a command at a time. When it stops, connections in
+// flight get what is left of their time to finish, the rest are told to stop, and it
+// returns once every task has finished: nothing of the state is in use after that.
+pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: X, state: &mut S, limits: Limits) -> Result<Served, ServeError>:
+    if memory.in_task():
+        routes.discard()
+        return Err(ServeInsideTask)
+    if limits.connections == 0 || limits.connections > 1999 || limits.queue == 0 || limits.queue > 4096 || limits.head_bytes < 64 || limits.exchange_ms == 0:
+        routes.discard()
+        return Err(BadLimits)
+    let like: *const X = memory.null_ptr()
+    let boxed: Result<Box<X>, X> = memory.try_box(allocator, move routes)
+    let Ok(owner): Box<X> = move boxed else Err(back):
+        back.discard()
+        return Err(ServeNoMemory)
+    let Ok(made): Scheduler = Scheduler.new(allocator, listener.wait_entry(), limits.connections) else Err(code):
+        let unused: X = memory.unbox(move owner)
+        unused.discard()
+        return Err(ServeNoMemory)
+    var scheduler = move made
+    let opened: Result<Exchange<C, Sent>, U64> = Exchange.new(allocator, limits.queue)
+    let Ok(open): Exchange<C, Sent> = move opened else Err(code):
+        let unused: X = memory.unbox(move owner)
+        unused.discard()
+        match scheduler.close():
+            Ok:
+                return Err(ServeNoMemory)
+            Err(left):
+                unreachable
+    var desk = move open
+    let word = memory.box_into_word(move owner)
+    var served = Served(0, 0, 0, 0)
+    var stopping = false
+    while !stopping:
+        let round = scheduler.step_ready(allocator, listener)
+        admit(listener, allocator, clock, &mut scheduler, &mut desk, word, like, &limits, &mut served)
+        stopping = apply_waiting(allocator, &mut scheduler, &mut desk, state, &limits, &mut served)
+    // Stopping: no more commands are taken. What is in flight has what is left of its time.
+    desk.shut_on(&mut scheduler, allocator)
+    let until = clock.now_ms() + limits.exchange_ms
+    while scheduler.len() > 0 && clock.now_ms() < until:
+        let round = scheduler.step_ready(allocator, listener)
+    scheduler.cancel_all(allocator)
+    while scheduler.len() > 0:
+        let round = scheduler.step_ready(allocator, listener)
+    served.answered = scheduler.reported()
+    match scheduler.close():
+        Ok:
+            served.answered = served.answered
+        Err(left):
+            unreachable
+    match desk.close():
+        Ok:
+            served.applied = served.applied
+        Err(left):
+            unreachable
+    let owner_back: Box<X> = memory.box_from_word(word)
+    let finished: X = memory.unbox(move owner_back)
+    finished.discard()
+    return Ok(served)

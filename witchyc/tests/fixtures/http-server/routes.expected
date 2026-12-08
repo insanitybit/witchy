@@ -1,0 +1,13 @@
+ok 0 0
+method 1
+slash 2
+empty 3
+capture 4 4 4
+duplicate 5
+many 6
+byte 7
+same 101
+capture over literal 101
+methods differ 0
+lengths differ 0
+literals differ 0

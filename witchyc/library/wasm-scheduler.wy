@@ -584,6 +584,11 @@ impl Scheduler:
             j += 2
         (*scheduler).signals.truncate_mut(kept)
 
+    // Raises `key` from the code stepping the tasks: every task waiting on its signal entry
+    // is stepped in the next round.
+    pub fn raise(scheduler: &mut Scheduler, allocator: &Allocator, key: U64):
+        (*scheduler).raise_key(allocator, key)
+
     // Tells every task to stop, as a shutdown does: each is handed CANCELLED at its pauses
     // from now on, and stepped.
     pub fn cancel_all(scheduler: &mut Scheduler, allocator: &Allocator):
