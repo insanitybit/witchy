@@ -18,9 +18,9 @@ impl ToJson for User:
     fn to_json(self: &User, out: &mut JsonWriter):
         out.begin_object()
         out.field("id")
-        out.u64((*self).id)
+        out.u64(self.id)
         out.field("name")
-        out.string(&(*self).name)
+        out.string(&self.name)
         out.end_object()
 
 impl FromJson for User:
@@ -32,6 +32,6 @@ impl FromJson for User:
 impl Display for User:
     fn display(self: &User, console: &Console<Write>):
         console.write("user #")
-        console.write_u64((*self).id)
+        console.write_u64(self.id)
         console.write(" ")
-        console.write_string(&(*self).name)
+        console.write_string(&self.name)

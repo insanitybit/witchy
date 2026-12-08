@@ -71,19 +71,19 @@ fn routes() -> Result<Routes, RouteError>:
 // In the connection's task: from a request to a command, or the answer itself.
 impl Extract<Command> for Routes:
     fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Command, Direct>:
-        if (*self).hello.matches(request):
+        if self.hello.matches(request):
             return Err(direct(200, "text/plain", "Hello, Pengi!"))
-        if (*self).world.matches(request):
+        if self.world.matches(request):
             return Ok(Look)
-        if (*self).step.matches(request):
-            let direction: Direction = request.param(&(*self).step, "direction", allocator)?
+        if self.step.matches(request):
+            let direction: Direction = request.param(&self.step, "direction", allocator)?
             return Ok(Move(direction))
-        if (*self).map.matches(request):
-            let scale: U64 = request.param(&(*self).map, "scale", allocator)?
+        if self.map.matches(request):
+            let scale: U64 = request.param(&self.map, "scale", allocator)?
             if scale == 0 || scale > 256:
                 return Err(bad_request("a scale is 1 to 256"))
             return Ok(Map(scale))
-        if (*self).stop.matches(request):
+        if self.stop.matches(request):
             return Ok(Stop)
         return Err(not_found())
 
@@ -110,8 +110,8 @@ impl World:
 
     // Moves the penguin one square. Err: the edge of the ice is in the way.
     fn step(self: &mut World, direction: Direction) -> Result<(), Conflict>:
-        let mut x = (*self).x
-        let mut y = (*self).y
+        let mut x = self.x
+        let mut y = self.y
         match direction:
             North:
                 if y == 0:
@@ -129,13 +129,13 @@ impl World:
                 if x == 0:
                     return Err(Conflict("the ice ends to the west"))
                 x -= 1
-        (*self).x = x
-        (*self).y = y
-        (*self).moves += 1
+        self.x = x
+        self.y = y
+        self.moves += 1
         let at = y * WIDTH + x
-        if (*self).fish.as_slice()[at] == 1:
-            (*self).fish.index_set(at, 0)
-            (*self).eaten += 1
+        if self.fish.as_slice()[at] == 1:
+            self.fish.index_set(at, 0)
+            self.eaten += 1
         return Ok(())
 
     // The world as text, each square `scale` characters wide and `scale` lines tall.
@@ -149,9 +149,9 @@ impl World:
             let mut fits = true
             for column in 0..WIDTH:
                 let mut mark: Text = "."
-                if row == (*self).y && column == (*self).x:
+                if row == self.y && column == self.x:
                     mark = "P"
-                else if (*self).fish.as_slice()[row * WIDTH + column] == 1:
+                else if self.fish.as_slice()[row * WIDTH + column] == 1:
                     mark = "f"
                 for repeat in 0..scale:
                     if let Err(_) = line.push_text(allocator, mark.as_str()):
@@ -167,13 +167,13 @@ impl ToJson for World:
     fn to_json(self: &World, out: &mut JsonWriter):
         out.begin_object()
         out.field("x")
-        out.u64((*self).x)
+        out.u64(self.x)
         out.field("y")
-        out.u64((*self).y)
+        out.u64(self.y)
         out.field("moves")
-        out.u64((*self).moves)
+        out.u64(self.moves)
         out.field("eaten")
-        out.u64((*self).eaten)
+        out.u64(self.eaten)
         out.end_object()
 
 // In `serve`, with the world lent: one command, to its end.
@@ -183,25 +183,22 @@ impl Apply<Command> for World:
             Look:
                 reply.json(self)
             Move(direction):
-                match (*self).step(direction):
+                match self.step(direction):
                     Ok:
                         reply.json(self)
                     Err(edge):
                         reply.send(edge)
             Map(scale):
-                (*self).draw(scale, allocator, reply)
+                self.draw(scale, allocator, reply)
             Stop:
                 reply.text("goodbye")
                 reply.stop_server()
 
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
     let Ok(table): Routes = routes() else Err(error):
         console.line("pengi: its routes are wrong")
-        return
-    let Ok(made): World = World.start(&allocator) else Err(code):
-        console.line("pengi: no memory for the world")
-        return
-    let mut world = made
+        return Err(1)
+    let mut world = World.start(&allocator)?
     let mut bounds = limits()
     // A map at the largest scale is a little over eight megabytes.
     bounds.reply_bytes = 16777216
@@ -211,4 +208,5 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
             console.print("pengi: ${served.applied} commands, ${served.accepted} connections, ${world.moves} moves")
         Err(error):
             console.line("pengi: did not serve")
-    world.close()
+            return Err(2)
+    return Ok(())
