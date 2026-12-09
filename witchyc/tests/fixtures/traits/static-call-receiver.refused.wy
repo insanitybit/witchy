@@ -1,0 +1,20 @@
+// Refused: `T.method(...)` calls a method that has no receiver. One that has is called on
+// a value.
+import console
+
+trait Start:
+    fn zero() -> Self
+    fn value(self: &Self) -> U64
+
+impl Start for U64:
+    fn zero() -> U64:
+        return 0
+    fn value(self: &U64) -> U64:
+        return *self
+
+fn read<T: Start>(given: &T) -> U64:
+    return T.value(given)
+
+fn main(console: Console<Write>):
+    let n: U64 = 3
+    console.print_int(read(&n))

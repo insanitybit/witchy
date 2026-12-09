@@ -436,6 +436,24 @@ impl Checker<'_> {
                     returns |= inner_returns;
                 }
                 a::Statement::Using { .. } => unreachable!("expanded at the start of the block"),
+                a::Statement::Dispose { name, call } if matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(_, method) if method == a::GIVE_UP)) => {
+                    // A closure given up unstarted (parser/closure.rs): what it took over is
+                    // disposed of as the end of a scope would dispose of it (a number or a record
+                    // of numbers by nothing, an owner by its `Discard`, a record that names none
+                    // field by field), and where a scope's end has no way, by the type's own
+                    // method `discard` (a `Socket`'s, a `File<Write>`'s).
+                    let local = *self.scope.get(name).ok_or_else(|| error("what a closure took over is in scope where it gives it up"))?;
+                    let way = self.drop_way(local.ty, 0);
+                    let mut real = call.clone();
+                    if let a::Expression::Call(callee, _) = &mut real.kind && let a::Expression::Field(_, method) = &mut callee.kind {
+                        *method = if way == DropWay::Cannot { "discard".into() } else { crate::compiler::using::DROP.into() };
+                    }
+                    let given_up = if way == DropWay::Cannot { a::Statement::Expr(real) } else { a::Statement::Dispose { name: name.clone(), call: real } };
+                    let (made, _) = self.block(&[given_up]).map_err(|e| if way == DropWay::Cannot {
+                        Diagnostic::new("W0401", call.span.clone(), format!("`{name}` is taken over by this closure, which gives up what it holds if it is never run, and a value of this type has no way to be given up: implement `Discard` for its type (`T: Discard` for a type parameter), or lend it to the closure instead"))
+                    } else { e })?;
+                    out.extend(made);
+                }
                 a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() => {
                     // A scope's end: `discard` where the value has one and is still held on
                     // every path here. Anything else is left to the rules for owners.

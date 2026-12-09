@@ -241,10 +241,15 @@ impl Reach {
 fn standard_import(reach: &Reach, home: u32, module: Option<String>) -> String {
     match module.filter(|_| reach.standard(home)) { Some(module) => format!(" (`import {module}`)"), None => String::new() }
 }
-/// (trait, type) -> the traits each of the type's own parameters must implement.
-type Implemented = BTreeMap<(String, String), Vec<Vec<String>>>;
+/// (trait, type) -> the impl's own type parameters, and the traits each must implement.
+type Implemented = BTreeMap<(String, String), (Vec<String>, Vec<Vec<String>>)>;
 /// (trait, type) -> the trait's type arguments in that impl (`impl Equivalent<String> for Text`).
+/// An impl with type parameters of its own may name them there (`impl<T> Walk<T> for Vec<T>`):
+/// each is then a parameter of [`IMPL`], which the type's own arguments take the place of
+/// (`Checker::impl_trait_arguments`).
 type TraitArguments = BTreeMap<(String, String), Vec<Ty>>;
+/// Whose type parameters an impl's own are, where its trait arguments and bounds are read.
+const IMPL: FunctionId = FunctionId(u32::MAX);
 /// `impl<T: Bounds> Trait<Args> for T`: the trait, its arguments as written, the parameter and its bounds.
 type Blankets = Vec<(String, Vec<a::Type>, String, Vec<String>)>;
 type Local = LogicalLocal;
@@ -432,6 +437,10 @@ struct Checker<'a> {
     /// there. `fresh_for` offers the brand to that call alone; `opened` says it took it.
     opening: Option<(*const a::Expr, Ty)>,
     fresh_for: Option<Ty>,
+    /// `T.method(args)` on one of this function's type parameters, by where the call is written:
+    /// the trait method it is, and `T` (`Checker::static_call`). The call is checked as the
+    /// trait's function with `Self` given, not inferred.
+    static_selves: BTreeMap<(usize, usize), (String, Ty)>,
     opened: bool,
     blankets: &'a Blankets,
 }

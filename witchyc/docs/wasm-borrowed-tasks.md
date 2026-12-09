@@ -28,6 +28,7 @@ task reads it there while the opening function is paused.
 | `scope.spawn(lent, work)` | Starts `work`, a `once fn(x: &T) -> R`, as a task and lends it `lent`, a named `&T`. `Err(NotStarted)` gives the work back. |
 | `scope.start(work)` | Starts work that borrows nothing, as `TaskGroup.spawn`. |
 | `scope.join(child)`, `scope.next()` | Wait for a task, or for any, and take its result. |
+| `scope.try_next()`, `scope.wait_entry()` | Take the result of a task that has finished without waiting, and the entry to pause on for one, as for a group. |
 | `scope.cancel(child)`, `scope.cancel_all()` | Tell tasks to stop. They still end through their own code. |
 | `scope.finished(child)`, `scope.len()`, `scope.capacity()` | As for a group. |
 | leaving the `using` block | Every task is told to stop and waited for, as for a group. |
@@ -36,6 +37,14 @@ task reads it there while the opening function is paused.
 `move`. What it captures is a number, a Bool, or an owner or capability it moves in.
 It does not capture a reference: the one reference a task holds is the one it is lent.
 A task that needs two things is lent a record of both.
+
+The opening function may be generic, and the work may name its type parameters: `once
+fn(value: &T) -> U64: weighed(value, k)` in a function over `T`, or work that is lent an
+`&X` and takes over a `C` where `X: Reads<C>`
+([`borrowed-tasks/generic.wy`](../tests/fixtures/borrowed-tasks/generic.wy);
+[closures](wasm-closures.md), "Closures in generic functions"). Work may also be a
+program's own type that implements `WitchyOnce1<&T, R>`, with type parameters of its own:
+the [HTTP server](wasm-http-server.md)'s connections are such work, lent the routes.
 
 ## What is checked
 

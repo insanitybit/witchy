@@ -53,6 +53,8 @@ A trait method called through a bound takes the trait's arguments from that boun
   parameters in scope (`fn(T) -> Bool` in a method of `Vec<T>`). A
   closure holds no owner, so nothing is closed through one; a reference it holds is a loan the
   checker follows like any view's.
+- A closure's result type is any type as it is written, a tuple inside it included:
+  `fn() -> Result<(U64, U64), U64>: pair(clock)` (`closures/tuple-result.wy`).
 - A closure's result type may be left out when its body shows it, since closures become
   records and traits before checking: a comparison, `!`, `&&`, `||` or a Bool is a Bool;
   arithmetic and bit operations have the type of an operand that is a parameter, a captured
@@ -83,7 +85,61 @@ of a plain function whose signature names a number, Bool or F64: `closures/captu
 - `WitchyFn1` may be implemented by hand for a program's own type, which is then callable
   where a function type is expected, beside closures of the same shape
   (`closures/callable-record.wy`). A program does not declare its own `WitchyFn<n>`
-  (`declare-call-trait.refused.wy`).
+  (`declare-call-trait.refused.wy`). The type may have type parameters of its own, which
+  the impl's trait arguments and bounds name: `impl<T: Any + Eq> WitchyFn1<&T, Bool> for
+  Same<T>`, `impl<C: Any + Discard, X: Any + Reads<C>> WitchyOnce1<&X, U64> for
+  Serving<C, X>` (`closures/callable-generic.wy`; [traits](wasm-traits.md), "An impl with
+  type parameters of its own").
+
+## Closures in generic functions
+
+```
+fn start<T: Any + Discard + Measure>(group: &mut TaskGroup<U64>, value: T) -> Bool suspends:
+    let held: T = value
+    match group.spawn(fn() -> U64: twice(held)):
+        ...
+
+fn count_same<T: Any + Eq>(items: &[T], wanted: &T) -> U64:
+    return count_where(items, fn(item: &T) -> Bool: item.eq(wanted))
+```
+
+A closure written in a generic function may name that function's type parameters: in the
+type of what it captures, takes or gives, and in its body. Its record is then generic over
+the parameters it names, under their own names, and its impl of the call trait carries
+their bounds (`sealed type Closure<T>` and `impl<T: Any + Discard + Measure> WitchyOnce0<U64>
+for Closure<T>`). Each instance of the function has its own instance of the closure, made
+when the function's is (src/compiler/instances.rs), as for any generic record and its
+methods.
+
+- The parameters a closure names are those of the function it is written in, the impl
+  block's included (`impl<T> Shelf<T>` with a method `fn beside<U>`: a closure there may
+  name `T`, `U` or both, `closures/generic-method.wy`). It is generic over the ones it
+  names and no others, so a closure that names none is the same record it was.
+- A parameter named in the bound of one the closure names is named too: a closure that
+  names `X` where `X: Extract<C>` is generic over `C` as well.
+- A closure made inside another names what the inner one names
+  (`closures/generic-nested.wy`).
+- Where the closure is made, its record's type arguments are the function's own type
+  parameters of the same names (src/compiler/check/resolution.rs, `closure_type`). They
+  are given, not inferred, so a closure may name a parameter that is in no captured
+  value: `once fn(value: &T) -> U64: weighed(value, k)`, the work of a
+  [task that borrows](wasm-borrowed-tasks.md) (`borrowed-tasks/generic.wy`), or
+  `fn(n: U64) -> U64: n * T.factor() + by` (`closures/generic-returned.wy`).
+- Work that takes over a value of a type parameter gives it up if it is never run, so the
+  parameter is bound `Discard` (`closures/generic-no-discard.refused.wy`). Work given to
+  `W: WitchyOnce0<R>` without `Any` is refused as before
+  (`closures/generic-once-copied.refused.wy`).
+- `Task.spawn(&allocator, bytes, closure)` takes such a closure: the task's function is
+  that instance's own `call_once` (`closures/generic-task.wy`).
+- A function that returns a closure naming its type parameters returns that closure's
+  record applied to them.
+- A parameter of a function type (`f: fn(U64) -> U64`) or an `impl Trait` parameter is
+  not captured by a closure.
+
+Fixtures: `closures/generic-once.wy`, `generic-reusable.wy`, `generic-method.wy`,
+`generic-nested.wy`, `generic-task.wy`, `generic-returned.wy`, `borrowed-tasks/generic.wy`;
+refused: `closures/generic-no-discard.refused.wy`, `generic-once-copied.refused.wy`,
+`generic-outside.refused.wy`.
 
 ## Work run once: closures that take over what they capture
 
@@ -96,9 +152,13 @@ A closure whose body moves something it captured (`reader`) takes it over: owner
 (a `Socket`, a `Vec`, a record holding them) and capabilities alike are moved into its
 record, and it is run once. It implements `WitchyOnce0<R>`: `call_once(self)` takes the
 record apart into locals of the captured names and runs the body; `discard(self)` gives up
-what it took over without running it, calling each owner's own `discard` (`impl Discard`, or
-a method of that name, as `Socket` has), so each owner it takes over must have one
-(`once-no-discard.refused.wy`). It holds no reference in this first version. It may take
+what it took over without running it. Each thing is given up as the end of a scope gives up
+a value of its type: a number or a record of numbers needs nothing, an owner has its
+`Discard`, and a record that names none is given up field by field (`once-record.wy`).
+Where the end of a scope has no way, the type's own method `discard` is called, as `Socket`
+has one. A type with neither is not taken over (`once-no-discard.refused.wy`). So what a
+closure takes over needs what a declared record of the same fields needs, and no more.
+It holds no reference in this first version. It may take
 arguments: `fn(extra: U64) -> U64: total(numbers, extra)` is `WitchyOnce1<U64, U64>`, called
 `work.call_once(100)` (`once-argument.wy`); only one with none can be a task's work.
 One with no arguments may give back any owned type, not only a number: a

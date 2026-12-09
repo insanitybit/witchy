@@ -1,0 +1,72 @@
+// What a closure takes over needs what a declared record of the same fields needs to be
+// given up, no more: a record of numbers (`Limits`) and a record of an owner and a number
+// (`Pair`) have no `Discard` of their own, and are given up as the end of a scope gives up
+// any value, the numbers by nothing and the owner by its own `Discard`.
+import console
+import string
+import tasks
+import scheduler
+
+type Limits:
+    most: U64
+    least: U64
+
+type Pair:
+    left: String
+    right: U64
+
+fn work(pair: Pair, limits: Limits) suspends:
+    let Pair(left, right) = pair
+    report(left.byte_len() + right + limits.most + limits.least)
+    left.close()
+
+fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R suspends:
+    return work.call_once()
+
+fn sized(pair: Pair, limits: Limits) -> U64:
+    let Pair(left, right) = pair
+    let size = left.byte_len() + right + limits.most
+    left.close()
+    return size
+
+fn word(allocator: &Allocator) -> Result<String, U64>:
+    let mut made = String.new(allocator)?
+    if let Err(code) = made.push_text(allocator, "wand"):
+        made.close()
+        return Err(code)
+    return Ok(made)
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let limits: Limits = Limits(100, 10)
+    // Run: 4 + 2 + 100.
+    let first: Pair = Pair(word(&allocator)?, 2)
+    let ran = run_once(fn() -> U64: sized(first, limits))
+    // Never run: given up, the String closed.
+    let second: Pair = Pair(word(&allocator)?, 3)
+    let unused = fn() -> U64: sized(second, limits)
+    unused.discard()
+    // As a task's work: 4 + 5 + 100 + 10.
+    let third: Pair = Pair(word(&allocator)?, 5)
+    match Task.spawn(&allocator, 4096, fn() -> (): work(third, limits)):
+        Ok(task):
+            let mut running = task
+            let mut going = true
+            let mut told: U64 = 0
+            while going:
+                match running.step():
+                    Ok:
+                        going = false
+                    Err(token):
+                        if token >= REPORTED:
+                            told = token - REPORTED
+            running.close()
+            return Ok(ran * 1000 + told)
+        Err(back):
+            back.discard()
+            return Err(1)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    console.print_int(got)
+    return Ok(())

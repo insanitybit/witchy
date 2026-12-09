@@ -1,0 +1,37 @@
+// The bounds of an impl's own type parameters are asked of the type's arguments: `Scale`
+// reads a `String`, so `Serving<U64, Scale>` is not work.
+import console
+import string
+import tasks
+
+trait Reads<C>:
+    fn read(self: &Self, command: &C) -> U64
+
+type Scale:
+    by: U64
+
+impl Reads<String> for Scale:
+    fn read(self: &Scale, command: &String) -> U64:
+        return command.byte_len() * (*self).by
+
+type Serving<C, X>:
+    command: C
+    extra: U64
+
+impl<C: Any + Discard, X: Any + Reads<C>> WitchyOnce1<&X, U64> for Serving<C, X>:
+    fn call_once(self: Serving<C, X>, a0: &X) -> U64:
+        let Serving(command, extra) = self
+        let got = a0.read(&command)
+        command.discard()
+        return got + extra
+    fn discard(self: Serving<C, X>):
+        let Serving(command, extra) = self
+        command.discard()
+
+fn run_with<X: Any, W: Any + WitchyOnce1<&X, U64>>(work: W, lent: &X) -> U64:
+    return work.call_once(lent)
+
+fn main(console: Console<Write>):
+    let scale = Scale(3)
+    let work: Serving<U64, Scale> = Serving(4, 100)
+    console.print_int(run_with(work, &scale))

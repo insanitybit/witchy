@@ -1,0 +1,34 @@
+// A bound that gives the trait arguments is met by an impl with type parameters of its
+// own: `impl<T> Holds<T> for Pair<T>` gives `Pair<U64>` the argument `U64`, so it is a
+// `Holds<U64>`. The impl's own bounds may give arguments too (`P: Holds<T>`).
+import "../../../library/wasm-console.wy"
+
+trait Holds<T>:
+    fn count(self: &Self) -> U64
+
+type Pair<T>:
+    first: T
+    second: T
+
+impl<T> Holds<T> for Pair<T>:
+    fn count(self: &Pair<T>) -> U64:
+        return 2
+
+// Two of something that holds `T`s.
+type Both<T, P>:
+    left: P
+    right: P
+    spare: T
+
+impl<T, P: Holds<T>> Holds<T> for Both<T, P>:
+    fn count(self: &Both<T, P>) -> U64:
+        return (*self).left.count() + (*self).right.count() + 1
+
+fn total<C: Holds<U64>>(holder: &C) -> U64:
+    return holder.count()
+
+fn main(console: Console<Write>):
+    let pair: Pair<U64> = Pair(3, 4)
+    console.print_int(total(&pair))
+    let both: Both<U64, Pair<U64>> = Both(Pair(1, 2), Pair(3, 4), 5)
+    console.print_int(total(&both))

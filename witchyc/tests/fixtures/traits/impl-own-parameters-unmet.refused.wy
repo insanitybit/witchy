@@ -1,0 +1,31 @@
+// Refused: the bounds of an impl's own type parameters are asked of the type's arguments,
+// with their arguments read the same way. `Both<U64, Pair<Bool>>` needs `Pair<Bool>:
+// Holds<U64>`, and it is a `Holds<Bool>`.
+import "../../../library/wasm-console.wy"
+
+trait Holds<T>:
+    fn count(self: &Self) -> U64
+
+type Pair<T>:
+    first: T
+    second: T
+
+impl<T> Holds<T> for Pair<T>:
+    fn count(self: &Pair<T>) -> U64:
+        return 2
+
+type Both<T, P>:
+    left: P
+    right: P
+    spare: T
+
+impl<T, P: Holds<T>> Holds<T> for Both<T, P>:
+    fn count(self: &Both<T, P>) -> U64:
+        return (*self).left.count() + (*self).right.count() + 1
+
+fn total<C: Holds<U64>>(holder: &C) -> U64:
+    return holder.count()
+
+fn main(console: Console<Write>):
+    let both: Both<U64, Pair<Bool>> = Both(Pair(true, false), Pair(true, true), 5)
+    console.print_int(total(&both))

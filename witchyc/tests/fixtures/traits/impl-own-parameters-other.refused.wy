@@ -1,5 +1,5 @@
-// Refused: a bound that gives the trait arguments is not met by an impl with type
-// parameters of its own yet; the checker does not read its arguments per instance.
+// Refused: an impl with type parameters of its own gives a type the trait arguments its own
+// arguments make. `Pair<U64>` is a `Holds<U64>`, not a `Holds<Bool>`.
 import "../../../library/wasm-console.wy"
 
 trait Holds<T>:
@@ -13,7 +13,7 @@ impl<T> Holds<T> for Pair<T>:
     fn count(self: &Pair<T>) -> U64:
         return 2
 
-fn total<C: Holds<U64>>(holder: &C) -> U64:
+fn total<C: Holds<Bool>>(holder: &C) -> U64:
     return holder.count()
 
 fn main(console: Console<Write>):

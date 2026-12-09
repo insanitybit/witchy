@@ -1,1 +1,1 @@
-`discard` comes from implementing `Discard`
+`pair` is taken over by this closure, which gives up what it holds if it is never run, and a value of this type has no way to be given up

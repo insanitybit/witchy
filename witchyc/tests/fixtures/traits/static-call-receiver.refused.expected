@@ -1,0 +1,1 @@
+`value` takes a receiver: call it on a value of the type, `value.value(...)`

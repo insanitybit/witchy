@@ -102,3 +102,55 @@ fn an_anonymous_record_has_discard_when_each_field_does(){
     // `Discard` alone: it has no other trait.
     assert!(refused("fn run() -> U64:\n    let pair: (U64, U64) = (1, 2)\n    return twice(&pair)\n").contains("does not implement `Area`"));
 }
+const HOLDS:&str="trait Holds<T>:\n    fn count(self: &Self) -> U64\n\nimpl<T> Holds<T> for Pair<T>:\n    fn count(self: &Pair<T>) -> U64:\n        return 2\n\ntype Both<T, P>:\n    left: P\n    spare: T\n\nimpl<T, P: Holds<T>> Holds<T> for Both<T, P>:\n    fn count(self: &Both<T, P>) -> U64:\n        return (*self).left.count() + 1\n\nfn total<C: Holds<U64>>(holder: &C) -> U64:\n    return holder.count()\n\nfn any<T, C: Holds<T>>(holder: &C) -> U64:\n    return holder.count()\n\n";
+#[test]
+fn a_bound_with_arguments_is_met_by_an_impl_with_type_parameters_of_its_own(){
+    // The impl's trait arguments name its own parameters: the type's arguments take their place.
+    checked(&format!("{HOLDS}fn run(pair: Pair<U64>) -> U64:\n    return total(&pair)\n")).unwrap();
+    assert!(refused(&format!("{HOLDS}fn run(pair: Pair<Bool>) -> U64:\n    return total(&pair)\n")).contains("`Pair<Bool>` does not implement `Holds<U64>`; it implements `Holds<Bool>`"));
+    // A parameter only a bound names is fixed by what the impl gives the type.
+    checked(&format!("{HOLDS}fn run(pair: Pair<Bool>) -> U64:\n    return any(&pair)\n")).unwrap();
+    // In generic code the arguments are the caller's own parameter.
+    checked(&format!("{HOLDS}fn outer<T>(pair: &Pair<T>) -> U64:\n    return any(pair)\n\nfn run(pair: Pair<U64>) -> U64:\n    return outer(&pair)\n")).unwrap();
+    assert!(refused(&format!("{HOLDS}fn outer<T>(pair: &Pair<T>) -> U64:\n    return total(pair)\n")).contains("does not implement `Holds<U64>`"));
+    // The impl's own bounds give arguments too, read the same way.
+    checked(&format!("{HOLDS}fn run(both: Both<U64, Pair<U64>>) -> U64:\n    return total(&both)\n")).unwrap();
+    assert!(refused(&format!("{HOLDS}fn run(both: Both<U64, Pair<Bool>>) -> U64:\n    return total(&both)\n")).contains("`Pair<Bool>` does not implement `Holds<U64>`"));
+}
+const ONCE:&str="fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R:\n    return work.call_once()\n\nfn spent<T: Any + Discard>(value: T) -> U64:\n    value.discard()\n    return 1\n\n";
+#[test]
+fn a_closure_in_a_generic_function_is_generic_over_the_parameters_it_names(){
+    // Work that takes over a `T`: `Closure<T>` with `impl<T: Any + Discard> WitchyOnce0<U64>`.
+    checked(&format!("{ONCE}fn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return run_once(fn() -> U64: spent(held))\n\nfn run(n: U64, pair: (U64, Bool)) -> U64:\n    return through(n) + through(pair)\n")).unwrap();
+    // One inside another: the outer names what the inner does.
+    checked(&format!("{ONCE}fn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return run_once(fn() -> U64: run_once(fn() -> U64: spent(held)) + 1)\n\nfn run(n: U64) -> U64:\n    return through(n)\n")).unwrap();
+    // Called again and again: it borrows a `T` and takes one by reference.
+    checked("fn both<T: Same>(left: &T, right: &T) -> Bool:\n    let check = fn(other: &T) -> Bool: other.same(left)\n    return check(right) && check(left)\n\nfn run(square: Square) -> Bool:\n    return both(&square, &square)\n").unwrap();
+    // In a method of a generic type, naming the impl's parameter and the method's own.
+    checked(&format!("{ONCE}impl<T: Any + Discard> Pair<T>:\n    fn spend<U: Any + Discard>(self: Pair<T>, other: U) -> U64:\n        let Pair(first, second) = self\n        let mine: T = first\n        let also: T = second\n        let theirs: U = other\n        return run_once(fn() -> U64: spent(mine) + spent(also) + spent(theirs))\n\nfn run(pair: Pair<U64>, flag: Bool) -> U64:\n    return pair.spend(flag)\n")).unwrap();
+    // It names `T` in its argument alone: the record's type arguments are given, not inferred.
+    checked("fn run_with<T: Any, W: Any + WitchyOnce1<&T, U64>>(work: W, lent: &T) -> U64:\n    return work.call_once(lent)\n\nfn measured<T: Any + Area>(shape: &T, times: U64) -> U64:\n    return run_with(once fn(shape: &T) -> U64: shape.area() * times, shape)\n\nfn run(square: Square) -> U64:\n    return measured(&square, 3)\n").unwrap();
+    // What it takes over is given up if it never runs: the parameter says how.
+    assert!(refused(&format!("{ONCE}fn keep<T: Any>(value: T) -> T:\n    return value\n\nfn through<T: Any>(value: T) -> T:\n    let held: T = value\n    return run_once(once fn() -> T: keep(held))\n")).contains("`held` is taken over by this closure"));
+    // Its bounds are the function's: another shape is still refused.
+    assert!(refused(&format!("{ONCE}fn wants<W: Any + WitchyOnce0<Bool>>(work: W) -> Bool:\n    return work.call_once()\n\nfn through<T: Any + Discard>(value: T) -> Bool:\n    let held: T = value\n    return wants(fn() -> U64: spent(held))\n")).contains("does not implement `WitchyOnce0<Bool>`"));
+    // Without `Any`, work could be copied and run twice, whatever it holds.
+    assert!(refused(&format!("{ONCE}fn twice_run<W: WitchyOnce0<U64>>(work: W) -> U64:\n    let a = work\n    return a.call_once() + work.call_once()\n\nfn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return twice_run(fn() -> U64: spent(held))\n\nfn run(holder: Holder) -> U64:\n    return through(holder)\n")).contains("could be copied and run twice"));
+}
+#[test]
+fn a_record_of_numbers_taken_over_by_work_needs_no_discard(){
+    // What work took over is given up as a scope's end gives up a value of its type.
+    checked(&format!("{ONCE}fn sized(pair: Pair<U64>, plain: Plain) -> U64:\n    return pair.first + plain.value\n\nfn run(pair: Pair<U64>, plain: Plain) -> U64:\n    return run_once(fn() -> U64: sized(pair, plain))\n")).unwrap();
+}
+const START:&str="trait Start:\n    fn zero() -> Self\n    fn value(self: &Self) -> U64\n\nimpl Start for U64:\n    fn zero() -> U64:\n        return 0\n    fn value(self: &U64) -> U64:\n        return *self\n\nimpl Start for Square:\n    fn zero() -> Square:\n        return Square(0)\n    fn value(self: &Square) -> U64:\n        return (*self).side\n\ntrait Made<E>:\n    fn made(from: E) -> Self\n\nimpl Made<U64> for Square:\n    fn made(from: U64) -> Square:\n        return Square(from)\n\n";
+#[test]
+fn a_method_without_a_receiver_is_called_on_a_type_parameter(){
+    checked(&format!("{START}fn first<T: Start>(like: &T) -> U64:\n    let zero: T = T.zero()\n    return zero.value() + T.zero().value()\n\nfn run(square: Square, n: U64) -> U64:\n    return first(&square) + first(&n)\n")).unwrap();
+    // The trait's arguments are the bound's.
+    checked(&format!("{START}fn build<T: Made<U64>>(n: U64) -> T:\n    return T.made(n)\n\nfn run() -> Square:\n    return build(3)\n")).unwrap();
+    assert!(refused(&format!("{START}fn build<T: Made<U64>>(yes: Bool) -> T:\n    return T.made(yes)\n")).contains("does not implement `Made<Bool>`"));
+    // In a closure, which is then generic over `T`.
+    checked(&format!("{START}fn later<T: Start>(like: &T, n: U64) -> U64:\n    let add = fn(more: U64) -> U64: T.zero().value() + more\n    return add(n)\n\nfn run(square: Square) -> U64:\n    return later(&square, 2)\n")).unwrap();
+    assert!(refused(&format!("{START}fn read<T: Start>(like: &T) -> U64:\n    return T.value(like)\n")).contains("`value` takes a receiver"));
+    assert!(refused(&format!("{START}fn read<T: Same>(like: &T) -> T:\n    return T.zero()\n")).contains("no trait `T` is bound by has a method `zero`"));
+}

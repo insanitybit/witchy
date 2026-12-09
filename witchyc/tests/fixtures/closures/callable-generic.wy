@@ -1,0 +1,89 @@
+// A program's own callable types with type parameters of their own: the impl's trait
+// arguments and bounds name them, and a bound asked of `Serving<String, Scale>` is met with
+// `String` and `Scale` put for `C` and `X`.
+import console
+import string
+import hash
+import tasks
+import scheduler
+import task_group
+
+trait Reads<C>:
+    fn read(self: &Self, command: &C) -> U64
+
+type Scale:
+    by: U64
+
+impl Reads<String> for Scale:
+    fn read(self: &Scale, command: &String) -> U64:
+        return command.byte_len() * (*self).by
+
+// Work lent an `&X` that holds a `C`.
+type Serving<C, X>:
+    command: C
+    extra: U64
+
+impl<C: Any + Discard, X: Any + Reads<C>> WitchyOnce1<&X, U64> for Serving<C, X>:
+    fn call_once(self: Serving<C, X>, a0: &X) -> U64:
+        let Serving(command, extra) = self
+        let got = a0.read(&command)
+        command.discard()
+        return got + extra
+    fn discard(self: Serving<C, X>):
+        let Serving(command, extra) = self
+        command.discard()
+
+// Called again and again: whether a value is the one it holds a reference to.
+type Same<T>:
+    wanted: &T
+
+impl<T: Any + Eq> WitchyFn1<&T, Bool> for Same<T>:
+    fn call(self: &Same<T>, a0: &T) -> Bool:
+        return a0.eq((*self).wanted)
+
+fn count_where<T: Any>(items: &[T], wanted: fn(&T) -> Bool) -> U64:
+    let mut count: U64 = 0
+    for item in items:
+        if wanted(item):
+            count += 1
+    return count
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let mut command = String.new(&allocator)?
+    if let Err(code) = command.push_text(&allocator, "stir"):
+        command.close()
+        return Err(code)
+    let scale = Scale(3)
+    let reader: &Scale = &scale
+    let Ok(group): TaskGroup<U64> = TaskGroup.new(&allocator, 1, 8192) else Err(code):
+        command.close()
+        return Err(code)
+    let mut sum: U64 = 0
+    let work: Serving<String, Scale> = Serving(command, 100)
+    brand borrowing(group) as opened:
+        using mut scope = opened:
+            match scope.spawn(reader, work):
+                Ok(child):
+                    match scope.join(child):
+                        Ok(ended):
+                            match ended:
+                                Completed(value):
+                                    sum += value
+                                Unstarted:
+                                    sum += 7000
+                        Err(why):
+                            sum += 8000
+                Err(refused):
+                    refused.work.discard()
+                    sum += 9000
+    return Ok(sum)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let numbers: [U64; 4] = [2, 7, 2, 2]
+    let two: U64 = 2
+    let same: Same<U64> = Same(&two)
+    console.print_int(count_where(numbers.slice(), same))
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    console.print_int(got)
+    return Ok(())

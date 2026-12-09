@@ -1,0 +1,16 @@
+// Refused: `T.method(...)` is a method of a trait `T` is bound by, and no other.
+import console
+
+trait Start:
+    fn zero() -> Self
+
+impl Start for U64:
+    fn zero() -> U64:
+        return 0
+
+fn read<T: Any>(given: &T) -> T:
+    return T.zero()
+
+fn main(console: Console<Write>):
+    let n: U64 = 3
+    console.print_int(read(&n))

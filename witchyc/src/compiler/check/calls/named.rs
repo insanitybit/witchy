@@ -38,7 +38,8 @@ impl Checker<'_> {
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
         }
-        let substitutions=self.infer_call(&sig,args,expected,0,&mut 0)?;
+        let this=self.static_self(name,call_span);
+        let substitutions=self.infer_call(&sig,args,expected,this,0,&mut 0)?;
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
             for bound in wanted {
                 let arguments = self.bound_arguments(bound, sig.definition, &sig.generics, Some(&substitutions))?;

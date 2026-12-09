@@ -1,0 +1,21 @@
+// A bound is met by an impl with type parameters of its own only with the arguments that
+// impl gives: `Same<U64>` is a `fn(&U64) -> Bool`, not a `fn(&Bool) -> Bool`.
+import console
+import hash
+
+type Same<T>:
+    wanted: &T
+
+impl<T: Any + Eq> WitchyFn1<&T, Bool> for Same<T>:
+    fn call(self: &Same<T>, a0: &T) -> Bool:
+        return a0.eq((*self).wanted)
+
+fn ask(wanted: fn(&Bool) -> Bool) -> Bool:
+    let yes = true
+    return wanted(&yes)
+
+fn main(console: Console<Write>):
+    let two: U64 = 2
+    let same: Same<U64> = Same(&two)
+    if ask(same):
+        console.print_int(1)

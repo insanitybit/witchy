@@ -1075,6 +1075,10 @@ impl Types {
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     pub fn has_record(&self,name:&str)->bool { self.names.contains_key(name) }
+    /// A declared record applied to these type arguments, when it has type parameters: with their
+    /// names, for a caller that gives them by name (a closure's record, check/calls.rs).
+    pub fn record_parameters(&self,name:&str)->Option<&[String]> { let id=*self.names.get(name)?; Some(self.definitions[id].parameters.as_slice()).filter(|p|!p.is_empty()) }
+    pub fn record_applied(&mut self,name:&str,args:&[Ty])->Result<Ty> { let id=*self.names.get(name).ok_or_else(||error("no record of this name"))?; self.record(id,args) }
     pub fn has_alias(&self,name:&str)->bool { self.aliases.contains_key(name) }
     /// A declared record's field names, in order: what labels in `Record(name: value)` name.
     pub fn record_field_names(&self,name:&str)->Option<Vec<String>> { let id=*self.names.get(name)?; Some(self.definitions[id].fields.iter().map(|(n,_)|n.clone()).collect()) }

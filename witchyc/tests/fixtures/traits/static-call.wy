@@ -1,0 +1,86 @@
+// `T.method(args)` on a type parameter: a method without a receiver of a trait `T` is bound
+// by. `F.from(code)` with `F: From<U64>` is the conversion `?` would call; `T.zero()` and
+// `T.named(n)` are a program's own. A closure may call one too: it is then generic over `T`.
+import console
+
+type AppError:
+    NoRoom(U64)
+    Other
+
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return NoRoom(code)
+
+type Count:
+    n: U64
+
+impl From<U64> for Count:
+    fn from(code: U64) -> Count:
+        return Count(code + 1000)
+
+trait Start:
+    fn zero() -> Self
+    fn named(n: U64) -> Self
+    fn value(self: &Self) -> U64
+
+impl Start for U64:
+    fn zero() -> U64:
+        return 0
+    fn named(n: U64) -> U64:
+        return n
+    fn value(self: &U64) -> U64:
+        return *self
+
+impl Start for Count:
+    fn zero() -> Count:
+        return Count(500)
+    fn named(n: U64) -> Count:
+        return Count(n * 2)
+    fn value(self: &Count) -> U64:
+        return (*self).n
+
+// A trait with an argument, and a method that names neither `Self` nor a value of it.
+trait Sized<U>:
+    fn width() -> U64
+
+impl Sized<Bool> for U64:
+    fn width() -> U64:
+        return 8
+
+impl Sized<Bool> for Count:
+    fn width() -> U64:
+        return 16
+
+fn failed<F: From<U64>>(code: U64) -> Result<U64, F>:
+    return Err(F.from(code))
+
+fn made<F: From<U64>>(code: U64) -> F:
+    let value: F = F.from(code)
+    return value
+
+fn sum<T: Start + Sized<Bool>>(like: &T, n: U64) -> U64:
+    let zero = T.zero()
+    return zero.value() + T.named(n).value() + T.width()
+
+// The closure names `T` only in the call: its record is generic over `T`.
+fn later<T: Start>(like: &T, n: U64) -> fn(U64) -> U64:
+    return fn(more: U64) -> U64: T.named(n).value() + more
+
+fn main(console: Console<Write>):
+    let first: Result<U64, AppError> = failed(7)
+    match first:
+        Ok(n):
+            console.print_int(n)
+        Err(NoRoom(code)):
+            console.print_int(code)
+        Err(Other):
+            console.print_int(0)
+    let count: Count = made(7)
+    console.print_int(count.n)
+    let number: U64 = 100
+    console.print_int(sum(&number, 3))
+    console.print_int(sum(&count, 3))
+    let plain = later(&number, 4)
+    console.print_int(plain(1))
+    let doubled = later(&count, 4)
+    console.print_int(doubled(1))

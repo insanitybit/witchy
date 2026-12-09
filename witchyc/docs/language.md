@@ -217,7 +217,7 @@ fn load(allocator: &Allocator, line: Span) -> Result<U64, AppError>:
 ```
 
 `AppError.from(value)` is the same call written out, and generic code bounded
-`F: From<E>` writes `From.from(value)`. ([wasm-results.md](wasm-results.md);
+`F: From<E>` writes `F.from(value)`. ([wasm-results.md](wasm-results.md);
 `try/from-two.wy`, `try/try-from.wy`.)
 
 A refutable `let` evaluates the right-hand side once. It binds the payload

@@ -1,0 +1,1 @@
+`Same<U64>` does not implement `WitchyFn1<&Bool, Bool>`; it implements `WitchyFn1<&U64, Bool>`

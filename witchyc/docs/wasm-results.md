@@ -162,7 +162,7 @@ A type takes one impl for each `E`, so a function whose errors are `AppError` us
 allocation and on a parse alike (`tests/fixtures/try/from-two.wy`); a second impl for the
 same two types is refused. `AppError.from(value)` written out calls the impl that takes the
 value's type, a bound `F: From<E>` is met by it, and generic code calls it as
-`From.from(value)`. `FsError` implements `From<U64>` for an allocator's code, so file code
+`F.from(value)` ([traits](wasm-traits.md), "Methods without a receiver"). `FsError` implements `From<U64>` for an allocator's code, so file code
 writes `using mut text: String = String.new(allocator)?:` beside `dir.read_text(...)?`
 (`tests/fixtures/fs/dir-walk.wy`). Without an impl, the refusal names both error types and
 the `impl From<E> for F` to write. A method named `from` is not a conversion.

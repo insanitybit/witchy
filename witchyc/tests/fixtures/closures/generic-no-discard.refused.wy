@@ -1,0 +1,20 @@
+// Work that takes over a value of a type parameter gives it up if it is never started, so
+// the parameter says how: `T: Any + Discard`. Without the bound it is refused where the
+// closure is written.
+import console
+import tasks
+import scheduler
+
+fn spent<T: Any>(value: T) -> T suspends:
+    pass()
+    return value
+
+fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R suspends:
+    return work.call_once()
+
+fn through<T: Any>(value: T) -> T suspends:
+    let held: T = value
+    return run_once(once fn() -> T: spent(held))
+
+fn main(console: Console<Write>):
+    console.print_int(1)

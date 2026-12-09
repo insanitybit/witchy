@@ -102,7 +102,7 @@ impl Checker<'_> {
                     =>
             {
                 self.visible(name, &callee.span)?;
-                let ty = match self.layouts.constructor(name, expected) {
+                let ty = match self.closure_type(name)?.map_or_else(|| self.layouts.constructor(name, expected), Ok) {
                     Ok(ty) => ty,
                     // A generic record whose type is not given: what its field values are may settle it.
                     Err(refusal) => {
@@ -404,7 +404,9 @@ impl Checker<'_> {
                     // A closure's own `call_once`, or, in generic code given a `W: WitchyOnce0<()>`,
                     // the trait's, which each instance of that code resolves to the closure's own.
                     let trait_method = name.split('@').next() == Some("WitchyOnce0.start_task");
-                    if !trait_method && (!definition.generics.is_empty() || definition.requires) { return Err(error("Task.spawn runs a closure's own `call_once`")); }
+                    // A closure written in a generic function has that function's type parameters
+                    // (parser/closure.rs): its instance is planned like any call's.
+                    if !trait_method && definition.requires { return Err(error("Task.spawn runs a closure's own `call_once`")); }
                     // The work gives nothing back: a closure's own `call_once` returns `()`, or a
                     // type parameter's bound is `WitchyOnce0<()>`.
                     let gives_nothing = match self.layouts.nominal(given.ty) {

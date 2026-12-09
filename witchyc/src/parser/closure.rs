@@ -7,6 +7,10 @@
 //! - A parameter `f: fn(U64) -> U64` makes the function generic: `f: #F0` with the bound
 //!   `#F0: WitchyFn1<U64, U64>`, so any closure of that shape may be passed.
 //! - `f(x)` where `f` is such a parameter, or a local bound to a closure, is `f.call(x)`.
+//! - A closure written in a generic function is generic over the type parameters of that
+//!   function it names: `sealed type Closure#<at><T>` with `impl<T: Bounds> WitchyOnce0<R> for
+//!   Closure#<at><T>` (`closure_generics_of`). Where it is made, the checker gives the record
+//!   the function's own parameters of those names (check/resolution.rs, `closure_type`).
 //!
 //! In this first version arguments, results and captures are numbers or Bools, as in
 //! generators: a closure holds no owner, reference or capability, so nothing can escape a
@@ -38,7 +42,49 @@ fn by_value(text: &str, name: &str) -> bool {
     all > lent
 }
 
+/// The type parameters a closure's record and impl are written with: `<T, U>` after the
+/// record's name, and `<T: Any + Discard, U>` after `impl`. Empty for a closure that names none.
+struct Generic { applied: String, declared: String, names: Vec<String> }
+
 impl Parser {
+    /// The type parameters of the function a closure is written in that the closure names: in
+    /// the types of what it captures, takes and gives, in its body (a type written there, a
+    /// closure made there that names one), and in the bounds of those. The closure's record is
+    /// generic over them, under their own names and with their bounds, so each instance of the
+    /// function has its own instance of the closure (docs/wasm-closures.md).
+    fn closure_generics_of(&self, types: &[&Type], body: &str) -> Generic {
+        let shown = format!("{types:?}");
+        let variable = |name: &str| self.scope_types.iter().any(|(n, _, _)| n == name);
+        let inner: Vec<&Vec<String>> = self.closure_generics.iter().filter(|(record, _)| body.contains(&format!("Name({record:?})"))).map(|(_, names)| names).collect();
+        let in_scope: Vec<&String> = self.generic_scope.iter().fold(Vec::new(), |mut seen, name| { if !seen.contains(&name) { seen.push(name); } seen });
+        let bounds = |name: &str| self.generic_bounds.iter().rev().find(|(n, _, _)| n == name).map(|(_, any, traits)| (*any, traits.as_slice())).unwrap_or((false, &[]));
+        let mut named: Vec<bool> = in_scope.iter().map(|name| {
+            let as_type = format!("Named({name:?}, [])");
+            shown.contains(&as_type) || body.contains(&as_type) || (body.contains(&format!("Name({name:?})")) && !variable(name)) || inner.iter().any(|names| names.contains(name))
+        }).collect();
+        // A bound of one it names may name another: `X: Extract<C>`.
+        loop {
+            let mut grown = false;
+            for at in 0..in_scope.len() {
+                if !named[at] { continue; }
+                for bound in bounds(in_scope[at]).1 {
+                    let words: Vec<&str> = bound.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '@')).collect();
+                    for (other, name) in in_scope.iter().enumerate() { if !named[other] && words.contains(&name.as_str()) { named[other] = true; grown = true; } }
+                }
+            }
+            if !grown { break; }
+        }
+        let names: Vec<String> = in_scope.iter().zip(&named).filter(|(_, named)| **named).map(|(name, _)| (*name).clone()).collect();
+        if names.is_empty() { return Generic { applied: String::new(), declared: String::new(), names }; }
+        let declared: Vec<String> = names.iter().map(|name| {
+            let (any, traits) = bounds(name);
+            // A brand new at the function's opening is, inside it, a brand like any other.
+            let all: Vec<&str> = any.then_some("Any").into_iter().chain(traits.iter().map(|t| if t == "Fresh" { "Brand" } else { t.as_str() })).collect();
+            if all.is_empty() { name.clone() } else { format!("{name}: {}", all.join(" + ")) }
+        }).collect();
+        Generic { applied: format!("<{}>", names.join(", ")), declared: format!("<{}>", declared.join(", ")), names }
+    }
+
     /// `fn(A, B) -> R` in a type, after the `fn`.
     pub(super) fn function_type(&mut self) -> Result<Type, Diagnostic> {
         self.expect(Kind::Symbol("("))?;
@@ -165,17 +211,23 @@ impl Parser {
         if wide && owned.is_empty() && !once {
             return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version; work run once, which takes over what it names by value, may give back any value that holds no reference".into()));
         }
-        if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned); }
+        let generic = {
+            let types: Vec<&Type> = captures.iter().chain(&held).chain(&owned).chain(&parameters).map(|(_, t)| t).chain([&result]).collect();
+            self.closure_generics_of(&types, &text)
+        };
+        if !generic.names.is_empty() { self.closure_generics.insert(record.clone(), generic.names.clone()); }
+        if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned, generic); }
         self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.clone()).chain([result.clone()]).collect());
         let arity = parameters.len();
         self.call_arities.insert(arity);
-        let mut text = String::from("sealed type WitchyClosure:\n");
+        let applied = &generic.applied;
+        let mut text = format!("sealed type WitchyClosure{applied}:\n");
         if captures.is_empty() && held.is_empty() { text.push_str("    witchy_nothing: Bool\n"); }
         for (name, ty) in captures.iter().chain(&held) { text.push_str(&format!("    {name}: {}\n", ty.render())); }
         let shape: Vec<String> = parameters.iter().map(|(_, t)| t.render()).chain([result.render()]).collect();
-        text.push_str(&format!("impl WitchyCall<{}> for WitchyClosure:\n", shape.join(", ")));
+        text.push_str(&format!("impl{} WitchyCall<{}> for WitchyClosure{applied}:\n", generic.declared, shape.join(", ")));
         let arguments: Vec<String> = parameters.iter().map(|(n, t)| format!("{n}: {}", t.render())).collect();
-        text.push_str(&format!("    fn call(self: &WitchyClosure{}{}) -> {}:\n", if arguments.is_empty() { "" } else { ", " }, arguments.join(", "), result.render()));
+        text.push_str(&format!("    fn call(self: &WitchyClosure{applied}{}{}) -> {}:\n", if arguments.is_empty() { "" } else { ", " }, arguments.join(", "), result.render()));
         for (name, ty) in &captures { text.push_str(&format!("        let {name}: {} = (*self).{name}\n", ty.render())); }
         // A placeholder the body replaces (a block's statements take its place).
         text.push_str("        return witchy_body\n");
@@ -224,7 +276,7 @@ impl Parser {
     /// locals of the same names and runs the body, once. Nothing is reached through `self`.
     #[allow(clippy::too_many_arguments)]
     fn once_closure(&mut self, at: std::ops::Range<usize>, record: String, parameters: Vec<(String, Type)>, result: Type, block: Option<Vec<Statement>>, body: Expr,
-        captures: Vec<(String, Type)>, held: Vec<(String, Type)>, owned: Vec<(String, Type)>) -> Result<Expression, Diagnostic> {
+        captures: Vec<(String, Type)>, held: Vec<(String, Type)>, owned: Vec<(String, Type)>, generic: Generic) -> Result<Expression, Diagnostic> {
         let arity = parameters.len();
         if arity > 8 { return Err(refuse(&at, "a closure takes at most 8 arguments".into())); }
         if captures.iter().any(|(_, t)| matches!(t, Type::Borrow { .. })) {
@@ -236,12 +288,13 @@ impl Parser {
         let empty = captures.is_empty() && held.is_empty() && owned.is_empty();
         let captures: Vec<(String, Type)> = if empty { vec![nothing] } else { captures };
         let fields: Vec<&(String, Type)> = captures.iter().chain(&held).chain(&owned).collect();
-        let mut text = String::from("sealed type WitchyClosure:\n");
+        let this = format!("WitchyClosure{}", generic.applied);
+        let mut text = format!("sealed type {this}:\n");
         for (name, ty) in &fields { text.push_str(&format!("    {name}: {}\n", ty.render())); }
         let shape: Vec<String> = parameters.iter().map(|(_, t)| t.render()).chain([result.render()]).collect();
-        text.push_str(&format!("impl WitchyOnce{arity}<{}> for WitchyClosure:\n", shape.join(", ")));
+        text.push_str(&format!("impl{} WitchyOnce{arity}<{}> for {this}:\n", generic.declared, shape.join(", ")));
         let arguments: String = parameters.iter().map(|(n, t)| format!(", {n}: {}", t.render())).collect();
-        text.push_str(&format!("    fn call_once(self: WitchyClosure{arguments}) -> {}:\n", result.render()));
+        text.push_str(&format!("    fn call_once(self: {this}{arguments}) -> {}:\n", result.render()));
 
         text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
         text.push_str("        return witchy_body\n");
@@ -251,17 +304,19 @@ impl Parser {
         // called in a task already told to stop was skipped).
         if arity > 0 {
         } else if result == Type::Unit {
-            text.push_str("    fn start_task(self: WitchyClosure):\n        if memory.first_word() == 9223372036854775808:\n            self.discard()\n            return\n        self.call_once()\n");
+            text.push_str(&format!("    fn start_task(self: {this}):\n        if memory.first_word() == 9223372036854775808:\n            self.discard()\n            return\n        self.call_once()\n"));
         } else {
             // Work that gives something back is not a task's (`Task.spawn` refuses it).
-            text.push_str("    fn start_task(self: WitchyClosure):\n        self.discard()\n        unreachable\n");
+            text.push_str(&format!("    fn start_task(self: {this}):\n        self.discard()\n        unreachable\n"));
         }
-        // Given up unstarted (a task that could not be made): each owner it took over is
-        // discarded, with its own `discard` (`impl Discard`, or a method of that name).
-        text.push_str("    fn discard(self: WitchyClosure):\n");
+        // Given up unstarted (a task that could not be made): the record is taken apart, and each
+        // thing it took over is given up (`GIVE_UP`, added below): as the end of a scope disposes
+        // of a value (check/statements.rs, `drop_way`: a number or a record of numbers needs
+        // nothing, an owner has its `Discard`, a record that names none goes field by field), and
+        // where that has no way, by the type's own `discard` (a method of that name, as `Socket`
+        // has). One with neither is refused (`once-no-discard.refused.wy`).
+        text.push_str(&format!("    fn discard(self: {this}):\n"));
         text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
-        // A capability needs no finishing; any other owner is discarded.
-        for (name, ty) in &owned { if !capability(ty) { text.push_str(&format!("        {name}.discard()\n")); } }
         let mut tokens = lex(&text)?;
         for token in &mut tokens {
             token.span = at.clone();
@@ -275,6 +330,15 @@ impl Parser {
         if let Declaration::Impl { methods, .. } = &mut implementation {
             for (method, _) in methods.iter_mut() {
                 method.module = module;
+                if method.name == "discard" {
+                    // A capability needs no finishing; anything else is given up.
+                    for (name, ty) in &owned {
+                        if capability(ty) { continue; }
+                        let receiver = Expr { kind: Expression::Name(name.clone()), span: at.clone() };
+                        let callee = Expr { kind: Expression::Field(Box::new(receiver), crate::ast::GIVE_UP.into()), span: at.clone() };
+                        method.body.push(Statement::Dispose { name: name.clone(), call: Expr { kind: Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
+                    }
+                }
                 if method.name != "call_once" { continue; }
                 match &block {
                     Some(statements) => { method.body.pop(); method.body.extend(statements.iter().cloned()); }
@@ -326,7 +390,7 @@ pub(super) fn call_traits(arities: &std::collections::BTreeSet<usize>, modules: 
 /// A function whose result is a function type returns one closure: its result is that
 /// closure's record (the caller calls it through `call`; nothing else can be written of it).
 /// Every `return` gives the same closure literal, so the type is that one record.
-pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<usize>, shapes: &std::collections::BTreeMap<String, Vec<Type>>) -> Result<Type, Diagnostic> {
+pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<usize>, shapes: &std::collections::BTreeMap<String, Vec<Type>>, generics: &std::collections::BTreeMap<String, Vec<String>>) -> Result<Type, Diagnostic> {
     let own = matches!(&result, Type::Named(name, _) if name == FN_TYPE);
     if !own {
         // `-> &fn(...)` would hand back a callback lent to the function, which outlives it.
@@ -359,7 +423,8 @@ pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<us
     match records.as_slice() {
         // The closure's own shape is the declared one (found by an adversarial review: a
         // `-> fn(U64) -> U64` returned a closure of Bools, and the signature was false).
-        [record] if !other && shapes.get(record) == Some(parts) => Ok(Type::Named(record.clone(), Vec::new())),
+        // A closure that names the function's type parameters is its record applied to them.
+        [record] if !other && shapes.get(record) == Some(parts) => Ok(Type::Named(record.clone(), generics.get(record).into_iter().flatten().map(|name| Type::Named(name.clone(), Vec::new())).collect())),
         [record] if !other => Err(refuse(at, format!("this function says it returns a `fn({}`, and the closure it returns is a `fn({}`",
             describe(parts), shapes.get(record).map(|s| describe(s)).unwrap_or_default()))),
         _ => Err(refuse(at, "a function returning a function type returns one closure, written once, in this first version".into())),

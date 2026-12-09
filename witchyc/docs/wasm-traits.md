@@ -66,7 +66,8 @@ program that names it. It is the one trait a type implements more than once: onc
 `E`, each impl a function of its own found by the two types. `?` calls the impl that makes
 the function's error type of the error it met ([wasm-results.md](wasm-results.md)),
 `Type.from(value)` calls the one that takes the value's type, a bound `F: From<E>` is met
-by it, and `From.from(value)` calls it where the result's type is `F`.
+by it, and generic code calls it as `F.from(value)` ("Methods without a receiver" below),
+or as `From.from(value)` where the result's type is `F`.
 
 - "`F` already has a conversion from `E`: a type takes one `impl From<E>` for each `E`": two
   impls for the same two types, an alias being the type it names.
@@ -78,12 +79,43 @@ by it, and `From.from(value)` calls it where the result's type is `F`.
 (`tests/fixtures/try/from-two.wy`, `try/from-duplicate.refused.wy`,
 `try/from-missing.refused.wy`.)
 
+## Methods without a receiver: `T.zero()`
+
+```
+trait Start:
+    fn zero() -> Self
+    fn named(n: U64) -> Self
+
+fn sum<T: Start>(like: &T, n: U64) -> U64:
+    return T.zero().value() + T.named(n).value()
+
+fn failed<F: From<U64>>(code: U64) -> Result<U64, F>:
+    return Err(F.from(code))
+```
+
+A trait may list a method with no `self`. On a type it is `Type.method(args)`, as any
+function of the type is. On a type parameter it is `T.method(args)`: the method of that
+name in a trait `T` is bound by, called with `Self` given as `T`. The trait's arguments
+are the bound's (`F: From<U64>` takes a U64; a Bool is refused,
+`traits/static-call-arguments.refused.wy`), and `Self` need appear nowhere in the method's
+signature (`fn width() -> U64`). The call is the trait's own function with its first type
+argument given instead of inferred (`src/compiler/check/resolution.rs`, `static_call`), so
+each instance of the generic function calls the type's own method, as for a method with a
+receiver. `From.from(value)` still works where the result's type fixes `Self`.
+
+- "`value` takes a receiver": `T.value(given)` names a method with `self`; it is called on
+  a value (`traits/static-call-receiver.refused.wy`).
+- "no trait `T` is bound by has a method `zero`" (`traits/static-call-unbound.refused.wy`).
+- "two traits this type parameter is bound by have a method of this name".
+
+A local variable or an imported file of the name `T` comes first, as elsewhere.
+(`traits/static-call.wy`.)
+
 ## Not yet
 
 A method name belongs to its type, so two traits with a method of the same
 name cannot both be implemented by one type. No default methods, no
-associated types or functions without a receiver (`T.zero()`), no trait
-objects. `==` and `!=` on values that are not numbers or Bools go through `Eq.eq`; no
+associated types, no trait objects. `==` and `!=` on values that are not numbers or Bools go through `Eq.eq`; no
 other operator goes through a trait. A trait
 method's contract speaks of its numbers, its result and pure methods of `self` ("Contracts on
 trait methods" below).
@@ -148,12 +180,36 @@ made (`tests/fixtures/hashmap/text-key.wy`). `U64`, `I64` and `String` are
 of the same bytes. A program's own key type needs `impl Equivalent<Key> for Key`
 beside its `Eq`, since there are no blanket impls.
 
-Limits: a type implements a given trait once, whatever the arguments; an impl's own bounds
-take no arguments. An impl of a trait with parameters may have type parameters of its own
-(`impl<T> Walk<T> for Vec<T>`, since 2026-11-24), but a bound that gives the trait arguments
-(`C: Walk<U64>`) is not met by such an impl yet: its arguments name its parameters, and the
-checker does not read them per instance (`traits.rs` `satisfies` says so). Nothing checks that an `Equivalent` hashes as the key, or that
-`eq` is an equivalence.
+Limits: a type implements a given trait once, whatever the arguments. Nothing checks that
+an `Equivalent` hashes as the key, or that `eq` is an equivalence.
+
+### An impl with type parameters of its own
+
+```
+impl<T> Holds<T> for Pair<T>:
+    ...
+impl<T, P: Holds<T>> Holds<T> for Both<T, P>:
+    ...
+```
+
+An impl of a trait with parameters may have type parameters of its own, and name them in
+the trait's arguments and in its own bounds. The arguments are read with the impl's
+parameters as names; where a bound is asked of a type, that type's own arguments take
+their place. `Pair<U64>` is a `Holds<U64>` and meets `C: Holds<U64>`; it is not a
+`Holds<Bool>`. The impl's bounds are asked the same way, each of the type's argument for
+that parameter and with its arguments worked out for that type: `Both<U64, Pair<U64>>`
+needs `Pair<U64>: Holds<U64>`, which holds, and `Both<U64, Pair<Bool>>` is refused
+(`src/compiler/check/traits.rs`, `satisfies` and `impl_trait_arguments`). A call trait is
+implemented this way too (`impl<T: Any + Eq> WitchyFn1<&T, Bool> for Same<T>`,
+[closures](wasm-closures.md)), which is what a closure written in a generic function is.
+
+Fixtures: `traits/impl-own-parameters.wy`, `traits/impl-own-parameters-bound.wy`,
+`closures/callable-generic.wy`; refused: `traits/impl-own-parameters-other.refused.wy`,
+`traits/impl-own-parameters-unmet.refused.wy`, `closures/callable-generic-shape.refused.wy`,
+`closures/callable-generic-bound.refused.wy`,
+`closures/callable-generic-lent-result.refused.wy`. A trait that has an impl for every type
+still takes no impl with type parameters of its own
+(`traits/impl-own-parameters-blanket.refused.wy`).
 
 Trusted, as the rest of the trait rules: the checker's bound check, which is
 tested on both sides, not proved. The bound's text is read back as a type

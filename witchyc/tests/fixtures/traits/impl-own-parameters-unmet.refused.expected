@@ -1,0 +1,1 @@
+`Pair<Bool>` does not implement `Holds<U64>`; it implements `Holds<Bool>`

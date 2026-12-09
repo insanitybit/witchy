@@ -4498,6 +4498,25 @@ commands from outside the tasks" (2026-12-07).
   from the task exchange with `try_next` and answered with `reply`. `apply`
   is not `suspends`, so no other task runs while it does: the compiler's
   refusal of a pause is what makes applying a command synchronous.
+- `serve` holds its connections in a scope of tasks that borrow
+  (`Scope<G, U64>`, library/wasm-task-group.wy), and the scope lends each the
+  routes: `scope.spawn(routes, work)`, where the work is a `Serving<C, X>` that
+  takes over the socket, the connection's port, an allocator, a clock and the
+  limits, and implements `WitchyOnce1<&X, U64>`. The HTTP library makes no
+  reference from an address and registers no task with the scheduler: the
+  scope's `keeps lent` rule is what holds the routes lent until every task has
+  ended, and the group is what registers, starts, cancels and takes back each
+  task. A connection's task gives back how many requests it answered, and
+  `Served.answered` is the sum of what the tasks gave. The group has what an
+  owner that waits on other things too needs: `try_next` (a finished task's
+  result, without waiting), `wait_entry` (what to pause on for one) and
+  `runtime_room` (how many more tasks the runtime has room for, which is how
+  `serve` finds `RuntimeTooSmall` and `ServeNoRuntime` before it begins). Work
+  that could not be started is handed back by `spawn`, and `serve` takes the
+  socket out of it to answer 503. This reverses the `Crowd` of hand-registered
+  tasks and the routes passed as `*const X`, which stood only because a
+  callable with type parameters of its own was refused ("Closures and callables
+  with type parameters", 2026-12-09).
 - A connection is a task registered with the runtime's scheduler (`REGISTER`,
   `START`), whose core `serve` owns. `serve` does not use `TaskGroup` or
   `Scope`: their work is a closure, and a closure made in a generic function
@@ -4533,3 +4552,64 @@ commands from outside the tasks" (2026-12-07).
 
 Gone: `ServeInsideTask`, `Scheduler.watch`, `Round.watched`,
 `Scheduler.raise`, and the exchange's `try_next_on`, `reply_on` and `shut_on`.
+
+## Closures and callables with type parameters (2026-12-09)
+
+A closure written in a generic function is generic over the type parameters of
+that function it names, as a Rust closure's type is. Its record and its impl
+of the call trait carry those parameters under their own names, with their
+bounds: `fn() -> U64: twice(held)` with `held: T` in a function over `T: Any +
+Discard` is `sealed type Closure<T>` and `impl<T: Any + Discard>
+WitchyOnce0<U64> for Closure<T>`. Each instance of the function has its own
+instance of the closure, made with it (src/compiler/instances.rs), so there is
+still no indirect call.
+
+- The parser writes the closure's record and impl as before
+  (src/parser/closure.rs) and now gives them the type parameters in scope that
+  the closure names: in the types of what it captures, takes and gives, in a
+  type or a `T.method(...)` written in its body, through a closure made
+  inside it, and through the bounds of those (`X: Extract<C>` brings `C`). A
+  closure that names none is the record it was, so no existing closure
+  changed type.
+- Where a closure is made, its record's type arguments are the enclosing
+  function's own parameters of the same names. They are given by name and not
+  inferred from the captured values, so a closure may name a parameter that no
+  captured value has: `once fn(value: &T) -> U64: ...`. The values are then
+  held to the record's field types as for any constructor.
+- A bound with arguments is met by an impl with type parameters of its own.
+  The impl's trait arguments are read with its parameters as names, and where
+  a bound is asked of a type, that type's arguments take their place; the
+  impl's own bounds are asked the same way and may give arguments
+  (`impl<C: Any + Discard, X: Any + Extract<C>> WitchyOnce1<&X, U64> for
+  Serving<C, X>`). This is `satisfies` and `impl_trait_arguments` in
+  src/compiler/check/traits.rs. It reverses "a bound that gives the trait
+  arguments is not met by an impl with type parameters of its own" and "a
+  callable implemented with type parameters of its own is not supported". A
+  trait that has an impl for every type still takes no impl
+  with parameters of its own.
+- What a once-closure took over is given up, when the closure is discarded
+  unstarted, as the end of a scope gives up a value of that type: nothing for
+  a number or a record of numbers, `Discard` for an owner, field by field for a
+  record that names none; and by the type's own method `discard` where the
+  scope's end has no way. A record of numbers captured by work needs no
+  `Discard` impl. This reverses "each owner it takes over must have a
+  `discard`", under which a closure's record asked more than a declared record
+  of the same fields.
+- `Task.spawn(&allocator, bytes, closure)` takes a closure with type
+  parameters: its entry is planned like any call.
+- `T.method(args)` on a type parameter calls a method without a receiver of a
+  trait `T` is bound by, with `Self` given as `T`: `F.from(code)` with `F:
+  From<U64>`, `T.zero()`. The call is the trait's own function with its first
+  type argument given, so nothing else in call checking or in the instances
+  changed. `From.from(value)` remains for a result whose type fixes `Self`.
+- A closure's captured record has the limit of a declared record, 32 fields
+  and 32 numbers, and no other. What `spawn` of a group takes is smaller, for a
+  closure and a declared record alike: its result, `Result<Handle,
+  NotStarted<W>>`, is a sum, whose value holds its tag and each variant's
+  numbers side by side in at most 32 (src/compiler/wasm/layout.rs), so work
+  given to `spawn` holds at most 28 numbers. That limit is the sum's.
+
+Fixtures: `closures/generic-*.wy`, `closures/callable-generic*.wy`,
+`closures/once-record.wy`, `closures/tuple-result.wy`,
+`borrowed-tasks/generic.wy`, `traits/impl-own-parameters-*.wy`,
+`traits/static-call*.wy`.

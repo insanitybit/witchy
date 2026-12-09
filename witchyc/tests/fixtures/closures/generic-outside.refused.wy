@@ -1,0 +1,13 @@
+// A closure names the type parameters of the function it is written in, and no others: a
+// type parameter of another function is no type here.
+import console
+
+fn first<T: Any>(value: &T) -> U64:
+    return 1
+
+fn second(by: U64) -> U64:
+    let add = fn(item: &T) -> U64: by
+    return by
+
+fn main(console: Console<Write>):
+    console.print_int(second(1))

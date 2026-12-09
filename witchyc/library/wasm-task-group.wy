@@ -113,6 +113,20 @@ fn take_result<R: Any + Discard>(at: *const Option<R>) -> Option<R>:
     let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
     return memory.unbox(cell)
 
+// How many more tasks the runtime stepping this task has room for: what a caller that will
+// hold up to some number of tasks at once checks before it begins. Err(NoMemory), or
+// Err(NoScheduler) when nothing stepping this task is a runtime.
+pub fn runtime_room(allocator: &Allocator) -> Result<U64, RefusedWhy> suspends:
+    let Ok(asking): U64 = request(allocator) else Err(code):
+        return Err(NoMemory)
+    let room = ask(asking, ROOM, 0, 0)
+    end_request(asking)
+    match room:
+        Ok(count):
+            return Ok(count)
+        Err(why):
+            return Err(NoScheduler)
+
 // One slot of a group.
 type Member<R>:
     // 0 free, 1 holding a task.
@@ -304,6 +318,26 @@ impl<R: Any + Discard> TaskGroup<R>:
                 return Err(Cancelled)
         return Err(Empty)
 
+    // Takes the result of a task that has finished, if one has, without waiting: which, and
+    // how it ended. None: no task of the group has finished since the last was taken.
+    pub fn try_next(group: &mut TaskGroup<R>) -> Option<(Handle, Ended<R>)>:
+        if (*group).live == 0:
+            return None
+        let mut index: U64 = 0
+        while index < (*group).members.len():
+            let member = (*group).members[index]
+            if member.state == 1 && core_finished(member.core):
+                let handle = Handle(index, member.generation)
+                return Some((handle, (*group).collect(index)))
+            index += 1
+        return None
+
+    // What a task pauses on to be stepped when a task of the group finishes: for an owner
+    // that waits for other things too (`pause(ALSO + group.wait_entry())`), and looks with
+    // `try_next` when it is stepped. The state decides, never the wakeup.
+    pub fn wait_entry(group: &TaskGroup<R>) -> U64:
+        return signal_entry((*group).request)
+
     // Takes the result of the finished task in slot `index` and frees the slot.
     fn collect(group: &mut TaskGroup<R>, index: U64) -> Ended<R>:
         let member = (*group).members[index]
@@ -423,6 +457,18 @@ impl<G: Brand, R: Any + Discard> Scope<G, R>:
                 return Ok(ended)
             Err(why):
                 return Err(why)
+
+    // As `TaskGroup.try_next` and `wait_entry`.
+    pub fn try_next(scope: &mut Scope<G, R>) -> Option<Ended<R>>:
+        match (*scope).group.try_next():
+            Some(pair):
+                let (handle, ended) = pair
+                return Some(ended)
+            None:
+                return None
+
+    pub fn wait_entry(scope: &Scope<G, R>) -> U64:
+        return (*scope).group.wait_entry()
 
 // Leaving the scope's `using` block: as a group, every task is told to stop and waited for.
 // Only then does what the tasks were lent stop being lent.

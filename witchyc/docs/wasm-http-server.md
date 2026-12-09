@@ -214,15 +214,26 @@ cancelled. A `serve` whose own task was told to stop gives them no such time. Ev
 has ended and every buffer is returned before `serve` returns `Served`: commands applied,
 connections accepted and refused, and requests answered.
 
-`serve` holds no scheduler. It registers each connection's task with the runtime stepping
-its own ([task groups](wasm-task-groups.md)), which steps it; `serve` owns the task's
-memory and takes it back when the task has ended. Its own task pauses on three things at
-once: the listener's wait entry, the exchange's entry for a command, and the signal a
-connection's task raises by finishing. Stepped, it takes back the places of the tasks that
-have ended, accepts every connection that is waiting (`listener.try_accept`), applies
-every command that waits, and pauses again. The routes are lent to every connection's
-task from where the caller keeps them, which holds because `serve` returns only when
-every one has ended.
+`serve` holds no scheduler and registers no task itself. Its connections are the tasks of
+one scope ([tasks that borrow](wasm-borrowed-tasks.md)), a [task group](wasm-task-groups.md)
+of `limits.connections` places that the runtime stepping `serve`'s own task steps. Each
+connection's work is a `Serving<C, X>`: the socket, the connection's port of the exchange,
+an allocator, a clock and the limits, which it takes over. `scope.spawn(routes, work)`
+lends it the routes, a `&X`, by the scope's rules: the routes stay lent, where the caller
+keeps them, until the scope is left, and the scope is left only when every task has ended.
+The work gives back how many requests it answered, which `serve` adds to `Served.answered`
+when it takes the task's place back. A task told to stop before its first step runs
+nothing: its work is discarded, which closes the socket and the port.
+
+`serve`'s own task pauses on three things at once: the listener's wait entry, the
+exchange's entry for a command, and the scope's entry for a task that has finished
+(`scope.wait_entry()`). Stepped, it takes back the places of the tasks that have ended
+(`scope.try_next()`), accepts every connection that is waiting (`listener.try_accept`),
+applies every command that waits, and pauses again. Before it begins it asks how many more
+tasks the runtime has room for (`runtime_room`): fewer than `limits.connections` is
+`RuntimeTooSmall`, and no runtime stepping the task is `ServeNoRuntime`. A connection whose
+task cannot be started, for want of memory, is answered 503: `spawn` hands the work back
+unstarted, and `serve` takes the socket out of it.
 
 A native process holds 16 streams ([native backend](native-backend.md)), so a native
 server serves at most 16 connections at once whatever `Limits.connections` says. One more

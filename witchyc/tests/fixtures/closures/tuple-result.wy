@@ -1,0 +1,14 @@
+// A closure's result type may hold a tuple: `fn() -> Result<(U64, U64), U64>`.
+import console
+import tasks
+import scheduler
+
+fn pair(clock: Clock) -> Result<(U64, U64), U64> suspends:
+    let slept = clock.sleep(1)
+    return Ok((1, 2))
+
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let (a, b) = runtime.block_on(fn() -> Result<(U64, U64), U64>: pair(clock))??
+    console.print_int(a + b)
+    return Ok(())

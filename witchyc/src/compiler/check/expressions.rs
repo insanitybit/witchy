@@ -42,6 +42,7 @@ impl Checker<'_> {
             let call = a::Expr { kind: a::Expression::Call(callee.clone(), arguments), span: expr.span.clone() };
             return self.expr_inner(&call, expected);
         }
+        if let Some(call) = self.static_call(expr)? { return self.expr_inner(&call, expected); }
         if let Some(call) = self.method_call(expr)? { return self.expr_inner(&call, expected); }
         if let Some(explicit) = self.through(expr) { return self.expr_inner(&explicit, expected); }
         if let Some(inner) = self.collapsed(expr, expected) { return self.expr_inner(inner, expected); }

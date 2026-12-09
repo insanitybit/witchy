@@ -1,18 +1,26 @@
-// What a closure takes over is discarded if it is given up unstarted, so it has a `discard`.
+// What a closure takes over is given up if the closure is given up unstarted, as the end of
+// a scope gives up a value: a record of numbers needs nothing, an owner has its `Discard`,
+// and a record that names none is given up field by field. A `Task` has no `Discard` (it is
+// closed once it has finished), so a record holding one cannot be taken over.
 import console
 import tasks
-import string
+import scheduler
 
 type Pair:
-    left: String
+    left: Task
     right: U64
 
 fn work(pair: Pair) suspends:
     let Pair(left, right) = pair
-    left.close()
+    let mut task = left
+    let done = task.step()
+    task.close()
+
+fn idle(times: U64) suspends:
+    pass()
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let Ok(made): String = String.new(&allocator) else Err(code):
+    let Ok(made): Task = Task.spawn(&allocator, 2048, idle, 1) else Err(back):
         return
     let pair: Pair = Pair(made, 1)
     match Task.spawn(&allocator, 2048, fn() -> (): work(pair)):

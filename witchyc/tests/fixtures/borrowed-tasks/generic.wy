@@ -1,0 +1,149 @@
+// Tasks that borrow, started by generic functions. The work is a closure written in the
+// generic function, generic over the type parameters it names.
+//
+// 1. Work lent a `&T` that captures only a number: it names `T` in its argument alone.
+// 2. Work lent a `&X` that takes over a `C`, where `X: Reads<C>`: the bound of one
+//    parameter names the other, and the closure carries both.
+// 3. A helper that says `keeps`, generic over the scope's brand and over what is lent.
+import console
+import string
+import tasks
+import scheduler
+import task_group
+
+trait Weigh:
+    fn weigh(self: &Self) -> U64
+
+impl Weigh for U64:
+    fn weigh(self: &U64) -> U64:
+        return *self
+
+impl Weigh for String:
+    fn weigh(self: &String) -> U64:
+        return self.byte_len()
+
+// How an `X` reads a `C`.
+trait Reads<C>:
+    fn read(self: &Self, command: &C) -> U64
+
+type Scale:
+    by: U64
+
+impl Reads<String> for Scale:
+    fn read(self: &Scale, command: &String) -> U64:
+        return command.byte_len() * (*self).by
+
+type Shift:
+    by: U64
+
+impl Reads<U64> for Shift:
+    fn read(self: &Shift, command: &U64) -> U64:
+        return *command + (*self).by
+
+fn weighed<T: Any + Weigh>(value: &T, times: U64) -> U64 suspends:
+    pass()
+    return value.weigh() * times
+
+fn applied<C: Any + Discard, X: Any + Reads<C>>(reader: &X, command: C) -> U64 suspends:
+    pass()
+    let got = reader.read(&command)
+    command.discard()
+    return got
+
+fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
+    match ended:
+        Ok(how):
+            match how:
+                Completed(value):
+                    return value
+                Unstarted:
+                    return 7000
+        Err(why):
+            return 8000
+
+// 1.
+fn each<T: Any + Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 3, 8192)?
+    let mut sum: U64 = 0
+    brand borrowing(group) as opened:
+        using mut scope = opened:
+            for k in 1..4:
+                let Ok(child) = scope.spawn(value, once fn(value: &T) -> U64: weighed(value, k)) else Err(refused):
+                    refused.work.discard()
+                    return Err(1)
+            while scope.len() > 0:
+                sum += value_of(scope.next())
+    return Ok(sum)
+
+// 2.
+fn one<C: Any + Discard, X: Any + Reads<C>>(own: &Allocator, reader: &X, command: C) -> Result<U64, U64> suspends:
+    let Ok(group): TaskGroup<U64> = TaskGroup.new(own, 1, 8192) else Err(code):
+        command.discard()
+        return Err(2)
+    let mut sum: U64 = 0
+    let taken: C = command
+    brand borrowing(group) as opened:
+        using mut scope = opened:
+            match scope.spawn(reader, fn(reader: &X) -> U64: applied(reader, taken)):
+                Ok(child):
+                    sum += value_of(scope.join(child))
+                Err(refused):
+                    refused.work.discard()
+                    sum += 9000
+    return Ok(sum)
+
+// 3.
+fn start_for<G: Brand, T: Any + Weigh>(scope: &mut Scope<G, U64>, value: &T, times: U64) -> Bool suspends:
+    keeps value
+    match scope.spawn(value, once fn(value: &T) -> U64: weighed(value, times)):
+        Ok(child):
+            return true
+        Err(refused):
+            refused.work.discard()
+            return false
+
+fn helped(own: &Allocator, word: &String) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 2, 8192)?
+    let mut sum: U64 = 0
+    brand borrowing(group) as opened:
+        using mut scope = opened:
+            if !start_for(&mut scope, word, 100):
+                return Err(3)
+            if !start_for(&mut scope, word, 1000):
+                return Err(3)
+            while scope.len() > 0:
+                sum += value_of(scope.next())
+    return Ok(sum)
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let mut made = String.new(&allocator)?
+    if let Err(code) = made.push_text(&allocator, "cauldron"):
+        made.close()
+        return Err(code)
+    let mut command = String.new(&allocator)?
+    if let Err(code) = command.push_text(&allocator, "stir"):
+        command.close()
+        made.close()
+        return Err(code)
+    let word: &String = &made
+    let five: U64 = 5
+    let number: &U64 = &five
+    let scale = Scale(3)
+    let reader: &Scale = &scale
+    let shift = Shift(3)
+    let other: &Shift = &shift
+    // 5 * 6 and 8 * 6.
+    let mut sum = each(&allocator, number)? + each(&allocator, word)?
+    // 4 * 3 and 7 + 3.
+    let seven: U64 = 7
+    sum += one(&allocator, reader, command)? + one(&allocator, other, seven)?
+    // 8 * 1100.
+    sum += helped(&allocator, word)?
+    made.close()
+    return Ok(sum)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    console.print_int(got)
+    return Ok(())

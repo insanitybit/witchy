@@ -165,13 +165,15 @@ impl Checker<'_> {
             _ => None,
         }
     }
-    pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
+    /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
+    pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
         // An opening's brand is offered to its own call only: taken before the arguments are
         // read, so a call among them is not offered it.
         let fresh=self.fresh_for.take();
         if args.len()!=sig.params.len(){return Err(error("call argument count mismatch"));}
         if sig.generics.is_empty(){return Ok(vec![]);}
         let mut solved=vec![None;sig.generics.len()];
+        solved[0]=this;
         if let Some(t)=expected{self.layouts.unify(sig.result,t,sig.definition,&mut solved).map_err(|e| {
             // `if !v.push_mut(...)`: the call gives a sum (a `Result`), and a plain value is wanted.
             let gives=self.layouts.nominal(sig.result).map(|n| n.split('@').next().unwrap_or(n).to_string());
@@ -277,10 +279,10 @@ impl Checker<'_> {
                     }
                     continue;
                 }
-                let Some(type_name) = self.layouts.nominal(given).map(str::to_string) else { continue };
+                if self.layouts.nominal(given).is_none() { continue; }
                 for bound in bounds {
                     let Some((trait_name, _)) = bound.split_once('<') else { continue };
-                    let Some(arguments) = self.trait_arguments.get(&(trait_name.to_string(), type_name.clone())).cloned() else { continue };
+                    let Some(arguments) = self.impl_trait_arguments(trait_name, given)? else { continue };
                     let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
                     if written.len() != arguments.len() { continue; }
                     let mut tried = solved.clone();
@@ -439,6 +441,7 @@ impl Checker<'_> {
         self.hint_work=self.hint_work.saturating_add(1);
         if self.hint_work>HINT_WORK{return Err(Diagnostic::new("W0401",e.span.clone(),HINT_WORK_MESSAGE));}
         self.operands=None;
+        if let Some(call)=self.static_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         if let Some(call)=self.method_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         // Set by that call, for this expression, or not at all.
         let operands=self.operands.take().filter(|(of,_,_)|std::ptr::eq(*of,e));
@@ -499,13 +502,16 @@ impl Checker<'_> {
             a::Expression::Call(callee,args)=>match &callee.kind {
                 a::Expression::Name(n) if !self.scope.contains_key(n)=>{
                     if let Some(sig)=self.signatures.get(&self.function_named(n)).cloned(){
-                        match self.infer_call(&sig,args,expected,depth+1,visits){
+                        let this=self.static_self(n,&e.span);
+                        match self.infer_call(&sig,args,expected,this,depth+1,visits){
                             Ok(subs)=>Some(self.layouts.substitute(sig.result,sig.definition,&subs)?),
                             Err(e) if expected.is_none()&&(e.message=="generic call has ambiguous type arguments"||e.message.contains("is already a reference: pass"))=>None,
                             Err(e)=>return Err(e),
                         }
                     }else if let Ok((t,_))=self.layouts.variant(n,expected){
                         // `Square(2)`: the sum a variant of one type builds (`Square(2).before(&a)`).
+                        Some(t)
+                    }else if let Some(t)=self.closure_type(n)?{
                         Some(t)
                     }else{match self.layouts.constructor(n,expected){
                         Ok(t)=>Some(t),

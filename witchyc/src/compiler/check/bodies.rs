@@ -114,25 +114,13 @@ fn check_bodies(
             }
         }
     }
-    let implemented: Implemented = direct().map(|i| ((i.trait_name.clone(), i.target.clone()), i.bounds.clone())).collect();
+    let implemented: Implemented = direct().map(|i| ((i.trait_name.clone(), i.target.clone()), (i.parameters.clone(), i.bounds.clone()))).collect();
     let mut trait_arguments = TraitArguments::new();
     for i in direct() {
-        // An impl with type parameters of its own names them in its arguments (`impl<T> Walk<T>
-        // for Vec<T>`): they are no types on their own, and a bound with arguments is not met by
-        // such an impl yet (`satisfies`).
-        if !i.parameters.is_empty() && !i.arguments.is_empty() {
-            // Each argument is still a type in reach, read with the impl's own parameters as names.
-            for argument in &i.arguments {
-                layouts.ty_in(argument, crate::compiler::logical_body::FunctionId(u32::MAX), &i.parameters)?;
-            }
-            // A callable's shape is checked on its arguments; with parameters of its own an
-            // impl's arguments are not read, so a call trait takes no such impl.
-            if i.trait_name.starts_with("WitchyFn") || crate::compiler::methods::once_bound(&i.trait_name) {
-                return Err(error("a callable implemented with type parameters of its own is not supported: write the impl for a type without them"));
-            }
-            continue;
-        }
-        let arguments = i.arguments.iter().map(|t| layouts.ty(t)).collect::<Result<Vec<_>>>()?;
+        // An impl with type parameters of its own may name them in its arguments (`impl<T> Walk<T>
+        // for Vec<T>`, a closure made in a generic function): read as parameters of `IMPL`, which
+        // the arguments of the type a bound is asked of take the place of (`satisfies`).
+        let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>()?;
         // A callable takes values or references (a `&mut` is lent for the call, as to any
         // function: `Shared.update`) and gives a result that
         // holds no reference: any other is never usable (calls through the trait refuse it), so
@@ -336,6 +324,7 @@ fn check_bodies(
                 trait_arguments: &trait_arguments,
                 opening: None,
                 fresh_for: None,
+                static_selves: BTreeMap::new(),
                 opened: false,
                 for_reach: BTreeSet::new(),
                 for_outer: None,

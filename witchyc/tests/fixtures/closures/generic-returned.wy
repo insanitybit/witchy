@@ -1,0 +1,29 @@
+// A generic function returns a closure that names its type parameter: the result is that
+// closure's record applied to the parameter, one for each instance of the function. The
+// closure here names `T` only in its body.
+import console
+
+trait Scale:
+    fn factor() -> U64
+
+impl Scale for U64:
+    fn factor() -> U64:
+        return 10
+
+impl Scale for Bool:
+    fn factor() -> U64:
+        return 2
+
+fn scaled<T: Scale>(like: &T, by: U64) -> fn(U64) -> U64:
+    return fn(n: U64) -> U64: n * T.factor() + by
+
+fn apply(f: fn(U64) -> U64, x: U64) -> U64:
+    return f(x)
+
+fn main(console: Console<Write>):
+    let number: U64 = 0
+    let flag = true
+    let tens = scaled(&number, 1)
+    console.print_int(tens(5))
+    console.print_int(apply(tens, 7))
+    console.print_int(apply(scaled(&flag, 3), 7))

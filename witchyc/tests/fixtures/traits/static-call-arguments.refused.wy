@@ -1,0 +1,21 @@
+// Refused: the trait arguments of the call are those of the bound. `F: From<U64>` says how
+// an `F` is made of a U64, not of a Bool.
+import console
+
+type Count:
+    n: U64
+
+impl From<U64> for Count:
+    fn from(code: U64) -> Count:
+        return Count(code)
+
+impl From<Bool> for Count:
+    fn from(yes: Bool) -> Count:
+        return Count(1)
+
+fn made<F: From<U64>>(yes: Bool) -> F:
+    return F.from(yes)
+
+fn main(console: Console<Write>):
+    let count: Count = made(true)
+    console.print_int(count.n)

@@ -1,0 +1,86 @@
+// A closure written in a generic function may take over a value whose type is one of the
+// function's type parameters: its record is generic over that parameter, with its bounds,
+// and each instance of the function has its own instance of the closure. Here one function
+// starts work for a U64 and for a String.
+import console
+import string
+import tasks
+import scheduler
+import task_group
+
+trait Measure:
+    fn measure(self: &Self) -> U64
+
+impl Measure for U64:
+    fn measure(self: &U64) -> U64:
+        return *self
+
+impl Measure for String:
+    fn measure(self: &String) -> U64:
+        return self.byte_len()
+
+fn twice<T: Any + Discard + Measure>(value: T) -> U64 suspends:
+    let size = value.measure()
+    pass()
+    value.discard()
+    return size * 2
+
+fn start<T: Any + Discard + Measure>(group: &mut TaskGroup<U64>, value: T) -> Bool suspends:
+    let held: T = value
+    match group.spawn(fn() -> U64: twice(held)):
+        Ok(handle):
+            return true
+        Err(refused):
+            refused.work.discard()
+            return false
+
+// The same closure called where it is made, not started as a task.
+fn at_once<T: Any + Discard + Measure>(value: T, extra: U64) -> U64 suspends:
+    let held: T = value
+    let work = fn(more: U64) -> U64: twice(held) + more
+    return work.call_once(extra)
+
+fn total(group: &mut TaskGroup<U64>) -> U64 suspends:
+    let mut sum: U64 = 0
+    while group.len() > 0:
+        match group.next():
+            Ok(pair):
+                let (handle, ended) = pair
+                match ended:
+                    Completed(value):
+                        sum += value
+                    Unstarted:
+                        sum += 1000
+            Err(why):
+                return 9000
+    return sum
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let mut sum: U64 = 0
+    let mut word = String.new(&allocator)?
+    if let Err(code) = word.push_text(&allocator, "witch"):
+        word.close()
+        return Err(code)
+    let mut other = String.new(&allocator)?
+    if let Err(code) = other.push_text(&allocator, "hat"):
+        other.close()
+        word.close()
+        return Err(code)
+    using mut group: TaskGroup<U64> = TaskGroup.new(&allocator, 2, 8192)?:
+        let seven: U64 = 7
+        if !start(&mut group, seven):
+            sum += 5000
+        if !start(&mut group, word):
+            sum += 5000
+        sum += total(&mut group)
+    let nine: U64 = 9
+    sum += at_once(nine, 100)
+    sum += at_once(other, 1000)
+    return Ok(sum)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    // 14 + 10, then 18 + 100 and 6 + 1000.
+    console.print_int(got)
+    return Ok(())

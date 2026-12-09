@@ -1,0 +1,21 @@
+// A closure that took over a value of a type parameter is run once, in generic code as
+// anywhere: without `Any`, work could be copied and run twice.
+import console
+import string
+
+fn spent<T: Any + Discard>(value: T) -> U64:
+    value.discard()
+    return 1
+
+fn twice<W: WitchyOnce0<U64>>(work: W) -> U64:
+    let a = work
+    return a.call_once() + work.call_once()
+
+fn through<T: Any + Discard>(value: T) -> U64:
+    let held: T = value
+    return twice(fn() -> U64: spent(held))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    console.print_int(through(made))

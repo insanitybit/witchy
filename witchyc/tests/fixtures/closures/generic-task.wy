@@ -1,0 +1,52 @@
+// `Task.spawn` in a generic function, given a closure that takes over a value of the
+// function's type parameter: the task's function is that instance's own `call_once`.
+import console
+import string
+import tasks
+import scheduler
+
+trait Weigh:
+    fn weigh(self: &Self) -> U64
+
+impl Weigh for U64:
+    fn weigh(self: &U64) -> U64:
+        return *self
+
+impl Weigh for String:
+    fn weigh(self: &String) -> U64:
+        return self.byte_len()
+
+fn tell<T: Any + Discard + Weigh>(value: T) suspends:
+    report(value.weigh())
+    value.discard()
+
+fn told<T: Any + Discard + Weigh>(allocator: &Allocator, value: T) -> U64:
+    let held: T = value
+    match Task.spawn(allocator, 4096, fn() -> (): tell(held)):
+        Ok(task):
+            let mut running = task
+            let mut said: U64 = 0
+            let mut going = true
+            while going:
+                match running.step():
+                    Ok:
+                        going = false
+                    Err(token):
+                        if token >= REPORTED:
+                            said = token - REPORTED
+            running.close()
+            return said
+        Err(back):
+            back.discard()
+            return 9000
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut word = made
+    if let Err(_) = word.push_text(&allocator, "moon"):
+        word.close()
+        return
+    let eleven: U64 = 11
+    console.print_int(told(&allocator, eleven))
+    console.print_int(told(&allocator, word))

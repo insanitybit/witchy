@@ -43,6 +43,9 @@ pub struct Expr {
     pub span: Range<usize>,
 }
 
+/// The method name of a [`Statement::Dispose`] that gives up what a closure took over.
+pub const GIVE_UP: &str = "?give-up";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expression {
     Unit,
@@ -168,6 +171,9 @@ pub enum Statement {
     Block(Vec<Statement>),
     /// `call` (a `name.discard()`) if `name` is still held here, nothing if it has been moved
     /// away. Made by the `using` rewrite; the checker decides from what it knows of `name`.
+    /// With the method [`GIVE_UP`], made for a closure's own `discard`: what the closure took over
+    /// is disposed of as the end of a scope would dispose of it, and where that has no way, by
+    /// the type's own `discard`.
     Dispose { name: String, call: Expr },
     While {
         condition: Expr,

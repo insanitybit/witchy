@@ -1,0 +1,48 @@
+// A closure inside a closure, in a generic function: the inner one names the function's
+// type parameter, so the outer one, which makes it, is generic over that parameter too.
+import console
+import string
+import hash
+import tasks
+import scheduler
+
+fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R suspends:
+    return work.call_once()
+
+fn spent<T: Any + Discard>(value: T, by: U64) -> U64 suspends:
+    pass()
+    value.discard()
+    return by
+
+// The outer work takes `held` over and hands it to the inner work.
+fn through<T: Any + Discard>(value: T, by: U64) -> U64 suspends:
+    let held: T = value
+    return run_once(fn() -> U64: run_once(fn() -> U64: spent(held, by)) + 1)
+
+// The outer closure names `T` only through the inner one, which borrows a `T`.
+fn both<T: Any + Eq>(left: &T, right: &T) -> U64:
+    let outer = fn(yes: U64) -> U64:
+        let inner = fn(other: &T) -> Bool: other.eq(left)
+        if inner(right):
+            return yes
+        return 0
+    return outer(5) + outer(50)
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let mut word = String.new(&allocator)?
+    if let Err(code) = word.push_text(&allocator, "owl"):
+        word.close()
+        return Err(code)
+    let four: U64 = 4
+    let mut sum = through(four, 10)
+    let same = both(&word, &word)
+    sum += through(word, 100)
+    let other: U64 = 5
+    return Ok(sum + same + both(&four, &other))
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    // 11 + 101 + 55 + 0.
+    console.print_int(got)
+    return Ok(())

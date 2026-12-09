@@ -40,7 +40,7 @@ entries, which it polls together.
 | `pass()` | In a task: lets every task already queued run first. |
 | `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
 | `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered for the waits that begin among the steps it was raised in. |
-| `ask(request, ROOM, 0, 0)` | How many more tasks the scheduler stepping this task can step. The [HTTP server](wasm-http-server.md) asks before it accepts a connection. |
+| `ask(request, ROOM, 0, 0)` | How many more tasks the scheduler stepping this task can step. `runtime_room(&allocator)` of `import task_group` asks it. |
 
 Rules the scheduler keeps:
 
@@ -88,10 +88,13 @@ unanswered, and a group in it starts nothing (`NoScheduler`).
 | `group.spawn(work)` | Starts `work`, a closure `fn() -> R` that takes over what it uses. `Ok(Handle)`, or `Err(NotStarted)`: a record of `why` (`Full`, `NoMemory`, `NoScheduler`, `AtLimit`) and `work`, the closure unstarted. |
 | `group.join(handle)` | Waits until that task has finished and takes its result: `Completed(R)`, or `Unstarted` when it was told to stop before it began. `Err(Stale)`: the result was already taken. `Err(Cancelled)`: the task waiting was told to stop. |
 | `group.next()` | Waits until some task has finished and takes its result, with its handle. `Err(Empty)`: the group holds none. |
+| `group.try_next()` | Takes the result of a task that has finished, with its handle, without waiting. `None`: none has finished since the last was taken. |
+| `group.wait_entry()` | The entry a task pauses on to be stepped when a task of the group finishes: for an owner that waits for other things too (`pause(ALSO + group.wait_entry())`) and looks with `try_next` when it is stepped. |
 | `group.finished(handle)` | Whether `join` would not wait. |
 | `group.cancel(handle)`, `group.cancel_all()` | Tells a task to stop: its pauses return `CANCELLED` from then on. It stays in the group until it finishes, and its result is still taken. |
 | `group.len()`, `group.capacity()` | Tasks held (running, or finished with a result not yet taken), and the most it holds. |
 | `group.close()` | Gives back a group that holds no task; `Err(the group)` otherwise. |
+| `runtime_room(&allocator)` | How many more tasks the runtime stepping this task has room for: what code that will hold a known number of tasks at once checks before it begins, as the [HTTP server](wasm-http-server.md) does. `Err(NoScheduler)`: nothing stepping this task is a runtime. `Err(NoMemory)`. |
 
 The result type is disposable (`R: Discard`). A result is taken once: by `join`, by
 `next`, or by the exit of the block, which disposes of it. A handle is a slot and the

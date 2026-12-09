@@ -1,0 +1,87 @@
+// Closures written in the methods of a generic type: each names the impl's type parameter,
+// a method's own, or both, and is generic over those it names.
+import console
+import string
+import hash
+import tasks
+import scheduler
+import task_group
+
+type Shelf<T>:
+    kept: T
+    count: U64
+
+trait Weigh:
+    fn weigh(self: &Self) -> U64
+
+impl Weigh for U64:
+    fn weigh(self: &U64) -> U64:
+        return *self
+
+impl Weigh for String:
+    fn weigh(self: &String) -> U64:
+        return self.byte_len()
+
+fn sum_of<A: Any + Discard + Weigh, B: Any + Discard + Weigh>(a: A, b: B) -> U64 suspends:
+    let total = a.weigh() + b.weigh()
+    pass()
+    a.discard()
+    b.discard()
+    return total
+
+fn run_once<W: Any + WitchyOnce0<U64>>(work: W) -> U64 suspends:
+    return work.call_once()
+
+impl<T: Any + Discard + Weigh> Shelf<T>:
+    // Borrows a `T` of the impl's parameter; may be called again.
+    fn heavier(self: &Shelf<T>, than: U64) -> Bool:
+        let kept: &T = &(*self).kept
+        let check = fn(limit: U64) -> Bool: kept.weigh() > limit
+        return check(than) && check(0)
+
+    // Takes over a `T` of the impl's parameter and a `U` of the method's own.
+    fn beside<U: Any + Discard + Weigh>(self: Shelf<T>, other: U) -> U64 suspends:
+        let Shelf(kept, count) = self
+        let mine: T = kept
+        let theirs: U = other
+        let more: U64 = count
+        return run_once(fn() -> U64: sum_of(mine, theirs) + more)
+
+    // Names only the method's own parameter.
+    fn only<U: Any + Discard + Weigh>(self: &Shelf<T>, other: U) -> U64 suspends:
+        let theirs: U = other
+        let one: U64 = 1
+        return run_once(fn() -> U64: sum_of(theirs, one))
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let mut word = String.new(&allocator)?
+    if let Err(code) = word.push_text(&allocator, "broom"):
+        word.close()
+        return Err(code)
+    let mut other = String.new(&allocator)?
+    if let Err(code) = other.push_text(&allocator, "cat"):
+        other.close()
+        word.close()
+        return Err(code)
+    let numbers: Shelf<U64> = Shelf(40, 100)
+    let mut sum: U64 = 0
+    if numbers.heavier(39):
+        sum += 1
+    let two: U64 = 2
+    // 3 + 1.
+    sum += numbers.only(other)
+    // 40 + 2 + 100.
+    sum += numbers.beside(two)
+    let words: Shelf<String> = Shelf(word, 1000)
+    if words.heavier(5):
+        sum += 10000
+    let three: U64 = 3
+    // 5 + 3 + 1000.
+    sum += words.beside(three)
+    return Ok(sum)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    console.print_int(got)
+    return Ok(())

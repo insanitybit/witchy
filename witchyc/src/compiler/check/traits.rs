@@ -52,6 +52,8 @@ impl Checker<'_> {
     /// Whether `ty` implements the trait `name` with these type arguments: as this function's own
     /// parameter, by a bound that gives exactly these arguments; otherwise by an impl that does.
     pub(super) fn satisfies(&mut self, ty: Ty, name: &str, arguments: &[Ty]) -> Result<()> {
+        // What the type's own impl of this trait gives it, for the refusal's hint.
+        let own = if matches!(ty, Ty::Param { .. }) { None } else { self.impl_trait_arguments(name, ty).ok().flatten() };
         let refuse = |this: &Self| {
             // A type parameter has no concrete name: its own name, as written.
             let written = match ty { Ty::Param { owner, index } if owner == this.definition => this.generics.get(index as usize).cloned().unwrap_or_default(),
@@ -92,9 +94,8 @@ impl Checker<'_> {
             // A built-in type is not derived for: the library's module, when one gives the trait.
             let hint = match module { Some(module) => format!("; the library gives it in `import {module}`"), None => hint };
             // Its own impl of this trait has other arguments: a type takes one impl of a trait.
-            let own = this.layouts.nominal(ty).and_then(|n| this.trait_arguments.get(&(name.to_string(), n.to_string())))
-                .filter(|own| !arguments.is_empty() && own.as_slice() != arguments)
-                .map(|own| format!("; it implements `{name}<{}>`, and a type takes one impl of a trait, so not this one as well", own.iter().map(|t| this.layouts.type_name(*t).unwrap_or_default()).collect::<Vec<_>>().join(", ")));
+            let own = own.as_ref().filter(|own| !arguments.is_empty() && own.as_slice() != arguments)
+                .map(|own| format!("; it implements `{name}<{}>`, and a type takes one impl of a trait, so not this one as well", own.iter().map(|t| shown(*t)).collect::<Vec<_>>().join(", ")));
             let hint = own.unwrap_or(hint);
             error(format!("`{written}` does not implement `{wanted}`{whose}{hint}"))
         };
@@ -125,7 +126,7 @@ impl Checker<'_> {
         }
         let Some(nominal) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Err(refuse(self)); };
         let key = (name.to_string(), nominal);
-        let Some(needed) = self.implemented.get(&key).cloned() else {
+        let Some((parameters, needed)) = self.implemented.get(&key).cloned() else {
             // An impl for every type that meets its bounds.
             for (trait_name, written, parameter, bounds) in self.blankets.clone() {
                 if trait_name != name { continue; }
@@ -142,21 +143,27 @@ impl Checker<'_> {
         // its place: a method is found by type and name alone (`Text.equivalent`), so a call would
         // reach the type's own impl with arguments of the other types (2026-11-19: `Text` as a map
         // key read a Text key as a String; docs/decisions.md).
-        // An impl with type parameters of its own has no arguments the checker reads yet (bodies.rs).
-        // Never read as no arguments: a bound written without them is not met either.
-        if !self.trait_arguments.contains_key(&key) {
-            return Err(error(format!("a bound that gives `{name}` arguments is not met yet by an impl with type parameters of its own, as `{}`'s is: take the type itself as the parameter", key.1)));
-        }
-        if self.trait_arguments.get(&key).map_or(&[][..], Vec::as_slice) != arguments { return Err(refuse(self)); }
+        if self.impl_trait_arguments(name, ty)?.unwrap_or_default() != arguments { return Err(refuse(self)); }
         self.impl_in_reach(name, &key.1, Some(&key.1))?;
-        for (argument, bounds) in self.layouts.impl_arguments(ty).into_iter().zip(needed) {
+        // The impl's own bounds, each asked of the type's argument for that parameter; a bound's
+        // arguments may name the impl's parameters (`X: Extract<C>`), which are those arguments.
+        let given = self.layouts.impl_arguments(ty);
+        for (argument, bounds) in given.clone().into_iter().zip(needed) {
             for bound in bounds {
-                // An impl's own bounds name traits without arguments: one with arguments has no parameters of its own.
-                if bound.contains('<') { return Err(error("a bound with type arguments on an impl's parameter is not supported yet")); }
-                self.satisfies(argument, &bound, &[])?;
+                let wanted = self.bound_arguments(&bound, IMPL, &parameters, Some(&given))?;
+                self.satisfies(argument, crate::compiler::methods::bound_name(&bound), &wanted)?;
             }
         }
         Ok(())
+    }
+    /// The type arguments `ty`'s own impl of the trait `name` gives it: as the impl writes them,
+    /// with `ty`'s arguments put for the impl's own type parameters (`impl<T> Walk<T> for
+    /// Vec<T>` gives `Vec<U64>` the argument `U64`). None: the type has no impl of its own.
+    pub(super) fn impl_trait_arguments(&mut self, name: &str, ty: Ty) -> Result<Option<Vec<Ty>>> {
+        let Some(nominal) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Ok(None) };
+        let Some(written) = self.trait_arguments.get(&(name.to_string(), nominal)).cloned() else { return Ok(None) };
+        let given = self.layouts.impl_arguments(ty);
+        written.into_iter().map(|t| self.layouts.substitute(t, IMPL, &given)).collect::<Result<Vec<_>>>().map(Some)
     }
     /// The conversion that makes a `to` of a `from`, by its function's name: the one
     /// `impl From<E> for F` that takes the one type and makes the other. None: no impl does.

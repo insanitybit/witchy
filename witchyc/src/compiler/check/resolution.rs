@@ -2,6 +2,52 @@ use super::diagnostics::distance;
 use super::*;
 
 impl Checker<'_> {
+    /// `T.method(args)` where `T` is one of this function's type parameters: a method without a
+    /// receiver of a trait `T` is bound by (`F.from(code)` with `F: From<U64>`). The call
+    /// written as the trait's own function, whose `Self` is `T`. None: not such a call.
+    pub(super) fn static_call(&mut self, expr: &a::Expr) -> Result<Option<a::Expr>> {
+        let a::Expression::Call(callee, args) = &expr.kind else { return Ok(None) };
+        let a::Expression::Field(receiver, method) = &callee.kind else { return Ok(None) };
+        let a::Expression::Name(owner) = &receiver.kind else { return Ok(None) };
+        // A local of the name, or a file imported under it, comes first.
+        if self.scope.contains_key(owner) || self.imports.iter().any(|(from, name, _)| *from == self.module && name == owner) { return Ok(None); }
+        let Some(index) = self.generics.iter().position(|g| g == owner) else { return Ok(None) };
+        let mut found: Vec<String> = Vec::new();
+        for bound in &self.bounds[index] {
+            let function = crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method);
+            if self.signatures.contains_key(&function) && !found.contains(&function) { found.push(function); }
+        }
+        let function = match found.as_slice() {
+            [] => return Err(Diagnostic::new("W0401", callee.span.clone(), format!("no trait `{owner}` is bound by has a method `{method}`: `{owner}.{method}(...)` calls a method without a receiver of one of the type parameter's bounds"))),
+            [only] => only.clone(),
+            _ => return Err(Diagnostic::new("W0401", callee.span.clone(), "two traits this type parameter is bound by have a method of this name")),
+        };
+        if self.signatures[&function].names.first().is_some_and(|first| first == "self") {
+            return Err(Diagnostic::new("W0401", callee.span.clone(), format!("`{method}` takes a receiver: call it on a value of the type, `value.{method}(...)`; `{owner}.{method}(...)` calls a method that has none")));
+        }
+        self.static_selves.insert((expr.span.start, expr.span.end), (function.clone(), Ty::Param { owner: self.definition, index: index as u32 }));
+        let callee = a::Expr { kind: a::Expression::Name(function), span: callee.span.clone() };
+        Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() }))
+    }
+    /// `Self` for a call of the trait method `name` written at `at`, when it was written on a
+    /// type parameter (`static_call`).
+    pub(super) fn static_self(&self, name: &str, at: &std::ops::Range<usize>) -> Option<Ty> {
+        self.static_selves.get(&(at.start, at.end)).filter(|(function, _)| function == name).map(|(_, this)| *this)
+    }
+    /// The type of a closure made here whose record has type parameters: a closure written in a
+    /// generic function is generic over the type parameters of that function it names
+    /// (parser/closure.rs), under their own names, and where it is made each is this function's
+    /// parameter of that name. None: not such a record.
+    pub(super) fn closure_type(&mut self, name: &str) -> Result<Option<Ty>> {
+        if !name.starts_with("Closure#") { return Ok(None); }
+        let Some(parameters) = self.layouts.record_parameters(name).map(<[String]>::to_vec) else { return Ok(None) };
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for parameter in &parameters {
+            let index = self.generics.iter().position(|g| g == parameter).ok_or_else(|| error("a closure names a type parameter of the function it is written in"))?;
+            arguments.push(Ty::Param { owner: self.definition, index: index as u32 });
+        }
+        self.layouts.record_applied(name, &arguments).map(Some)
+    }
     /// A variant written where a value is built: `Io`, or `Right.Io` naming its type. The
     /// type, if named, and the variant.
     pub(super) fn constructor<'e>(&self, expr: &'e a::Expr) -> Option<(Option<&'e str>, &'e str)> {
