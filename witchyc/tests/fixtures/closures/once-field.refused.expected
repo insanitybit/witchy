@@ -1,1 +1,1 @@
-`once fn(...)` is a parameter's type, a bound or the trait of an impl: `work: once fn() -> U64`
+`once fn(...)` is a parameter's type (`work: once fn() -> U64`), a bound or the trait of an impl: anywhere else, a record's field among them, work is held as a value of a type parameter bounded by it (`type Job<W>:` with `work: W`, and `W: Any + once fn() -> U64` where it is run)

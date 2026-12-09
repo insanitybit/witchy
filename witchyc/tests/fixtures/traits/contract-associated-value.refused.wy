@@ -1,0 +1,15 @@
+// Refused: a clause reads a type parameter's value through a pure trait method that gives an
+// unsigned number. One that gives a value of an associated type is not read by a clause yet.
+import console
+trait Seq:
+    type Item
+    pure fn first(self: &Self) -> Self.Item
+    pure fn size(self: &Self) -> U64
+
+fn head<S: Seq<Item = U64>>(s: &S) -> U64:
+    requires s.first() > 0
+    ensures result > 0
+    return s.first()
+
+fn main(console: Console<Write>):
+    console.print_int(1)

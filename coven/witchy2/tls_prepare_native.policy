@@ -9,7 +9,7 @@
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3d1f17a0c2495f45153196afe58daf42dea10d43c2d26ce9c2d7878dfcb948dc99a5e825e8b08cfd8f20e30fee88a334
+<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:a39a110906bcd3a605febd95426aa0521b189ea6de3144593155e14ebf9f8ffca37a9242e81ddc7ef6a6b54aa136694a
 <standard>/wasm-tls-trust-pem.wy: Allocator, File<Read> ; no unchecked ; digest sha384:f08ae37844ba67ce63c6e7735c7165d9b8e8f2bf0e3de85637b6394a6998a3870f0b024db729179f43e0aff4b50483f3
 <standard>/wasm-tls-certificates.wy: Allocator ; no unchecked ; digest sha384:24451394e655587c020d6d188ef5aef1b04b0cd58d6bd8a2bf0d526f888840124671694ef7f8cbeadfed0245c2786355
 <standard>/wasm-certificates.wy: nothing ; no unchecked ; digest sha384:64d117b8c40d38ff0f7f1c2b68c5d59a0faa916332eb0b8bc76a47d46ab29e14319b7b42c95cbbbf1adbba2332f67e40

@@ -322,6 +322,12 @@ pub struct AssociatedType {
 pub struct Borrows {
     pub variant: String,
     pub from: Vec<String>,
+    /// The parameters of `from` written `past name`: a reference to a value that holds
+    /// references, of which the result borrows only what that value borrows, never the value.
+    pub past: Vec<String>,
+    /// Written by the compiler from a trait's method or for a `gen fn`: where the method's own
+    /// types hold no reference, it says nothing.
+    pub implied: bool,
     pub span: std::ops::Range<usize>,
 }
 

@@ -9,11 +9,26 @@ impl Checker<'_> {
             let bounds = self.signatures.values().find(|sig| sig.definition == self.definition)?.bounds.get(index as usize)?.clone();
             return bounds.iter().find_map(|bound| {
                 let signature = self.signatures.get(&format!("{}.{method}", bound.split('<').next().unwrap_or(bound)))?;
-                (signature.pure && signature.params.len() == 1 && matches!(signature.result, Ty::Unsigned(_))).then_some((signature.definition, false))
+                let read = signature.pure && signature.params.len() == 1 && matches!(signature.result, Ty::Unsigned(_));
+                if !read {
+                    let why = if !signature.pure { "the trait does not declare it `pure fn`".to_string() }
+                        else if signature.params.len() != 1 { "it takes more than its receiver".to_string() }
+                        else if matches!(signature.result, Ty::Param { .. }) { "it gives a value of an associated type or of a type parameter, which no clause reads yet".to_string() }
+                        else { "it gives no unsigned number".to_string() };
+                    *self.clause_limit.borrow_mut() = Some(format!("function contracts clause reads a type parameter's value through a `pure fn` of its trait that takes the receiver alone and gives an unsigned number: `{method}` is not one, since {why}"));
+                }
+                read.then_some((signature.definition, false))
             });
         }
         let signature = self.signatures.get(&crate::compiler::methods::name(self.layouts.nominal(owner)?, method))?;
         (signature.params.len() == 1).then_some((signature.definition, signature.result == Ty::I64))
+    }
+    /// A clause's refusal for a method it could not read, with why where `observer` said.
+    pub(super) fn clause_refusal(&self, refused: Diagnostic) -> Diagnostic {
+        match self.clause_limit.borrow_mut().take() {
+            Some(why) if refused.message.starts_with("function contracts clause calls a method the value's type does not have") => Diagnostic::new(refused.code, refused.span, why),
+            _ => refused,
+        }
     }
     /// The number a clause names directly: the field at these names of a local, or of what the
     /// local refers to. With no names it is `*local`, a reference to a number. A sealed type's

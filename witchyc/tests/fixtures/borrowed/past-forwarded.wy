@@ -1,0 +1,59 @@
+// A function that steps a view inside the value its `&mut` parameter refers to says `past`
+// of that parameter in turn.
+import console
+import span
+import string
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+// A view over a Vec with a cursor of its own.
+type Cells:
+    v: &Vec<U64>
+    at: U64
+    zero: U64
+
+impl Cells:
+    fn step(self: &mut Cells) -> Option<&U64>:
+        borrows Some from past self
+        let v = (*self).v
+        match v.at((*self).at):
+            Ok(n):
+                (*self).at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+type Pair:
+    inner: Cells
+    count: U64
+
+fn step(p: &mut Pair) -> Option<&U64>:
+    borrows Some from past p
+    (*p).count += 1
+    return (*p).inner.step()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 3)
+    let mut p = Pair(Cells(&numbers, 0, 0), 0)
+    let a = step(&mut p)
+    let b = step(&mut p)
+    match a:
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)
+    match b:
+        Some(n):
+            console.print_int(*n + p.count)
+        None:
+            console.print_int(0)
+    numbers.close()

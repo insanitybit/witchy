@@ -554,6 +554,23 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // holding an owner is moved out, and a reference is one the body may hand out: into what a
     // `&` parameter points at, or (below) into an owner the generator holds, never to a local.
     let element = f.result.clone();
+    // `yield x` of a parameter the generator holds would move it out from under the steps.
+    fn yielded<'a>(statements: &'a [Statement], owned: &[(String, Type)]) -> Option<&'a Expr> {
+        statements.iter().find_map(|statement| match statement {
+            Statement::Yield { name, value } if name == YIELD => matches!(&value.kind, Expression::Name(n) if owned.iter().any(|(o, _)| o == n)).then_some(value),
+            Statement::If { yes, no, .. } => yielded(yes, owned).or_else(|| yielded(no, owned)),
+            Statement::While { body, .. } | Statement::For { body, .. } | Statement::Using { body, .. } | Statement::Block(body) => yielded(body, owned),
+            Statement::Match { arms, .. } => arms.iter().find_map(|arm| yielded(&arm.body, owned)),
+            _ => None,
+        })
+    }
+    if !matches!(element, Type::Borrow { .. } | Type::Slice(_)) && let Some(value) = yielded(&f.body, &owned) {
+        let Expression::Name(name) = &value.kind else { unreachable!() };
+        let ty = owned.iter().find(|(o, _)| o == name).map(|(_, ty)| ty.render()).unwrap_or_default();
+        let generic = f.generics.contains(&ty);
+        let how = if generic { format!("; or declare `{ty}` without `Any`, and `{name}` is copied into each step") } else { String::new() };
+        return Err(Diagnostic::new("W0401", if value.span == (0..0) { span.clone() } else { value.span.clone() }, format!("a `gen fn` holds `{name}`, which may own something, and its steps borrow it: it is not yielded by value. Yield a reference to it (`-> &{ty}` with `yield {name}`), and `finish()` hands `{name}` back{how}")));
+    }
     let mut f = f;
     // Locals that hold a generator of numbers: bound from a call of its function, or typed so.
     let generator_of = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && results.contains_key(&format!("#generator {n}")));
@@ -638,7 +655,11 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // A reference yielded by a generator that holds an owner may point into that owner, which
     // is in the record `self` points at: `borrows Some from self`, as a sequence that owns its
     // items writes it (docs/wasm-references.md). The checker holds the body and callers to it.
-    let borrows = if !owned.is_empty() && matches!(element, Type::Borrow { .. } | Type::Slice(_)) { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], span: span.clone() }] } else { Vec::new() };
+    let borrows = if !owned.is_empty() && matches!(element, Type::Borrow { .. } | Type::Slice(_)) { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], past: Vec::new(), implied: false, span: span.clone() }] }
+        // With no owner held, what it hands out points where its `&` arguments do and never at
+        // the generator, whose own fields are numbers: an item outlives the next step.
+        else if owned.is_empty() { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], past: vec!["self".into()], implied: true, span: span.clone() }] }
+        else { Vec::new() };
     let next = Function {
         name: "next".into(), generics: Vec::new(), any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],

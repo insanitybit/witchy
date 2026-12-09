@@ -1,0 +1,16 @@
+// An owner with no name made in a loop body is disposed of each time round.
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut total: U64 = 0
+    for i in 0..3:
+        let n = fill(&allocator, i).len()
+        total += n
+    console.print_int(total)

@@ -1,0 +1,4 @@
+// Calls what it is given by value and hands it back.
+pub fn other_owned<G: Any + fn(U64) -> U64 nosuspend>(g: G) -> G:
+    let r = g(7)
+    return g

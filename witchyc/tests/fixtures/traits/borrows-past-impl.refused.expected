@@ -1,0 +1,1 @@
+this returns a value that may point into what `self` refers to, which `past self` rules out

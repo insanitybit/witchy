@@ -1,0 +1,22 @@
+// Refused by the policy beside it: `Loud<T>` holds the console itself, beside a field of the
+// caller's type parameter, and `map` is given it: the library file can use the console.
+import console
+import iter
+
+type Loud<T>:
+    tag: T
+    out: Console<Write>
+
+impl<T> fn(U64) -> U64 for Loud<T>:
+    fn call(self: &Loud<T>, n: U64) -> U64:
+        self.out.print_int(n)
+        return n * 2
+
+fn run<T>(tag: T, out: Console<Write>) -> U64:
+    let mut sum: U64 = 0
+    for x in map(0..3, Loud(tag, out)):
+        sum += x
+    return sum
+
+fn main(console: Console<Write>):
+    let k = run(5, console)

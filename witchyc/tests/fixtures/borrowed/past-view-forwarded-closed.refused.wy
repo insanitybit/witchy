@@ -1,0 +1,27 @@
+// Refused: what `past lines` gives still borrows from the text the lines are of.
+import console
+import span
+import string
+import vec
+
+fn first_line(lines: &mut Lines) -> Option<Span>:
+    borrows Some from past lines
+    return lines.next()
+
+fn show(console: &Console<Write>, line: Option<Span>):
+    match line:
+        Some(s):
+            console.print_int(s.len())
+        None:
+            console.print_int(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(start): String = String.new(&allocator) else Err(code):
+        return
+    let mut made = start
+    let _ = made.push_text(&allocator, "one\nthree\nfive\n")
+    let whole = made.span()
+    let mut lines = whole.lines()
+    let a = first_line(&mut lines)
+    made.close()
+    show(&console, a)

@@ -485,7 +485,7 @@ pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<us
     if !own {
         // `-> &fn(...)` would hand back a callback lent to the function, which outlives it.
         if format!("{result:?}").contains(&format!("{FN_TYPE:?}")) { return Err(refuse(at, "a function returns a closure as `fn(...)`, not inside `&` or another type, in this first version".into())); }
-        if format!("{result:?}").contains(&format!("{ONCE_TYPE:?}")) { return Err(refuse(at, "`once fn(...)` is a parameter's type, a bound or the trait of an impl: a function does not return work to run once in this first version".into())); }
+        if format!("{result:?}").contains(&format!("{ONCE_TYPE:?}")) { return Err(refuse(at, "`once fn(...)` is a parameter's type, a bound or the trait of an impl: a function does not return work to run once in this first version. It may return a record that holds work it was given (`-> Job<W>` with `W: Any + once fn() -> U64`)".into())); }
         return Ok(result);
     }
     let Type::Named(_, parts) = &result else { unreachable!() };

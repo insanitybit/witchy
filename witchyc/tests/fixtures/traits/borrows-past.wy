@@ -1,0 +1,82 @@
+// A trait whose `pull` says `borrows Some from past self`: generic code keeps one item in hand
+// while it asks for the next. An impl whose items hold no reference takes the clause as
+// saying nothing.
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Own:
+    items: Vec<U64>
+    zero: U64
+
+fn first(o: &Own) -> &U64:
+    match o.items.at(0):
+        Ok(n):
+            return n
+        Err(e):
+            return &o.zero
+
+trait Source:
+    type Item: Borrowed
+    fn pull(self: &mut Self) -> Option<Self.Item>:
+        borrows Some from past self
+
+type Cells:
+    v: &Vec<U64>
+    at: U64
+
+impl Source for Cells:
+    type Item = &U64
+    fn pull(self: &mut Cells) -> Option<&U64>:
+        let v = (*self).v
+        match v.at((*self).at):
+            Ok(n):
+                (*self).at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+type Countdown:
+    left: U64
+
+impl Source for Countdown:
+    type Item = U64
+    fn pull(self: &mut Countdown) -> Option<U64>:
+        if (*self).left == 0:
+            return None
+        (*self).left -= 1
+        return Some((*self).left)
+
+// The second item, with the first still in hand: generic code relies on the trait's clause.
+fn second<S: Borrowed + Source>(source: S) -> Option<S.Item>:
+    let mut held = source
+    let a = held.pull()
+    let b = held.pull()
+    match a:
+        Some(x):
+            return b
+        None:
+            return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5)
+    match second(Cells(&numbers, 0)):
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)
+    match second(Countdown(9)):
+        Some(n):
+            console.print_int(n)
+        None:
+            console.print_int(0)
+    numbers.close()

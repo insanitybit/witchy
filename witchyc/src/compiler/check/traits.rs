@@ -221,7 +221,9 @@ impl Checker<'_> {
         let (home, at) = (found.home, found.at);
         if self.finds(home, trait_name) || ty.is_some_and(|ty| self.finds(home, ty)) { return Ok(()); }
         let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
-        let what = match ty { Some(ty) => format!("`{}` implements `{}`", shown(ty), shown(trait_name)), None => format!("the impl of `{}` for every type", shown(trait_name)) };
+        // The trait with its arguments, as the impl's header writes it: `Holds<U64>`.
+        let (implemented, by) = found.header.strip_prefix("impl ").and_then(|header| header.split_once(" for ")).map_or_else(|| (shown(trait_name), None), |(implemented, by)| (implemented.to_string(), Some(by.to_string())));
+        let what = match ty { Some(ty) => format!("`{}` implements `{implemented}`", by.unwrap_or_else(|| shown(ty))), None => format!("the impl of `{implemented}` for every type") };
         Err(error(format!("{what} in a file this one does not import (⟪at {at}⟫): an impl is used where its file is imported, or where it is written beside the type or the trait; import that file here")))
     }
 }

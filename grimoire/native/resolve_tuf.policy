@@ -11,7 +11,7 @@
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
 <standard>/wasm-hashmap.wy: Allocator ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
-<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:3d1f17a0c2495f45153196afe58daf42dea10d43c2d26ce9c2d7878dfcb948dc99a5e825e8b08cfd8f20e30fee88a334
+<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:a39a110906bcd3a605febd95426aa0521b189ea6de3144593155e14ebf9f8ffca37a9242e81ddc7ef6a6b54aa136694a
 @package-paths: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
 <standard>/wasm-exec.wy: Allocator, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:b464887848741c32254b7e00c2f9fec313c3b0ae42a7ecb190e79ec3f4d72a1a4e595f0e13693e1c30b06a7ebfc8662b

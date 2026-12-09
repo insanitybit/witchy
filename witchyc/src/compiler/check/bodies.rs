@@ -341,6 +341,7 @@ fn check_bodies(
                 local_parts: BTreeMap::new(),
                 own_borrows: sig.borrows.clone(),
                 own_freed,
+                own_past: sig.past.clone(),
                 own_keeps: sig.keeps.clone(),
                 scope_kept: Vec::new(),
                 kept_sink: false,
@@ -350,6 +351,7 @@ fn check_bodies(
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),
                 try_exit: None,
+                clause_limit: std::cell::RefCell::new(None),
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
                 bound: None,
@@ -455,8 +457,8 @@ fn check_bodies(
                     let result=matches!(sig.result,Ty::Unsigned(_)|Ty::Bool|Ty::I64).then_some(sig.result==Ty::Bool);
                     let integers=checker.scope.values().filter(|l|l.ty==Ty::I64).map(|l|l.id).collect();
                     let resolve=|f:&a::Function|crate::compiler::contract::resolve(f,&parameters,&bools,&scalars,&integers,sig.result==Ty::I64,result,checker.layouts.sum(sig.result).map(|s|s.names.as_slice()),&|local,method|checker.observer(local,method),&|local,names,starred|checker.clause_field(local,names,starred));
-                    let mut contract=resolve(f)?;
-                    if let Some(assuming)=&assuming{contract.assumed=resolve(assuming)?.requires;}
+                    let mut contract=resolve(f).map_err(|e|checker.clause_refusal(e))?;
+                    if let Some(assuming)=&assuming{contract.assumed=resolve(assuming).map_err(|e|checker.clause_refusal(e))?.requires;}
                     // Invariants over a container's elements: each clause, and how many elements
                     // there are, resolved as a `requires` is (two clauses an invariant).
                     let over=element_clauses(f,&sig.params,checker.layouts)?;

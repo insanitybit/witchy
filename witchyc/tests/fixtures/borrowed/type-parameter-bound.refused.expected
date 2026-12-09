@@ -1,0 +1,1 @@
+a type's parameters are names (`<T>`): bounds go on the impls and functions that use it (`impl<T: Any> ...`, `fn name<T: Borrowed>(...)`)

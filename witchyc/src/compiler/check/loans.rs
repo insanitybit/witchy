@@ -34,6 +34,9 @@ impl Checker<'_> {
                 let span = local.span.map_or(self.at.clone(), |(start, end)| start..end);
                 // A name that has already left scope (a match arm's binding) is named by where it was bound.
                 let what = match self.scope.iter().find(|(_, l)| l.id == local.id).map(|(n, _)| n.clone()) {
+                    // An owner with no name is disposed of where its statement ends, and this way
+                    // out comes before that.
+                    Some(name) if name.starts_with("?temporary") => return Diagnostic::new("W0401", self.at.clone(), "a value with no name owns something, and control leaves here (`return`, `?`, `break` or `continue`) before its statement ends and disposes of it: bind it with `let` first, or bind the statement's result with `let` and leave on the next line"),
                     Some(name) if name.starts_with("_unnamed") => "the value `let _ =` was given".to_string(),
                     Some(name) if !name.contains('#') => format!("`{name}`"),
                     Some(_) => "a value with no name of its own".to_string(),

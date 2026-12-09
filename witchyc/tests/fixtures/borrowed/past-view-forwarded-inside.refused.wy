@@ -1,0 +1,32 @@
+// Refused: a function that says `past c` forwards `c` to one whose result points into what
+// `c` refers to.
+import console
+import span
+import string
+import vec
+
+fn first_line(lines: &mut Lines) -> Option<Span>:
+    borrows Some from past lines
+    return lines.next()
+
+fn show(console: &Console<Write>, line: Option<Span>):
+    match line:
+        Some(s):
+            console.print_int(s.len())
+        None:
+            console.print_int(0)
+
+type Cells:
+    v: &Vec<U64>
+    at: U64
+
+fn at_of(c: &mut Cells) -> &U64:
+    borrows from c
+    return &(*c).at
+
+fn outer(c: &mut Cells) -> &U64:
+    borrows from past c
+    return at_of(c)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

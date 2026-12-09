@@ -1,0 +1,9 @@
+// Refused: `Borrowed` is a kind the language reads in a bound, so no type takes the name.
+import console
+import vec
+
+type Borrowed:
+    x: U64
+
+fn main(console: Console<Write>):
+    console.print_int(Borrowed(3).x)

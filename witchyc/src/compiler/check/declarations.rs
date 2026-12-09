@@ -233,7 +233,7 @@ pub(super) fn declarations(
                 ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
             });
         }
-        let borrows = variant_sources(f, &params, result, &layouts)?;
+        let (borrows, past) = variant_sources(f, &params, result, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
@@ -274,6 +274,7 @@ pub(super) fn declarations(
                     defaults: f.defaults.clone(),
                     view: f.parameters.iter().map_while(|(n, t)| n.strip_prefix("self#").map(|field| (field.to_string(), matches!(t, a::Type::Borrow { mutable: true, .. })))).collect(),
                     borrows,
+                    past,
                     keeps,
                     pure: f.pure,
                     shape: super::Shape::of(f),

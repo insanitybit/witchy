@@ -1,0 +1,62 @@
+// `borrows Some from past self`: an item borrows from what the view `self` refers to borrows,
+// and not from the view. Two items are in use at once, the view is changed meanwhile, and an
+// item is returned from a function whose own view ends there.
+import console
+import span
+import string
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+// A view over a Vec with a cursor of its own.
+type Cells:
+    v: &Vec<U64>
+    at: U64
+    zero: U64
+
+impl Cells:
+    fn step(self: &mut Cells) -> Option<&U64>:
+        borrows Some from past self
+        let v = (*self).v
+        match v.at((*self).at):
+            Ok(n):
+                (*self).at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn second(c: Cells) -> Option<&U64>:
+    let mut held = c
+    let a = held.step()
+    return held.step()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 3)
+    let mut c = Cells(&numbers, 0, 0)
+    let a = c.step()
+    let b = c.step()
+    c.zero = 4
+    match a:
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)
+    match b:
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)
+    match second(Cells(&numbers, 1, 0)):
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)
+    numbers.close()

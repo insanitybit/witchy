@@ -1,0 +1,22 @@
+// Refused: as `temporary-right-of-and`, for `||` in a `let`.
+import console
+import vec
+
+fn roomy(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.reserve_mut(allocator, n)
+    return items
+
+fn cap(v: &Vec<U64>) -> U64:
+    return v.capacity()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut good: U64 = 0
+    let mut i: U64 = 0
+    while i < 40:
+        let c = i < 5000
+        let d = c || cap(&roomy(&allocator, 1000)) >= 1000
+        if d:
+            good += 1
+        i += 1
+    console.print_int(good)

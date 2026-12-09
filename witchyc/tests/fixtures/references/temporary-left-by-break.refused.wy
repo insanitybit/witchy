@@ -1,0 +1,21 @@
+// Refused: a `break` inside an `if` whose condition made an owner with no name, which is
+// disposed of where the `if` ends.
+import console
+import vec
+
+fn roomy(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.reserve_mut(allocator, n)
+    return items
+
+fn cap(v: &Vec<U64>) -> U64:
+    return v.capacity()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut total: U64 = 0
+    for i in 0..3:
+        if cap(&roomy(&allocator, 1000)) >= 1000:
+            if i == 1:
+                break
+            total += 1
+    console.print_int(total)

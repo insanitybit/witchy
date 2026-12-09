@@ -4957,3 +4957,96 @@ Fixtures: `iterators/map.wy`, `filter.wy`, `adapters-chained.wy`, `adapter-ownin
 `closures/impl-nosuspend.wy`, `call-view.wy`, `borrowed/generator-reference.wy`,
 `generator-yields.wy`, `closure-copies-view.wy`, and the refusals beside them; all on
 Wasm and native.
+
+## An owner with no name ends with its statement, and nothing it lent outlives it (2026-12-09)
+
+Found by review: `let s = pick(&numbers, fill(&allocator, 10).len())` left `numbers` free
+while `s` was in use, so `numbers.close()` and a read through `s` compiled. The owner with
+no name is disposed of where its statement ends; the disposal was checked as a block of
+its own, and a block's end settles what it finds pending, which was the `let`'s own
+binding, with every loan the statement had taken already ended.
+
+The rule now (docs/wasm-references.md, "Borrowing a value that has no name"):
+
+- The disposal ends only loans on the owner itself. What the statement binds keeps every
+  loan on a named value.
+- A binding, a kept loan or a view that would still borrow from the owner where the
+  statement ends is refused: "a value with no name is still borrowed where its statement
+  ends: bind it with `let` first". This includes a `for` over a reference into one, which
+  was accepted and read the owner after its disposal.
+- The owner is refused in the right side of `&&` and `||` (it was accepted and never
+  disposed of: a leak), in the condition of a `while`, and where a `return`, `?`, `break`
+  or `continue` leaves before the statement ends (these named `?temporaryN`).
+- An owner with no name in a loop body is accepted: its availability is dropped with it,
+  so the loop finds the same values each time round ("loop backedge changes outer
+  ownership availability" before).
+
+The same review of every place that ends loans in the middle of a statement found one
+more: a built-in operation whose result holds no reference (`console.print_int(view.at)`,
+the `memory.*` operations, a host call) put the loan counts back as they were before its
+operands and left the operands' entries to be settled, so the statement's end released
+them a second time, and with them the count the view's own binding held. After
+`console.print_int(view.at)` the view's source could be closed while the view was in use
+(`references/view-field-printed.refused.wy`). The counts and the entries are now put back
+together (`unlend`, check/loan_flow.rs).
+
+Chosen against: disposing of an owner made in the right side of `&&` on the path that made
+it. A value has no block of its own in the lowering; the refusal names the `let` that
+gives it one.
+
+Fixtures: `references/temporary-*.wy` (29 programs, one for each statement form) and
+`view-field-printed.refused.wy`.
+
+## `borrows from past p`; a trait method's clauses (2026-12-09)
+
+An item of `words()` could not be kept across the next step: `next(self: &mut Words)`
+returns a `Span`, and by its types the result keeps `self` lent, uniquely. The library
+carried `Span.word_from` and `Span.line_from`, cursor methods, for code that keeps a word.
+
+`borrows [Variant] from past p` says the result borrows only from what the value `p`
+refers to borrows (docs/wasm-references.md). The function is held to it: a returned value
+that depends on `p` was read out of `*p`. A caller ends the loan on the value itself at
+the call and keeps the loans on what it borrows. `Words.next` and `Lines.next` say it, and
+so does the `next` of a generator that holds no owner; `word_from` and `line_from` are
+deleted, and Coven's import reader takes a `&mut Lines`.
+
+A trait method may carry `borrows` clauses; every impl takes them and writes none of its
+own, and generic callers read the trait's. `Iterator.next` gets none, since an iterator
+may own what it gives out; so an item of a generic `I: Iterator` still keeps the iterator
+lent, and `flatten` is not in the library: its inner item would borrow from the outer
+iterator the adapter holds beside it.
+
+Fixtures: `borrowed/past-*.wy`, `traits/borrows-*.wy`, `iterators/item-kept.wy`,
+`item-returned.wy`, `item-outlives-text.refused.wy`, `generators/yield-kept.wy`,
+`yield-kept-closed.refused.wy`, `yield-held.refused.wy`.
+
+## `wasm-caps` reads a type argument as written, and follows it into an impl (2026-12-09)
+
+Found by review, two ways a policy passed a file that could print:
+
+- A type argument that named one of the caller's type parameters (`Loud<T>`) was replaced
+  by what that parameter was given, so a capability `Loud<T>` held itself reached no
+  function it was passed to. A type argument now gives itself and what its parameters
+  were given.
+- An impl's method reached through a trait's `Self` (`Holder<F>.call` through `&fn(U64) ->
+  U64`) was reached and given nothing, so a closure in the `Holder` was reported by none
+  of what the method passed it to. The impl's parameters are now given what that `Self`
+  fixes; one the type does not fix is given everything the trait method was given.
+
+A type's arguments are read whether or not a field shows them, and through boxes and
+raw pointers. Fixtures: `capabilities/policy-callable-self.refused.wy` and
+`policy-argument-holds*.refused.wy`, each with a policy the build must fail.
+
+## Refusals that say what to write: the language's names, bounds on a type, `once fn` (2026-12-09)
+
+- `type Borrowed`, `trait Any` and the like are refused where they are declared: the name
+  is the language's (`borrowed/type-named-borrowed.refused.wy`, `trait-named-any.refused.wy`).
+- `type Held<T: Borrowed>` is refused at the bound: a type's parameters are names, and
+  bounds go on the impls and functions (`type-parameter-bound.refused.wy`).
+- A contract clause that reads a value of an associated type through a type parameter's
+  method names that limit (`traits/contract-associated-value.refused.wy`).
+- An impl out of reach is named with its trait arguments (`Holds<Bool>`).
+- A `gen fn` that yields a held parameter by value says to yield a reference
+  (`generators/yield-owner.refused.wy`).
+- `once fn` as a result or a field stays refused, and says what to write: a record
+  generic over the work (`closures/once-held-record.wy`).

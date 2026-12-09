@@ -98,10 +98,8 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `contains_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Bool` | Whether a map keyed by String has a key with these bytes, without copying them into a String. |
 | `get_by_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<&V, U64>` | The value of the key with these bytes. |
 | `get_mut_by_span` | `<V: Any>(map: &mut HashMap<String, V>, key: Span) -> Result<&mut V, U64>` | The value of the key with these bytes, to change in place. |
-| `Span.word_from` | `(self: Span, cursor: &mut U64) -> Result<Span, U64>` | The next word from byte `cursor` on; the cursor moves past it. |
 | `Words.next` | `(self: &mut Words) -> Option<Span>` | The next word, and past it. |
-| `Span.line_from` | `(self: Span, cursor: &mut U64) -> Result<Span, U64>` | The next line from byte `cursor` on, without its `\n` (or `\r\n`); the cursor moves past the newline. |
-| `Lines.next` | `(self: &mut Lines) -> Option<Span>` | The next line, and past its newline. |
+| `Lines.next` | `(self: &mut Lines) -> Option<Span>` | The next line, without its `\n` (or `\r\n`), and past the newline. |
 | `Span.parse_i64` | `(self: Span) -> Result<I64, U64>` | As `String.parse_i64` (library/wasm-int.wy), over a view. |
 | `Span.at` | `(self: &Span, index: U64) -> Result<&U8, U64>` | The byte at `index`. |
 

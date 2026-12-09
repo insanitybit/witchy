@@ -297,34 +297,24 @@ impl HashKey for Span:
 fn blank(byte: U8) -> Bool:
     return byte == 32 || byte == 10 || byte == 13 || byte == 9
 
-impl Span:
-    // The next word from byte `cursor` on; the cursor moves past it. Err(0): there is none.
-    // The word is part of what the Span views, so it may be kept or returned; the item of
-    // `for word in view.words():` is good until the loop's next step.
-    pub fn word_from(self: Span, cursor: &mut U64) -> Result<Span, U64>:
-        let bytes = self.bytes
-        let mut from = *cursor
+impl Iterator for Words:
+    type Item = Span
+    // The next word, and past it. The word is part of what the Span views and no part of the
+    // `Words`, so it may be kept across the next step, or returned.
+    pub fn next(self: &mut Words) -> Option<Span>:
+        borrows Some from past self
+        let bytes = (*self).rest.bytes
+        let mut from = (*self).at
         while from < bytes.len() && blank(bytes[from]):
             from += 1
         if from >= bytes.len():
-            *cursor = bytes.len()
-            return Err(0)
+            (*self).at = bytes.len()
+            return None
         let mut to = from
         while to < bytes.len() && !blank(bytes[to]):
             to += 1
-        *cursor = to
-        return Ok(Span(bytes.part(from, to)))
-
-impl Iterator for Words:
-    type Item = Span
-    // The next word, and past it.
-    pub fn next(self: &mut Words) -> Option<Span>:
-        let rest = (*self).rest
-        match rest.word_from(&mut (*self).at):
-            Ok(word):
-                return Some(word)
-            Err(end):
-                return None
+        (*self).at = to
+        return Some(Span(bytes.part(from, to)))
 
 // Find the first matching byte, or the end. Only load complete vectors.
 fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
@@ -342,31 +332,22 @@ fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
         at += 1
     return at
 
-impl Span:
-    // The next line from byte `cursor` on, without its `\n` (or `\r\n`); the cursor moves past
-    // the newline. Err(0): there is none. As `word_from`, the line may be kept or returned.
-    pub fn line_from(self: Span, cursor: &mut U64) -> Result<Span, U64>:
-        let bytes = self.bytes
-        let from = *cursor
+impl Iterator for Lines:
+    type Item = Span
+    // The next line, without its `\n` (or `\r\n`), and past the newline. As a word, the line
+    // may be kept or returned.
+    pub fn next(self: &mut Lines) -> Option<Span>:
+        borrows Some from past self
+        let bytes = (*self).rest.bytes
+        let from = (*self).at
         if from >= bytes.len():
-            return Err(0)
+            return None
         let to = find_byte_from(bytes, 10, from)
-        *cursor = to + 1
+        (*self).at = to + 1
         let mut end = to
         if end > from && bytes[end - 1] == 13:
             end -= 1
-        return Ok(Span(bytes.part(from, end)))
-
-impl Iterator for Lines:
-    type Item = Span
-    // The next line, and past its newline.
-    pub fn next(self: &mut Lines) -> Option<Span>:
-        let rest = (*self).rest
-        match rest.line_from(&mut (*self).at):
-            Ok(line):
-                return Some(line)
-            Err(end):
-                return None
+        return Some(Span(bytes.part(from, end)))
 
 impl Span:
     // As `String.parse_i64` (library/wasm-int.wy), over a view.

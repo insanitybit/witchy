@@ -363,8 +363,16 @@ impl Checker<'_> {
                 }
                 let left = self.expect(left, input)?;
                 let skipped = self.flow.clone();
+                let unnamed = self.temporaries.len();
+                let right_span = right.span.clone();
                 let right = self.expect(right, input)?;
                 if matches!(op, Binary::And | Binary::Or) {
+                    // The right operand runs on one path only, and an owner with no name made
+                    // there is disposed of where the statement ends, on both: it is named
+                    // first. (Until 2026-12-09 it was accepted and never disposed of.)
+                    if self.temporaries.len() > unnamed {
+                        return Err(Diagnostic::new("W0401", right_span, format!("the right side of `{}` runs only when the left side lets it, and this makes a value with no name that owns something: bind it with `let` first, so that it is disposed of whichever way the test goes", if op == Binary::And { "&&" } else { "||" })));
+                    }
                     self.flow = Flow::join(&skipped, &[(&skipped, false), (&self.flow, false)]);
                 }
                 (result, Value::Binary(op, Box::new(left), Box::new(right)))

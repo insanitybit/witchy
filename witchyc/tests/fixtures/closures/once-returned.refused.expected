@@ -1,1 +1,1 @@
-`once fn(...)` is a parameter's type, a bound or the trait of an impl: a function does not return work to run once in this first version
+`once fn(...)` is a parameter's type, a bound or the trait of an impl: a function does not return work to run once in this first version. It may return a record that holds work it was given (`-> Job<W>` with `W: Any + once fn() -> U64`)

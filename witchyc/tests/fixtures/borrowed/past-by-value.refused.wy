@@ -1,0 +1,28 @@
+// Refused: `past` is said of a reference parameter. A view given whole is named alone.
+import console
+import span
+import string
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+// A view over a Vec with a cursor of its own.
+type Cells:
+    v: &Vec<U64>
+    at: U64
+    zero: U64
+
+fn first(c: Cells) -> &U64:
+    borrows from past c
+    return &c.zero
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

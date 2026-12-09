@@ -768,12 +768,28 @@ impl Parser {
     }
     fn generics(&mut self) -> Result<Vec<String>, Diagnostic> {
         if self.symbol("<") {
-            let names = self.parameters(">", Self::name)?;
+            let names = self.parameters(">", |parser| {
+                let name = parser.name()?;
+                if matches!(parser.token().kind, Kind::Symbol(":")) {
+                    return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's parameters are names (`<{name}>`): bounds go on the impls and functions that use it (`impl<{name}: Any> ...`, `fn name<{name}: Borrowed>(...)`)")));
+                }
+                Ok(name)
+            })?;
             self.generic_scope.extend(names.iter().cloned());
             Ok(names)
         } else {
             Ok(Vec::new())
         }
+    }
+    /// `type Any`, `trait Borrowed`: the names the language reads in a bound are not declared.
+    fn language_name(name: &str, what: &str, span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+        let means = match name {
+            "Any" | "Borrowed" => "for a kind of type parameter (`T: Any + Borrowed`)",
+            "Brand" | "Fresh" => "for a bound of a branded type parameter",
+            "Self" => "for the implementing type",
+            _ => return Ok(()),
+        };
+        Err(Diagnostic::new("W0401", span.clone(), format!("`{name}` is the language's name {means}: give this {what} another name")))
     }
     /// A name in a place only a type or trait can be: remembered for the privacy check.
     fn type_use(&mut self, name: &str, span: std::ops::Range<usize>) {
@@ -855,7 +871,7 @@ impl Parser {
         // `once fn() -> R`: work handed over to run once (closure.rs).
         if matches!(&self.token().kind, Kind::Name(n) if n == "once") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn")
             && matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Symbol("("))) {
-            if !self.fn_types { return Err(self.error("`once fn(...)` is a parameter's type, a bound or the trait of an impl: `work: once fn() -> U64`")); }
+            if !self.fn_types { return Err(self.error("`once fn(...)` is a parameter's type (`work: once fn() -> U64`), a bound or the trait of an impl: anywhere else, a record's field among them, work is held as a value of a type parameter bounded by it (`type Job<W>:` with `work: W`, and `W: Any + once fn() -> U64` where it is run)")); }
             self.take();
             self.take();
             return self.function_type(true);
@@ -1101,6 +1117,7 @@ impl Parser {
             let span = self.token().span.clone();
             self.take();
             let name = self.name()?;
+            Self::language_name(&name, "trait", &span)?;
             // In scope as type parameters, so a program's own type of the same name (`type K`) is
             // not taken for a use of it (red-team review: `Equivalent<K>` met a private `K`).
             let generics = self.generics()?;
@@ -1139,7 +1156,9 @@ impl Parser {
                 method.pure = pure;
                 // A signature, or one with a contract its implementations prove and its callers
                 // rely on: clauses and no body.
-                if !method.required && method.body.is_empty() && !(method.requires.is_empty() && method.ensures.is_empty()) { method.required = true; }
+                // Or with `borrows` clauses, which say for every implementation what the result
+                // borrows from.
+                if !method.required && method.body.is_empty() && !(method.requires.is_empty() && method.ensures.is_empty() && method.borrows.is_empty()) { method.required = true; }
                 if !method.required { return Err(Diagnostic::new("W0100", method_span, "a trait method is a signature without a body")); }
                 methods.push((method, method_span));
             }
@@ -1254,6 +1273,7 @@ impl Parser {
         if capability || self.keyword("type") {
             let span = self.token().span.clone();
             let name = self.name()?;
+            Self::language_name(&name, "type", &span)?;
             if capability && grantable { self.grantable.push(name.clone()); } else if capability { self.capabilities.push(name.clone()); }
             let generics = self.generics()?;
             // `type Score derive(Eq, Hash, Before):` (book: appendix-operators.md).
@@ -1706,10 +1726,18 @@ impl Parser {
                     // `borrows from x`: the whole result, whatever its type.
                     let variant = if matches!(&parser.token().kind, Kind::Name(name) if name == "from") && !matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(name) if name == "from") { WHOLE.to_string() } else { parser.name()? };
                     if !parser.keyword("from") { return Err(parser.error("`borrows Variant from parameter`, or `borrows from parameter` for the whole result")); }
-                    let mut from = vec![parser.name()?];
-                    while parser.eat(&Kind::Symbol(",")) { from.push(parser.name()?); }
+                    // `past self`: from what the value `self` refers to borrows, not from that value.
+                    let (mut from, mut past) = (Vec::new(), Vec::new());
+                    loop {
+                        let beyond = matches!(&parser.token().kind, Kind::Name(name) if name == "past") && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_));
+                        if beyond { parser.take(); }
+                        let name = parser.name()?;
+                        if beyond { past.push(name.clone()); }
+                        from.push(name);
+                        if !parser.eat(&Kind::Symbol(",")) { break; }
+                    }
                     parser.expect(Kind::Newline)?;
-                    borrows.push(a_borrows(variant, from, span));
+                    borrows.push(a_borrows(variant, from, past, span));
                 } else if parser.at(&Kind::Name("keeps".into())) && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_)) {
                     // `keeps lent`: the first parameter, a `&mut`, keeps what these lend until it
                     // is consumed (docs/wasm-borrowed-tasks.md).
@@ -1718,7 +1746,7 @@ impl Parser {
                     let mut from = vec![parser.name()?];
                     while parser.eat(&Kind::Symbol(",")) { from.push(parser.name()?); }
                     parser.expect(Kind::Newline)?;
-                    borrows.push(a_borrows(KEEPS.into(), from, span));
+                    borrows.push(a_borrows(KEEPS.into(), from, Vec::new(), span));
                 } else if parser.keyword("requires") {
                     requires.push(parser.spec_clause()?);
                 } else if parser.keyword("ensures") {
@@ -2418,7 +2446,7 @@ impl Parser {
 pub(crate) const KEEPS: &str = "#keeps";
 /// The variant of a `borrows from x` clause, which speaks of the whole result.
 pub(crate) const WHOLE: &str = "#whole";
-fn a_borrows(variant: String, from: Vec<String>, span: std::ops::Range<usize>) -> Borrows { Borrows { variant, from, span } }
+fn a_borrows(variant: String, from: Vec<String>, past: Vec<String>, span: std::ops::Range<usize>) -> Borrows { Borrows { variant, from, past, implied: false, span } }
 
 /// A match whose arms have guards, as matches without: a guarded arm runs its body when the guard
 /// holds and otherwise matches the same value again by the arms after it. Later arms for a variant

@@ -1,0 +1,17 @@
+// Refused: a word kept across steps is part of the text, which stays lent while the word is
+// in use: it is not closed under it.
+import console
+import span
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "bolt hardware 100")
+    let mut words = text.span().words()
+    let first = words.next()
+    let second = words.next()
+    text.close()
+    if let Some(word) = first:
+        write_span(&console, word)

@@ -29,8 +29,8 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
     if !body.is_utf8():
         return Err(InvalidImports)
     let mut imports: U64 = 0
-    let mut cursor: U64 = 0
-    while let Ok(written) = next_quoted_import(body, &mut cursor):
+    let mut lines = body.lines()
+    while let Ok(written) = next_quoted_import(&mut lines):
         if written.starts_with_text("@"):
             if !declares_dependency(requirements, written.part(1, written.len())):
                 return Err(InvalidImports)
@@ -40,8 +40,9 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
     return Ok(imports)
 
 // Use the same header scan when capturing and verifying a release.
-pub fn next_quoted_import(body: Span, cursor: &mut U64) -> Result<Span, U64>:
-    while let Ok(line) = body.line_from(cursor):
+pub fn next_quoted_import(lines: &mut Lines) -> Result<Span, U64>:
+    borrows Ok from past lines
+    while let Some(line) = lines.next():
         let text = trim_end(line)
         if text.len() >= 9 && text.starts_with_text("import \"") && text.ends_with_text("\""):
             return Ok(text.part(8, text.len() - 1))

@@ -1,0 +1,28 @@
+// An item of `words()` is kept across the next step: it is part of the text, and the `Words`
+// is free to be stepped again. Two are in use at once, and the longest of a loop is kept.
+import console
+import span
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "bolt hardware 100")
+    let whole = text.span()
+    let mut longest = whole.part(0, 0)
+    for word in whole.words():
+        if word.len() > longest.len():
+            longest = word
+    write_span(&console, longest)
+    console.line("")
+    let mut words = whole.words()
+    let first = words.next()
+    let second = words.next()
+    if let Some(word) = second:
+        write_span(&console, word)
+        console.line("")
+    if let Some(word) = first:
+        write_span(&console, word)
+        console.line("")
+    text.close()

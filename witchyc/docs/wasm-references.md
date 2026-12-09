@@ -84,10 +84,28 @@ and the reference points at the cell. Two temporaries in one call have a cell
 each; one inside a loop is written again each time round. The cell lasts as
 long as the function's frame, so a reference the call hands back stays good.
 
-Only shared borrows of Copy values work this way. `&mut 3` is refused (the
-change would be lost), and so is `&make_string()` (the owner could not be
-consumed afterwards). A function with a contract borrows named values only.
-Fixture: `tests/fixtures/references/temporary.wy`.
+`&mut 3` is refused (the change would be lost). A function with a contract borrows named
+values only. Fixture: `tests/fixtures/references/temporary.wy`.
+
+An owner with no name (`fill(&allocator, 10).len()`, `&make_string()`) is disposed of where
+the statement that made it ends, as a scope's end disposes of a name. Three rules follow:
+
+- What the statement binds keeps every loan on named values, as if the owner were not
+  there: after `let s = pick(&numbers, fill(&allocator, 10).len())`, `numbers` is lent
+  while `s` is in use (`references/temporary-beside-*.refused.wy`, one for each statement
+  form, and `temporary-beside-let.wy`).
+- A value that borrows from the owner itself does not outlive the statement: `let s =
+  same(&fill(&allocator, 10))` is refused ("a value with no name is still borrowed where
+  its statement ends: bind it with `let` first"). An `if let` or a `match` over such a
+  value holds the owner until its block ends (`temporary-through-if-let.wy`); a `for` does
+  not, since the loop runs after the statement that made its sequence
+  (`temporary-borrowed-*.refused.wy`).
+- The owner is made on every path of its statement and disposed of once. So it is refused
+  in the right side of `&&` and `||`, which runs on one path
+  (`temporary-right-of-and.refused.wy`), in the condition of a `while`, which runs each
+  time round (`temporary-in-while.refused.wy`), and where a `return`, a `?`, a `break` or
+  a `continue` leaves before the statement ends (`temporary-left-by-*.refused.wy`). In a
+  loop body it is disposed of each time round (`temporary-in-loop.wy`).
 
 ## Checked and trusted
 
@@ -522,6 +540,47 @@ change to any of them is seen to matter:
 Arguments that are not references (a view passed by value) are not judged by
 type: they stay lent unless a clause leaves them out. Fixtures: `tests/fixtures/references/points-*.wy` and
 `tests/fixtures/hashmap/walk*.wy`. Tested, not proved.
+
+### `borrows from past p`: what was read out of `p`
+
+A function that steps a view it is lent (`fn next(self: &mut Words) -> Option<Span>`)
+returns a part of what the view borrows, not a part of the view. By its types alone the
+result keeps the view lent, uniquely, so no second step could be taken while the first
+item is in use. `past` says the other thing:
+
+```
+pub fn next(self: &mut Words) -> Option<Span>:
+    borrows Some from past self
+```
+
+`past p` is said of a reference parameter. The result then borrows only from what the
+value `p` refers to borrows: copies of references that value holds. The function is held
+to it at each `return`: a returned value that depends on `p` must have been read out of
+`*p` (a field that is a reference, or holds one), never be a reference to `*p` or to a
+part of it (`borrowed/past-own-field.refused.wy`, `past-owned-items.refused.wy`,
+`past-handed-on.refused.wy`, `past-view-forwarded-inside.refused.wy`). At a call, the loan
+the argument took on the value itself ends with the call, and the loans on what the value
+borrows stay with the result: the view may be stepped again or dropped, and its source
+stays lent while an item is in use (`past-items.wy`, `past-forwarded.wy`,
+`past-view-forwarded.wy`, `past-source-closed.refused.wy`,
+`past-view-forwarded-closed.refused.wy`). A parameter is named one way, `past p` or `p`, in
+all of a function's clauses (`past-mixed.refused.wy`); a result that holds a `&mut`
+keeps everything, since no `&mut` is read out of a value.
+
+It is sound because a view never points into its own storage, a reference field is never
+assigned through a reference, and what the view borrows is lent by whoever holds the view
+for as long as the result is in use.
+
+### A trait method's clauses
+
+A trait method may carry `borrows` clauses, and a method with only clauses is still a
+required one. Every implementation takes them (it writes none of its own:
+`traits/borrows-clause-impl-own.refused.wy`) and is held to them, and generic code that
+calls the method through the trait reads the trait's clauses (`traits/borrows-clause.wy`,
+`borrows-past.wy`, and the refusals beside them). `Iterator.next` has none: an iterator
+that owns what it gives out (`Vec`'s `IntoIter`, a generator that holds an owner) could
+not keep one, so an item of a generic iterator keeps the iterator lent. An implementation
+of a trait whose method has no clause may write its own, as `Words` and `Lines` do.
 
 ## Loans on alternative paths
 

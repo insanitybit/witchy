@@ -1,0 +1,24 @@
+// Work to run once is held in a record as a value of a type parameter, and run where the
+// parameter is bounded `once fn`. (`once fn(..)` itself is no field's type: `once-field.refused.wy`.)
+import console
+import vec
+type Job<W>:
+    work: W
+    tag: U64
+
+fn run<W: Any + once fn() -> U64>(job: Job<W>) -> U64:
+    let Job(work, tag) = job
+    return work.call_once() + tag
+
+fn hold<W: Any + once fn() -> U64>(work: W) -> U64:
+    return run(Job(work, 10))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 4)
+    console.print_int(hold(fn() -> U64: ended(v)))
+
+fn ended(v: Vec<U64>) -> U64:
+    let n = v.len()
+    v.close()
+    return n

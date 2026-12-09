@@ -1,0 +1,23 @@
+// Refused by the policy beside it: a hand-written callable holds a closure that holds the
+// console, and its `call` lends that closure to a function of another file. The file can use
+// the console through the type argument, whatever `Self` it was reached through.
+import console
+import "parts/call_shared.wy"
+
+type Holder<F>:
+    f: F
+
+impl<F: Any + fn(U64) -> U64> fn(U64) -> U64 for Holder<F>:
+    fn call(self: &Holder<F>, n: U64) -> U64:
+        return helper(&self.f, n)
+
+fn noted(console: &Console<Write>, n: U64) -> U64:
+    console.print_int(n)
+    return n * 2
+
+fn apply(g: &fn(U64) -> U64) -> U64:
+    return g(7)
+
+fn main(console: Console<Write>):
+    let h = Holder(fn(n: U64) -> U64: noted(&console, n))
+    let k = apply(&h)

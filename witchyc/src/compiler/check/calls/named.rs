@@ -138,15 +138,15 @@ impl Checker<'_> {
         // - on the signature as written, its type parameters unlike every other type, when
         //   the function has no way into a value of one (`Signature::way_in`) and no type
         //   parameter in its result holds a reference here.
+        // A clause is the function's word about type parameters declared `Borrowed`. One
+        // given a type that holds a reference without that kind is no part of it.
+        let unsaid = self.layouts.parameters_of(sig.result).into_iter().any(|t| !self.layouts.borrowed_parameter(t)
+            && matches!(t, Ty::Param { owner, index } if owner == sig.definition && substitutions.get(index as usize).is_some_and(|given| self.layouts.lends(*given))));
         if self.layouts.lends(result) {
             // A type parameter given a type that holds a reference at this call (a
             // `Borrowed` one) may hold one into any argument.
             let held = self.layouts.parameters_of(sig.result).into_iter().any(|t| self.layouts.borrowed_parameter(t)
                 || matches!(t, Ty::Param { owner, index } if owner == sig.definition && substitutions.get(index as usize).is_some_and(|given| self.layouts.lends(*given))));
-            // A clause is the function's word about type parameters declared `Borrowed`. One
-            // given a type that holds a reference without that kind is no part of it.
-            let unsaid = self.layouts.parameters_of(sig.result).into_iter().any(|t| !self.layouts.borrowed_parameter(t)
-                && matches!(t, Ty::Param { owner, index } if owner == sig.definition && substitutions.get(index as usize).is_some_and(|given| self.layouts.lends(*given))));
             let as_written = !sig.way_in && !held;
             let as_given = self.layouts.concrete(result);
             for (index, (taken, parameter)) in borrowed.iter().zip(&sig.params).enumerate() {
@@ -183,6 +183,50 @@ impl Checker<'_> {
                 if let Some(at) = self.carried[mark..].iter().position(|kept| *kept == root) {
                     self.carried.remove(mark + at);
                     self.release(std::slice::from_ref(&root));
+                }
+            }
+        }
+        // `past p`: the function is held to return nothing that points into the value its
+        // argument refers to, only what was read out of that value: copies of the references
+        // it holds. So the loan the argument took on the value itself ends with the call, and
+        // the loans it repeated, on what the value borrows, stay with the result. Judged where
+        // the two are told apart:
+        // - `&v` or `&mut v` of a view in a local: its storage (`VIEW_ITSELF`) is free, and
+        //   what `v` holds stays lent;
+        // - a place reached through a reference parameter of this function (`self`,
+        //   `(*self).source`): the place is free, and the result depends on what that
+        //   parameter's value borrows (`THROUGH`), which is the caller's to keep lent;
+        // - a value that holds no reference: it is free, and nothing of it is kept.
+        // A reference held in a local carries both kinds as one list: kept as before. No
+        // `&mut` comes from past a value, since a value holds `&` references only: a result
+        // that holds one keeps everything.
+        if self.layouts.lends(result) && !unsaid && !self.layouts.lends_unique(result) {
+            for index in sig.past.iter().copied() {
+                let (Ty::Borrow { mutable, .. }, Value::Address(place)) = (args[index].ty, &args[index].kind) else { continue };
+                if place.pointer && place.root >= self.parameters { continue; }
+                // (A whole view lent on through a reference parameter took the same loan, `places.rs`.)
+                let own = if place.projections.is_empty() && self.layouts.view(place.root_ty) {
+                    let entry = (place.identity, vec![VIEW_ITSELF]);
+                    match self.paths.iter().position(|known| *known == entry) { Some(at) => FIELD_LOAN + at as u32, None => continue }
+                } else {
+                    // A part of a local that itself holds a reference has no loan of its own to end.
+                    if !place.pointer && self.layouts.lends(place.ty) { continue; }
+                    let place = place.clone();
+                    self.loan_id(&place)
+                };
+                let root = if mutable { own | UNIQUE } else { own };
+                let Some(at) = self.carried[mark..].iter().position(|kept| *kept == root) else { continue };
+                self.carried.remove(mark + at);
+                self.release(std::slice::from_ref(&root));
+                if let Some(at) = borrowed[index].iter().position(|taken| *taken == root) { borrowed[index].remove(at); }
+                let (through, reaches) = (place.root, place.pointer && self.layouts.lends(place.ty));
+                if reaches {
+                    let entry = (through, vec![THROUGH]);
+                    let at = match self.paths.iter().position(|known| *known == entry) { Some(at) => at, None => { self.paths.push(entry); self.paths.len() - 1 } };
+                    let root = FIELD_LOAN + at as u32;
+                    self.lend_again(&[root]);
+                    self.carried.push(root);
+                    borrowed[index].push(root);
                 }
             }
         }

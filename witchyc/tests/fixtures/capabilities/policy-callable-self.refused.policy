@@ -1,0 +1,4 @@
+# What policy-callable-self.refused.wy may use: the imported file is allowed nothing.
+<standard>/: nothing
+parts/call_shared.wy: nothing
+policy-callable-self.refused.wy: Console<Write> ; no unchecked

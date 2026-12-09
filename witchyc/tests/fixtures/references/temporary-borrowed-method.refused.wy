@@ -1,0 +1,18 @@
+// Refused: a view of an owner with no name (`text(..)?.span()`) outlives its statement.
+import console
+import string
+import span
+
+fn text(allocator: &Allocator, from: &str) -> Result<String, U64>:
+    return String.from_str(allocator, from)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let greeting = text(&allocator, "hello, world")?.span()
+    let other = text(&allocator, "XXXXXXXXXXXX")?
+    match greeting.as_str():
+        Ok(shown):
+            console.print(shown)
+        Err(code):
+            console.print_int(code)
+    other.close()
+    return Ok(())

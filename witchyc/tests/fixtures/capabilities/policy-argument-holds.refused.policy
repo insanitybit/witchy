@@ -1,0 +1,3 @@
+# What policy-argument-holds.refused.wy may use: the imported file is allowed nothing.
+<standard>/: nothing
+policy-argument-holds.refused.wy: Console<Write> ; no unchecked

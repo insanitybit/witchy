@@ -60,9 +60,9 @@ impl Checker<'_> {
                     .map(|pair| match pair { (Projection::Field { ordinal: one }, Projection::Field { ordinal: other }) => Some(one != other), _ => None })
                     .find(|step| *step != Some(false)) == Some(Some(true));
                 if !(places[0].identity == places[1].identity && parted) {
-                    let saved = self.loans.clone();
+                    let saved = (self.loans.clone(), self.carried.len());
                     let both = self.loan(places[0].identity, true).and_then(|()| self.loan(places[1].identity, true));
-                    self.loans = saved;
+                    self.unlend(saved);
                     both?;
                 }
                 let (right, left) = (places.pop().expect("two places"), places.pop().expect("two places"));
@@ -350,9 +350,9 @@ impl Checker<'_> {
                     self.borrowed_place(receiver)?
                 } else { self.place(receiver)? };
                 self.available(&place)?;
-                let saved = self.loans.clone();
+                let saved = (self.loans.clone(), self.carried.len());
                 let lent = self.loan(place.identity, false);
-                self.loans = saved;
+                self.unlend(saved);
                 lent?;
                 (Ty::U64, Value::Read(place, method == "next_run"))
             }
@@ -370,10 +370,10 @@ impl Checker<'_> {
                 }
                 self.available(&place)?;
                 let [arg] = args else { return Err(error(match method.as_str() { "print_byte" => "print_byte takes one U8", "print_word" => "print_word takes one U64: eight bytes, the lowest first", _ => "print_int takes one U64" })); };
-                let saved = self.loans.clone();
+                let saved = (self.loans.clone(), self.carried.len());
                 self.loan(place.identity, false)?;
                 let value = self.expect(arg, wanted);
-                self.loans = saved;
+                self.unlend(saved);
                 (Ty::Unit, Value::Print(place, Box::new(value?), method == "print_word"))
             }
             // `Task.spawn(&allocator, bytes, work, input)`: a task that will run the function
@@ -389,9 +389,9 @@ impl Checker<'_> {
                 // (`fn() -> (): serve(socket)`). Its function is the closure record's own
                 // `call_once`, a named non-generic function whose input is the record.
                 if let [allocator, bytes, work] = args {
-                    let saved = self.loans.clone();
+                    let saved = (self.loans.clone(), self.carried.len());
                     let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
-                    self.loans = saved;
+                    self.unlend(saved);
                     let allocator = allocator?;
                     let bytes = self.expect(bytes, Ty::U64)?;
                     let mark = self.sites.len();
@@ -401,7 +401,7 @@ impl Checker<'_> {
                     let Value::Call(ref instance) = entry.kind else { return Err(error("Task.spawn with two arguments runs a closure that takes over what it needs: `fn() -> (): serve(socket)`")) };
                     let [given] = instance.args.as_slice() else { return Err(error("Task.spawn runs a closure with no arguments")) };
                     let (name, definition) = self.signatures.iter().find(|(_, sig)| sig.definition == instance.definition).ok_or_else(|| error("Task.spawn runs a closure that takes over what it needs"))?;
-                    // A closure's own `call_once`, or, in generic code given a `W: WitchyOnce0<()>`,
+                    // A closure's own `call_once`, or, in generic code given a `W: once fn() -> ()`,
                     // the trait's, which each instance of that code resolves to the closure's own.
                     let trait_method = name.split('@').next() == Some("WitchyOnce0.start_task");
                     // A closure written in a generic function has that function's type parameters
@@ -438,9 +438,9 @@ impl Checker<'_> {
                 if matches!(&work.kind, a::Expression::Name(name) if self.signatures.get(&self.function_named(name)).is_some_and(|sig| sig.requires)) {
                     return Err(error("a task's function has no `requires`: nothing shows it when the task starts; check the input in the function instead"));
                 }
-                let saved = self.loans.clone();
+                let saved = (self.loans.clone(), self.carried.len());
                 let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
-                self.loans = saved;
+                self.unlend(saved);
                 let allocator = allocator?;
                 let bytes = self.expect(bytes, Ty::U64)?;
                 let mark = self.sites.len();
@@ -464,16 +464,16 @@ impl Checker<'_> {
                 && !self.scope.contains_key("provider") && !self.signatures.contains_key("provider") && !self.layouts.has_record("provider") => {
                 let Some((op, slices)) = crate::compiler::host::HostOp::public(method) else { return Err(error("unknown public crypto operation: use `import crypto`")) };
                 if args.len() != slices.len() { return Err(error("a public crypto operation takes one slice per input and output")); }
-                let saved = self.loans.clone();
+                let saved = (self.loans.clone(), self.carried.len());
                 let mut given = Vec::new();
                 for (arg, mutable) in args.iter().zip(slices.iter()) {
                     let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
                     match self.expect(arg, Ty::Borrow { mutable: *mutable, pointee: Pointee::Slice(id) }) {
                         Ok(slice) => given.push(slice),
-                        Err(why) => { self.loans = saved; return Err(why); }
+                        Err(why) => { self.unlend(saved); return Err(why); }
                     }
                 }
-                self.loans = saved;
+                self.unlend(saved);
                 (Ty::U64, Value::Host(op, None, given))
             }
             // `dir.raw_open_file()` and the rest: one host operation on a directory or file
@@ -489,7 +489,7 @@ impl Checker<'_> {
                 let wanted = match operand { crate::compiler::host::Operand::Slices(slices) => slices.len(), _ => usize::from(matches!(operand, crate::compiler::host::Operand::Given(_) | crate::compiler::host::Operand::Bytes(_) | crate::compiler::host::Operand::Words | crate::compiler::host::Operand::Handle(_))) };
                 if args.len() != wanted { return Err(error("a raw host operation takes one number, slice or handle, or nothing (a signer's `raw_sign`, two slices)")); }
                 let result = match out { Out::Nothing => Ty::Unit, Out::Number => Ty::U64, Out::Handle(h) => Ty::Host(h) };
-                let saved = self.loans.clone();
+                let saved = (self.loans.clone(), self.carried.len());
                 let (receiver_place, receiver_value) = if op.consumes() {
                     if by_reference { return Err(error("this host operation consumes the handle itself")); }
                     let moved = a::Expr { kind: a::Expression::Unary("move", receiver.clone()), span: receiver.span.clone() };
@@ -506,7 +506,7 @@ impl Checker<'_> {
                         let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
                         match self.expect(arg, Ty::Borrow { mutable: *mutable, pointee: Pointee::Slice(id) }) {
                             Ok(slice) => given.push(slice),
-                            Err(why) => { self.loans = saved; return Err(why); }
+                            Err(why) => { self.unlend(saved); return Err(why); }
                         }
                     }
                 }
@@ -531,7 +531,7 @@ impl Checker<'_> {
                     (crate::compiler::host::Operand::None | crate::compiler::host::Operand::Slices(_), _) => Ok(None),
                     _ => unreachable!("checked host argument count"),
                 };
-                self.loans = saved;
+                self.unlend(saved);
                 let mut operands = given;
                 if let Some(arg) = number? { operands.push(arg); }
                 if let Some(handle) = receiver_value { operands.insert(0, handle); }

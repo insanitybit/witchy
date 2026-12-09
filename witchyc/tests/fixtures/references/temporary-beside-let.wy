@@ -1,0 +1,27 @@
+// An owner with no name beside a borrowing `let`: the owner is disposed of where the statement
+// ends, the name keeps what its value borrowed, and the source is free after the name's last use.
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn pick(a: &Vec<U64>, n: U64) -> &U64:
+    return &a[n]
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = fill(&allocator, 40)
+    let s = pick(&numbers, fill(&allocator, 10).len() - 2)
+    console.print_int(*s)
+    let view = Peek(&numbers, fill(&allocator, 10).len())
+    console.print_int(view.at)
+    let items = view.items
+    console.print_int(items.len())
+    numbers.close()

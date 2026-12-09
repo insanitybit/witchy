@@ -581,7 +581,7 @@ fn main(console: Console<Write>):
         let symbols = Command::new("nm").arg("-j").arg(&binary).output().unwrap();
         assert!(symbols.status.success());
         let names = String::from_utf8(symbols.stdout).unwrap();
-        assert!(names.lines().any(|name| name == "_witchy_entry"));
+        assert!(names.lines().any(|name| name == "_witchy_entry_status"));
         assert!(!names.contains("_witchy_function_"), "{names}");
         let run = Command::new(&binary).arg("--output").output().unwrap();
         if bad_index {

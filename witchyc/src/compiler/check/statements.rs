@@ -862,7 +862,7 @@ impl Checker<'_> {
                             let integers=self.scope.values().filter(|l|l.ty==Ty::I64).map(|l|l.id).collect();
                             let scalars=self.scope.values().filter(|l|matches!(l.ty,Ty::Unsigned(_)|Ty::Bool|Ty::I64)).map(|l|l.id).collect();
                             let bools=self.scope.values().filter(|l|l.ty==Ty::Bool).map(|l|l.id).collect();
-                            Invariants { memory: Vec::new(), record: Vec::new(), scalar: crate::compiler::contract::resolve_loop(invariants,&names,&bools,&scalars,&integers,&|local,method|self.observer(local,method),&|local,fields,starred|self.clause_field(local,fields,starred))?, at: None }
+                            Invariants { memory: Vec::new(), record: Vec::new(), scalar: crate::compiler::contract::resolve_loop(invariants,&names,&bools,&scalars,&integers,&|local,method|self.observer(local,method),&|local,fields,starred|self.clause_field(local,fields,starred)).map_err(|e|self.clause_refusal(e))?, at: None }
                         } else { return Err(error("loop invariants require a function with a contract and proof auto")); }
                     };
                     invariants.at = at;
@@ -881,7 +881,14 @@ impl Checker<'_> {
                     }
                     let body = marked_body.as_deref().filter(|_| changed).unwrap_or(body);
                     let before = self.flow.clone();
+                    let unnamed = self.temporaries.len();
+                    let condition_span = condition.span.clone();
                     let condition = self.expect(condition, Ty::Bool)?;
+                    // The condition runs each time round, and what a statement makes with no
+                    // name is disposed of once, where the statement ends.
+                    if self.temporaries.len() > unnamed {
+                        return Err(Diagnostic::new("W0401", condition_span, "the condition of a `while` runs each time round, and this makes a value with no name that owns something: write `while true:`, bind the value with `let` inside, and `break` when the test fails"));
+                    }
                     let ended = std::mem::take(&mut self.carried); self.release(&ended);
                     let exit = self.flow.clone(); // includes condition effects even at zero iterations
                     self.loops.push((before.clone(), exit.clone(), self.scope.values().map(|local| local.id).collect()));
@@ -903,16 +910,38 @@ impl Checker<'_> {
             // What the statement borrowed with no name is disposed of now that it has ended.
             for name in self.temporaries.split_off(temporaries).into_iter().rev() {
                 if !self.to_drop(&name) { self.scope.remove(&name); continue; }
-                let ended = std::mem::take(&mut self.carried); self.release(&ended);
+                // The statement's own loans are not settled yet (`settle` runs when the next
+                // statement begins): what a `let` here is about to hold stays as it is. Only a
+                // loan on the temporary itself ends, and a name that would keep one is refused:
+                // the temporary is gone where the statement ends. (Until 2026-12-09 every loan
+                // the statement carried was ended here, so a `let` beside an owner temporary
+                // held nothing: `let s = pick(&numbers, fill(..).len())` left `numbers` free.)
+                let held = self.scope[&name].id;
+                let (on_temporary, kept): (Vec<u32>, Vec<u32>) = std::mem::take(&mut self.carried).into_iter().partition(|root| self.decode(*root).0 == held);
+                let names_it = |this: &Self, loans: &[u32]| loans.iter().any(|root| this.decode(*root).0 == held);
+                let bound_later = self.bound.is_some() || !self.opened_views.is_empty();
+                if (!on_temporary.is_empty() && bound_later) || self.holds.values().any(|loans| names_it(self, loans)) || self.scope_kept.iter().any(|(holder, loan)| *holder != held && self.decode(*loan).0 == held) {
+                    self.carried = kept;
+                    return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
+                }
+                self.release(&on_temporary);
+                // The disposal is checked as a block of its own, which settles what it finds
+                // pending: the statement's pending binding is put aside meanwhile.
+                let pending = (self.bound.take(), self.pending_parts.take(), std::mem::take(&mut self.opened_views));
                 let at = self.at.clone();
                 let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
                 let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
-                let held = self.scope[&name].id;
-                let (made, _) = self.block(&[a::Statement::Dispose { name: name.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } }])?;
+                let made = self.block(&[a::Statement::Dispose { name: name.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } }]);
+                let ended = std::mem::replace(&mut self.carried, kept); self.release(&ended);
+                (self.bound, self.pending_parts, self.opened_views) = pending;
+                let (made, _) = made?;
                 if self.flow.held(held) == Some(true) {
-                    return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let`, so that it lives as long as what borrows it"));
+                    return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
                 }
                 out.extend(made);
+                // Gone with its statement, as a name is with its block: a loop whose body made
+                // it finds the same values each time round.
+                self.flow.remove(held);
                 self.scope.remove(&name);
             }
         }

@@ -1,0 +1,19 @@
+// Refused by the policy beside it: as `policy-argument-holds`, given by value to a generic function
+// of another file.
+import console
+import "parts/call_owned.wy"
+
+type Loud<F>:
+    f: F
+    out: Console<Write>
+
+impl<F: Any + fn(U64) -> U64 nosuspend> fn(U64) -> U64 for Loud<F>:
+    fn call(self: &Loud<F>, n: U64) -> U64:
+        self.out.print_int(n)
+        return n
+
+fn run<F: Any + fn(U64) -> U64 nosuspend>(f: F, out: Console<Write>) -> Loud<F>:
+    return other_owned(Loud(f, out))
+
+fn main(console: Console<Write>):
+    let k = run(fn(n: U64) -> U64: n + 1, console)

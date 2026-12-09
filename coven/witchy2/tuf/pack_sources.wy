@@ -58,8 +58,8 @@ fn local_imports(files: &Vec<ReleaseSource>, index: U64, allocator: &Allocator) 
     let source = Span.of(file.contents.as_slice())
     let importer = file.path.span()
     using mut imports: Vec<String> = Vec.with_capacity(allocator, 4)?:
-        let mut cursor: U64 = 0
-        while let Ok(written) = next_quoted_import(source, &mut cursor):
+        let mut lines = source.lines()
+        while let Ok(written) = next_quoted_import(&mut lines):
             if !written.starts_with_text("@"):
                 resolve_local(files, &mut imports, importer, written, allocator)?
         return Ok(imports)

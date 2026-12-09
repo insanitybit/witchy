@@ -1,0 +1,11 @@
+// Refused: a `gen fn` holds a parameter that may own something, and its steps borrow it, so it
+// is not yielded by value. A reference to it is (`yield-owner-reference.wy`).
+import console
+import vec
+
+gen fn once<T: Any>(x: T) -> T:
+    yield x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for n in once(7):
+        console.print_int(n)

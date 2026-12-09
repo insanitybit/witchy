@@ -1,0 +1,26 @@
+// Refused: two `&mut` references to one element, the first kept by a `let` beside an owner with
+// no name.
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn slot(a: &mut Vec<U64>, n: U64) -> &mut U64:
+    return &mut a[0]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = fill(&allocator, 40)
+    let a = slot(&mut numbers, fill(&allocator, 10).len())
+    let b = slot(&mut numbers, 0)
+    *b = 7
+    *a += 1
+    console.print_int(*b)
+    for i in 0..100:
+        let _ = numbers.push_mut(&allocator, 70)
+    *a = 5
+    console.print_int(numbers[0])
+    numbers.close()

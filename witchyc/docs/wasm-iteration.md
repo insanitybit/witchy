@@ -117,12 +117,14 @@ are references (`type Item = &U64`). The container is then lent for the whole lo
 the loop's sequence holds the reference, and is the program's again after it
 (`iterators/view.wy`, `container-changed.refused.wy`). An item that holds a reference
 keeps the sequence lent, uniquely, until the item's last use, as any result of a
-`&mut self` method does. So it is not kept across the next step and not returned from the
-function (`item-held.refused.wy`, `item-returned.refused.wy`): the judgement cannot tell an
-item that points into the container from one that points into the iterator itself. Where
-a kept item is wanted, the library gives a plain method beside the iterator:
-`Span.word_from(&mut cursor)` and `Span.line_from(&mut cursor)` return a `Span` that
-borrows from the text only (`views/word-returned.wy`).
+`&mut self` method does, unless the iterator's `next` says where its items come from. So
+an item of a generic iterator (`I: Iterator`) is not kept across the next step and not
+returned from the function (`item-held.refused.wy`): `Iterator.next` has no clause, since
+an iterator may own what it gives out. An iterator that is a view over something else
+says `borrows Some from past self` (docs/wasm-references.md): `Words`, `Lines` and a
+generator that holds no owner do. Their items borrow from the text or the container, are
+kept across steps and returned, and keep that source lent (`item-kept.wy`,
+`item-returned.wy`, `item-outlives-text.refused.wy`).
 
 Generic code takes any sequence, and steps it with `for` or by `next()`:
 

@@ -1040,12 +1040,12 @@ impl Types {
         if !matches!(ty, Ty::Borrow { .. }) && self.lends(ty) && !self.authority_in(ty, 0) { return self.borrowed_argument(ty, any); }
         self.argument(ty, any, false, true)
     }
-    /// A type argument for work to run once (`W: WitchyOnce0<()>`): moved in and consumed, so it
+    /// A type argument for work to run once (`W: once fn() -> ()`): moved in and consumed, so it
     /// may hold authority and owners; never a reference, which a task could outlive, unless
     /// the parameter is declared `Borrowed`: then the work is held as a view is, in a local
     /// until it is run, and is given to no parameter without that kind (a task's).
     /// Without `Any` the parameter is copied like any other, so its argument must be Copy: a
-    /// closure that took over an owner or a capability is not (review: `W: WitchyOnce0<()>` ran
+    /// closure that took over an owner or a capability is not (review: `W: once fn() -> ()` ran
     /// one twice).
     pub fn work_argument(&self, ty: Ty, any: bool, borrowed: bool) -> Result<()> {
         if self.lends(ty) || matches!(ty, Ty::Borrow { .. }) {

@@ -145,6 +145,17 @@ and a capability cannot be a type argument, so this is exact: a function not
 listed can print nothing, read no file and allocate nothing. Functions not
 reachable from `main` are left out (src/compiler/caps.rs).
 
+A closure, a callable record and work (`once fn`) may hold a capability and be a type
+argument, and a generic function holds what its type arguments hold, shown `(through a
+type argument)`. A type argument is read as it is written and at any depth: `Loud<T>`
+gives its own `Console<Write>` whatever `T` is, and what `T` is given besides. A trait
+method reached with a given `Self` reaches that type's impl, and the impl's method is
+given the impl's own type parameters as that `Self` fixes them: `Holder<F>.call` holds
+what the `F` of the `Holder` it was called on holds, and so does each function it passes
+`self.f` to (`capabilities/policy-callable-self.refused.wy`,
+`policy-argument-holds*.refused.wy`: a policy that allows the receiving file nothing
+refuses the build).
+
 How the same program can fail, function by function, is `wasm-traps` (docs/wasm-traps.md).
 
 ### `wasm-caps-diff`: a gate on new authority

@@ -1,0 +1,9 @@
+// Refused: a type's parameters are names. What a `Held<T>` may be given is said by the impls
+// and functions that use it; a `Held` given a view is a view.
+import console
+
+type Held<T: Borrowed>:
+    value: T
+
+fn main(console: Console<Write>):
+    console.print_int(1)

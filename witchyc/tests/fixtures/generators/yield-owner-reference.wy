@@ -1,0 +1,13 @@
+// A `gen fn` yields a reference to an owner it holds, and `finish()` hands the owner back.
+import vec
+gen fn once<T: Any>(x: T) -> &T:
+    yield x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 4)
+    let mut g = once(v)
+    while let Some(r) = g.next():
+        console.print_int(r.len())
+    let back = g.finish()
+    back.close()

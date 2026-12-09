@@ -1,0 +1,1 @@
+the condition of a `while` runs each time round, and this makes a value with no name that owns something: write `while true:`, bind the value with `let` inside, and `break` when the test fails

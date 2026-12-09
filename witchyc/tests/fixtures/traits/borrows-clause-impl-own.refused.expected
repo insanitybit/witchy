@@ -1,0 +1,1 @@
+the trait says what this method's result borrows from, for every implementation: write no `borrows` clause here

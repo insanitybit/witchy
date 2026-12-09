@@ -146,9 +146,17 @@ method that returns a reference: what it hands out points into what a `&` parame
 at, or into an owner the generator holds (then `next` carries `borrows Some from self`,
 written by the rewrite), never at a local of the generator, which the next step changes
 (`generators/yield-view.wy`, `yield-local.refused.wy`). In a `for` the container stays lent
-while the loop runs (`yield-changed.refused.wy`). Stepped by hand or in generic code, an
-item keeps the generator lent until the item's last use, so two items are not in use at
-once (`yield-held.refused.wy`, `iterators/filter-two-items.refused.wy`).
+while the loop runs (`yield-changed.refused.wy`). A generator that holds no owner gives
+out only what its parameters point at, and its `next` carries `borrows Some from past
+self` (docs/wasm-references.md), written by the rewrite: stepped by hand, an item is kept
+across the next step and keeps the container lent, not the generator (`yield-kept.wy`,
+`yield-kept-closed.refused.wy`). One that holds an owner, or one stepped in generic code,
+keeps the generator lent until the item's last use, so two items are not in use at once
+(`yield-held.refused.wy`, `iterators/filter-two-items.refused.wy`).
+
+A parameter that may own something (`x: T` with `T: Any`) is held by the generator and
+lent to each step, so it is not yielded by value (`yield-owner.refused.wy`): yield a
+reference to it (`-> &T`), and `finish()` hands it back (`yield-owner-reference.wy`).
 
 An adversarial review found `break` and `continue` inside a `let ... else` arm, a
 `using` body or a value `match` copied through untranslated, aimed at the generator's own

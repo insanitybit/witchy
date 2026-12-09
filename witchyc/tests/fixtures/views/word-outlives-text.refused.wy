@@ -8,11 +8,10 @@ fn main(console: Console<Write>, allocator: Allocator):
         return
     let mut text = made
     let _ = text.push_text(&allocator, "bolt hardware 100")
-    let words = text.span()
-    let mut cursor: U64 = 0
-    match words.word_from(&mut cursor):
-        Ok(word):
+    let mut words = text.span().words()
+    match words.next():
+        Some(word):
             text.close()
             write_span(&console, word)
-        Err(code):
+        None:
             text.close()

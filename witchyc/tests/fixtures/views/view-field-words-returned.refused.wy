@@ -10,11 +10,11 @@ type Mixed:
 fn leak(text: &String, b: U8) -> Span:
     let m = Mixed([b, b, b, b], text)
     let s = Span.of(m.data.slice())
-    let mut c: U64 = 0
-    match s.word_from(&mut c):
-        Ok(word):
+    let mut words = s.words()
+    match words.next():
+        Some(word):
             return word
-        Err(e):
+        None:
             return text.span()
 
 fn main(console: Console<Write>, allocator: Allocator):

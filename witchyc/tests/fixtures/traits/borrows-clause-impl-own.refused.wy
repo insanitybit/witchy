@@ -1,0 +1,36 @@
+// Refused: the trait's clause is the impl's. An impl writes none of its own beside it, wider or not.
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Own:
+    items: Vec<U64>
+    zero: U64
+
+fn first(o: &Own) -> &U64:
+    match o.items.at(0):
+        Ok(n):
+            return n
+        Err(e):
+            return &o.zero
+
+trait Pick:
+    fn pick(self: &Self, d: &U64) -> &U64:
+        borrows from d
+
+impl Pick for Own:
+    fn pick(self: &Own, d: &U64) -> &U64:
+        borrows from self, d
+        return first(self)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

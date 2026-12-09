@@ -1,0 +1,1 @@
+this returns a value that may point into what `c` refers to, which `past c` rules out

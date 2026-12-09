@@ -1,0 +1,1 @@
+a `gen fn` holds `x`, which may own something, and its steps borrow it: it is not yielded by value. Yield a reference to it (`-> &T` with `yield x`), and `finish()` hands `x` back; or declare `T` without `Any`, and `x` is copied into each step

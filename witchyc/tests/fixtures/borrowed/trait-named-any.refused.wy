@@ -1,0 +1,9 @@
+// Refused: `Any` is a kind the language reads in a bound, so no trait takes the name.
+import console
+import vec
+
+trait Any:
+    fn size(self: &Self) -> U64
+
+fn main(console: Console<Write>):
+    console.print_int(1)

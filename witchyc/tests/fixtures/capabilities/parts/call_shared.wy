@@ -1,0 +1,6 @@
+// Calls what it is lent: it holds what the callable holds, and a policy must allow it that.
+pub fn helper(g: &fn(U64) -> U64, n: U64) -> U64:
+    return g(n)
+
+pub fn other(g: &fn(U64) -> U64) -> U64:
+    return g(7)

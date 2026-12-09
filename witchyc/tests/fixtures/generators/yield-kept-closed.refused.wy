@@ -1,0 +1,16 @@
+// Refused: an item kept across steps points into the container, which is not closed under it.
+import console
+import vec
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(numbers): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    let mut steps = each(&numbers)
+    if let Some(a) = steps.next():
+        if let Some(b) = steps.next():
+            numbers.close()
+            console.print_int(*a + *b)

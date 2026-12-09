@@ -1,0 +1,19 @@
+// Refused by the policy beside it: as `policy-argument-holds`, lent to a function of another file.
+import console
+import "parts/call_shared.wy"
+
+type Loud<F>:
+    f: F
+    out: Console<Write>
+
+impl<F> fn(U64) -> U64 for Loud<F>:
+    fn call(self: &Loud<F>, n: U64) -> U64:
+        self.out.print_int(n)
+        return n
+
+fn run<F>(f: F, out: Console<Write>) -> U64:
+    let loud = Loud(f, out)
+    return other(&loud)
+
+fn main(console: Console<Write>):
+    let k = run(5, console)

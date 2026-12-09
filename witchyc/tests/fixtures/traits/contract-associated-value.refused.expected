@@ -1,0 +1,1 @@
+function contracts clause reads a type parameter's value through a `pure fn` of its trait that takes the receiver alone and gives an unsigned number: `first` is not one, since it gives a value of an associated type or of a type parameter, which no clause reads yet

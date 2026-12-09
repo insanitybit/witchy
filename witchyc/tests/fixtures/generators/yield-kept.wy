@@ -1,0 +1,26 @@
+// A generator over a borrowed container yields references into the container, never into
+// itself: its `next` says `borrows Some from past self`, written by the rewrite. Stepped by
+// hand, two items are in use at once, and the container stays lent while they are.
+import console
+import vec
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+// An item is returned: it outlives the generator, which ends here.
+fn second(items: &Vec<U64>) -> Option<&U64>:
+    let mut steps = each(items)
+    let first = steps.next()
+    return steps.next()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(numbers): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    let mut steps = each(&numbers)
+    if let Some(a) = steps.next():
+        if let Some(b) = steps.next():
+            console.print_int(*a + *b)
+    if let Some(n) = second(&numbers):
+        console.print_int(*n)
+    numbers.close()

@@ -32,10 +32,18 @@ pub(super) fn held(types: &Types, ty: Ty, out: &mut BTreeSet<Cow<'static, str>>,
     }
     match ty {
         Ty::Borrow { pointee, .. } => if !matches!(pointee, Pointee::Param(..)) { held(types, pointee.ty(), out, seen, depth + 1) },
-        Ty::Aggregate(id) => if seen.insert(id) { for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { held(types, field.ty, out, seen, depth + 1); } },
-        Ty::Sum(id) => if seen.insert(u32::MAX - id) { for arm in types.sum(ty).map(|s| s.arms.as_slice()).unwrap_or_default() { held(types, *arm, out, seen, depth + 1); } },
+        // A type argument too, whether or not a field shows it: a handle holds its `T` behind
+        // a pointer, where no field says so.
+        Ty::Aggregate(id) => if seen.insert(id) {
+            for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { held(types, field.ty, out, seen, depth + 1); }
+            for argument in types.arguments(ty) { held(types, argument, out, seen, depth + 1); }
+        },
+        Ty::Sum(id) => if seen.insert(u32::MAX - id) {
+            for arm in types.sum(ty).map(|s| s.arms.as_slice()).unwrap_or_default() { held(types, *arm, out, seen, depth + 1); }
+            for argument in types.arguments(ty) { held(types, argument, out, seen, depth + 1); }
+        },
         // Refused by the type checker, and read here anyway.
-        Ty::Allocation(id) => if let Some(buffer) = types.element_layouts().get(id as usize) { held(types, buffer.element, out, seen, depth + 1) },
+        Ty::Allocation(id) | Ty::OwnedBox(id) | Ty::Pointer(_, id) => if let Some(buffer) = types.element_layouts().get(id as usize) { held(types, buffer.element, out, seen, depth + 1) },
         _ => {}
     }
 }
@@ -360,10 +368,33 @@ fn parameters_in(types: &Types, ty: Ty, out: &mut BTreeSet<(u32, u32)>, seen: &m
         Ty::Param { owner, index } => { out.insert((owner.0, index)); }
         Ty::Borrow { pointee: Pointee::Param(owner, index), .. } => { out.insert((owner.0, index)); }
         Ty::Borrow { pointee, .. } => parameters_in(types, pointee.ty(), out, seen, depth + 1),
-        Ty::Aggregate(id) => if seen.insert(id) { for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { parameters_in(types, field.ty, out, seen, depth + 1); } },
-        Ty::Sum(id) => if seen.insert(u32::MAX - id) { for arm in types.sum(ty).map(|s| s.arms.as_slice()).unwrap_or_default() { parameters_in(types, *arm, out, seen, depth + 1); } },
+        Ty::Aggregate(id) => if seen.insert(id) {
+            for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { parameters_in(types, field.ty, out, seen, depth + 1); }
+            for argument in types.arguments(ty) { parameters_in(types, argument, out, seen, depth + 1); }
+        },
+        Ty::Sum(id) => if seen.insert(u32::MAX - id) {
+            for arm in types.sum(ty).map(|s| s.arms.as_slice()).unwrap_or_default() { parameters_in(types, *arm, out, seen, depth + 1); }
+            for argument in types.arguments(ty) { parameters_in(types, argument, out, seen, depth + 1); }
+        },
+        Ty::Allocation(id) | Ty::OwnedBox(id) | Ty::Pointer(_, id) => if let Some(buffer) = types.element_layouts().get(id as usize) { parameters_in(types, buffer.element, out, seen, depth + 1) },
         _ => {}
     }
+}
+
+/// Gives the type parameter `key` the type `ty`: the type itself, for what it holds as it is
+/// written (`Loud<T>` holds its `Console<Write>` whatever `T` is), and what each type parameter
+/// it mentions, the caller's own, has been given so far. Whether anything was added.
+/// (Until 2026-12-09 a type that mentioned a parameter was replaced by what the parameter was
+/// given, and a capability it held itself was reported by no function it was passed to.)
+fn give(types: &Types, given: &mut BTreeMap<(u32, u32), Vec<Ty>>, key: (u32, u32), ty: Ty) -> bool {
+    let mut found = vec![ty];
+    let mut inner = BTreeSet::new();
+    parameters_in(types, ty, &mut inner, &mut BTreeSet::new(), 0);
+    for from in inner { if from != key && let Some(types) = given.get(&from) { found.extend(types.iter().copied()); } }
+    let entry = given.entry(key).or_default();
+    let mut changed = false;
+    for t in found { if !entry.contains(&t) { entry.push(t); changed = true; } }
+    changed
 }
 
 pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint {
@@ -387,23 +418,36 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
             for call in &f.calls {
                 changed |= reached.insert(call.definition.0);
                 for (index, argument) in call.substitutions.iter().enumerate() {
-                    let mut found: Vec<Ty> = Vec::new();
-                    let mut inner = BTreeSet::new();
-                    parameters_in(types, *argument, &mut inner, &mut BTreeSet::new(), 0);
-                    if inner.is_empty() { found.push(*argument); }
-                    // A type built from the caller's own parameters holds what they are given.
-                    for key in inner { if let Some(types) = given.get(&key) { found.extend(types.iter().copied()); } }
-                    let entry = given.entry((call.definition.0, index as u32)).or_default();
-                    for t in found { if !entry.contains(&t) { entry.push(t); changed = true; } }
+                    changed |= give(types, &mut given, (call.definition.0, index as u32), *argument);
                 }
             }
             // `WitchyFn1.call` given `Self = Logger` runs `Logger.call`.
-            if let Some((_, method)) = f.name.split_once('.') && let Some(selves) = given.get(&(at, 0)) {
-                for t in selves.clone() {
+            if let Some((trait_name, method)) = f.name.split_once('.') && let Some(selves) = given.get(&(at, 0)).cloned() {
+                // What the trait's other type parameters (its arguments, its associated types)
+                // are given here, for an impl parameter the implementing type does not fix.
+                let others: Vec<Ty> = (1..f.type_parameters.len() as u32).flat_map(|index| given.get(&(at, index)).cloned().unwrap_or_default()).collect();
+                for t in selves {
                     let Some(owner) = types.nominal(t) else { continue };
                     // Each of the type's impls of the trait: which one runs is the trait arguments' to say.
                     let (exact, numbered) = (super::methods::name(owner, method), super::methods::numbered(owner, method));
                     for (_, &target) in by_name.range(exact.as_str()..).take_while(|(name, _)| **name == exact || name.starts_with(&numbered)) { changed |= reached.insert(target); }
+                    // The impl's method is generic over the impl's own parameters, and holds what
+                    // they are given: `Holder<F>.call` holds what the `F` of this `Holder` holds
+                    // (until 2026-12-09 it was reached and given nothing, so a closure behind a
+                    // hand-written callable's `Self` was reported by none of what ran it).
+                    for found in program.impls.own(trait_name, owner).iter().chain(program.impls.blankets(trait_name)) {
+                        let Some(&target) = by_name.get(found.method(method).as_str()) else { continue };
+                        changed |= reached.insert(target);
+                        let mut solved: Vec<Option<Ty>> = vec![None; found.parameters.len()];
+                        let fits = types.unify(found.this, t, super::impls::IMPL, &mut solved).is_ok();
+                        for (index, fixed) in solved.into_iter().enumerate() {
+                            match fixed {
+                                Some(ty) if fits => changed |= give(types, &mut given, (target, index as u32), ty),
+                                // Not fixed by the type: anything given here may be it.
+                                _ => for ty in others.iter().copied().chain(std::iter::once(t)) { changed |= give(types, &mut given, (target, index as u32), ty); },
+                            }
+                        }
+                    }
                 }
             }
         }

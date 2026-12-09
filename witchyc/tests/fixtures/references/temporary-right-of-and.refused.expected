@@ -1,0 +1,1 @@
+the right side of `&&` runs only when the left side lets it, and this makes a value with no name that owns something: bind it with `let` first, so that it is disposed of whichever way the test goes

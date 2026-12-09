@@ -47,6 +47,17 @@ impl Checker<'_> {
     /// loans only on the parameters its variant names. A value that is not built here (a local, a
     /// call) may be any variant, so it is held to every variant's sources at once.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
+        // `past p`: what is returned borrows from `p` only by having been read out of the
+        // value `p` refers to (`THROUGH`): a copy of a reference that value holds, which
+        // points where the caller's loans on that value's sources reach. Anything else that
+        // depends on `p` could point into the value itself, which the caller has free.
+        for root in &self.carried {
+            let (id, path) = self.decode(*root);
+            if self.own_past.contains(&(id as usize)) && (path != [THROUGH] || root & UNIQUE != 0) {
+                let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
+                return Err(error(format!("this returns a value that may point into what `{name}` refers to, which `past {name}` rules out: return what is read out of it (a field that is a reference or holds one), or name `{name}` without `past`, and a caller keeps it lent while the result is in use")));
+            }
+        }
         if self.own_borrows.is_empty() { return Ok(()); }
         // `return choose(x, y, flag)`: a call whose function says what each variant borrows, of
         // this function's own result type, is judged variant by variant against this one's clauses.
@@ -130,6 +141,16 @@ impl Checker<'_> {
             };
         }
         Some(ty)
+    }
+    /// After an operation whose result holds no reference: the loans as they were before its
+    /// operands were read, and nothing its operands left to be settled. An operand that read a
+    /// view's field (`console.print_int(view.at)`) repeated the view's loans; ending the
+    /// loans without their entries let the statement's end release them a second time, and
+    /// the view's own count with them (until 2026-12-09: the source of a view could then be
+    /// closed while the view was in use).
+    pub(super) fn unlend(&mut self, (loans, unsettled): (BTreeMap<u32, (usize, usize)>, usize)) {
+        self.loans = loans;
+        self.carried.truncate(unsettled);
     }
     /// After a call: a result that holds a reference keeps every loan its arguments took;
     /// any other result ends them.

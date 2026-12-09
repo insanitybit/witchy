@@ -1,6 +1,6 @@
-// Refused: an item that holds a reference points, as far as its type says, into the loop's own
-// sequence, which ends with the loop: it is not returned. `Span.word_from` gives a word that is
-// part of the text and may be (`views/word-returned.wy`).
+// A word that `for word in fields.words()` gives is returned: `Words.next` says `borrows Some
+// from past self`, so the word borrows from the text the `Words` views and not from the loop's
+// own `Words`, which ends with the loop.
 import console
 import span
 import string
@@ -21,6 +21,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     match second(text.span()):
         Ok(word):
             write_span(&console, word)
+            console.line("")
         Err(code):
             console.line("none")
     text.close()

@@ -207,6 +207,21 @@ fn inherit(method: &mut a::Function, wanted: &[a::Function], at: &std::ops::Rang
     // A pure trait method is read by contracts as a value of its receiver: each implementation
     // must be pure too, so two calls on an unchanged receiver agree.
     if signature.pure && !method.pure { return Err(refuse(at, "the trait's method is `pure`: so is every implementation of it (`pure fn`)")); }
+    // What the trait says its method's result borrows from is every implementation's word:
+    // generic callers free the arguments it leaves out, so each body is held to it. The
+    // clauses are the trait's, with each parameter by the name this method gives it.
+    let said = |f: &a::Function| f.borrows.iter().any(|clause| clause.variant != crate::parser::KEEPS);
+    if said(signature) {
+        if said(method) {
+            let clause = method.borrows.iter().find(|clause| clause.variant != crate::parser::KEEPS).map_or(at, |clause| &clause.span);
+            return Err(refuse(clause, "the trait says what this method's result borrows from, for every implementation: write no `borrows` clause here"));
+        }
+        let renamed = |name: &String| signature.parameters.iter().position(|(wanted, _)| wanted == name).and_then(|index| method.parameters.get(index)).map_or_else(|| name.clone(), |(given, _)| given.clone());
+        let taken: Vec<a::Borrows> = signature.borrows.iter().filter(|clause| clause.variant != crate::parser::KEEPS).map(|clause| a::Borrows {
+            variant: clause.variant.clone(), from: clause.from.iter().map(renamed).collect(), past: clause.past.iter().map(renamed).collect(), implied: true, span: at.clone(),
+        }).collect();
+        method.borrows.extend(taken);
+    }
     if signature.requires.is_empty() && signature.ensures.is_empty() { return Ok(()); }
     if signature.parameters.iter().zip(&method.parameters).any(|((wanted, _), (given, _))| wanted != given) {
         return Err(refuse(at, "an implementation of a trait method with a contract names its parameters as the trait does"));
@@ -265,7 +280,6 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     for declaration in &program.declarations {
         let a::Declaration::Trait { name, generics, outputs, methods, span } = declaration else { continue; };
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
-        if matches!(name.as_str(), "Any" | "Borrowed" | "Self" | "Brand" | "Fresh") { return Err(refuse(span, "this trait name is reserved")); }
         let mut listed = Vec::new();
         for (method, at) in methods {
             if !method.generics.is_empty() { return Err(refuse(at, "a trait method has no type parameters of its own")); }

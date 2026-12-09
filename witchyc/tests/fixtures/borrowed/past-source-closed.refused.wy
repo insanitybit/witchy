@@ -1,0 +1,44 @@
+// Refused: what the value borrows stays lent while an item is in use, `past` or not.
+import console
+import span
+import string
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+// A view over a Vec with a cursor of its own.
+type Cells:
+    v: &Vec<U64>
+    at: U64
+    zero: U64
+
+impl Cells:
+    fn step(self: &mut Cells) -> Option<&U64>:
+        borrows Some from past self
+        let v = (*self).v
+        match v.at((*self).at):
+            Ok(n):
+                (*self).at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 3)
+    let mut c = Cells(&numbers, 0, 0)
+    let a = c.step()
+    let b = c.step()
+    numbers.close()
+    match a:
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)

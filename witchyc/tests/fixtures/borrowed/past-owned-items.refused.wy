@@ -1,0 +1,47 @@
+// Refused: a sequence that owns its items hands out references into itself. It says `borrows
+// Some from self`, not `past self`: a caller keeps it lent while an item is in use.
+import console
+import span
+import string
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+// A view over a Vec with a cursor of its own.
+type Cells:
+    v: &Vec<U64>
+    at: U64
+    zero: U64
+
+type Owning:
+    items: Vec<U64>
+    at: U64
+
+impl Owning:
+    fn step(self: &mut Owning) -> Option<&U64>:
+        borrows Some from past self
+        match (*self).items.at((*self).at):
+            Ok(n):
+                (*self).at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut o = Owning(filled(&allocator, 3), 0)
+    let a = o.step()
+    let Owning(items, at) = o
+    items.close()
+    match a:
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)

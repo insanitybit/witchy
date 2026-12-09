@@ -1,1 +1,0 @@
-a record that holds a reference is assigned only a value that borrows from what it already borrows: bind the new value with `let`

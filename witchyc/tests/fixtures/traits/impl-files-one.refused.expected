@@ -1,1 +1,1 @@
-`Held` implements `Holds` in a file this one does not import (held-flag.wy:3)
+`Held` implements `Holds<Bool>` in a file this one does not import (held-flag.wy:3)
