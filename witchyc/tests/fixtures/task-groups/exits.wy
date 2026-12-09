@@ -49,7 +49,10 @@ fn all(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 16, fn() -> (): all(own)):
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 16, 8192) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): all(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

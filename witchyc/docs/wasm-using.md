@@ -114,7 +114,7 @@ disposal could go (`some-paths.refused.wy`).
 | Class | Finished by | Examples |
 |---|---|---|
 | Synchronous disposal | `Discard.discard`, which `using` inserts. The release returns nothing, cannot pause (`discard` is not `suspends`), and uses no capability the owner does not hold. | `String`, a `Vec` of values that own nothing, `Box`, `Option` and `Result` of these, numbers and `Text`. |
-| Explicit consuming operation | A call the program writes. `using` refuses the type, since it has no `Discard`. | A `Task` (`close` once finished, `cancel` before), a `Waiting` set, a socket or file that reports on close, a `Vec` of owners (`close_all` or taking each out), anything committed or aborted. |
+| Explicit consuming operation | A call the program writes. `using` refuses the type, since it has no `Discard`. | A `Task` (`close` once finished, `cancel` before), a `Scheduler`, a socket or file that reports on close, a `Vec` of owners (`close_all` or taking each out), anything committed or aborted. |
 | Draining scope | A disposer that may pause, resolved by `using` only for scope types and checked as a possible pause at every exit. | Task groups ([tasks](wasm-tasks.md)). |
 
 A record with several owners is opened whole, so there are no partial moves

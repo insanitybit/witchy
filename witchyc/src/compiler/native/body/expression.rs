@@ -699,17 +699,20 @@ impl Body<'_, '_> {
                     HostOp::NetTryAccept => 11,
                     HostOp::NetTrySend => 12,
                     HostOp::NetTryRecv => 13,
-                    HostOp::NetPoll => 14,
                     HostOp::NetGroup => 15,
                     HostOp::GroupAdd => 16,
                     HostOp::GroupTake => 17,
                     HostOp::NetWait => 18,
+                    HostOp::Poll => 19,
                     _ => return Err(error(format_args!("host operation {op:?} has no native lowering"))),
                 };
                 let mut args = vec![self.constant(opcode)];
                 if let Some(receiver) = receiver {
                     let location = self.locate(receiver)?;
                     args.extend(self.read_location(location)?);
+                } else if *op == HostOp::Poll {
+                    // No handle: the entries are the third argument, as a receiver's operand is.
+                    args.push(self.constant(0));
                 }
                 for operand in operands {
                     args.extend(self.expr(operand)?);

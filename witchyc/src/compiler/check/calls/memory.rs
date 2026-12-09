@@ -268,11 +268,25 @@ impl Checker<'_> {
                 if !args.is_empty() { return Err(error("memory.first_word takes nothing")); }
                 (Ty::U64, Value::TaskWord)
             }
-            // `memory.in_task()`: whether this code runs inside a task (`run_task`, which
-            // blocks until its work finishes, refuses to run there: review).
+            // `memory.in_task()`: whether this code runs inside a task (a runtime's `block_on`,
+            // which blocks until its work finishes, refuses to run there).
             "in_task" => {
                 if !args.is_empty() { return Err(error("memory.in_task takes nothing")); }
                 (Ty::Bool, Value::InTask)
+            }
+            // `memory.poll(entries)`: waits until one of the wait entries (a `&mut [U64]` of
+            // `handle << 8 | wanted`) is ready, a timer among them is due, or the run's cap; marks
+            // each and gives how many are ready. It takes no capability: an entry only names a
+            // socket, listener or timer the program already holds, and any other number reads as
+            // closed (host.rs `HostOp::Poll`).
+            "poll" => {
+                if self.contracted { return Err(error("a function with a contract cannot wait on the host")); }
+                let [entries] = args else { return Err(error("memory.poll takes one `&mut [U64]`, the wait entries")); };
+                let Ty::Slice(id) = self.layouts.slice_of(Ty::U64)? else { unreachable!() };
+                let saved = self.loans.clone();
+                let entries = self.expect(entries, Ty::Borrow { mutable: true, pointee: Pointee::Slice(id) });
+                self.loans = saved;
+                (Ty::U64, Value::Host(crate::compiler::host::HostOp::Poll, None, vec![entries?]))
             }
             // `memory.status(&task)`: 0 not yet stepped, 1 paused, 2 finished.
             "status" => {

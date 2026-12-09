@@ -1,8 +1,10 @@
-// A server shutting down: `cancel_all` cancels every task `Waiting` holds; each one's `read`
-// returns Err(Cancelled) and it closes its own socket and buffer, so the set can be closed.
+// A server shutting down: `cancel_all` cancels every task the scheduler steps; each one's
+// `read` returns Err(Cancelled) and it closes its own socket and buffer, so the scheduler can
+// be closed.
 import console
 import net
 import tasks
+import scheduler
 import vec
 
 type Reader:
@@ -26,7 +28,7 @@ fn listen(reader: Reader) suspends:
 
 // A reader task for the next connection, or nothing.
 fn reader(listener: &Listener, allocator: &Allocator) -> Result<Task, U64>:
-    let Ok(socket): Socket = listener.accept() else Err(error):
+    let Ok(socket): Socket = listener.accept_blocking() else Err(error):
         return Err(0)
     let zero: U8 = 0
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 16, zero) else Err(code):
@@ -49,17 +51,17 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         one.close()
         console.line("no connection")
         return
-    let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
+    let Ok(made): Scheduler = Scheduler.new(&allocator, 4) else Err(code):
         one.close()
         two.close()
         return
-    let mut waiting = made
+    let mut scheduler = made
     let mut started: U64 = 0
     while started < 2:
         match reader(&listener, &allocator):
             Ok(task):
-                match waiting.start(&allocator, task):
-                    Ok(stepped):
+                match scheduler.start(&allocator, task):
+                    Ok:
                         started += 1
                     Err(back):
                         let mut lost = back
@@ -68,10 +70,18 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
                         started = 2
             Err(code):
                 started = 2
-    // Both wait to read; nothing is sent.
-    console.print_int(waiting.len())
-    console.print_int(waiting.cancel_all(&allocator))
-    console.print_int(waiting.len())
-    waiting.close()
+    // Both are stepped to their reads and wait; nothing is sent.
+    let first = scheduler.step_ready(&allocator)
+    console.print_int(scheduler.len())
+    scheduler.cancel_all(&allocator)
+    while scheduler.len() > 0:
+        let round = scheduler.step_ready(&allocator)
+    console.print_int(scheduler.reported())
+    console.print_int(scheduler.len())
+    match scheduler.close():
+        Ok:
+            started = 0
+        Err(left):
+            unreachable
     one.close()
     two.close()

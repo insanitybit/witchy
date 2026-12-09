@@ -94,10 +94,13 @@ fn all(own: Allocator, clock: Clock) suspends:
         Err(code):
             report(9000 + code)
 
-fn main(console: Console<Write>, allocator: Allocator, listener: Listener, clock: Clock):
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
     let own = allocator.share()
     let ticks = clock.share()
-    match run(&allocator, &listener, 8192, 16, fn() -> (): all(own, ticks)):
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 16, 8192) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): all(own, ticks)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

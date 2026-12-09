@@ -43,7 +43,8 @@ pub type RefusedWhy:
     Full
     // No memory for the task.
     NoMemory
-    // Nothing stepping this task is a scheduler: run the program's tasks with `scheduler.run`.
+    // Nothing stepping this task is a scheduler: run the program's work with a runtime's
+    // `block_on` (library/wasm-scheduler.wy).
     NoScheduler
     // The scheduler steps as many tasks as it was made for.
     AtLimit

@@ -50,7 +50,7 @@ fn answer(dir: &Dir<Read>, socket: &Socket, allocator: &Allocator):
 fn serve(dir: &Dir<Read>, listener: &Listener, allocator: &Allocator, count: U64) -> U64:
     let mut served: U64 = 0
     while served < count:
-        match listener.accept():
+        match listener.accept_blocking():
             Ok(socket):
                 answer(dir, &socket, allocator)
                 socket.close()

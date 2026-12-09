@@ -53,7 +53,7 @@ const HOST_FAMILIES: &[(&str, &[&str], fn(&Granted) -> bool)] = &[
     ("env_authorize", &["env_name_byte", "env_lookup", "env_value_byte"], |g| g.env),
     ("net_authorize", &["net_addr_byte", "net_only", "net_connect", "net_status", "net_send_u8", "net_recv_u8", "net_close", "net_accept", "net_send", "net_recv",
         "net_group", "net_group_add", "net_group_take", "net_wait", "net_try_recv", "net_try_send", "net_try_accept",
-        "net_handle", "net_poll", "net_accepted_on"], |g| g.net),
+        "net_handle", "net_accepted_on"], |g| g.net),
     ("exec_authorize", &["exec_name_byte", "exec_only", "exec_arg_byte", "exec_arg_end", "exec_run", "exec_status", "exec_out_u8", "exec_code", "exec_input_u8", "exec_deadline_ms", "exec_output_limit", "exec_err_u8", "exec_cwd", "exec_env_name_u8", "exec_env_value_u8", "exec_env_end"], |g| g.exec),
     ("secret_authorize", &["secret_name_byte", "secret_get", "secret_status", "secret_byte", "secret_message_byte", "secret_hmac", "secret_digest_byte",
         "signer_public_key", "signer_sign", "tls_signer_sign", "secret_hmac_sha384", "mldsa87_signer_public_key", "mldsa87_signer_sign"], |g| g.secret),
@@ -70,9 +70,6 @@ const SIGNER_IMPORTS: usize = 7;
 const TLS_SIGNER_IMPORT: usize = 9;
 const SECRET_SHA384_IMPORT: usize = 10;
 const MLDSA87_SIGNER_IMPORT: usize = 11;
-/// Where `net_accepted_on` is in the network family's list: a module built before it
-/// (2026-11-21) imports only the operations before.
-const ACCEPTED_ON_IMPORT: usize = 19;
 /// The public crypto operations (src/compiler/host.rs `Family::Crypto`), after every family above:
 /// no authorizer and no grant, since each computes only on the slices it is given.
 const PUBLIC_IMPORTS: &[&str] = &[
@@ -82,6 +79,9 @@ const PUBLIC_IMPORTS: &[&str] = &[
     "crypto_p256_verify", "crypto_rsa_pkcs1_sha256_verify",
 ];
 const PUBLIC_IMPORT_COUNTS: &[usize] = &[PUBLIC_IMPORTS.len(), 11, 10, 5, 3];
+/// The runtime's wait (src/compiler/host.rs `HostOp::Poll`), after the public crypto operations:
+/// no authorizer and no grant, since it reports only on what the program already holds.
+const REACTOR_POLL: &str = "reactor_poll";
 /// The imports of type `(i64, i64, i64) -> (i64)` (`HostOp::three`); every other operation is
 /// `(i64, i64) -> (i64)`.
 const THREE_IMPORTS: &[&str] = &["signer_sign", "tls_signer_sign", "crypto_mldsa65_verify", "crypto_mldsa87_verify",
@@ -184,7 +184,7 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
     // pause is, the running task's block, and the bounds of the stack frames are on.
     let mut globals = 0u32;
     // Output (3), input (2), allocator and snapshot query, plus the canonical families.
-    let import_limit = 7 + HOST_FAMILIES.iter().map(|(_, ops, _)| 1 + ops.len() as u32).sum::<u32>() + PUBLIC_IMPORTS.len() as u32;
+    let import_limit = 8 + HOST_FAMILIES.iter().map(|(_, ops, _)| 1 + ops.len() as u32).sum::<u32>() + PUBLIC_IMPORTS.len() as u32;
     while !r.done() {
         let id = r.byte()?;
         // Two custom sections are admitted, after the code, each once and in this order:
@@ -438,8 +438,6 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
             else if *authorize == "secret_authorize" && names.get(before + 1 + TLS_SIGNER_IMPORT) != Some(&"tls_signer_sign") { &operations[..TLS_SIGNER_IMPORT] }
             else if *authorize == "secret_authorize" && names.get(before + 1 + SECRET_SHA384_IMPORT) != Some(&"secret_hmac_sha384") { &operations[..SECRET_SHA384_IMPORT] }
             else if *authorize == "secret_authorize" && names.get(before + 1 + MLDSA87_SIGNER_IMPORT) != Some(&"mldsa87_signer_public_key") { &operations[..MLDSA87_SIGNER_IMPORT] }
-            // Likewise one built before a socket could say which listener accepted it.
-            else if *authorize == "net_authorize" && names.get(before + 1 + ACCEPTED_ON_IMPORT) != Some(&operations[ACCEPTED_ON_IMPORT]) { &operations[..ACCEPTED_ON_IMPORT] }
             else if *authorize == "rand_authorize" {
                 // A module using only the historical random-number family still runs.
                 if names.get(before + 2) != Some(&"rand_p384_agree") { &operations[..1] }
@@ -457,6 +455,7 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
         }).ok_or("noncanonical host imports")?;
         before += count;
     }
+    if names.get(before) == Some(&REACTOR_POLL) { before += 1; }
     let heap_imports = names.len() == before + 1 && names[before] == "allocator_authorize";
     if if metadata { !heap_imports } else { names.len() != before } { return Err("noncanonical profile imports".into()); }
     for (module, name, ty) in &imports {
@@ -488,6 +487,9 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
                 _ => &[I64; 2],
             };
             if !same(&types, *ty, params, &[I64]) { return Err("invalid public import".into()); }
+        } else if name == REACTOR_POLL {
+            // Granted to every run: readiness of the program's own sockets, listeners and timers.
+            if !same(&types, *ty, &[I64, I64], &[I64]) { return Err("invalid public import".into()); }
         } else if name == "allocator_authorize" {
             if !metadata || !granted.allocator || !same(&types, *ty, &[], &[I32]) { return Err("ungranted or invalid allocator import".into()); }
         } else {
@@ -684,6 +686,23 @@ mod tests {
         refused(&retired, &granted(), "noncanonical host imports");
     }
 
+    /// The runtime's wait needs no grant and comes after the public crypto operations, with
+    /// the one type every two-number operation has.
+    #[test]
+    fn the_reactor_poll_needs_no_grant_and_comes_last() {
+        let two: (&[u8], &[u8]) = (&[I64, I64], &[I64]);
+        let three: (&[u8], &[u8]) = (&[I64, I64, I64], &[I64]);
+        let alone = module(&[two, (&[], &[])], &[("witchy.scalar.v1", REACTOR_POLL, 0)], &[1], &[EMPTY], &[]);
+        inspect(&alone, &granted()).unwrap();
+        let crypto = [("witchy.scalar.v1", "crypto_sha256", 0), ("witchy.scalar.v1", "crypto_sha384", 0), ("witchy.scalar.v1", "crypto_mldsa65_verify", 1)];
+        let after = [&crypto[..], &[("witchy.scalar.v1", REACTOR_POLL, 0)]].concat();
+        inspect(&module(&[two, three, (&[], &[])], &after, &[2], &[EMPTY], &[]), &granted()).unwrap();
+        let before = [&[("witchy.scalar.v1", REACTOR_POLL, 0)], &crypto[..]].concat();
+        refused(&module(&[two, three, (&[], &[])], &before, &[2], &[EMPTY], &[]), &granted(), "noncanonical profile imports");
+        let wrong = module(&[three, (&[], &[])], &[("witchy.scalar.v1", REACTOR_POLL, 0)], &[1], &[EMPTY], &[]);
+        refused(&wrong, &granted(), "invalid public import");
+    }
+
     /// A module from before the signer imports seven secret operations; it still runs. Eight
     /// (a signer operation without the other) is not canonical.
     #[test]
@@ -712,17 +731,20 @@ mod tests {
         refused(&module(&types, &imports(&half), &[3], &[EMPTY], &[]), &secret, "noncanonical host imports");
     }
 
+    /// The network family is imported whole. A module that still imports the wait a `Net` or
+    /// `Listener` once carried (`net_poll`), or that leaves an operation out, is not canonical.
     #[test]
-    fn the_network_family_without_accepted_on_is_still_admitted() {
+    fn the_network_family_is_admitted_whole_and_without_its_own_poll() {
         let net = Granted { net: true, ..granted() };
         let (_, all, _) = HOST_FAMILIES.iter().find(|(authorize, _, _)| *authorize == "net_authorize").unwrap();
-        assert_eq!(all[ACCEPTED_ON_IMPORT], "net_accepted_on");
-        assert_eq!(all.len(), ACCEPTED_ON_IMPORT + 1);
+        assert!(!all.contains(&"net_poll"));
         let types: [(&[u8], &[u8]); 3] = [(&[I64], &[I64]), (&[I64, I64], &[I64]), (&[], &[])];
         let imports = |names: &[&'static str]| { let mut list = vec![("witchy.scalar.v1", "net_authorize", 0)]; list.extend(names.iter().map(|n| ("witchy.scalar.v1", *n, 1))); list };
-        inspect(&module(&types, &imports(&all[..ACCEPTED_ON_IMPORT]), &[2], &[EMPTY], &[]), &net).unwrap();
         inspect(&module(&types, &imports(all), &[2], &[EMPTY], &[]), &net).unwrap();
-        refused(&module(&types, &imports(&all[..ACCEPTED_ON_IMPORT - 1]), &[2], &[EMPTY], &[]), &net, "noncanonical host imports");
+        refused(&module(&types, &imports(&all[..all.len() - 1]), &[2], &[EMPTY], &[]), &net, "noncanonical host imports");
+        let mut polling = all.to_vec();
+        polling.insert(all.len() - 1, "net_poll");
+        refused(&module(&types, &imports(&polling), &[2], &[EMPTY], &[]), &net, "noncanonical host imports");
         refused(&module(&types, &imports(all), &[2], &[EMPTY], &[]), &granted(), "ungranted or invalid host authorizer import");
     }
 

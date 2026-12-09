@@ -9,6 +9,7 @@ import net
 import fs
 import vec
 import tasks
+import scheduler
 import string
 import "download/download.wy"
 
@@ -46,52 +47,47 @@ fn take_request(server: &Socket):
             Err:
                 return
 
-// Steps the set until its task has finished (or 40 rounds): what was reported meanwhile.
-fn until_done(waiting: &mut Waiting, allocator: &Allocator, listener: &Listener, already: U64) -> U64:
-    let mut reported: U64 = 0
-    let mut finished = already
+// Steps the tasks until the download's has finished (or 40 rounds).
+fn until_done(scheduler: &mut Scheduler, allocator: &Allocator):
     let mut rounds: U64 = 0
-    while finished == 0 && rounds < 40:
-        let stepped = waiting.step_ready(allocator, listener)
-        reported += stepped.reported
-        finished += stepped.finished
+    while scheduler.len() > 0 && rounds < 40:
+        let round = scheduler.step_ready(allocator)
         rounds += 1
-    return reported
 
-// Runs one download to its end through a set of waiting tasks: what was reported, summed. The
-// server's end reads the request; `hang_up` closes it then (the whole response is sent), and
-// otherwise it stays open until the download ends (a stalled server).
-fn run(listener: &Listener, allocator: &Allocator, clock: &Clock, download: Download, server: Socket, hang_up: Bool) -> U64:
-    let Ok(made): Waiting = Waiting.new(allocator, listener) else Err(code):
+// Runs one download to its end under a scheduler: what was reported, summed. The server's end
+// reads the request; `hang_up` closes it then (the whole response is sent), and otherwise it
+// stays open until the download ends (a stalled server).
+fn run(allocator: &Allocator, clock: &Clock, download: Download, server: Socket, hang_up: Bool) -> U64:
+    let Ok(made): Scheduler = Scheduler.new(allocator, 4) else Err(code):
         download.discard()
         server.close()
         return 0
-    let mut waiting = made
-    let mut reported: U64 = 0
-    let mut finished: U64 = 0
+    let mut scheduler = made
     let job = Job(download, clock.share(), allocator.share())
     match Task.spawn(allocator, 16384, limited, job):
         Ok(task):
-            match waiting.start(allocator, task):
-                Ok(stepped):
-                    reported += stepped.reported
-                    finished += stepped.finished
-                Err(back):
-                    let mut lost = back
-                    let cancelled = lost.cancel()
-                    lost.close()
+            if let Err(back) = scheduler.start(allocator, task):
+                let mut lost = back
+                let cancelled = lost.cancel()
+                lost.close()
         Err(back):
             let Job(given, shared, memory) = back
             given.discard()
+    // The download's first step sends its request.
+    let first = scheduler.step_ready(allocator)
     take_request(&server)
     if hang_up:
         server.close()
-        reported += until_done(&mut waiting, allocator, listener, finished)
+        until_done(&mut scheduler, allocator)
     else:
-        reported += until_done(&mut waiting, allocator, listener, finished)
+        until_done(&mut scheduler, allocator)
         server.close()
-    waiting.close()
-    return reported
+    let reported = scheduler.reported()
+    match scheduler.close():
+        Ok:
+            return reported
+        Err(left):
+            unreachable
 
 fn prepared(dir: &Dir, allocator: &Allocator, near: Socket, path: Text) -> Result<Download, U64>:
     let zero: U8 = 0
@@ -117,13 +113,13 @@ fn show(console: &Console<Write>, dir: &Dir, allocator: &Allocator, path: Text):
 fn exchange(console: &Console<Write>, net: &Net, listener: &Listener, allocator: &Allocator, clock: &Clock, dir: &Dir, reply: Text, path: Text):
     let Ok(near): Socket = net.connect("127.0.0.1:47623") else Err(error):
         return
-    let Ok(far): Socket = listener.accept() else Err(error):
+    let Ok(far): Socket = listener.accept_blocking() else Err(error):
         near.close()
         return
     let sent = far.send(reply)
     match prepared(dir, allocator, near, path):
         Ok(download):
-            console.print_int(run(listener, allocator, clock, download, far, true))
+            console.print_int(run(allocator, clock, download, far, true))
         Err(code):
             far.close()
             console.print_int(code)
@@ -133,13 +129,13 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     // A whole response, and the connection closed: the download finishes first (10 + 1005).
     let Ok(near): Socket = net.connect("127.0.0.1:47623") else Err(error):
         return
-    let Ok(far): Socket = listener.accept() else Err(error):
+    let Ok(far): Socket = listener.accept_blocking() else Err(error):
         near.close()
         return
     let sent = far.send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
     match prepared(&dir, &allocator, near, "whole.txt"):
         Ok(download):
-            console.print_int(run(&listener, &allocator, &clock, download, far, true))
+            console.print_int(run(&allocator, &clock, download, far, true))
         Err(code):
             far.close()
             console.print_int(code)
@@ -147,13 +143,13 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     // Half a response, and then nothing: the time limit wins (20 + 1, cancelled).
     let Ok(second): Socket = net.connect("127.0.0.1:47623") else Err(error):
         return
-    let Ok(stalled): Socket = listener.accept() else Err(error):
+    let Ok(stalled): Socket = listener.accept_blocking() else Err(error):
         second.close()
         return
     let half = stalled.send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe")
     match prepared(&dir, &allocator, second, "half.txt"):
         Ok(download):
-            console.print_int(run(&listener, &allocator, &clock, download, stalled, false))
+            console.print_int(run(&allocator, &clock, download, stalled, false))
         Err(code):
             stalled.close()
             console.print_int(code)

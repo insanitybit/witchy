@@ -1,0 +1,16 @@
+// `poll` in a program that holds nothing to wait on: no network, no clock. A hole is passed
+// over, and a number that names no socket, listener or timer reads as closed, at once: the
+// wait reaches nothing the program was not given.
+import console
+import net
+
+fn main(console: Console<Write>):
+    let mut entries: [U64; 3] = [0; 3]
+    entries[1] = wait_entry(999, true, true)
+    entries[2] = wait_entry(281474976710656, true, false)
+    console.print_int(poll(entries.slice_mut()))
+    console.print_int(entries[0])
+    if entry_closed(entries[1]) && !entry_readable(entries[1]) && !entry_writable(entries[1]):
+        console.line("no socket: closed")
+    if entry_closed(entries[2]) && !entry_readable(entries[2]):
+        console.line("no timer: closed")

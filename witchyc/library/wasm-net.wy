@@ -5,9 +5,10 @@
 // checked slice, which it reads or fills within the program's memory, and say how far a
 // transfer got.
 //
-// Inside a task (library/wasm-tasks.wy), `read` and `write` pause the task where a blocking
-// call would wait, with a wait entry for the socket as the token; whatever steps tasks waits
-// for many entries at once with `listener.poll` and steps those that are ready.
+// Inside a task (library/wasm-tasks.wy), `read`, `write` and `accept` pause the task where a
+// blocking call would wait, with a wait entry for the socket or listener as the token; the
+// runtime stepping the tasks (library/wasm-scheduler.wy) waits for every task's entry at once
+// with `poll` and steps those that are ready.
 import "wasm-time.wy"
 import "wasm-string.wy"
 import "wasm-result.wy"
@@ -99,12 +100,6 @@ pub fn wait_entry(slot: U64, read: Bool, write: Bool) -> U64:
 // An entry a poll passes over: never ready.
 pub let HOLE = 0
 
-// An entry that reads ready (closed) at once: it names a handle number no handle has.
-let YIELDED = 257
-
-// Added to a task's count of entries while it is parked in the middle of a step.
-let PARKED = 9223372036854775808
-
 pub fn entry_slot(entry: U64) -> U64:
     return entry / 256
 
@@ -118,6 +113,13 @@ pub fn entry_writable(entry: U64) -> Bool:
 pub fn entry_closed(entry: U64) -> Bool:
     return (entry / 16) % 2 == 1
 
+// Waits until one of `entries` (wait entries of the program's sockets, listeners and timers, as
+// tasks pause with) is ready, or the run's deadline; each is marked (`entry_readable` and the
+// rest). How many are ready. It takes no capability: an entry names only what the program
+// already holds, and any other number reads as closed.
+pub fn poll(entries: &mut [U64]) -> U64:
+    return memory.poll(entries)
+
 impl Clock:
     // Another handle to the one clock, for what must own one (a task's input): it tells
     // nothing that lending `&Clock` would not.
@@ -125,8 +127,8 @@ impl Clock:
         return memory.share(clock)
 
     // A timer, ready ("readable") once the clock reads `due_ms` (milliseconds since the Unix
-    // epoch, as `now_ms`): a wait entry for `listener.poll`, which waits no longer than its
-    // soonest timer. Only a clock makes one, so code without a clock cannot ask the time by
+    // epoch, as `now_ms`): a wait entry for `poll`, which waits no longer than its soonest
+    // timer. Only a clock makes one, so code without a clock cannot ask the time by
     // polling. Give it back with `end_timer`.
     pub fn timer(clock: &Clock, due_ms: U64) -> U64:
         return wait_entry(clock.raw_timer(due_ms), true, false)
@@ -136,8 +138,7 @@ impl Clock:
         clock.raw_timer_end(entry_slot(entry))
 
     // Pauses the running task for `ms` milliseconds or more: Ok, or Err(Cancelled) when it is
-    // cancelled first. It waits on a timer, so whatever steps the task polls for it, as
-    // `Waiting` does.
+    // cancelled first. It waits on a timer, which the runtime stepping the task polls for.
     // `sleep` for a Duration: `clock.sleep_for(250ms)`.
     pub fn sleep_for(clock: &Clock, length: Duration) -> Result<(), NetError> suspends:
         return clock.sleep(length.ms())
@@ -187,15 +188,6 @@ impl Net:
             return Err(net_error(code))
         return Ok(socket)
 
-// A `Listener` is the one address the run lets the program listen on (`--listen=HOST:PORT`).
-// It accepts connections and does nothing else: it cannot dial out, and it is not a `Net`.
-impl Net:
-    // Waits until one of `entries` (wait entries of the program's sockets and timers, as
-    // tasks pause with) is ready, or the run's deadline; each is marked. How many are ready.
-    // For a program that listens on nothing; `listener.poll` is the same.
-    pub fn poll(net: &Net, entries: &mut [U64]) -> U64:
-        return net.raw_poll(entries)
-
 impl Group:
     // Moves the socket in; the slot it is in.
     pub fn add(group: &Group, socket: Socket) -> U64:
@@ -214,16 +206,12 @@ impl Group:
     pub fn close(group: Group):
         let closed = group.raw_close()
 
+// A `Listener` is the one address the run lets the program listen on (`--listen=HOST:PORT`).
+// It accepts connections and does nothing else: it cannot dial out, and it is not a `Net`.
 impl Listener:
     // The entry for `poll` that waits for a connection.
     pub fn wait_entry(listener: &Listener) -> U64:
         return wait_entry(listener.raw_handle(), true, false)
-
-    // Waits until one of `entries` (wait entries of this program's sockets and listeners,
-    // as tasks pause with) is ready, or the run's deadline; each is marked (`entry_readable`
-    // and the rest). How many are ready.
-    pub fn poll(listener: &Listener, entries: &mut [U64]) -> U64:
-        return listener.raw_poll(entries)
 
     // A group that can wait on this listener too (`LISTENER_SLOT`).
     pub fn group(listener: &Listener) -> Group:
@@ -238,8 +226,25 @@ impl Listener:
             return Err(net_error(code))
         return Ok(socket)
 
-    // The next connection. Err(TimedOut): no one connected within the host's wait.
-    pub fn accept(listener: &Listener) -> Result<Socket, NetError>:
+    // The next connection, in a task: the task pauses until one is waiting, on this
+    // listener's entry. Err(Cancelled) when it is cancelled meanwhile.
+    pub fn accept(listener: &Listener) -> Result<Socket, NetError> suspends:
+        while true:
+            match listener.try_accept():
+                Ok(socket):
+                    return Ok(socket)
+                Err(error):
+                    match error:
+                        WouldBlock:
+                            if pause_for(listener.wait_entry()) == CANCELLED:
+                                return Err(Cancelled)
+                        _:
+                            return Err(error)
+        return Err(Cancelled)
+
+    // The next connection, for code that is not a task: the whole program waits.
+    // Err(TimedOut): no one connected within the host's wait.
+    pub fn accept_blocking(listener: &Listener) -> Result<Socket, NetError>:
         let socket = listener.raw_accept()
         let code = socket.raw_status()
         if code != 0:
@@ -444,391 +449,3 @@ impl Socket:
     // given up unstarted discards it.
     pub fn discard(socket: Socket):
         socket.close()
-
-// Tasks waiting on sockets, stepped as their sockets become ready: a task per connection,
-// each written as sequential code (examples/echo/tasks.wy). A task waits on one entry, or on
-// several (`ALSO`, as `join` does), and is stepped when any of them is ready.
-pub type Waiting:
-    tasks: Vec<Task>
-    // What the tasks wait for, polled together; the first entry is the listener's.
-    entries: Vec<U64>
-    // The task each entry is for, GONE once it is not (removed at the end of the round).
-    owners: Vec<U64>
-    // How many entries each task has.
-    counts: Vec<U64>
-
-// The owner of an entry no task waits for any more.
-let GONE = 18446744073709551615
-
-// What a round of `step_ready` saw.
-pub type Stepped:
-    // The listener has a connection waiting: accept it (`try_accept`) and `start` its task.
-    connections: Bool
-    // Tasks that finished, and the sum of what tasks reported.
-    finished: U64
-    reported: U64
-    // False when the run's deadline came first and nothing was ready.
-    ready: Bool
-
-impl Waiting:
-    pub fn new(allocator: &Allocator, listener: &Listener) -> Result<Waiting, U64>:
-        return Waiting.made(allocator, listener.wait_entry())
-
-    // A set for a program that listens on nothing (a client): step it with `step_ready_net`.
-    pub fn empty(allocator: &Allocator) -> Result<Waiting, U64>:
-        return Waiting.made(allocator, HOLE)
-
-    fn made(allocator: &Allocator, first: U64) -> Result<Waiting, U64>:
-        let Ok(tasks): Vec<Task> = Vec.with_capacity(allocator, 8) else Err(code):
-            return Err(code)
-        let Ok(counts): Vec<U64> = Vec.with_capacity(allocator, 8) else Err(code):
-            tasks.release_empty()
-            return Err(code)
-        let Ok(entries): Vec<U64> = Vec.filled(allocator, 1, first) else Err(code):
-            tasks.release_empty()
-            counts.close()
-            return Err(code)
-        let Ok(owners): Vec<U64> = Vec.filled(allocator, 1, GONE) else Err(code):
-            tasks.release_empty()
-            counts.close()
-            entries.close()
-            return Err(code)
-        return Ok(Waiting(tasks, entries, owners, counts))
-
-    // Tasks still waiting.
-    pub fn len(waiting: &Waiting) -> U64:
-        return (*waiting).tasks.len()
-
-    // Steps a new task until it waits or finishes: Ok(what it reported) once kept or closed,
-    // Err(the task) when there was no memory to keep it. Traps when there is no memory to
-    // record what a kept task waits for: nothing could ever step it again.
-    pub fn start(waiting: &mut Waiting, allocator: &Allocator, task: Task) -> Result<Stepped, Task>:
-        let index = (*waiting).tasks.len()
-        match (*waiting).tasks.push_mut(allocator, task):
-            Ok:
-                match (*waiting).counts.push_mut(allocator, 1):
-                    Ok:
-                        let outcome = (*waiting).advance(allocator, index, 0, false)
-                        let mut stepped = Stepped(false, 0, outcome.reported, true)
-                        if outcome.finished:
-                            stepped.finished = 1
-                            if outcome.extras > 0:
-                                (*waiting).forget(index)
-                                (*waiting).compact()
-                            let count = (*waiting).counts.take_last_mut()
-                            match (*waiting).tasks.take_last_mut():
-                                Ok(done):
-                                    done.close()
-                                Err(code):
-                                    unreachable
-                        else:
-                            let mut counted = outcome.extras + 1
-                            if outcome.parked:
-                                counted += PARKED
-                            let set = (*waiting).counts.set(index, counted)
-                            (*waiting).record(allocator, outcome.entry, index)
-                        return Ok(stepped)
-                    Err(lost):
-                        match (*waiting).tasks.take_last_mut():
-                            Ok(back):
-                                return Err(back)
-                            Err(code):
-                                unreachable
-            Err(back):
-                return Err(back)
-
-    // Waits until the listener or something a task waits for is ready, or the run's deadline,
-    // and steps every task that is ready; finished tasks are closed. Traps as `start` does.
-    pub fn step_ready(waiting: &mut Waiting, allocator: &Allocator, listener: &Listener) -> Stepped:
-        let ready = listener.poll((*waiting).entries.as_mut_slice())
-        return (*waiting).round(allocator, ready)
-
-    // `step_ready` for a set made `empty`, polling through a `Net`; `connections` is false.
-    pub fn step_ready_net(waiting: &mut Waiting, allocator: &Allocator, net: &Net) -> Stepped:
-        let ready = net.poll((*waiting).entries.as_mut_slice())
-        return (*waiting).round(allocator, ready)
-
-    // Steps the tasks a poll that found `ready` entries marked ready.
-    fn round(waiting: &mut Waiting, allocator: &Allocator, ready: U64) -> Stepped:
-        let mut stepped = Stepped(false, 0, 0, true)
-        if ready == 0:
-            stepped.ready = false
-            return stepped
-        stepped.connections = entry_readable((*waiting).entries[0])
-        let mut gone = false
-        let mut k: U64 = 1
-        while k < (*waiting).entries.len():
-            let entry = (*waiting).entries[k]
-            let owner = (*waiting).owners[k]
-            if owner != GONE && (entry_readable(entry) || entry_writable(entry) || entry_closed(entry)):
-                // A task with one entry waits again in its place when it can; one with
-                // several has them all removed, and records what it waits for anew. A parked
-                // task is in the middle of a step: what it handed on before keeps, and only
-                // the parking entry goes.
-                let parked = (*waiting).counts[owner] >= PARKED
-                let count = (*waiting).counts[owner] % PARKED
-                let alone = count == 1 && !parked
-                let mut kept: U64 = 0
-                if alone:
-                    let marked = (*waiting).owners.set(k, GONE)
-                else:
-                    if parked:
-                        (*waiting).unpark(owner)
-                        kept = count - 1
-                    else:
-                        (*waiting).forget(owner)
-                let outcome = (*waiting).advance(allocator, owner, entry, false)
-                stepped.reported += outcome.reported
-                if outcome.finished:
-                    stepped.finished += 1
-                    let finished = (*waiting).counts.set(owner, 0)
-                    (*waiting).forget(owner)
-                    gone = true
-                else:
-                    let mut counted = kept + outcome.extras + 1
-                    if outcome.parked:
-                        counted += PARKED
-                    let set_count = (*waiting).counts.set(owner, counted)
-                    if alone && outcome.extras == 0 && !outcome.parked:
-                        let back = (*waiting).owners.set(k, owner)
-                        let set = (*waiting).entries.set(k, outcome.entry)
-                    else:
-                        gone = true
-                        (*waiting).record(allocator, outcome.entry, owner)
-            k += 1
-        if stepped.finished > 0:
-            (*waiting).close_finished()
-        if gone:
-            (*waiting).compact()
-        return stepped
-
-    // Cancels every task and closes those that finish, as a server shutting down does: the sum
-    // of what they reported. Each is stepped with CANCELLED, every pause of it, until it finishes
-    // or has waited three times regardless; one that still waits is kept, waiting on what it
-    // last asked for.
-    pub fn cancel_all(waiting: &mut Waiting, allocator: &Allocator) -> U64:
-        let mut reported: U64 = 0
-        let mut finished: U64 = 0
-        let mut t: U64 = 0
-        while t < (*waiting).tasks.len():
-            let mut waits: U64 = 0
-            let mut going = true
-            while going:
-                (*waiting).forget(t)
-                let outcome = (*waiting).advance(allocator, t, CANCELLED, true)
-                reported += outcome.reported
-                if outcome.finished:
-                    let count = (*waiting).counts.set(t, 0)
-                    finished += 1
-                    going = false
-                else:
-                    let count = (*waiting).counts.set(t, outcome.extras + 1)
-                    (*waiting).record(allocator, outcome.entry, t)
-                    waits += 1
-                    if waits == 3:
-                        going = false
-            t += 1
-        if finished > 0:
-            (*waiting).close_finished()
-        (*waiting).compact()
-        return reported
-
-    // Gives back the set's memory; every task must have finished (`cancel_all` first).
-    pub fn close(waiting: Waiting):
-        let Waiting(tasks, entries, owners, counts) = waiting
-        tasks.release_empty()
-        entries.close()
-        owners.close()
-        counts.close()
-
-    // Steps task `index` until it waits or finishes, recording its extra entries (ALSO) and
-    // adding up what it reports on the way. Its pause returns `woke`, the entry found ready
-    // (0 for a new task); a pause after an ALSO or a report returns 0, or CANCELLED for every
-    // one when `cancelling`. A task that reports 1024 times is parked (`parked`): it waits on
-    // YIELDED in the middle of its step, and goes on from its report when stepped again.
-    fn advance(waiting: &mut Waiting, allocator: &Allocator, index: U64, woke: U64, cancelling: Bool) -> Advanced:
-        let mut outcome = Advanced(false, 0, 0, 0, false)
-        let mut going = true
-        let mut word = woke
-        let mut reports: U64 = 0
-        while going:
-            let tasks = (*waiting).tasks.as_mut_slice()
-            let task = tasks.cell(index)
-            let stepped = task.resume(word)
-            word = 0
-            if cancelling:
-                word = CANCELLED
-            match stepped:
-                Ok:
-                    outcome.finished = true
-                    going = false
-                Err(token):
-                    if token >= REPORTED:
-                        outcome.reported += token - REPORTED
-                        // A task that keeps reporting yields after a while: it waits on an entry
-                        // that reads ready at once, so the others are stepped before it goes on.
-                        reports += 1
-                        if reports == 1024 && !cancelling:
-                            outcome.entry = YIELDED
-                            outcome.parked = true
-                            going = false
-                    else:
-                        // A request to a scheduler (SCHEDULER and up), which this is not,
-                        // stays unanswered, and the task is stepped again.
-                        if token < SCHEDULER:
-                            if token >= ALSO:
-                                outcome.extras += 1
-                                (*waiting).record(allocator, token - ALSO, index)
-                            else:
-                                outcome.entry = token
-                                going = false
-        return outcome
-
-    // Keeps `entry` for task `owner`, as a request only: what a task pauses with is never
-    // taken as already ready.
-    fn record(waiting: &mut Waiting, allocator: &Allocator, entry: U64, owner: U64):
-        let request = entry - entry % 256 + entry % 4
-        match (*waiting).entries.push_mut(allocator, request):
-            Ok:
-                match (*waiting).owners.push_mut(allocator, owner):
-                    Ok:
-                        return
-                    Err(lost):
-                        unreachable
-            Err(lost):
-                unreachable
-
-    // Marks task `owner`'s parking entry as no longer waited for, keeping the others.
-    fn unpark(waiting: &mut Waiting, owner: U64):
-        let mut j: U64 = 1
-        while j < (*waiting).owners.len():
-            if (*waiting).owners[j] == owner && entry_slot((*waiting).entries[j]) == entry_slot(YIELDED):
-                let marked = (*waiting).owners.set(j, GONE)
-            j += 1
-
-    // Marks every entry of task `owner` as no longer waited for.
-    fn forget(waiting: &mut Waiting, owner: U64):
-        let mut j: U64 = 1
-        while j < (*waiting).owners.len():
-            if (*waiting).owners[j] == owner:
-                let marked = (*waiting).owners.set(j, GONE)
-            j += 1
-
-    // Removes the entries no task waits for, keeping the others in order.
-    fn compact(waiting: &mut Waiting):
-        let mut kept: U64 = 1
-        let mut j: U64 = 1
-        while j < (*waiting).owners.len():
-            let owner = (*waiting).owners[j]
-            if owner != GONE:
-                let entry = (*waiting).entries[j]
-                let moved = (*waiting).entries.set(kept, entry)
-                let owned = (*waiting).owners.set(kept, owner)
-                kept += 1
-            j += 1
-        (*waiting).entries.truncate_mut(kept)
-        (*waiting).owners.truncate_mut(kept)
-
-    // Closes the tasks that finished (count 0), the last task taking each one's place.
-    fn close_finished(waiting: &mut Waiting):
-        let mut t = (*waiting).tasks.len()
-        while t > 0:
-            t -= 1
-            if (*waiting).counts[t] == 0:
-                let last = (*waiting).tasks.len() - 1
-                if t != last:
-                    let moved = (*waiting).tasks.exchange(t, last)
-                    let swapped = (*waiting).counts.swap(t, last)
-                    let mut j: U64 = 1
-                    while j < (*waiting).owners.len():
-                        if (*waiting).owners[j] == last:
-                            let renamed = (*waiting).owners.set(j, t)
-                        j += 1
-                let count = (*waiting).counts.take_last_mut()
-                match (*waiting).tasks.take_last_mut():
-                    Ok(done):
-                        done.close()
-                    Err(code):
-                        unreachable
-
-// How far stepping a task got: finished, or waiting on `entry` and `extras` more; and what it
-// reported.
-type Advanced:
-    finished: Bool
-    entry: U64
-    extras: U64
-    reported: U64
-    parked: Bool
-
-// Runs `work` (a closure that takes over what it needs) as a task with a stack of `bytes`, from
-// code that is not itself a task (`main`), until it finishes: Ok(what it reported, summed).
-// Called inside a task, it refuses: Err(2), the work discarded unstarted.
-// Its sockets, timers and the listener's connections are polled meanwhile. Err(1): no memory,
-// and the work was discarded unstarted. A task that never finishes holds it up until the run's
-// limits end it.
-pub fn run_task<W: Any + WitchyOnce0<()>>(allocator: &Allocator, listener: &Listener, bytes: U64, work: W) -> Result<U64, U64>:
-    // Inside a task it would hold every other task up until its work finished, and not hear a
-    // cancel (review): there, `race`, `both` or `TaskSet` run work. Err(2), the work discarded.
-    if memory.in_task():
-        work.discard()
-        return Err(2)
-    let Ok(made): Waiting = Waiting.new(allocator, listener) else Err(code):
-        work.discard()
-        return Err(1)
-    let mut waiting = made
-    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
-        back.discard()
-        waiting.close()
-        return Err(1)
-    let mut reported: U64 = 0
-    let mut finished: U64 = 0
-    match waiting.start(allocator, task):
-        Ok(stepped):
-            reported += stepped.reported
-            finished += stepped.finished
-        Err(back):
-            let mut lost = back
-            let cancelled = lost.cancel()
-            lost.close()
-            waiting.close()
-            return Err(1)
-    while finished == 0:
-        let stepped = waiting.step_ready(allocator, listener)
-        reported += stepped.reported
-        finished += stepped.finished
-    waiting.close()
-    return Ok(reported)
-
-// `run_task` for a program with no listener: its sockets are dialled with `net`.
-pub fn run_task_net<W: Any + WitchyOnce0<()>>(allocator: &Allocator, net: &Net, bytes: U64, work: W) -> Result<U64, U64>:
-    // Inside a task it would hold every other task up until its work finished, and not hear a
-    // cancel (review): there, `race`, `both` or `TaskSet` run work. Err(2), the work discarded.
-    if memory.in_task():
-        work.discard()
-        return Err(2)
-    let Ok(made): Waiting = Waiting.empty(allocator) else Err(code):
-        work.discard()
-        return Err(1)
-    let mut waiting = made
-    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
-        back.discard()
-        waiting.close()
-        return Err(1)
-    let mut reported: U64 = 0
-    let mut finished: U64 = 0
-    match waiting.start(allocator, task):
-        Ok(stepped):
-            reported += stepped.reported
-            finished += stepped.finished
-        Err(back):
-            let mut lost = back
-            let cancelled = lost.cancel()
-            lost.close()
-            waiting.close()
-            return Err(1)
-    while finished == 0:
-        let stepped = waiting.step_ready_net(allocator, net)
-        reported += stepped.reported
-        finished += stepped.finished
-    waiting.close()
-    return Ok(reported)

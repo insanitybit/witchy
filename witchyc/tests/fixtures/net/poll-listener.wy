@@ -1,0 +1,29 @@
+// `poll` takes no capability and waits on what the program holds: its listener, a socket it
+// accepted and a socket it dialled, each named by its wait entry.
+import console
+import net
+
+fn main(console: Console<Write>, net: Net, listener: Listener):
+    let Ok(sender): Socket = net.connect("127.0.0.1:47630") else Err(reason):
+        return
+    let mut entries: [U64; 2] = [0; 2]
+    entries[1] = listener.wait_entry()
+    console.print_int(poll(entries.slice_mut()))
+    if entry_readable(entries[1]):
+        console.line("a connection waits")
+    let Ok(receiver): Socket = listener.accept_blocking() else Err(reason):
+        sender.close()
+        return
+    let sent = sender.send("hi")
+    entries[0] = wait_entry(sender.raw_handle(), false, true)
+    entries[1] = wait_entry(receiver.raw_handle(), true, false)
+    // The bytes may be a moment behind the send: wait until they are there.
+    let mut ready = poll(entries.slice_mut())
+    while !entry_readable(entries[1]):
+        ready = poll(entries.slice_mut())
+    console.print_int(ready)
+    if entry_writable(entries[0]) && !entry_readable(entries[0]):
+        console.line("the dialled socket takes bytes")
+    console.line("the accepted socket has bytes")
+    sender.close()
+    receiver.close()

@@ -382,22 +382,28 @@ fn setup_refusals(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Cloc
 
 fn run(console: &Console<Write>, net: &Net, rand: &Rand, clock: &Clock, roots: Vec<U8>, allocator: &Allocator) -> Result<U64, U64>:
     setup_refusals(console, net, rand, clock, allocator)
+    let Ok(runtime): Runtime = Runtime.with_limits(allocator, 8, 524288) else Err(why):
+        roots.close()
+        return Err(4)
     let Ok(first): Net = net.only("localhost:MAIN_PORT") else Err(error):
         roots.close()
+        runtime.close()
         return Err(3)
     let Ok(second): Net = net.only("localhost:UNTRUSTED_PORT") else Err(error):
         roots.close()
+        runtime.close()
         let a = first.raw_close()
         return Err(3)
     let Ok(third): Net = net.only("localhost:MISNAMED_PORT") else Err(error):
         roots.close()
+        runtime.close()
         let a = first.raw_close()
         let b = second.raw_close()
         return Err(3)
     let dice: Rand = rand.share()
     let timer: Clock = clock.share()
     let own: Allocator = allocator.share()
-    match run_net(allocator, net, 524288, 8, fn() -> (): scenario(first, second, third, dice, timer, own, roots)):
+    match runtime.block_on(fn() -> (): scenario(first, second, third, dice, timer, own, roots)):
         Ok(reported):
             return Ok(reported)
         Err(why):

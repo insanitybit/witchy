@@ -6,7 +6,7 @@ import console
 import net
 
 fn serve(listener: &Listener) -> Result<U64, NetError>:
-    let socket = listener.accept()?
+    let socket = listener.accept_blocking()?
     let mut count: U64 = 0
     let mut done = false
     while !done:

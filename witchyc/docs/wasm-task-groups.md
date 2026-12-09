@@ -1,6 +1,6 @@
-# Task groups and the scheduler
+# Task groups and the runtime
 
-A task group is a scope that owns the tasks started in it. A scheduler steps every such
+A task group is a scope that owns the tasks started in it. The runtime steps every such
 task, so a task advances while the one that owns its group waits on something else.
 `import scheduler` and `import task_group`. Tasks themselves are in
 [Tasks](wasm-tasks.md); the typed exchange between a task and the code that owns state is
@@ -18,22 +18,27 @@ fn fetch_both(own: &Allocator, one: Source, two: Source) -> Result<U64, U64> sus
         ...
 
 fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
+    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
+        return
     let own = allocator.share()
-    match run(&allocator, &listener, 16384, 64, fn() -> (): serve(own)):
+    match runtime.block_on(fn() -> (): serve(listener, own)):
         ...
 ```
 
 ## Running a program's tasks
 
-`main` never pauses. It hands its work to a scheduler, which runs it as the first task and
-steps every task registered since, until all have finished.
+`main` never pauses. It makes a runtime and hands it its work, which the runtime runs as the
+first task; it steps that task and every task registered since, until the work has finished.
+The runtime takes no `Listener` and no `Net`: what the tasks wait on reaches it as wait
+entries, which it polls together.
 
 | | |
 |---|---|
-| `run(&allocator, &listener, bytes, limit, work)` | Runs `work`, a closure `fn() -> ()`, with a stack of `bytes`, and at most `limit` tasks at once (up to 2000). Waits on the listener, sockets and timers the tasks pause on. `Ok(the sum of what was reported)`. |
-| `run_net(&allocator, &net, bytes, limit, work)` | The same for a program that holds `Net` and no listener. |
-| `run_local(&allocator, bytes, limit, work)` | The same with no host to wait on: `Err(Stalled)` when every task waits and nothing can wake one. |
-| `RunError` | `NoMemory`, `InsideTask` (a scheduler is not started from inside a task), `Stalled`. |
+| `Runtime.new(&allocator)` | A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB. `Err(NoMemory)`. |
+| `Runtime.with_limits(&allocator, tasks, stack_bytes)` | The same with the limits named: 1 to 2000 tasks (the work is one of them), a stack of 512 bytes to 1 MiB in multiples of 16. `Err(BadLimits)` otherwise. |
+| `runtime.block_on(work)` | Runs `work`, a closure `fn() -> ()` that takes over what it uses, until it finishes: `Ok(the sum of what was reported)`. It waits on the sockets, listeners and timers the tasks pause on. When every task waits and nothing of the host's is waited for, nothing can wake one: every task is told to stop and stepped until it has, and the result is `Err(Stalled)`. The runtime is used up. From code that is not a task: `Err(InsideTask)` otherwise, the work discarded (`net/run-task-inside.wy`). |
+| `runtime.close()` | Gives back a runtime that ran nothing. |
+| `RunError` | `NoMemory`, `InsideTask`, `Stalled`, `BadLimits`; `why.code()` is a number for each, for `main` to end with. |
 | `pass()` | In a task: lets every task already queued run first. |
 | `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
 | `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered until the scheduler next waits on its host, so a wait that begins in the same round still sees it. |
@@ -46,14 +51,30 @@ Rules the scheduler keeps:
 - A wakeup carries no meaning of its own. Every wait in these libraries reads the state it
   waits for after waking and waits again if it has not changed.
 - A task being cancelled is handed `CANCELLED` at every pause until it finishes.
-- A task that reports 1024 times in one turn is queued behind the others.
+- A task that reports 1024 times in one turn is queued behind the others, and keeps what
+  it already waits on (`net/parked-keeps-waits.wy`).
 - The host waits on at most 4096 entries. A task whose wait would pass that is stepped
   again as if its entry had closed.
+
+A runtime is made of a `Scheduler`: the table of tasks, what each waits for, and the queue
+of those to step. Code that has work of its own to do between rounds, as the
+[HTTP server](wasm-http-server.md) does, holds one and steps it:
+
+| | |
+|---|---|
+| `Scheduler.new(&allocator, limit)` | A scheduler for up to `limit` tasks at once (1 to 2000). |
+| `scheduler.start(&allocator, task)` | Takes a task over and queues its first step. `Err(task)`: no memory, or at the limit. |
+| `scheduler.step_ready(&allocator)` | One round: waits until something a task waits for is ready, or the run's deadline, and steps every task that is ready or queued. While tasks are queued it does not wait. With nothing of the host's to wait for it does not ask the host: tasks that wait only on each other are stepped without a poll. |
+| `scheduler.watch(entry)` | Has every round wait on `entry` too, for the code holding the scheduler: the round's `watched` says when it is ready. A server that accepts between rounds watches its listener's entry. |
+| `scheduler.idle()` | Whether nothing can happen: no task is queued and nothing of the host's is waited for. |
+| `scheduler.len()`, `scheduler.finished()`, `scheduler.reported()` | Tasks not yet finished; tasks of its own that have; the sum of what tasks reported. |
+| `scheduler.cancel_all(&allocator)` | Tells every task to stop, as a shutdown does. |
+| `scheduler.close()` | Gives back its memory. `Err(the scheduler)` while a task has not finished. |
 
 A task reaches the scheduler with `memory.ask`, a pause whose token names a request by the
 address of a box the task gives up for the call. No other pause can produce a token of that
 class: one that tries loses a bit and is read as a wait on an entry no host has
-(`task-groups/forged-token.wy`). `join`, `first`, `race`, `both`, `TaskSet` and `Waiting`
+(`task-groups/forged-token.wy`). `join`, `first`, `race`, `both` and `TaskSet`
 step their tasks themselves and are not schedulers: a task they step that asks is left
 unanswered, and a group in it starts nothing (`NoScheduler`).
 

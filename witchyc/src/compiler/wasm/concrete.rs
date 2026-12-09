@@ -392,7 +392,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,backtrace_names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
     use super::imports::Family;
-    for family in [Family::FileSnapshot, Family::Crypto] {
+    for family in [Family::FileSnapshot, Family::Crypto, Family::Reactor] {
         if program.functions.iter().any(|f| super::pause::any_expr(&f.body, &|e| matches!(e.kind, c::Value::Host(op, ..) if op.family() == family))) {
             program.host[family.ordinal()] = true;
         }

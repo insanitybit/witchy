@@ -5,7 +5,7 @@ import span
 // Three connections, one at a time, and the program ends.
 fn main(listener: Listener):
     for served in 0..3:
-        if let Ok(socket) = listener.accept():
+        if let Ok(socket) = listener.accept_blocking():
             answer(socket)
 
 fn answer(socket: Socket):

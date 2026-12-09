@@ -13,7 +13,7 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
         return
     let mut entries = made
     let set = entries.set(1, timer)
-    let ready = listener.poll(entries.as_mut_slice())
+    let ready = poll(entries.as_mut_slice())
     console.print_int(ready)
     if entry_readable(entries[1]):
         console.line("the timer is due")

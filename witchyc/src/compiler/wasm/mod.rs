@@ -193,6 +193,7 @@ fn prepare_wasm(
     let main_parameters = logical.main_parameters;
     let secret_slots = std::mem::take(&mut logical.secret_slots);
     let plan = instances::prepare(logical)?;
+    traps::check_pure(&plan)?;
     let promises = traps::Promises::prepare(&plan);
     let unreached = catalog.map(|catalog| catalog.unreached_by_plan(&plan)).unwrap_or_default();
     let wasm = concrete::lower_plan(plan, main_parameters, secret_slots, catalog.is_some())?;

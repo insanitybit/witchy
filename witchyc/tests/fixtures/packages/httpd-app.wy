@@ -13,36 +13,42 @@ import fs
 import vec
 import string
 import tasks
+import scheduler
 import "@httpd"
 
 // Serves one accepted connection to its end: what it reported, summed.
-fn serve(listener: &Listener, allocator: &Allocator, clock: &Clock, dir: &Dir<Read>, socket: Socket) -> U64:
+fn serve(allocator: &Allocator, clock: &Clock, dir: &Dir<Read>, socket: Socket) -> U64:
+    let Ok(runtime): Runtime = Runtime.with_limits(allocator, 4, 16384) else Err(why):
+        socket.close()
+        return 3
     let zero: U8 = 0
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 256, zero) else Err(code):
         socket.close()
+        runtime.close()
         return 1
     let Ok(root): Dir<Read> = dir.dir("site") else Err(error):
         socket.close()
         buffer.close()
+        runtime.close()
         return 2
     let connection: Connection = Connection(socket, buffer, root)
     let shared = allocator.share()
     let timer = clock.share()
-    match run_task(allocator, listener, 16384, fn() -> (): answer_within(connection, shared, timer, 50)):
+    match runtime.block_on(fn() -> (): answer_within(connection, shared, timer, 50)):
         Ok(reported):
             return reported
-        Err(code):
+        Err(why):
             return 3
 
 fn ask(console: &Console<Write>, net: &Net, listener: &Listener, allocator: &Allocator, clock: &Clock, dir: &Dir<Read>, request: Text):
     let Ok(near): Socket = net.connect("127.0.0.1:47625") else Err(error):
         console.line("no connection")
         return
-    let Ok(far): Socket = listener.accept() else Err(error):
+    let Ok(far): Socket = listener.accept_blocking() else Err(error):
         near.close()
         return
     let sent = near.send(request)
-    console.print_int(serve(listener, allocator, clock, dir, far))
+    console.print_int(serve(allocator, clock, dir, far))
     match near.read_text(allocator):
         Ok(reply):
             console.write_string(&reply)

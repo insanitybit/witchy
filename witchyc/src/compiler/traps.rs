@@ -28,6 +28,8 @@ struct Effects {
     unless_index: u8,
     unless_slices: u8,
     unless_unreachable: u8,
+    /// Waits on the host (`memory.poll`): an effect no capability in the parameters shows.
+    waits: bool,
     calls: BTreeSet<u32>,
 }
 
@@ -136,9 +138,10 @@ impl Effects {
                 self.expr(task);
             }
             Value::Host(op, place, args) => {
-                if matches!(op, super::host::HostOp::GroupTake | super::host::HostOp::NetPoll | super::host::HostOp::NetWait) {
+                if matches!(op, super::host::HostOp::GroupTake | super::host::HostOp::NetWait | super::host::HostOp::Poll) {
                     self.always |= HOST;
                 }
+                if *op == super::host::HostOp::Poll { self.waits = true; }
                 if let Some(place) = place { self.place(place); }
                 self.args(args);
             }
@@ -272,6 +275,35 @@ impl Analysis {
             if !changed { return (direct, all); }
         }
     }
+}
+
+/// `pure fn`: a call has no effect but its result. Every other effect needs a capability, which
+/// a pure function's parameters cannot hold; waiting on the host (`memory.poll`) needs none, so
+/// it is followed through the calls here instead.
+pub(super) fn check_pure(plan: &Plan) -> Result<(), Diagnostic> {
+    if !plan.instances.iter().any(|instance| instance.function.pure) { return Ok(()); }
+    let analysis = Analysis::new(plan);
+    let direct: Vec<bool> = analysis.effects.iter().map(|effects| effects.waits).collect();
+    if !direct.contains(&true) { return Ok(()); }
+    let mut all = direct.clone();
+    loop {
+        let mut changed = false;
+        for (id, effects) in analysis.effects.iter().enumerate() {
+            if !all[id] && effects.calls.iter().any(|&callee| all[callee as usize]) {
+                all[id] = true;
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+    for (id, instance) in plan.instances.iter().enumerate() {
+        if instance.function.pure && all[id] {
+            let how = if direct[id] { "" } else { " through what it calls" };
+            return Err(Diagnostic::new("W0401", instance.function.span.0..instance.function.span.1,
+                format!("`{}` is a `pure fn`, but it waits on the host (`poll`){how}: a pure function has no effect but its result", plan.instance_name(instance))));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn report(plan: &Plan, proved: &BTreeSet<u32>, display: impl Fn(String) -> String) -> String {

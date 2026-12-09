@@ -19,7 +19,7 @@ fn main(listener: Listener, certificates: Dir<Read>, allocator: Allocator, rando
     let Ok(chain): CertificateChain = tls_certificates.from_der_list(&allocator, certificate_bytes.as_slice().part(0, count)) else Err(reason):
         return Err(2)
     while true:
-        if let Ok(socket) = listener.accept():
+        if let Ok(socket) = listener.accept_blocking():
             serve(socket, &allocator, &random, &issuer, &chain)
     chain.close()
     return Ok(())

@@ -1,7 +1,26 @@
-// A scheduler: the code at the root of a program's tasks that steps them as what they wait
-// for becomes ready (`import scheduler`). Unlike `Waiting` (library/wasm-net.wy), it also steps
-// tasks it does not own: a task group registers each child with it, so a child advances
-// while its parent is paused on I/O of its own (docs/wasm-task-groups.md).
+// The runtime: the code at the root of a program's tasks (`import scheduler`). `main` makes a
+// `Runtime` and hands it the program's work with `block_on`; the work runs as a task, and the
+// runtime steps it and every task started under it as what they wait for becomes ready.
+//
+//     fn main(listener: Listener, allocator: Allocator) -> Result<(), U64>:
+//         let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
+//             return Err(why.code())
+//         let own = allocator.share()
+//         match runtime.block_on(fn() -> (): serve(listener, own)):
+//             Ok(reported):
+//                 return Ok(())
+//             Err(why):
+//                 return Err(why.code())
+//
+// The runtime owns the wait. A task that would block on a socket, a listener or a timer
+// pauses with a wait entry for it; the runtime keeps the entries of every paused task and
+// asks the host which are ready (`poll`, library/wasm-net.wy), with no capability: an entry
+// names only what the program already holds.
+//
+// A `Scheduler` is what a runtime is made of: the table of tasks, what each waits for, and
+// the queue of those to step. It steps tasks it does not own as well: a task group registers
+// each child with it, so a child advances while its parent is paused on I/O of its own
+// (docs/wasm-task-groups.md).
 //
 // A task reaches the scheduler stepping it by pausing with a request (`ask`): the address of
 // a `Request` the asker owns, in a token of its own class. Every stepper between hands the
@@ -197,11 +216,13 @@ let GONE = 18446744073709551615
 let OWNED = 1
 let CANCELLING = 2
 let STARTED = 4
+// Queued again in the middle of a step, after 1024 reports: what it waits on so far is kept.
+let PARKED = 8
 
 // What a round saw.
 pub type Round:
-    // The listener has a connection waiting.
-    connections: Bool
+    // The entry the code stepping the tasks watches for itself (`watch`) is ready.
+    watched: Bool
     // Whether anything was stepped or ready.
     ready: Bool
 
@@ -211,8 +232,8 @@ pub type Scheduler:
     runners: Vec<U64>
     free: Vec<U64>
     // What the tasks wait for from the host, polled together, and the slot each is for.
-    // The first entry is the listener's or a hole; the second reads ready at once while
-    // tasks are queued.
+    // The first entry is the one watched (`watch`) or a hole; the second reads ready at once
+    // while tasks are queued.
     entries: Vec<U64>
     owners: Vec<U64>
     // The signals tasks wait for, each followed by the slot waiting, and the signals raised
@@ -228,9 +249,9 @@ pub type Scheduler:
     reported: U64
 
 impl Scheduler:
-    // A scheduler for up to `limit` tasks at once, polling `first` (a listener's entry, or
-    // HOLE). Err: no memory.
-    pub fn new(allocator: &Allocator, first: U64, limit: U64) -> Result<Scheduler, U64>:
+    // A scheduler for up to `limit` tasks at once. Err(1): no memory; Err(2): a limit of 0, or
+    // past 2000.
+    pub fn new(allocator: &Allocator, limit: U64) -> Result<Scheduler, U64>:
         if limit == 0 || limit > 2000:
             return Err(2)
         let Ok(table): Vec<U64> = Vec.filled(allocator, limit * 4, 0) else Err(code):
@@ -269,7 +290,7 @@ impl Scheduler:
             entries.close()
             owners.close()
             return Err(1)
-        if let Err(_) = entries.push_spare_mut(first):
+        if let Err(_) = entries.push_spare_mut(HOLE):
             unreachable
         if let Err(_) = entries.push_spare_mut(HOLE):
             unreachable
@@ -280,6 +301,17 @@ impl Scheduler:
         let signals: Vec<U64> = Vec.new()
         let raised: Vec<U64> = Vec.new()
         return Ok(Scheduler(runners, free, entries, owners, signals, raised, queue, 0, 0, 0, 0))
+
+    // Has every poll wait on `entry` as well, for the code stepping the tasks itself: a round
+    // says when it is ready (`watched`). A server that accepts between rounds watches its
+    // listener's entry. HOLE watches nothing.
+    pub fn watch(scheduler: &mut Scheduler, entry: U64):
+        (*scheduler).entries.index_set(0, entry - entry % 256 + entry % 4)
+
+    // Whether nothing can happen: no task is queued, and neither a task nor `watch` waits
+    // on anything of the host's. Tasks still live then wait only on signals no task will raise.
+    pub fn idle(scheduler: &Scheduler) -> Bool:
+        return (*scheduler).next == (*scheduler).queue.len() && (*scheduler).entries.len() == 2 && (*scheduler).entries[0] == HOLE
 
     // Tasks not yet finished, registered ones included.
     pub fn len(scheduler: &Scheduler) -> U64:
@@ -327,38 +359,29 @@ impl Scheduler:
         if let Err(_) = (*scheduler).queue.push_mut(allocator, word):
             unreachable
 
-    // Polls once, waiting until the listener or something a task waits for is ready, or the
-    // run's deadline, and steps every task that is ready or queued.
-    pub fn step_ready(scheduler: &mut Scheduler, allocator: &Allocator, listener: &Listener) -> Round:
-        (*scheduler).before_poll()
-        let ready = listener.poll((*scheduler).entries.as_mut_slice())
-        return (*scheduler).round(allocator, ready)
-
-    // `step_ready` for a program with no listener.
-    pub fn step_ready_net(scheduler: &mut Scheduler, allocator: &Allocator, net: &Net) -> Round:
-        (*scheduler).before_poll()
-        let ready = net.poll((*scheduler).entries.as_mut_slice())
-        return (*scheduler).round(allocator, ready)
-
-    // Steps every queued task without polling: for tasks that wait only on each other.
-    // `ready` is false when nothing was queued, so nothing more can happen.
-    pub fn step_local(scheduler: &mut Scheduler, allocator: &Allocator) -> Round:
+    // One round: waits until something a task waits for (or the entry watched) is ready, or
+    // the run's deadline, and steps every task that is ready or queued. While tasks are
+    // queued it does not wait, and with nothing of the host's to wait for it does not ask
+    // the host at all: tasks that wait only on each other are stepped without a poll, and
+    // when the scheduler is `idle` the round does nothing (`ready` is false).
+    pub fn step_ready(scheduler: &mut Scheduler, allocator: &Allocator) -> Round:
         (*scheduler).raised.truncate_mut(0)
-        return (*scheduler).round(allocator, 0)
-
-    fn before_poll(scheduler: &mut Scheduler):
-        (*scheduler).raised.truncate_mut(0)
+        if (*scheduler).entries.len() == 2 && (*scheduler).entries[0] == HOLE:
+            return (*scheduler).round(allocator, 0)
         // While tasks are queued the poll must not wait: an entry that names no socket,
         // listener or timer reads as closed at once on every host, and a signal's never does.
         let mut kick = HOLE
         if (*scheduler).next < (*scheduler).queue.len():
             kick = signal_entry(0)
         (*scheduler).entries.index_set(1, kick)
+        let ready = poll((*scheduler).entries.as_mut_slice())
+        return (*scheduler).round(allocator, ready)
 
     fn round(scheduler: &mut Scheduler, allocator: &Allocator, ready: U64) -> Round:
         let mut seen = Round(false, false)
         if ready > 0:
-            seen.connections = entry_readable((*scheduler).entries[0])
+            let watched = (*scheduler).entries[0]
+            seen.watched = entry_readable(watched) || entry_writable(watched) || entry_closed(watched)
             let mut k: U64 = 2
             while k < (*scheduler).entries.len():
                 let entry = (*scheduler).entries[k]
@@ -381,13 +404,19 @@ impl Scheduler:
             // generation has moved on, whoever holds the slot now.
             if (*scheduler).runners[slot * 4] != 0 && (*scheduler).runners[slot * 4 + 1] == generation && (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1:
                 seen.ready = true
-                (*scheduler).forget(slot)
+                // A task stepped because something it waited for is ready waits for nothing
+                // until it says so again. One queued in the middle of its step goes on from
+                // there, and what it handed on before (ALSO) still stands.
+                if (*scheduler).runners[slot * 4 + 2] / PARKED % 2 == 1:
+                    (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] - PARKED)
+                else:
+                    (*scheduler).forget(slot)
                 (*scheduler).advance(allocator, slot, word)
         if (*scheduler).next == (*scheduler).queue.len():
             (*scheduler).queue.truncate_mut(0)
             (*scheduler).next = 0
         (*scheduler).compact()
-        if seen.connections:
+        if seen.watched:
             seen.ready = true
         return seen
 
@@ -413,6 +442,8 @@ impl Scheduler:
                         (*scheduler).reported += token - REPORTED
                         reports += 1
                         if reports == 1024:
+                            if (*scheduler).runners[slot * 4 + 2] / PARKED % 2 == 0:
+                                (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + PARKED)
                             (*scheduler).enqueue(allocator, slot, 0)
                             going = false
                     else:
@@ -615,105 +646,110 @@ impl Scheduler:
         queue.close()
         return Ok(())
 
-// Why `run` gave nothing.
+// Why a runtime gave nothing.
 pub type RunError:
-    // No memory to start; the work was discarded unstarted.
+    // No memory for the runtime, or to start the work; the work was discarded unstarted.
     NoMemory
     // Called inside a task, where it would hold every other task up; the work was discarded.
     InsideTask
-    // Every task waits on something no task or poll will ever make ready.
+    // Every task waits on something no task and no poll will ever make ready.
     Stalled
+    // A limit the runtime cannot be made with: no task, more than 2000, or a stack no task
+    // can have.
+    BadLimits
 
+impl RunError:
+    // A number for each, for a `main` that ends with one: `return Err(why.code())`.
+    pub fn code(error: RunError) -> U64:
+        match error:
+            NoMemory:
+                return 1
+            InsideTask:
+                return 2
+            Stalled:
+                return 3
+            BadLimits:
+                return 4
+
+// A program's runtime: it steps the tasks and owns the wait for what they wait on. Made in
+// `main`, which is not a task and never pauses; `block_on` is where `main` waits.
+pub sealed type Runtime:
+    scheduler: Box<Scheduler>
+    allocator: Allocator
+    // The stack of the task `block_on` runs the work in.
+    stack_bytes: U64
+
+impl Runtime:
+    // A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB: what fits
+    // the heap a program has when its build names none.
+    pub fn new(allocator: &Allocator) -> Result<Runtime, RunError>:
+        return Runtime.with_limits(allocator, 64, 16384)
+
+    // A runtime for up to `tasks` tasks at once (the work `block_on` runs is one; 1 to 2000),
+    // whose work runs on a stack of `stack_bytes` (512 to 1 MiB, a multiple of 16).
+    pub fn with_limits(allocator: &Allocator, tasks: U64, stack_bytes: U64) -> Result<Runtime, RunError>:
+        if tasks == 0 || tasks > 2000 || stack_bytes < 512 || stack_bytes > 1048576 || stack_bytes % 16 != 0:
+            return Err(BadLimits)
+        let Ok(scheduler): Scheduler = Scheduler.new(allocator, tasks) else Err(code):
+            return Err(NoMemory)
+        let boxed: Result<Box<Scheduler>, Scheduler> = memory.try_box(allocator, scheduler)
+        let Ok(owner): Box<Scheduler> = boxed else Err(back):
+            let empty = settle(back)
+            return Err(NoMemory)
+        return Ok(Runtime(owner, allocator.share(), stack_bytes))
+
+    // Gives back the memory of a runtime that ran nothing.
+    pub fn close(runtime: Runtime):
+        let Runtime(owner, allocator, stack_bytes) = runtime
+        let scheduler: Scheduler = memory.unbox(owner)
+        let empty = settle(scheduler)
+
+    // Runs `work` (a closure that takes over what it needs) as a task until it finishes:
+    // Ok(what it and the tasks started under it reported, summed). Every socket, listener and
+    // timer they wait on is waited for meanwhile. The runtime is used up, and its memory
+    // given back. Called from code that is not a task (`main`): Err(InsideTask) otherwise.
+    // Err(NoMemory): the work could not be started, and was discarded. Err(Stalled): no task
+    // could be stepped and nothing of the host's was waited for, so the work could never
+    // finish; every task was then told to stop and stepped until it had.
+    pub fn block_on<W: Any + WitchyOnce0<()>>(runtime: Runtime, work: W) -> Result<U64, RunError>:
+        let Runtime(owner, allocator, stack_bytes) = runtime
+        let mut scheduler: Scheduler = memory.unbox(owner)
+        if memory.in_task():
+            work.discard()
+            let empty = settle(scheduler)
+            return Err(InsideTask)
+        let Ok(task): Task = Task.spawn(&allocator, stack_bytes, work) else Err(back):
+            back.discard()
+            let empty = settle(scheduler)
+            return Err(NoMemory)
+        if let Err(back) = scheduler.start(&allocator, task):
+            // Not kept: told to stop before it began, the task discards the work.
+            let mut lost = back
+            let told = lost.cancel()
+            lost.close()
+            let empty = settle(scheduler)
+            return Err(NoMemory)
+        let mut stalled = false
+        while scheduler.finished() == 0:
+            if scheduler.idle():
+                if stalled:
+                    // Told to stop and still waiting: nothing here can ever step it again.
+                    unreachable
+                stalled = true
+                scheduler.cancel_all(&allocator)
+            let seen = scheduler.step_ready(&allocator)
+        let reported = settle(scheduler)
+        if stalled:
+            return Err(Stalled)
+        return Ok(reported)
+
+// Gives back a scheduler every task of which has finished: what they reported.
 fn settle(scheduler: Scheduler) -> U64:
-    let reported = scheduler.reported
+    let reported = scheduler.reported()
     match scheduler.close():
         Ok:
             return reported
         Err(left):
-            // A task that has not finished cannot be closed, and the scheduler cannot be
-            // given back while one is registered.
+            // The work has finished, and a task started under it is in a group, which waits
+            // for it before the work can finish.
             unreachable
-
-// Runs `work` (a closure that takes over what it needs) as a task with a stack of `bytes`
-// under a scheduler for up to `limit` tasks, from code that is not a task (`main`), until it
-// finishes: Ok(what it and its groups' tasks reported, summed). The listener's connections,
-// and every socket and timer the tasks wait on, are polled meanwhile.
-pub fn run<W: Any + WitchyOnce0<()>>(allocator: &Allocator, listener: &Listener, bytes: U64, limit: U64, work: W) -> Result<U64, RunError>:
-    if memory.in_task():
-        work.discard()
-        return Err(InsideTask)
-    let Ok(made): Scheduler = Scheduler.new(allocator, listener.wait_entry(), limit) else Err(code):
-        work.discard()
-        return Err(NoMemory)
-    let mut scheduler = made
-    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
-        back.discard()
-        let empty = settle(scheduler)
-        return Err(NoMemory)
-    if let Err(back) = scheduler.start(allocator, task):
-        let mut lost = back
-        let told = lost.cancel()
-        lost.close()
-        let empty = settle(scheduler)
-        return Err(NoMemory)
-    while scheduler.finished() == 0:
-        let seen = scheduler.step_ready(allocator, listener)
-    return Ok(settle(scheduler))
-
-// `run` for a program with no listener: its sockets are dialled with `net`.
-pub fn run_net<W: Any + WitchyOnce0<()>>(allocator: &Allocator, net: &Net, bytes: U64, limit: U64, work: W) -> Result<U64, RunError>:
-    if memory.in_task():
-        work.discard()
-        return Err(InsideTask)
-    let Ok(made): Scheduler = Scheduler.new(allocator, HOLE, limit) else Err(code):
-        work.discard()
-        return Err(NoMemory)
-    let mut scheduler = made
-    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
-        back.discard()
-        let empty = settle(scheduler)
-        return Err(NoMemory)
-    if let Err(back) = scheduler.start(allocator, task):
-        let mut lost = back
-        let told = lost.cancel()
-        lost.close()
-        let empty = settle(scheduler)
-        return Err(NoMemory)
-    while scheduler.finished() == 0:
-        let seen = scheduler.step_ready_net(allocator, net)
-    return Ok(settle(scheduler))
-
-// `run` for tasks that wait only on each other: nothing is polled. Err(Stalled) when no task
-// can be stepped and the work has not finished; every task is then told to stop and stepped
-// until it has.
-pub fn run_local<W: Any + WitchyOnce0<()>>(allocator: &Allocator, bytes: U64, limit: U64, work: W) -> Result<U64, RunError>:
-    if memory.in_task():
-        work.discard()
-        return Err(InsideTask)
-    let Ok(made): Scheduler = Scheduler.new(allocator, HOLE, limit) else Err(code):
-        work.discard()
-        return Err(NoMemory)
-    let mut scheduler = made
-    let Ok(task): Task = Task.spawn(allocator, bytes, work) else Err(back):
-        back.discard()
-        let empty = settle(scheduler)
-        return Err(NoMemory)
-    if let Err(back) = scheduler.start(allocator, task):
-        let mut lost = back
-        let told = lost.cancel()
-        lost.close()
-        let empty = settle(scheduler)
-        return Err(NoMemory)
-    let mut stalled = false
-    while scheduler.finished() == 0:
-        let seen = scheduler.step_local(allocator)
-        if !seen.ready:
-            if stalled:
-                // Told to stop and still waiting: nothing here can ever step it again.
-                unreachable
-            stalled = true
-            scheduler.cancel_all(allocator)
-    let reported = settle(scheduler)
-    if stalled:
-        return Err(Stalled)
-    return Ok(reported)

@@ -2194,6 +2194,19 @@ fn read_guest(caller: &mut Caller<'_, State>, packed: i64) -> wasmtime::Result<V
     let (memory, address, length) = guest_range(caller, packed)?;
     Ok(memory.data(&*caller)[address..address + length].to_vec())
 }
+/// Waits on the wait entries in a `&mut [U64]` of the program's memory (its length a count of
+/// words) and marks each: how many are ready (`reactor_poll`).
+fn poll_entries(caller: &mut Caller<'_, State>, packed: i64) -> wasmtime::Result<i64> {
+    let count = (packed as u64 >> 32) as usize;
+    if count > MAX_HANDLES + 1 { return Err(reject("too many entries to wait on")); }
+    let bytes_packed = (packed as u64 & 0xffff_ffff) as i64 | ((count * 8) as i64) << 32;
+    let bytes = read_guest(caller, bytes_packed)?;
+    let mut entries: Vec<u64> = bytes.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().expect("eight bytes"))).collect();
+    let ready = caller.data_mut().network.poll_handles(&mut entries)?;
+    let out: Vec<u8> = entries.iter().flat_map(|e| e.to_le_bytes()).collect();
+    write_guest(caller, bytes_packed, &out)?;
+    Ok(ready)
+}
 // The result codes are shared by all three public digests. Hash into a local
 // value before writing so input and output may be represented by overlapping ranges.
 fn register_public_digest<const N: usize>(
@@ -3518,6 +3531,13 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     &data[m..m + ml], &data[s..s + sl])))
             },
         )?;
+        // The runtime's wait (src/compiler/host.rs `HostOp::Poll`): no handle and no grant, every
+        // run has it. An entry names a socket, listener or timer by its number, and a number
+        // that names none the program holds reads as closed.
+        linker.func_wrap(namespace, "reactor_poll", |mut caller: Caller<'_, State>, packed: i64, _: i64| -> wasmtime::Result<i64> {
+            if !caller.data().active { return Err(reject("waiting outside the program")); }
+            poll_entries(&mut caller, packed)
+        })?;
         // The clock and randomness each have one value, handed to `main`: handle 4 and 5.
         if clock {
             linker.func_wrap(namespace, "clock_authorize", |caller: Caller<'_, State>, _: i64| -> wasmtime::Result<i64> {
@@ -3881,19 +3901,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             linker.func_wrap(namespace, "net_handle", |mut caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid network capability")); }
                 caller.data_mut().network.handle_number(handle)
-            })?;
-            linker.func_wrap(namespace, "net_poll", |mut caller: Caller<'_, State>, handle: i64, packed: i64| -> wasmtime::Result<i64> {
-                if !caller.data().active { return Err(reject("invalid network capability")); }
-                if !matches!(caller.data_mut().network.entry(handle)?, NetEntry::Listener(_) | NetEntry::Net { .. }) { return Err(reject("invalid network capability")); }
-                let count = (packed as u64 >> 32) as usize;
-                if count > MAX_HANDLES + 1 { return Err(reject("too many entries to wait on")); }
-                let bytes_packed = (packed as u64 & 0xffff_ffff) as i64 | ((count * 8) as i64) << 32;
-                let bytes = read_guest(&mut caller, bytes_packed)?;
-                let mut entries: Vec<u64> = bytes.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().expect("eight bytes"))).collect();
-                let ready = caller.data_mut().network.poll_handles(&mut entries)?;
-                let out: Vec<u8> = entries.iter().flat_map(|e| e.to_le_bytes()).collect();
-                write_guest(&mut caller, bytes_packed, &out)?;
-                Ok(ready)
             })?;
             linker.func_wrap(namespace, "net_try_recv", |mut caller: Caller<'_, State>, handle: i64, packed: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid network capability")); }

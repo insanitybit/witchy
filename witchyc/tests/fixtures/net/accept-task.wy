@@ -1,0 +1,57 @@
+// `listener.accept()` in a task: the task pauses on the listener's wait entry until a
+// connection is waiting, and other tasks go on meanwhile. Here the dialler sleeps, connects
+// and waits for its connection to be closed; the acceptor wakes for that connection (1) and
+// closes it, waits for another that never comes, and is cancelled there when the dialler
+// finishes and the race is decided (100). The dialler won (20).
+import console
+import net
+import tasks
+import scheduler
+
+fn acceptor(listener: Listener) suspends:
+    match listener.accept():
+        Ok(socket):
+            socket.close()
+            report(1)
+        Err(error):
+            report(7000)
+    match listener.accept():
+        Ok(socket):
+            socket.close()
+            report(8000)
+        Err(error):
+            match error:
+                Cancelled:
+                    report(100)
+                _:
+                    report(9000)
+
+fn dialler(net: Net, clock: Clock) suspends:
+    let slept = clock.sleep(20)
+    match net.connect("127.0.0.1:47631"):
+        Ok(socket):
+            // Until the acceptor has taken the connection and closed its end.
+            let mut byte: [U8; 1] = [0]
+            let ended = socket.read(byte.slice_mut())
+            socket.close()
+        Err(error):
+            report(5000)
+
+fn serve(listener: Listener, net: Net, clock: Clock, allocator: Allocator) suspends:
+    match race(&allocator, 4096, fn() -> (): acceptor(listener), fn() -> (): dialler(net, clock)):
+        Ok(winner):
+            report(10 * (winner + 1))
+        Err(why):
+            report(6000)
+
+fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Allocator, clock: Clock):
+    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
+        console.line("no memory")
+        return
+    let own = allocator.share()
+    let timer = clock.share()
+    match runtime.block_on(fn() -> (): serve(listener, net, timer, own)):
+        Ok(reported):
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")

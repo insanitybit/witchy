@@ -8,27 +8,33 @@ import fs
 import vec
 import string
 import tasks
+import scheduler
 import "@httpd"
 
 // Serves one accepted connection to its end: the status the package reported (1200, 1404,
 // 1400, 1000 when the client went away, 2000 when the time limit cut it off).
-fn serve(listener: &Listener, allocator: &Allocator, clock: &Clock, site: &Dir<Read>, socket: Socket) -> U64:
+fn serve(allocator: &Allocator, clock: &Clock, site: &Dir<Read>, socket: Socket) -> U64:
+    let Ok(runtime): Runtime = Runtime.with_limits(allocator, 4, 16384) else Err(why):
+        socket.close()
+        return 3
     let zero: U8 = 0
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 1024, zero) else Err(code):
         socket.close()
+        runtime.close()
         return 1
     // A fresh handle on the served subtree for each connection: the package closes what it is given.
     let Ok(root): Dir<Read> = site.dir("public") else Err(error):
         socket.close()
         buffer.close()
+        runtime.close()
         return 2
     let connection: Connection = Connection(socket, buffer, root)
     let shared = allocator.share()
     let timer = clock.share()
-    match run_task(allocator, listener, 16384, fn() -> (): answer_within(connection, shared, timer, 2000)):
+    match runtime.block_on(fn() -> (): answer_within(connection, shared, timer, 2000)):
         Ok(reported):
             return reported
-        Err(code):
+        Err(why):
             return 3
 
 // Serves until the run's deadline stops it.
@@ -37,9 +43,9 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     console.line("serving")
     let mut serving = true
     while serving:
-        match listener.accept():
+        match listener.accept_blocking():
             Ok(socket):
-                let status = serve(&listener, &allocator, &clock, &site, socket)
+                let status = serve(&allocator, &clock, &site, socket)
             Err(error):
                 match error:
                     TimedOut:

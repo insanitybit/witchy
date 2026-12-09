@@ -62,7 +62,7 @@ with `/`), `PlaceholderUnbound` (a `{name}` was given no value), `PlaceholderUnk
 | `client.send(call)` | The response whatever its status: `ClientResponse` with `status()`, `success()`, `header(name)`, `body()`, `text(&allocator)` and `close()`. |
 
 Each takes `&mut HttpClient` until it returns, and each is `suspends`: it pauses while
-it waits for the response, so it runs in a task (`run_task_net`, or a scheduler's), and
+it waits for the response, so it runs in a task (under a runtime's `block_on`), and
 calling one from `main` is refused when compiled.
 
 ### Errors

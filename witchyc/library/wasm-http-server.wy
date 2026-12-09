@@ -956,11 +956,13 @@ pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>
     let Ok(owner): Box<X> = boxed else Err(back):
         back.discard()
         return Err(ServeNoMemory)
-    let Ok(made): Scheduler = Scheduler.new(allocator, listener.wait_entry(), limits.connections) else Err(code):
+    let Ok(made): Scheduler = Scheduler.new(allocator, limits.connections) else Err(code):
         let unused: X = memory.unbox(owner)
         unused.discard()
         return Err(ServeNoMemory)
     let mut scheduler = made
+    // Connections are admitted between rounds, so every round waits on the listener too.
+    scheduler.watch(listener.wait_entry())
     let opened: Result<Exchange<C, Sent>, U64> = Exchange.new(allocator, limits.queue)
     let Ok(open): Exchange<C, Sent> = opened else Err(code):
         let unused: X = memory.unbox(owner)
@@ -975,17 +977,17 @@ pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>
     let mut served = Served(0, 0, 0, 0)
     let mut stopping = false
     while !stopping:
-        let round = scheduler.step_ready(allocator, listener)
+        let round = scheduler.step_ready(allocator)
         admit(listener, allocator, clock, &mut scheduler, &mut desk, word, like, &limits, &mut served)
         stopping = apply_waiting(allocator, &mut scheduler, &mut desk, state, &limits, &mut served)
     // Stopping: no more commands are taken. What is in flight has what is left of its time.
     desk.shut_on(&mut scheduler, allocator)
     let until = clock.now_ms() + limits.exchange_ms
     while scheduler.len() > 0 && clock.now_ms() < until:
-        let round = scheduler.step_ready(allocator, listener)
+        let round = scheduler.step_ready(allocator)
     scheduler.cancel_all(allocator)
     while scheduler.len() > 0:
-        let round = scheduler.step_ready(allocator, listener)
+        let round = scheduler.step_ready(allocator)
     served.answered = scheduler.reported()
     match scheduler.close():
         Ok:

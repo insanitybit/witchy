@@ -59,7 +59,7 @@ fn send_file(socket: &Socket, file: &File<Read>, fresh: Bool, metadata: Bool, se
 fn main(listener: Listener, allocator: Allocator, root: Dir<Read>) -> Result<(), U64>:
     let mut buffer: Vec<U8> = Vec.filled(&allocator, 8192, 0)?
     while true:
-        if let Ok(connection) = listener.accept():
+        if let Ok(connection) = listener.accept_blocking():
             answer(connection, &allocator, &root, buffer.as_mut_slice())
     return Ok(())
 

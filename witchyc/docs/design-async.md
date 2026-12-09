@@ -89,7 +89,7 @@ record, and everything else is library code the ordinary checker sees.
    ordinary sequential code per connection; this one is written as an event loop.
 7. Tasks and the lowering that pauses them. **Built** (below, "How a pause works";
    `tests/fixtures/tasks/`). Sockets have `read` and `write` that pause the task, with a
-   wait entry for the socket as the token, and `listener.poll` waits on many entries.
+   wait entry for the socket as the token, and the runtime's `poll` waits on many entries.
    `examples/echo/tasks.wy` is the echo server as one sequential function per connection;
    the same benchmark (median of three, 2026-11-17):
 
@@ -100,9 +100,11 @@ record, and everything else is library code the ordinary checker sees.
    | 128 conns x 250 x 64 B | 108,241/s | 93,185/s | 110,242/s | 150,860/s |
    | 32 conns x 250 x 4 KiB | 91,112/s | 79,907/s | 91,860/s | 109,397/s |
 
-   `main` does not write the stepping itself: `Waiting` (library/wasm-net.wy) keeps the
-   waiting tasks and their entries, `start` steps a new one, `step_ready` polls once and
-   steps every task that is ready, and a task hands results back with `report(value)`.
+   `main` does not write the stepping itself: it makes a `Runtime` (library/wasm-scheduler.wy)
+   and hands it the work with `block_on`. The runtime keeps the paused tasks and their
+   entries, polls once a round and steps every task that is ready, and a task hands results
+   back with `report(value)`. The wait takes no capability: an entry names only a socket,
+   listener or timer the program already holds.
 
    Tasks cost 5-14% against the hand-written loop in that run. Not in the pause itself: a
    pause saves only the locals live after its site (and the conditions going back in reads),
@@ -116,17 +118,17 @@ record, and everything else is library code the ordinary checker sees.
 
    A task waits on several things by pausing with `ALSO + entry` for all but the last (the
    stepping code records each and steps it again at once). `join(&mut [Task])` (library/
-   wasm-tasks.wy) runs up to 32 tasks inside the running one this way, and `Waiting` steps a
+   wasm-tasks.wy) runs up to 32 tasks inside the running one this way, and the runtime steps a
    task when any of its entries is ready (`tests/fixtures/tasks/join.wy`, `net/join.wy`).
-   A pause returns the word the step that continues it hands in (`pause_for`): `Waiting`
+   A pause returns the word the step that continues it hands in (`pause_for`): the runtime
    hands in the entry found ready, so `join` steps only the tasks waiting on it, and
    `task.cancel()` hands in CANCELLED, which the library's pausing operations turn into
    `Err(Cancelled)` so a task winds down through its own code (`tests/fixtures/tasks/
    cancel.wy`, `join-wake.wy`, `net/cancel.wy`). `first(&mut [Task])` races tasks and
    cancels the losers. Timers are wait entries too: `clock.sleep(ms)` pauses on one, and a
    timeout is `first` over the work and a sleeper (`net/sleep.wy`). A server shutting down
-   calls `waiting.cancel_all()`; a client steps its tasks through its `Net`
-   (`Waiting.empty`, `step_ready_net`; `net/client-tasks.wy`). The `first:`/`concurrently:` blocks wait for closures that
+   calls `scheduler.cancel_all()`; a client that holds a `Net` and no listener runs its tasks
+   the same way (`net/client-tasks.wy`). The `first:`/`concurrently:` blocks wait for closures that
    can carry capabilities into tasks.
 
 ## How a pause works

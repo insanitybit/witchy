@@ -8,13 +8,18 @@ pub(super) enum Family { Files,
     /// Public computation on bytes the program passes (SHA-256, SHA-384, ML-DSA-65 verification): no
     /// authorizer and no handle, imported when an emitted function calls one, granted to every
     /// run. It confers nothing: the result is a function of the bytes given.
-    Crypto }
+    Crypto,
+    /// The runtime's wait on what the program already holds (`memory.poll`): no authorizer and
+    /// no handle, imported when an emitted function calls it, granted to every run. It confers
+    /// nothing: an entry that names none of the program's sockets, listeners and timers reads
+    /// as closed.
+    Reactor }
 
 impl Family {
-    pub const ALL: [Self; 13] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::Sqlite, Self::LocalService, Self::Crypto];
+    pub const ALL: [Self; 14] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::Sqlite, Self::LocalService, Self::Crypto, Self::Reactor];
     /// The family's authorizer import, which hands `main` its value; a public family has none.
     pub(super) fn authorize(self) -> Option<&'static str> {
-        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::Sqlite => "sqlite_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot => return None })
+        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::Sqlite => "sqlite_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot | Self::Reactor => return None })
     }
     /// How many imports the family has: its authorizer, if any, then one per operation.
     pub(super) fn imports(self) -> u32 { u32::from(self.authorize().is_some()) + self.ops().len() as u32 }
@@ -29,7 +34,7 @@ impl Family {
             Self::Env => &[EnvNameByte, EnvLookup, EnvValueByte],
             Self::Args => &[ArgsCount, ArgsSelect, ArgsByte],
             Self::Net => &[NetAddrByte, NetOnly, NetConnect, NetStatus, NetSendByte, NetRecvByte, NetClose, NetAccept, NetSend, NetRecv,
-                NetGroup, GroupAdd, GroupTake, NetWait, NetTryRecv, NetTrySend, NetTryAccept, NetHandle, NetPoll, NetAcceptedOn],
+                NetGroup, GroupAdd, GroupTake, NetWait, NetTryRecv, NetTrySend, NetTryAccept, NetHandle, NetAcceptedOn],
             Self::Exec => &[ExecNameByte, ExecOnly, ExecArgByte, ExecArgEnd, ExecRun, ExecStatus, ExecOutByte, ExecCode,
                 ExecInputByte, ExecDeadline, ExecOutputLimit, ExecErrByte, ExecCwd, ExecEnvNameByte, ExecEnvValueByte, ExecEnvEnd],
             Self::Secrets => &[SecretNameByte, SecretGet, SecretStatus, SecretByte, SecretMessageByte, SecretHmac,
@@ -40,6 +45,7 @@ impl Family {
             Self::Crypto => &[Sha256, Sha384, MlDsa65Verify, Sha512, MlDsa87Verify,
                 Aes128GcmSeal, Aes128GcmOpen, Aes256GcmSeal, Aes256GcmOpen, VerifyTag48, X509P384Verify,
                 P256Verify, RsaPkcs1Sha256Verify],
+            Self::Reactor => &[Poll],
         }
     }
     pub(super) fn ordinal(self) -> usize { Self::ALL.iter().position(|f| *f == self).expect("listed") }
@@ -106,7 +112,8 @@ impl HostOp {
             Self::NetSend => "net_send", Self::NetRecv => "net_recv",
             Self::NetGroup => "net_group", Self::GroupAdd => "net_group_add", Self::GroupTake => "net_group_take", Self::NetWait => "net_wait",
             Self::NetTryRecv => "net_try_recv", Self::NetTrySend => "net_try_send", Self::NetTryAccept => "net_try_accept",
-            Self::NetHandle => "net_handle", Self::NetPoll => "net_poll", Self::NetAcceptedOn => "net_accepted_on",
+            Self::NetHandle => "net_handle", Self::NetAcceptedOn => "net_accepted_on",
+            Self::Poll => "reactor_poll",
             Self::ExecNameByte => "exec_name_byte", Self::ExecOnly => "exec_only", Self::ExecArgByte => "exec_arg_byte", Self::ExecArgEnd => "exec_arg_end",
             Self::ExecRun => "exec_run", Self::ExecStatus => "exec_status", Self::ExecOutByte => "exec_out_u8", Self::ExecCode => "exec_code",
             Self::ExecInputByte => "exec_input_u8", Self::ExecDeadline => "exec_deadline_ms", Self::ExecOutputLimit => "exec_output_limit", Self::ExecErrByte => "exec_err_u8",
@@ -137,7 +144,7 @@ impl HostOp {
             Self::ArgsCount | Self::ArgsSelect | Self::ArgsByte => Family::Args,
             Self::NetAddrByte | Self::NetOnly | Self::NetConnect | Self::NetStatus | Self::NetSendByte | Self::NetRecvByte | Self::NetClose | Self::NetAccept | Self::NetSend | Self::NetRecv
                 | Self::NetGroup | Self::GroupAdd | Self::GroupTake | Self::NetWait | Self::NetTryRecv | Self::NetTrySend | Self::NetTryAccept
-                | Self::NetHandle | Self::NetPoll | Self::NetAcceptedOn => Family::Net,
+                | Self::NetHandle | Self::NetAcceptedOn => Family::Net,
             Self::ExecNameByte | Self::ExecOnly | Self::ExecArgByte | Self::ExecArgEnd | Self::ExecRun | Self::ExecStatus | Self::ExecOutByte | Self::ExecCode
                 | Self::ExecInputByte | Self::ExecDeadline | Self::ExecOutputLimit | Self::ExecErrByte
                 | Self::ExecCwd | Self::ExecEnvNameByte | Self::ExecEnvValueByte | Self::ExecEnvEnd => Family::Exec,
@@ -148,6 +155,7 @@ impl HostOp {
             Self::Sha256 | Self::Sha384 | Self::MlDsa65Verify | Self::Sha512 | Self::MlDsa87Verify
                 | Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen
                 | Self::VerifyTag48 | Self::X509P384Verify | Self::P256Verify | Self::RsaPkcs1Sha256Verify => Family::Crypto,
+            Self::Poll => Family::Reactor,
             _ => Family::Files,
         }
     }

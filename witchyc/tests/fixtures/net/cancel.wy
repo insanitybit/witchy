@@ -29,7 +29,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     let Ok(near): Socket = net.connect("127.0.0.1:47614") else Err(error):
         console.line("no connection")
         return
-    let Ok(far): Socket = listener.accept() else Err(error):
+    let Ok(far): Socket = listener.accept_blocking() else Err(error):
         near.close()
         return
     let prefix: [U8; 1] = ['a']
@@ -40,7 +40,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     // A successful write can precede delivery. Wait for the one-byte prefix
     // before stepping the task so the cancellation always has progress to report.
     let mut entries = [wait_entry(far.raw_handle(), true, false)]
-    if listener.poll(entries.slice_mut()) != 1 || !entry_readable(entries[0]):
+    if poll(entries.slice_mut()) != 1 || !entry_readable(entries[0]):
         console.line("prefix was not readable")
         near.close()
         far.close()

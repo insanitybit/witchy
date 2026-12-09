@@ -38,7 +38,7 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
     let Ok(made): Vec<U8> = Vec.filled(&allocator, 16384, zero) else Err(code):
         return
     let mut buffer = made
-    match listener.accept():
+    match listener.accept_blocking():
         Ok(socket):
             match echo(&socket, buffer.as_mut_slice()):
                 Ok(total):
@@ -55,7 +55,7 @@ BYTES = '''import console
 import net
 
 fn main(console: Console<Write>, listener: Listener):
-    match listener.accept():
+    match listener.accept_blocking():
         Ok(socket):
             let mut total: U64 = 0
             let mut more = true

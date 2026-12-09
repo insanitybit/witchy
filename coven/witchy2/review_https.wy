@@ -25,7 +25,7 @@ fn main(listener: Listener, allocator: Allocator, root: Dir<Read>, random: Rand,
         return Err(1)
     let ServerBuffers(mut hello, mut data, mut scratch, mut wire) = buffers
     while true:
-        if let Ok(connection) = listener.accept():
+        if let Ok(connection) = listener.accept_blocking():
             handle(connection, &root, &allocator, &random, &issuer, &actions, hello.as_mut_slice(), data.as_mut_slice(), scratch.as_mut_slice(), wire.as_mut_slice())
     return Ok(())
 

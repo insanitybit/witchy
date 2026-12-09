@@ -207,7 +207,7 @@ pub fn service_write(index: U64, file: &File<Write>, allocator: &Allocator, name
                 "    let zero: U8 = 0\n",
                 "    let mut request: Vec<U8> = Vec.filled(&allocator, 1024, zero)?\n",
                 "    while true:\n",
-                "        if let Ok(connection) = listener.accept():\n",
+                "        if let Ok(connection) = listener.accept_blocking():\n",
                 "            answer(connection, &data, request.as_mut_slice())\n",
                 "    return Ok(())\n",
                 "\n",

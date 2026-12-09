@@ -1,5 +1,5 @@
 // Refused: a terminal operation pauses while it waits for the response, and `main` never
-// pauses. An exchange runs in a task (`run_task_net`, or a scheduler's).
+// pauses. An exchange runs in a task, under a runtime's `block_on`.
 import console
 import net
 import vec

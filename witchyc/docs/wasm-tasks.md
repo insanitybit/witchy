@@ -3,7 +3,36 @@
 A task runs a function that may pause, on its own stack, until it finishes. Code that pauses
 is ordinary sequential code; whatever steps the task decides when it continues. The design
 and its reasons are in docs/design-async.md; this is the reference. `import tasks` (and
-`import net` for sockets, timers and `Waiting`).
+`import net` for sockets, listeners and timers, `import scheduler` for the runtime that
+steps a program's tasks).
+
+## Running a program's tasks
+
+```
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator) -> Result<(), U64>:
+    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
+        return Err(why.code())
+    let own = allocator.share()
+    match runtime.block_on(fn() -> (): serve(listener, own)):
+        Ok(reported):
+            return Ok(())
+        Err(why):
+            return Err(why.code())
+
+fn serve(listener: Listener, allocator: Allocator) suspends:
+    while true:
+        let Ok(connection): Socket = listener.accept() else Err(error):
+            return
+        ...
+```
+
+`main` is ordinary code that never pauses. It makes a `Runtime` and hands it the program's
+work with `block_on`; the work runs as a task, and the runtime steps it and every task
+started under it until the work finishes. The runtime owns the wait: a task that would
+block on a socket, a listener or a timer pauses with a wait entry for it, and the runtime
+asks the host which entries are ready (`poll`). No capability is passed to the runtime; an
+entry names only what the program already holds ([Task groups](wasm-task-groups.md) has the
+table).
 
 ## Making and stepping one
 
@@ -25,7 +54,7 @@ capability, though it holds what its input held; generic code can move one but n
 | | |
 |---|---|
 | `pause(token)` | Ends this step; the next continues here. |
-| `pause_for(token) -> U64` | The same, returning the word the next step hands in (0 from `step`; the ready entry from `Waiting`; `CANCELLED`). |
+| `pause_for(token) -> U64` | The same, returning the word the next step hands in (0 from `step`; the ready entry from a runtime; `CANCELLED`). |
 | `first_word() -> U64` | Before the first pause: the word the first step handed in, `CANCELLED` when the task was cancelled before it began, so its function can give back its input and return. 0 outside a task. A closure that takes over what it needs and gives nothing back checks it itself: cancelled before it began, it discards what it holds and runs nothing (`tasks/cancel-unstarted-closure.wy`). |
 | `report(value)` | Hands `value` to the stepping code, which steps the task again at once (`REPORTED + value`). |
 | `pause(ALSO + entry)` | "Also wait for `entry`": the stepping code records it and steps the task again at once; a plain token ends the step. |
@@ -53,34 +82,31 @@ Cancelled, both tell every unfinished task, wait for them to finish, and return
 | `TaskSet.new(&allocator, count, bytes)`, `set.add(closure)`, `set.first()` / `set.join()` | Up to 32 closures started together, all or nothing (a 33rd is discarded and the set fails): `add` never hands work back (work that cannot start is discarded), and `first`/`join` then cancel what did start and give `Err(1)` (`tasks/task-set.wy`). |
 | `Task.spawn(&allocator, bytes, closure)` | A task running such a closure; `Err(closure)` gives it back unstarted (`closure.discard()`). |
 
-## Sockets, timers, and a set of waiting tasks (`import net`)
+## Sockets, listeners and timers (`import net`)
 
 | | |
 |---|---|
 | `socket.read(&mut buffer)`, `socket.write(bytes)` | Pause the task until the socket is ready; `Err(Cancelled)` when cancelled. |
+| `listener.accept()` | Pauses the task until a connection is waiting, and gives it; `Err(Cancelled)` when cancelled (`net/accept-task.wy`). Code that is not a task waits with `listener.accept_blocking()`; `listener.try_accept()` never waits. |
 | `clock.sleep(ms)` | Pauses the task for `ms` or more; `Err(Cancelled)` when cancelled. |
 | `clock.timer(due_ms)`, `clock.end_timer(entry)` | A wait entry ready once the clock reads `due_ms`; only a clock makes one. |
 | `allocator.share()`, `clock.share()`, `rand.share()` | Another handle, for a task's input; adds no authority. |
-| `Waiting.new(&allocator, &listener)` / `Waiting.empty(&allocator)` | A set of tasks waiting on sockets and timers, with or without a listener. |
-| `waiting.start(&allocator, task)` | Steps a new task until it waits or finishes, and keeps it. |
-| `waiting.step_ready(&allocator, &listener)` / `step_ready_net(&allocator, &net)` | Polls once and steps every task that is ready; finished ones are closed. A task that reports 1024 times in one turn yields to the others. |
-| `run_task(&allocator, &listener, bytes, closure)` / `run_task_net(&allocator, &net, bytes, closure)` | From code that is not a task (`main`): runs one closure as a task until it finishes, polling meanwhile; `Ok(what it reported, summed)`, `Err(1)` with no memory (`net/run-task.wy`, `packages/httpd-app.wy`). Inside a task it refuses, `Err(2)`, the work discarded (`net/run-task-inside.wy`). |
-| `waiting.cancel_all(&allocator)` | Cancels every task (a shutdown); those that finish are closed. |
-| `waiting.close()` | Gives back the set; every task must have finished. |
+| `poll(&mut entries)` | Waits until one of the wait entries is ready, a timer among them is due, or the run's deadline; marks each (`entry_readable`, `entry_writable`, `entry_closed`) and gives how many are ready. It takes no capability, and a `pure fn` cannot reach it (`pure/poll.refused.wy`). A runtime calls it; a program seldom does. |
 
 A poll entry naming no socket, listener or timer of the program reads as closed, so one task's
 bad token cannot stop the others.
 
 ## Examples
 
-- `examples/echo/tasks.wy`: an echo server, one sequential function per connection.
+- `examples/echo/tasks.wy`: an echo server, one sequential function per connection, under a
+  runtime.
 - `tests/fixtures/tasks/`: stepping, `join`, `first`, cancellation, wake words.
-- `tests/fixtures/net/`: `join`, `cancel`, `cancel-all`, `sleep`, `timer`, `timeout` (a read with
-  a time limit from `first`), `client-tasks`, `fair`.
+- `tests/fixtures/net/`: `run-task` (`block_on`), `accept-task`, `join`, `cancel`, `cancel-all`,
+  `sleep`, `timer`, `timeout` (a read with a time limit from `first`), `client-tasks`, `fair`.
 
 ## Tasks a scope owns
 
-`join`, `race`, `both`, `TaskSet` and `Waiting` step tasks from the task that made them. A
+`join`, `race`, `both` and `TaskSet` step tasks from the task that made them. A
 [task group](wasm-task-groups.md) instead registers its tasks with the scheduler running the
 program, holds their typed results, and drains on every exit of its block. A
 [task exchange](wasm-task-exchange.md) carries owned commands and replies between such

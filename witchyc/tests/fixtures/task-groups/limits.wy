@@ -1,7 +1,7 @@
 // Typed refusals, the work handed back each time.
 //
-// - Stepped by code that is no scheduler (`run_task`, a plain `step`), a group starts
-//   nothing: `NoScheduler`.
+// - Stepped by code that is no scheduler (a plain `step`), a group starts nothing:
+//   `NoScheduler`.
 // - A scheduler made for two tasks steps the program's first task and one more: a second
 //   task of a group is refused, `AtLimit`, and can be started once the first has finished.
 import console
@@ -60,17 +60,32 @@ fn try_group(own: Allocator) suspends:
                 Err(why):
                     return
 
-fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
-    // No scheduler: `run_task` steps its task with a `Waiting`.
+fn main(console: Console<Write>, allocator: Allocator):
+    // No scheduler: `main` steps the task itself.
     let first = allocator.share()
-    match run_task(&allocator, &listener, 8192, fn() -> (): try_group(first)):
-        Ok(reported):
+    match Task.spawn(&allocator, 8192, fn() -> (): try_group(first)):
+        Ok(made):
+            let mut task = made
+            let mut reported: U64 = 0
+            let mut going = true
+            while going:
+                match task.step():
+                    Ok:
+                        going = false
+                    Err(token):
+                        if token >= REPORTED:
+                            reported += token - REPORTED
+            task.close()
             console.print_int(reported)
-        Err(code):
+        Err(back):
+            back.discard()
             console.line("failed")
     // A scheduler with room for two.
     let second = allocator.share()
-    match run_local(&allocator, 8192, 2, fn() -> (): try_group(second)):
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 2, 8192) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): try_group(second)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

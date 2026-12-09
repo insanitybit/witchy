@@ -1,0 +1,11 @@
+// Refused: `listener.accept()` pauses the task it is called in, and `main` is no task. Code
+// that is not a task waits with `listener.accept_blocking()`.
+import console
+import net
+
+fn main(console: Console<Write>, listener: Listener):
+    match listener.accept():
+        Ok(socket):
+            socket.close()
+        Err(error):
+            console.line("no connection")

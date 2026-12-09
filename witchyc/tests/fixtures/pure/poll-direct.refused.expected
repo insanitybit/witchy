@@ -1,0 +1,1 @@
+`ready` is a `pure fn`, but it waits on the host (`poll`): a pure function has no effect but its result

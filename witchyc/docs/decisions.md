@@ -4378,3 +4378,44 @@ more: a program that asks its `LocalService` twice for one connection ends
 the whole service, where it used to end one worker.
 
 Checked on macOS ARM64. Nothing native was run on Linux after this change.
+
+## The runtime owns the wait (2026-12-08)
+
+`main` is ordinary code that makes a `Runtime` and calls `block_on`
+(library/wasm-scheduler.wy); the work runs as a task and the runtime steps it
+and every task started under it. Waiting for readiness takes no capability:
+`poll(entries)` (`memory.poll`, Wasm import `reactor_poll`, native operation
+19) reports on the sockets, listeners and timers the program already holds, and
+a number that names none reads as closed. A socket, a listener or a timer
+reaches the runtime as the wait entry its task pauses with, so the runtime and
+the scheduler take no `Listener` and no `Net`. This follows Rust's runtimes,
+where the runtime owns the reactor and I/O objects register with it.
+
+- `Runtime.new(&allocator)` is 64 tasks and a 16 KiB stack for the work, which
+  fits the three-page heap a build has when it names none.
+  `Runtime.with_limits` names both. `block_on` uses the runtime up.
+- `block_on` gives the sum of what tasks reported, as the functions it replaces
+  did, and its work is `fn() -> ()`. A typed result needs `R: Discard`, to
+  dispose of what the work gave when the run stalled, and `()` cannot implement
+  a trait (an impl block names a declared type), so neither `()` nor
+  `Result<(), E>` could be a result.
+- One function runs every program's tasks. With nothing queued and nothing of
+  the host's waited for, `block_on` tells every task to stop and gives
+  `Err(Stalled)`; it never polls with nothing to wait for, where the Wasm host
+  waits out the deadline and the native runtime returns at once.
+- `listener.accept()` pauses its task on the listener's wait entry. A function
+  that may pause cannot be called from `main`, so the call that blocks the
+  whole program is its own method, `listener.accept_blocking()`.
+- `Scheduler.new` takes no entry. Code that works between rounds (the HTTP
+  server's `serve`) names the entry it waits on itself with `scheduler.watch`.
+- A task queued again after 1024 reports keeps the entries it already handed on
+  (`net/parked-keeps-waits.wy`, `net/parked-first.wy`).
+- `poll` is the one effect that needs no capability, so `pure fn` is checked
+  for it through the calls of each instance (src/compiler/traps.rs,
+  `check_pure`).
+
+Gone: `Waiting`, `run_task`, `run_task_net`, `run`, `run_net`, `run_local`,
+`step_ready_net`, `step_local`, `Listener.poll`, `Net.poll`, the `raw_poll`
+intrinsic, the Wasm import `net_poll` and native operation 14. A Wasm module
+that imports `net_poll` is not canonical and does not start. This reverses
+"`Waiting.cancel_all`" (2026-11-17).

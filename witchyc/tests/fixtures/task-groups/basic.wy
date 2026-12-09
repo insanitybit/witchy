@@ -40,7 +40,10 @@ fn parent(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    match run_local(&allocator, 8192, 8, fn() -> (): parent(own)):
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 8, 8192) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): parent(own)):
         Ok(reported):
             console.print_int(reported)
         Err(why):

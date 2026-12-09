@@ -1,28 +1,33 @@
-// `run_task` is for code that is not a task: inside one, it would block every other task until
-// its work finished and never hear a cancel (review). There it refuses, Err(2), and discards the
-// work unstarted; `race`, `both` and `TaskSet` run work inside a task.
+// `block_on` is for code that is not a task: inside one, it would block every other task until
+// its work finished and never hear a cancel. There it refuses, Err(InsideTask), and discards the
+// work unstarted; `race`, `both`, `TaskSet` and a task group run work inside a task.
 import console
 import net
 import tasks
+import scheduler
 
 fn nap(clock: Clock, ms: U64) suspends:
     let slept = clock.sleep(ms)
     report(ms)
 
-fn inner(allocator: Allocator, net: Net, clock: Clock) suspends:
-    match run_task_net(&allocator, &net, 8192, fn() -> (): nap(clock, 1500)):
+fn inner(allocator: Allocator, clock: Clock) suspends:
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 8192) else Err(why):
+        report(why.code())
+        return
+    match runtime.block_on(fn() -> (): nap(clock, 1500)):
         Ok(reported):
             report(reported)
-        Err(code):
-            report(code)
+        Err(why):
+            report(why.code())
 
-fn main(console: Console<Write>, net: Net, allocator: Allocator, clock: Clock):
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
     let shared = allocator.share()
-    let Ok(inside): Net = net.only("127.0.0.1:47628") else Err(error):
-        return
     let timer = clock.share()
-    match run_task_net(&allocator, &net, 16384, fn() -> (): inner(shared, inside, timer)):
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 16384) else Err(why):
+        console.line("no memory")
+        return
+    match runtime.block_on(fn() -> (): inner(shared, timer)):
         Ok(reported):
             console.print_int(reported)
-        Err(code):
+        Err(why):
             console.line("no memory")

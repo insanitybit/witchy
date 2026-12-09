@@ -64,7 +64,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     let Ok(near): Socket = net.connect("127.0.0.1:47616") else Err(error):
         console.line("no connection")
         return
-    let Ok(far): Socket = listener.accept() else Err(error):
+    let Ok(far): Socket = listener.accept_blocking() else Err(error):
         near.close()
         return
     let sent = near.send("SET apples 3\nSET pears 5\nGET apples\nGET plums\nSET apples 9\nGET pears\nEND\n")

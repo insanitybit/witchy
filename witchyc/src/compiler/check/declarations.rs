@@ -155,7 +155,7 @@ pub(super) fn declarations(
                 // A program accepts its own connections: `main` takes the `Listener`, and a
                 // `Socket` is what `accept` gives it (docs/decisions.md, "No supervisor").
                 if ty == Ty::Host(crate::compiler::host::Host::Socket) {
-                    return Err(error("main does not take a Socket: take the `Listener` and accept connections from it (`listener.accept()`), one at a time or each in a task"));
+                    return Err(error("main does not take a Socket: take the `Listener` and accept connections from it, one at a time (`listener.accept_blocking()`) or in a task (`listener.accept()`)"));
                 }
                 if let Ty::Host(host) = ty && let Some(kind) = host.slot_kind() {
                     // The name reaches the module's slot section and the host's flags: a plain one.

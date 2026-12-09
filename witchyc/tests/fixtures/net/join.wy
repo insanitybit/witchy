@@ -1,9 +1,10 @@
 // A task that waits on two sockets at once: `both` joins a reader per connection, so it waits
-// on both connections' entries (one handed on as ALSO) and `Waiting` steps it when either is
-// ready. The program dials itself; what each reader received is reported, then printed.
+// on both connections' entries (one handed on as ALSO) and the scheduler steps it when either
+// is ready. The program dials itself; what each reader received is reported, then printed.
 import console
 import net
 import tasks
+import scheduler
 import vec
 
 
@@ -81,11 +82,11 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         one.close()
         console.line("no second connection")
         return
-    let Ok(first): Socket = listener.accept() else Err(error):
+    let Ok(first): Socket = listener.accept_blocking() else Err(error):
         one.close()
         two.close()
         return
-    let Ok(second): Socket = listener.accept() else Err(error):
+    let Ok(second): Socket = listener.accept_blocking() else Err(error):
         first.close()
         one.close()
         two.close()
@@ -99,55 +100,47 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     let mut readers = made
     keep(&mut readers, reader(&allocator, first))
     keep(&mut readers, reader(&allocator, second))
-    let Ok(waited): Waiting = Waiting.new(&allocator, &listener) else Err(code):
+    let Ok(made_scheduler): Scheduler = Scheduler.new(&allocator, 4) else Err(code):
         close_tasks(readers)
         one.close()
         two.close()
         return
-    let mut waiting = waited
+    let mut scheduler = made_scheduler
     let Ok(task): Task = Task.spawn(&allocator, 4096, both, readers) else Err(back):
         close_tasks(back)
         one.close()
         two.close()
-        waiting.close()
-        return
+        match scheduler.close():
+            Ok:
+                return
+            Err(left):
+                unreachable
+    if let Err(back) = scheduler.start(&allocator, task):
+        back.close()
     // Both readers wait; `both` waits on the two of them.
-    let mut reported: U64 = 0
-    let mut finished: U64 = 0
-    match waiting.start(&allocator, task):
-        Ok(started):
-            reported += started.reported
-            finished += started.finished
-        Err(back):
-            back.close()
-    console.print_int(waiting.len())
+    let opening = scheduler.step_ready(&allocator)
+    console.print_int(scheduler.len())
     // The second connection speaks first, then the first; each then finishes.
-    match two.send("abc"):
-        Ok:
-            reported += 0
-        Err(error):
-            console.line("second send failed")
+    if let Err(error) = two.send("abc"):
+        console.line("second send failed")
     two.close()
     // Rounds until the second reader has finished (one or two: a short read may be followed by
     // a "nothing yet" before the end shows); `both` then waits on the first alone.
     let mut rounds: U64 = 0
-    while reported < 3 && rounds < 5:
-        let round = waiting.step_ready(&allocator, &listener)
-        reported += round.reported
-        finished += round.finished
+    while scheduler.reported() < 3 && rounds < 5:
+        let round = scheduler.step_ready(&allocator)
         rounds += 1
-    console.print_int(reported)
-    match one.send("hello"):
-        Ok:
-            reported += 0
-        Err(error):
-            console.line("first send failed")
+    console.print_int(scheduler.reported())
+    if let Err(error) = one.send("hello"):
+        console.line("first send failed")
     one.close()
-    while finished == 0 && rounds < 20:
-        let stepped = waiting.step_ready(&allocator, &listener)
-        reported += stepped.reported
-        finished += stepped.finished
+    while scheduler.finished() == 0 && rounds < 20:
+        let round = scheduler.step_ready(&allocator)
         rounds += 1
-    console.print_int(reported)
-    console.print_int(finished)
-    waiting.close()
+    console.print_int(scheduler.reported())
+    console.print_int(scheduler.finished())
+    match scheduler.close():
+        Ok:
+            return
+        Err(left):
+            unreachable

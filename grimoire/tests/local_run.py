@@ -397,7 +397,7 @@ class LocalRun(unittest.TestCase):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        (self.app / "main.wy").write_text('import console\nimport net\n\nfn main(console: Console<Write>, listener: Listener):\n    while true:\n        if let Ok(connection) = listener.accept():\n            let _ = connection.send("hi\\n")\n            connection.close()\n')
+        (self.app / "main.wy").write_text('import console\nimport net\n\nfn main(console: Console<Write>, listener: Listener):\n    while true:\n        if let Ok(connection) = listener.accept_blocking():\n            let _ = connection.send("hi\\n")\n            connection.close()\n')
         (self.app / "main.packages").unlink()
         (self.app / "main.policy").unlink()
         (self.app / "main.grants.toml").write_text(f'[listen]\nlistener = "127.0.0.1:{port}"\n')

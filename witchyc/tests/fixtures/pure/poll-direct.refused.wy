@@ -1,0 +1,10 @@
+// Refused: a `pure fn` that waits on the host itself.
+import console
+import net
+
+pure fn ready(entries: &mut [U64]) -> U64:
+    return memory.poll(entries)
+
+fn main(console: Console<Write>):
+    let mut entries: [U64; 1] = [0]
+    console.print_int(ready(entries.slice_mut()))

@@ -239,8 +239,10 @@ pub(super) enum HostOp {
     /// The number of a socket's or listener's handle, for a wait entry: a number names, and
     /// can never become, a handle.
     NetHandle,
-    /// Wait until an entry (`handle << 8 | wanted`) is ready; marks each, gives how many.
-    NetPoll,
+    /// `memory.poll(entries)`: the runtime's own wait, until an entry (`handle << 8 | wanted`)
+    /// is ready; marks each, gives how many. It has no receiver: an entry names a socket,
+    /// listener or timer the program already holds, and a number naming none reads as closed.
+    Poll,
     /// The granted listening address a socket was accepted on, written to the slice as
     /// `host:port` (an IPv6 literal in brackets): its length, or 0 for a socket the program
     /// dialled or a slice too short. From the run's grant, never from what the peer sent.
@@ -461,7 +463,6 @@ impl HostOp {
             ("raw_try_send", Host::Socket) => (Self::NetTrySend, Operand::Bytes(false), Out::Number),
             ("raw_try_accept", Host::Listener) => (Self::NetTryAccept, Operand::None, Out::Handle(Host::Socket)),
             ("raw_handle", Host::Socket | Host::Listener) => (Self::NetHandle, Operand::None, Out::Number),
-            ("raw_poll", Host::Listener | Host::Net) => (Self::NetPoll, Operand::Words, Out::Number),
             ("raw_recv", Host::Socket) => (Self::NetRecv, Operand::Bytes(true), Out::Number),
             ("raw_accepted_on", Host::Socket) => (Self::NetAcceptedOn, Operand::Bytes(true), Out::Number),
             ("raw_close", Host::Net | Host::Socket | Host::Group) => (Self::NetClose, Operand::None, Out::Number),

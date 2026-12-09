@@ -314,7 +314,7 @@ fn macos_native_listener_accepts_on_explicit_endpoint() {
         r#"fn main(listener: Listener):
     let entry = listener.raw_handle() * 256 + 1
     let mut entries: [U64; 2] = [entry, 0]
-    let ready = listener.raw_poll(entries.slice_mut())
+    let ready = memory.poll(entries.slice_mut())
     if ready != 1 || entries[0] != entry + 4 || entries[1] != 0:
         return
     let socket = listener.raw_accept()
@@ -374,7 +374,7 @@ fn macos_native_try_accept_reports_would_block_without_a_peer() {
     let timer = clock.raw_timer(due)
     let entry = timer * 256 + 1
     let mut entries: [U64; 2] = [entry, listener.raw_handle() * 256 + 1]
-    let ready = listener.raw_poll(entries.slice_mut())
+    let ready = memory.poll(entries.slice_mut())
     out.print_int(ready)
     out.print_int(entries[0] - entry)
     clock.raw_timer_end(timer)

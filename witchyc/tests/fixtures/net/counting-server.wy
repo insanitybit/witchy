@@ -82,7 +82,7 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
     let mut buffer = room
     let mut serving = true
     while serving:
-        match listener.accept():
+        match listener.accept_blocking():
             Ok(socket):
                 let _ = serve(&mut counts, &allocator, &socket, &mut buffer)
                 socket.close()

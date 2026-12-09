@@ -166,6 +166,10 @@ ended and every buffer is returned before `serve` returns `Served`: commands app
 connections accepted and refused, and requests answered.
 
 `serve` must be called from code that is not a task (`ServeInsideTask`), such as `main`.
+It holds a `Scheduler` of its own ([task groups](wasm-task-groups.md)) and steps it a round
+at a time: the scheduler watches the listener's wait entry (`scheduler.watch`), so a round
+ends when a connection is waiting, and `serve` admits connections and applies commands
+between rounds. The listener is lent to `serve` to accept from, never to the scheduler.
 
 A native process holds 16 streams ([native backend](native-backend.md)), so a native
 server serves at most 16 connections at once whatever `Limits.connections` says. One more

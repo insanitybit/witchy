@@ -45,7 +45,7 @@ import "@httpd"          # or: import "httpd/httpd.wy"
 ...
 let shared = allocator.share()
 let timer = clock.share()
-match run_task(&allocator, &listener, 16384, fn() -> (): answer_within(connection, shared, timer, 50)):
+match runtime.block_on(fn() -> (): answer_within(connection, shared, timer, 50)):
 ```
 
 One list serves the program: a package that imports another by name finds it in the same
@@ -73,7 +73,7 @@ A package imported by name is known by that name, not by where its copy is:
 - **A file belongs to one owner.** The program may not also import a package's file by path
   (`two-owners.refused.wy`). Otherwise import order would decide which policy line governs it.
 
-`run_task` (from `main`) or `race`, `both` and `TaskSet` (inside a task) run a package's work
+A runtime's `block_on` (from `main`) or `race`, `both` and `TaskSet` (inside a task) run a package's work
 (docs/wasm-tasks.md).
 
 ## Holding it to what was reviewed

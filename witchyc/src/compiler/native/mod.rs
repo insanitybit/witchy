@@ -197,6 +197,7 @@ fn compile_checked(
     times.lean_invocations = proofs.invocations;
     times.proof = proofs.measurements;
     let phase = Instant::now();
+    traps::check_pure(&plan)?;
     if let Some(promises) = traps::Promises::prepare(&plan) {
         promises.check(&proved)?;
     }

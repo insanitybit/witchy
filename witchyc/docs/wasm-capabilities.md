@@ -215,7 +215,11 @@ the policies in `tests/fixtures/packages/`, which the fixture runner checks).
 parameter holds one, directly, through a reference, or in a record or sum. Since
 capabilities arrive only as values (a closure holding one counts as holding it), such a
 function can compute and trap, and nothing else; it cannot allocate (that needs an
-`Allocator`). Methods may be `pub pure fn`. Fixtures: `tests/fixtures/pure/`.
+`Allocator`). One effect takes no capability: waiting on the host with `poll`
+(`import net`), which reports on the sockets, listeners and timers the program already
+holds. The compiler follows a pure function's calls and refuses one that reaches it,
+itself or through what it calls (`pure/poll.refused.wy`, `pure/poll-direct.refused.wy`).
+Methods may be `pub pure fn`. Fixtures: `tests/fixtures/pure/`.
 
 Directories and files: `Dir<Read>`, `Dir<Write>`, `File<Read>`, `File<Write>`
 (docs/wasm-files.md).
@@ -229,7 +233,7 @@ source, and `import rand` adds an unbiased `rand.below(n)`. Each is its own
 grant (`--clock`, `--rand`); a program that asks for one the run does not grant
 does not start (`tests/fixtures/host/`). A function that reads the time or draws
 a number has the capability in its parameters, so `wasm-caps` lists it and a
-`pure fn` cannot. Waiting for a time is reading it too: a timer for `listener.poll`
+`pure fn` cannot. Waiting for a time is reading it too: a timer for `poll`
 (`clock.timer(due)`, which `clock.sleep(ms)` uses) is made with the clock, and a poll
 entry naming no timer, socket or listener of the program reads as closed.
 
@@ -297,7 +301,8 @@ never a flag, never a path the engine opens.
 
 **A service accepts its own connections.** `main` takes the `Listener`, never a `Socket`:
 the compiler refuses `main(connection: Socket)` and says to accept from the listener. The
-program runs its accept loop in one instance, `while true:` over `listener.accept()`, each
+program runs its accept loop in one instance: `while true:` over `listener.accept()` in a
+task under a runtime (docs/wasm-tasks.md), or over `listener.accept_blocking()` in `main`, each
 connection served in a function or a task, with its state in memory for as long as it runs.
 The engine has no supervisor: nothing accepts for the program, starts an instance for each
 connection, or gives one connection its own deadline or byte budget (docs/decisions.md,
@@ -324,8 +329,9 @@ the run there). An IPv6 address is `[::1]:8080` in a grant document and to the
 engine, which also takes `::1:8080`, as `wasm-grants` writes it (a flag holds no
 bracket). No second socket can bind the address while the run holds it. A socket
 the listener accepted names the granted authority (`socket.accepted_on`), which is
-what an HTTP server checks a request's `Host` against (docs/wasm-http.md). `listener.accept()` gives the next connection as an ordinary
-`Socket`, or `Err(TimedOut)` when no one connects within two seconds. A
+what an HTTP server checks a request's `Host` against (docs/wasm-http.md). `listener.accept_blocking()` gives the next connection as an ordinary
+`Socket`, or `Err(TimedOut)` when no one connects within two seconds; in a task,
+`listener.accept()` pauses the task until a connection is waiting. A
 `Listener` dials nothing and a `Net` accepts nothing (`net/listener-dial.refused.wy`,
 `net/net-accept.refused.wy`); they share the host's network table, and
 `net_authorize` hands out each only under its own grant. `net/greet-server.wy`

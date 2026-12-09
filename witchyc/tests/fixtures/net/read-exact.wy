@@ -27,7 +27,7 @@ fn check(socket: &Socket, output: &Console<Write>):
 fn main(output: Console<Write>, net: Net, listener: Listener):
     let Ok(sender): Socket = net.connect("127.0.0.1:47620") else Err(reason):
         return
-    let Ok(receiver): Socket = listener.accept() else Err(reason):
+    let Ok(receiver): Socket = listener.accept_blocking() else Err(reason):
         sender.close()
         return
     let sent = sender.send("abcde")

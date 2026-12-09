@@ -238,7 +238,9 @@ def execute(fixture, exe, scratch):
                              env=base, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
         return ('timeout',)
-    return (ran.returncode, ran.stdout, ran.stderr.replace(str(exe).encode(), b'EXE'))
+    # A listener on port 0 is announced on standard error, as the Wasm host announces it.
+    said = b''.join(line for line in ran.stderr.splitlines(keepends=True) if not line.startswith(b'witchy: listening on '))
+    return (ran.returncode, ran.stdout, said.replace(str(exe).encode(), b'EXE'))
 
 def show(result):
     return str(result)[:500]

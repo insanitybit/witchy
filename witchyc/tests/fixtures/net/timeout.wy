@@ -4,6 +4,7 @@
 import console
 import net
 import tasks
+import scheduler
 import vec
 
 type Reader:
@@ -73,7 +74,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     let Ok(near): Socket = net.connect("127.0.0.1:47619") else Err(error):
         console.line("no connection")
         return
-    let Ok(far): Socket = listener.accept() else Err(error):
+    let Ok(far): Socket = listener.accept_blocking() else Err(error):
         near.close()
         return
     let zero: U8 = 0
@@ -81,40 +82,20 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         far.close()
         near.close()
         return
-    let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
+    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 8192) else Err(why):
         far.close()
         buffer.close()
         near.close()
         return
-    let mut waiting = made
-    let mut reported: U64 = 0
-    let mut finished: U64 = 0
-    let job = Limited(Reader(far, buffer), clock.share(), allocator.share())
-    match Task.spawn(&allocator, 8192, limited, job):
-        Ok(task):
-            match waiting.start(&allocator, task):
-                Ok(stepped):
-                    reported += stepped.reported
-                    finished += stepped.finished
-                Err(back):
-                    let mut lost = back
-                    let cancelled = lost.cancel()
-                    lost.close()
-        Err(back):
-            let Limited(reader, given, shared) = back
-            let Reader(socket, bytes) = reader
-            socket.close()
-            bytes.close()
+    let shared = allocator.share()
+    let timer = clock.share()
     let started = clock.now_ms()
-    let mut rounds: U64 = 0
-    while finished == 0 && rounds < 20:
-        let stepped = waiting.step_ready(&allocator, &listener)
-        reported += stepped.reported
-        finished += stepped.finished
-        rounds += 1
-    // The sleeper (task 2) won: 20; the reader was cancelled: 1.
-    console.print_int(reported)
+    match runtime.block_on(fn() -> (): limited(Limited(Reader(far, buffer), timer, shared))):
+        Ok(reported):
+            // The sleeper (task 2) won: 20; the reader was cancelled: 1.
+            console.print_int(reported)
+        Err(why):
+            console.line("failed")
     if clock.now_ms() - started < 2000:
         console.line("gave up after about 40 ms")
-    waiting.close()
     near.close()

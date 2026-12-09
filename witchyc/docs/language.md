@@ -524,7 +524,7 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator):
     let mut counts = Counts(made, 0)     // owned by main, for the whole run
     let mut buffer = room                // one request buffer, reused
     while serving:
-        match listener.accept():
+        match listener.accept_blocking():
             Ok(socket):
                 let _ = serve(&mut counts, &allocator, &socket, &mut buffer)
                 socket.close()
@@ -554,6 +554,6 @@ was only unreadable). Match `NotFound` by name and treat the rest as a failure.
   shown when the run ends unless the launcher streams it; the run's budgets (`--net-bytes`,
   `--deadline-ms`, fuel) are per run, so a long-lived server raises them
   ([wasm-capabilities.md](wasm-capabilities.md)).
-- For one task per connection, with a time limit each, see `examples/echo/tasks.wy` and
-  [design-async.md](design-async.md); `import net` no longer leaves too little room for it.
+- For one task per connection under a runtime (`Runtime.new`, `block_on`, `listener.accept()`
+  in a task), see `examples/echo/tasks.wy` and [wasm-tasks.md](wasm-tasks.md); `import net` no longer leaves too little room for it.
 

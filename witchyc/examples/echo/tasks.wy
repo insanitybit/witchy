@@ -1,25 +1,22 @@
-// A concurrent echo server written as one sequential function per connection: `serve` reads
+// A concurrent echo server written as one sequential function per connection: `echo` reads
 // and writes as if it had the connection to itself, and its task pauses where it would wait.
-// `Waiting` (library/wasm-net.wy) steps the tasks whose sockets are ready (docs/design-async.md,
-// "How a pause works"). It serves `--grant=Load.connections=N` connections, then prints how
-// many bytes it echoed. `scripts/bench-echo-concurrent.py` runs it beside
-// examples/echo/server.wy, the same server written as an event loop.
+// `main` makes a runtime and hands it `serve`, which accepts connections and starts a task
+// for each in a group (docs/wasm-tasks.md). It serves `--grant=Load.connections=N`
+// connections, then prints how many bytes it echoed. `scripts/bench-echo-concurrent.py` runs
+// it beside examples/echo/server.wy, the same server written as an event loop.
 import console
 import net
 import tasks
+import scheduler
+import task_group
 import vec
 
 grantable capability Load:
     connections: U64
 
-// One connection, start to end, with a buffer of its own; it reports how many bytes it echoed.
-fn serve(socket: Socket, made: Vec<U8>) suspends:
+// One connection, start to end, with a buffer of its own: how many bytes it echoed.
+fn echo(socket: Socket, made: Vec<U8>) -> U64 suspends:
     let mut buffer = made
-    // Cancelled before it began (a shutdown): give back what it holds and do nothing else.
-    if first_word() == CANCELLED:
-        socket.close()
-        buffer.close()
-        return
     let mut total: U64 = 0
     let mut more = true
     while more:
@@ -38,56 +35,58 @@ fn serve(socket: Socket, made: Vec<U8>) suspends:
                 more = false
     socket.close()
     buffer.close()
-    report(total)
+    return total
 
-// A task for the next waiting connection, or why there is none.
-fn connection_task(listener: &Listener, allocator: &Allocator) -> Result<Task, U64>:
-    let Ok(socket): Socket = listener.try_accept() else Err(error):
-        return Err(0)
-    let zero: U8 = 0
-    let Ok(buffer): Vec<U8> = Vec.filled(allocator, 16384, zero) else Err(code):
-        socket.close()
-        return Err(code)
-    match Task.spawn(allocator, 4096, fn() -> (): serve(socket, buffer)):
-        Ok(task):
-            return Ok(task)
-        Err(back):
-            back.discard()
-            return Err(1)
+// What the next connection of the group to finish echoed.
+fn finished(group: &mut TaskGroup<U64>) -> U64 suspends:
+    match group.next():
+        Ok(pair):
+            let (handle, ended) = pair
+            match ended:
+                Completed(echoed):
+                    return echoed
+                Unstarted:
+                    return 0
+        Err(why):
+            return 0
 
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load: Load):
-    let Ok(made): Waiting = Waiting.new(&allocator, &listener) else Err(code):
+// Accepts `connections` connections, each echoed by a task of its own, and reports how many
+// bytes they echoed once every one has finished.
+fn serve(listener: Listener, allocator: Allocator, connections: U64) suspends:
+    // A runtime steps 64 tasks at once (`Runtime.new`): this one, and 63 connections.
+    let Ok(made): TaskGroup<U64> = TaskGroup.new(&allocator, 63, 4096) else Err(code):
         return
-    let mut waiting = made
-    let mut finished: U64 = 0
     let mut echoed: U64 = 0
-    let mut serving = true
-    while serving && finished < load.connections:
-        let stepped = waiting.step_ready(&allocator, &listener)
-        serving = stepped.ready
-        finished += stepped.finished
-        echoed += stepped.reported
-        let mut accepting = stepped.connections
-        while accepting:
-            match connection_task(&listener, &allocator):
-                Ok(task):
-                    match waiting.start(&allocator, task):
-                        Ok(started):
-                            finished += started.finished
-                            echoed += started.reported
-                        // No memory to keep a waiting connection: it is cancelled, which
-                        // closes its socket.
-                        Err(unkept):
-                            let mut dropped = unkept
-                            match dropped.cancel():
-                                Ok(reported):
-                                    echoed += reported
-                                Err(token):
-                                    unreachable
-                            dropped.close()
-                Err(code):
-                    accepting = false
-    // Connections still open when the run's deadline comes are cancelled.
-    echoed += waiting.cancel_all(&allocator)
-    console.print_int(echoed)
-    waiting.close()
+    using mut group = made:
+        let mut accepted: U64 = 0
+        while accepted < connections:
+            // At the group's limit, a connection finishes before the next is accepted.
+            if group.len() == group.capacity():
+                echoed += finished(&mut group)
+            // Pauses this task until a connection is waiting; the others go on meanwhile.
+            let Ok(socket): Socket = listener.accept() else Err(error):
+                accepted = connections
+                continue
+            accepted += 1
+            let zero: U8 = 0
+            let Ok(buffer): Vec<U8> = Vec.filled(&allocator, 16384, zero) else Err(code):
+                socket.close()
+                continue
+            if let Err(refused) = group.spawn(fn() -> U64: echo(socket, buffer)):
+                // No memory for its task: the connection is closed.
+                refused.work.discard()
+        while group.len() > 0:
+            echoed += finished(&mut group)
+    report(echoed)
+
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load: Load) -> Result<(), U64>:
+    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
+        return Err(why.code())
+    let own = allocator.share()
+    let connections: U64 = load.connections
+    match runtime.block_on(fn() -> (): serve(listener, own, connections)):
+        Ok(echoed):
+            console.print_int(echoed)
+            return Ok(())
+        Err(why):
+            return Err(why.code())

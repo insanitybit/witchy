@@ -1,5 +1,5 @@
 // Refused: a group's block in `main`. `main` never pauses, and leaving the block drains the
-// group, which may: a group is opened in a task, run with `scheduler.run`.
+// group, which may: a group is opened in a task, run with a runtime's `block_on`.
 import tasks
 import scheduler
 import task_group

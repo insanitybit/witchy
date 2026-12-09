@@ -1,1 +1,1 @@
-run: --listen=127.0.0.1:0 --deadline-ms=3000
+run: --deadline-ms=3000 --fuel=100000000

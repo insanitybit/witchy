@@ -18,7 +18,7 @@ pub fn pause(token: U64) suspends:
     let woke = memory.pause(token)
 
 // Ends this step like `pause`, and returns what the step that continues the task handed it:
-// 0 from `step`, the word given to `resume` otherwise. `Waiting` hands the entry it found
+// 0 from `step`, the word given to `resume` otherwise. A runtime hands the entry it found
 // ready; `cancel` hands CANCELLED, which asks the task to wind down and finish.
 pub fn pause_for(token: U64) -> U64 suspends:
     return memory.pause(token)
@@ -40,7 +40,8 @@ pub fn first_word() -> U64:
     return memory.first_word()
 
 // Tokens from here up are reports: `report(value)` pauses with one, handing `value` to
-// whatever steps the task, which steps it again at once (`Waiting` in library/wasm-net.wy).
+// whatever steps the task, which steps it again at once (a runtime adds them up:
+// library/wasm-scheduler.wy).
 pub let REPORTED = 4611686018427387904
 
 // Hands `value` to the code stepping this task, and continues.
@@ -56,8 +57,8 @@ pub let ALSO = 2305843009213693952
 // (library/wasm-scheduler.wy): `token - SCHEDULER` is the address of the request. Only
 // `memory.ask` pauses with one: any other pause given a token in this class loses bit 60, so
 // no code can name a request by a number of its own. A stepper that is no scheduler leaves
-// the request unanswered and steps the task again: `join`, `first`, `race`, `both`,
-// `TaskSet` and `Waiting` do not hand it up, so a task they step reaches no scheduler.
+// the request unanswered and steps the task again: `join`, `first`, `race`, `both`
+// and `TaskSet` do not hand it up, so a task they step reaches no scheduler.
 pub let SCHEDULER = 3458764513820540928
 
 // A scope's disposer: like `Discard.discard`, but it may pause, because a scope waits for
@@ -75,7 +76,7 @@ fn answers(woke: U64, wait: U64) -> Bool:
 // Runs `tasks` concurrently inside the running task, until every one has finished (up to 32:
 // Err(how many) otherwise, nothing stepped). Each one waits on its own; the running task
 // waits on all of what they wait for, and when it is continued with the entry found ready
-// (as `Waiting` does) only the tasks waiting on it are stepped (all of them after a plain
+// (as a runtime does) only the tasks waiting on it are stepped (all of them after a plain
 // `step`, which says nothing). What they report is reported on; what a task waits for
 // together (a `join` inside it) is handed on as well, and such a task is stepped at every
 // turn. None may have finished already: stepping a finished task traps.

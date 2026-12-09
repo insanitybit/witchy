@@ -1,0 +1,14 @@
+// Refused: waiting on the host is an effect, though it takes no capability. A `pure fn`
+// cannot reach `poll`, itself or through what it calls.
+import console
+import net
+
+fn waited(entries: &mut [U64]) -> U64:
+    return poll(entries)
+
+pure fn ready(entries: &mut [U64]) -> U64:
+    return waited(entries)
+
+fn main(console: Console<Write>):
+    let mut entries: [U64; 1] = [0]
+    console.print_int(ready(entries.slice_mut()))

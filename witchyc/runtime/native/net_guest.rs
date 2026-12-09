@@ -419,7 +419,19 @@ unsafe fn socket_poll(
             .saturating_sub(witchy_clock_now_ms(CLOCK))
             .min(timeout.into()) as u32;
     }
-    if (has_socket || soonest.is_some())
+    if channel < 0 {
+        // No broker, so no socket: `memory.poll` in a program with no network
+        // waits here, and only for a timer.
+        if has_socket {
+            socket_trap();
+        }
+        if soonest.is_some() && timeout != 0 {
+            super::sys::nanosleep(&super::sys::Timespec {
+                seconds: i64::from(timeout / 1000),
+                nanos: i64::from(timeout % 1000) * 1_000_000,
+            });
+        }
+    } else if (has_socket || soonest.is_some())
         && super::broker_transport::witchy_net_poll(channel, &mut request, timeout) < 0
     {
         socket_trap();
@@ -624,6 +636,14 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
         listener,
         port,
     } = NETWORK.get();
+    // `memory.poll`: the runtime's wait, with no grant to show. Its entries name
+    // only what the tables here hold, so it reaches nothing the program lacks.
+    if op == 19 {
+        if handle != 0 {
+            socket_trap();
+        }
+        return unsafe { socket_poll(channel, listener.is_some(), operand as *mut u64, count, 0) };
+    }
     if channel < 0 || endpoint_count > ENDPOINT_LIMIT {
         socket_trap();
     }
@@ -672,12 +692,11 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
         }
         9 | 11 if listener_grant => return socket_open(channel, op, 0),
         9 | 11 => socket_trap(),
-        14 | 18 => {
-            if (op == 14 && !(net || listener_grant)) || (op == 18 && handle == 0) {
+        18 => {
+            if handle == 0 {
                 socket_trap();
             }
-            let group = if op == 18 { handle } else { 0 };
-            return unsafe { socket_poll(channel, listening, operand as *mut u64, count, group) };
+            return unsafe { socket_poll(channel, listening, operand as *mut u64, count, handle) };
         }
         15 if !(net || listener_grant) => socket_trap(),
         15..=17 => return socket_group(op, handle, operand),
