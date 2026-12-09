@@ -1,0 +1,8 @@
+// Refused: a method of an impl of a trait the other file does not offer. The message names the
+// method with its impl, since the type has two impls of the trait.
+import console
+import "parts/clamps.wy"
+
+fn main(console: Console<Write>):
+    let top = limit(10)
+    console.print_int(top.clamp(15))

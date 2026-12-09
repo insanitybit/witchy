@@ -276,6 +276,8 @@ fn given_outputs(trait_name: &str, declared: &Trait, outputs: &[(String, a::Type
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     program.key_roots = super::key_law::check(&program)?;
     if !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) { return Ok(program); }
+    // Where each type is declared: an impl `derive` wrote there carries the declaration's place.
+    let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
     let mut traits: BTreeMap<String, Trait> = BTreeMap::new();
     for declaration in &program.declarations {
         let a::Declaration::Trait { name, generics, outputs, methods, span } = declaration else { continue; };
@@ -408,7 +410,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     program.implements.push(a::Implements {
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),
                         number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), declared.outputs.iter().any(|o| o.name == *output && o.borrowed))).collect(), projections: projections.clone(),
-                        bounds: bounds.clone(), module: file(&methods, &span), at: span.start, parameters: generics.clone(), any: any.clone(),
+                        bounds: bounds.clone(), module: file(&methods, &span), at: span.start, derived: declared_at.contains(&span.start), parameters: generics.clone(), any: any.clone(),
                     });
                     for (method, _) in &mut methods { method.projections = projections.clone(); }
                 }

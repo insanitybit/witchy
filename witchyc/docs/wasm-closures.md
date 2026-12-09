@@ -152,6 +152,14 @@ of a plain function whose signature names a number, Bool or F64: `closures/captu
   Serving<C, X>` (`closures/callable-generic.wy`; [traits](wasm-traits.md), "An impl with
   type parameters of its own").
 
+A closure's body is the value it returns. One that lends an owner with no name
+(`fn() -> U64: fill(lent, 3).len() + 2`) works the value out first and disposes of the
+owner before it returns, as a `return` in a function does
+([wasm-references.md](wasm-references.md#borrowing-a-value-that-has-no-name);
+`borrowed/temporary-leaves.wy`). A closure has no `Discard` yet: one that took over an
+owner is run once (`once fn`), and a record that holds a closure is not ended by a
+`discard` bounded `F: Discard` (`discard/own-unmet.refused.wy`).
+
 ## Closures in generic functions
 
 ```
@@ -194,8 +202,11 @@ methods.
   that instance's own `call_once` (`closures/generic-task.wy`).
 - A function that returns a closure naming its type parameters returns that closure's
   record applied to them.
-- A parameter of a function type (`f: fn(U64) -> U64`) or an `impl Trait` parameter is
-  not captured by a closure.
+- A parameter lent as a function type (`g: &fn(U64) -> U64`) is captured as any shared
+  reference is: the closure is generic over that parameter's hidden type, and holds a
+  reference, so it is given where `F: Borrowed` is asked (`closures/captures-callable.wy`,
+  `captures-callable-not-borrowed.refused.wy`). One taken by value (`f: fn(U64) -> U64`)
+  or an `impl Trait` parameter is not captured by a closure.
 
 Fixtures: `closures/generic-once.wy`, `generic-reusable.wy`, `generic-method.wy`,
 `generic-nested.wy`, `generic-task.wy`, `generic-returned.wy`, `borrowed-tasks/generic.wy`;

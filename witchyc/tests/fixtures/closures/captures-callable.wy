@@ -1,0 +1,15 @@
+// A closure that captures a callable parameter of the function it is written in (`g: &fn`): its record is generic over that parameter's hidden type, as over a named one.
+// ("unexpected character" in a library file before.)
+import console
+
+fn apply<F: Borrowed + fn(U64) -> U64>(g: F, n: U64) -> U64:
+    return g(n)
+
+fn twice(g: &fn(U64) -> U64, n: U64) -> U64:
+    let again = fn(m: U64) -> U64: g(g(m))
+    return apply(again, n)
+
+fn main(console: Console<Write>):
+    let step: U64 = 3
+    let add = fn(n: U64) -> U64: n + step
+    console.print_int(twice(&add, 10))

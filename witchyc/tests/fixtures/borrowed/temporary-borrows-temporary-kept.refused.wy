@@ -1,0 +1,49 @@
+// Refused: a reference from past a value with no name that borrows another value with no name
+// would outlive what it points into.
+import console
+import vec
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    console: &Console<Write>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own, console) = self
+        console.print_int(first(seen) + own.len())
+        own.close()
+
+impl Both:
+    fn len(self: &Both) -> U64:
+        return self.own.len()
+    fn head(self: &Both) -> &U64:
+        borrows from past self
+        let seen = (*self).seen
+        return same(seen)
+    fn mine(self: &Both) -> &U64:
+        return same(&self.own)
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn both(seen: &Vec<U64>, allocator: &Allocator, console: &Console<Write>) -> Both:
+    return Both(seen, fill(allocator, 20), console)
+
+fn same(a: &Vec<U64>) -> &U64:
+    return &a[0]
+
+fn first(v: &Vec<U64>) -> U64:
+    match v.at(0):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let h = both(&fill(&allocator, 10), &allocator, &console).head()
+    console.print_int(*h)
+

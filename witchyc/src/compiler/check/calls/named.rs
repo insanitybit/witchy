@@ -202,6 +202,18 @@ impl Checker<'_> {
         // that holds one keeps everything.
         if self.layouts.lends(result) && !unsaid && !self.layouts.lends_unique(result) {
             for index in sig.past.iter().copied() {
+                // A value with no name lent where it is made (`make(&v).head()`): the loan on
+                // the value itself is the whole local's, and ends as a named view's does; what
+                // the value borrows was lent as it was made, and stays with the result.
+                if let (Ty::Borrow { mutable: false, .. }, Value::Stored(place, _)) = (args[index].ty, &args[index].kind) && !place.pointer && place.projections.is_empty() {
+                    let root = place.identity;
+                    if let Some(at) = self.carried[mark..].iter().position(|kept| *kept == root) {
+                        self.carried.remove(mark + at);
+                        self.release(std::slice::from_ref(&root));
+                        if let Some(at) = borrowed[index].iter().position(|taken| *taken == root) { borrowed[index].remove(at); }
+                    }
+                    continue;
+                }
                 let (Ty::Borrow { mutable, .. }, Value::Address(place)) = (args[index].ty, &args[index].kind) else { continue };
                 if place.pointer && place.root >= self.parameters { continue; }
                 // (A whole view lent on through a reference parameter took the same loan, `places.rs`.)

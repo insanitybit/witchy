@@ -1,0 +1,15 @@
+// Refused by the policy beside it: generic code calls a trait method with `Self` a tuple, which
+// runs the method of an impl for every type, and that reads text with no check in a file the
+// policy forbids it.
+import console
+import vec
+import "parts/speak_unchecked.wy"
+
+fn drive<T: Any + Echo>(t: &T, buffer: &Vec<U8>, text: &str) -> U64:
+    return t.echo(buffer, text)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = (1, 2)
+    let buffer: Vec<U8> = Vec.new()
+    console.print_int(drive(&v, &buffer, "hello"))
+    buffer.close()

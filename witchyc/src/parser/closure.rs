@@ -19,7 +19,7 @@
 //! In this first version arguments, results and captures are numbers or Bools, as in
 //! generators: a closure holds no owner, reference or capability, so nothing can escape a
 //! loan through one. A captured variable is a parameter or a `let`/`let mut` with a type.
-use super::{generator::scalar, lex, Kind, Parser};
+use super::{generator::scalar, Kind, Parser};
 use crate::{ast::{Declaration, Expr, Expression, Statement, Type}, diagnostic::Diagnostic};
 
 /// The type `fn(A) -> R` as parsed, before a parameter of it is made generic.
@@ -182,6 +182,9 @@ impl Parser {
                     generics.push(generic.clone());
                     any.push(false);
                     bounds.push(vec![Type::Named(trait_name(parts.len() - 1), parts.clone()).render()]);
+                    // In scope in the body: a closure written there that captures this parameter is generic over it.
+                    self.generic_scope.push(generic.clone());
+                    self.generic_bounds.push((generic.clone(), *any.last().expect("just pushed"), bounds.last().expect("just pushed").clone()));
                     self.call_arities.insert(parts.len() - 1);
                     *ty = Type::Named(generic, Vec::new());
                     names.push(name.clone());
@@ -196,6 +199,9 @@ impl Parser {
                     generics.push(generic.clone());
                     any.push(true);
                     bounds.push(vec![Type::Named(trait_name(parts.len() - 1), parts.clone()).render()]);
+                    // In scope in the body: a closure written there that captures this parameter is generic over it.
+                    self.generic_scope.push(generic.clone());
+                    self.generic_bounds.push((generic.clone(), *any.last().expect("just pushed"), bounds.last().expect("just pushed").clone()));
                     self.call_arities.insert(parts.len() - 1);
                     *ty = Type::Borrow { mutable: false, inner: Box::new(Type::Named(generic, Vec::new())) };
                     names.push(name.clone());
@@ -213,6 +219,9 @@ impl Parser {
                     generics.push(generic.clone());
                     any.push(true);
                     bounds.push(vec![Type::Named(once_trait_name(parts.len() - 1), parts.clone()).render()]);
+                    // In scope in the body: a closure written there that captures this parameter is generic over it.
+                    self.generic_scope.push(generic.clone());
+                    self.generic_bounds.push((generic.clone(), *any.last().expect("just pushed"), bounds.last().expect("just pushed").clone()));
                     self.call_arities.insert(ONCE - (parts.len() - 1));
                     *ty = Type::Named(generic, Vec::new());
                 }
@@ -321,7 +330,7 @@ impl Parser {
         for (name, ty) in &captures { text.push_str(&format!("        let {name}: {} = (*self).{name}\n", ty.render())); }
         // A placeholder the body replaces (a block's statements take its place).
         text.push_str("        return witchy_body\n");
-        let mut tokens = lex(&text)?;
+        let mut tokens = super::lex_written(&text)?;
         for token in &mut tokens {
             // An error in what is written here is reported at the closure, in its own file.
             token.span = at.clone();
@@ -407,7 +416,7 @@ impl Parser {
         // has). One with neither is refused (`once-no-discard.refused.wy`).
         text.push_str(&format!("    fn discard(self: {this}):\n"));
         text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
-        let mut tokens = lex(&text)?;
+        let mut tokens = super::lex_written(&text)?;
         for token in &mut tokens {
             token.span = at.clone();
             if let Kind::Name(name) = &mut token.kind && name == "WitchyClosure" { *name = record.clone(); }
@@ -461,7 +470,7 @@ pub(super) fn call_traits(arities: &std::collections::BTreeSet<usize>, modules: 
             let arguments: String = names.iter().enumerate().map(|(i, t)| format!(", a{i}: {t}")).collect();
             let start = if count == 0 { "    fn start_task(self: Self) suspends\n" } else { "" };
             let text = format!("pub trait WitchyOnce{count}<{generics}>:\n    fn call_once(self: Self{arguments}) -> WitchyResult suspends\n    fn discard(self: Self)\n{start}");
-            out.push(Parser::written(lex(&text)?, modules).declaration()?);
+            out.push(Parser::written(super::lex_written(&text)?, modules).declaration()?);
             continue;
         }
         let names: Vec<String> = (0..arity).map(|i| format!("WitchyArgument{i}")).collect();
@@ -470,7 +479,7 @@ pub(super) fn call_traits(arities: &std::collections::BTreeSet<usize>, modules: 
         // `suspends`: a closure may pause its task; a caller's effect follows the closure it is
         // given (docs/design-async.md).
         let text = format!("pub trait WitchyCall<{generics}>:\n    fn call(self: &Self{}) -> WitchyResult suspends\n", arguments.concat());
-        let mut tokens = lex(&text)?;
+        let mut tokens = super::lex_written(&text)?;
         for token in &mut tokens { if let Kind::Name(name) = &mut token.kind && name == "WitchyCall" { *name = trait_name(arity); } }
         out.push(Parser::written(tokens, modules).declaration()?);
     }

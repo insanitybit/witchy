@@ -75,6 +75,16 @@ impl Impls {
         }
         self.by_trait.entry(entry.trait_name.clone()).or_default().entry(filed).or_default().push(entry);
     }
+    /// Files a type's impls under another name, as its record was renamed (a closure, for a report).
+    pub fn rename_owner(&mut self, old: &str, new: &str) {
+        for types in self.by_trait.values_mut() {
+            if let Some(mut impls) = types.remove(old) {
+                for entry in &mut impls { entry.owner = new.to_string(); }
+                types.entry(new.to_string()).or_default().extend(impls);
+            }
+        }
+        if let Some(traits) = self.found_by_trait.remove(old) { self.found_by_trait.insert(new.to_string(), traits); }
+    }
     pub fn all(&self) -> impl Iterator<Item = &Impl> { self.by_trait.values().flat_map(|types| types.values().flatten()) }
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Impl> { self.by_trait.values_mut().flat_map(|types| types.values_mut().flatten()) }
     /// The impls of a trait, each list one type's (or, under `#`, those for every type).

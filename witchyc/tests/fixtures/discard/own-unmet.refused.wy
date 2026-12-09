@@ -1,0 +1,17 @@
+// Refused: a type's own `discard` does not hold for this type argument (a closure has no
+// `Discard`), and nothing ends the value in its place.
+import console
+
+type Guard<F>:
+    work: F
+    out: Console<Write>
+
+impl<F: Any + Discard> Discard for Guard<F>:
+    fn discard(self: Guard<F>):
+        let Guard(work, out) = self
+        out.print_int(7)
+        work.discard()
+
+fn main(console: Console<Write>):
+    let n: U64 = 3
+    let guard = Guard(fn(x: U64) -> U64: x + n, console)

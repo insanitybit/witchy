@@ -1,0 +1,11 @@
+// Refused by the policy beside it: generic code calls a trait method with `Self` a tuple, which
+// runs the method of an impl for every type in a file the policy allows nothing.
+import console
+import "parts/speak_any.wy"
+
+fn drive<T: Any + Speak>(t: &T, c: &Console<Write>):
+    t.speak(c)
+
+fn main(console: Console<Write>):
+    let v = (1, 2)
+    drive(&v, &console)

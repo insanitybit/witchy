@@ -621,7 +621,10 @@ fn checked_bundle(source: &str, parts: &[files::Part]) -> Result<(logical_body::
             f.name = format!("Closure#{line}.{method}");
         }
     }
-    for (old, new) in records { logical.types.rename_record(&old, &new); }
+    // And its impls, which are found by the record's name: the closure's own `call` holds what
+    // the type parameters of the function it is written in are given (until 2026-12-09 the
+    // impls kept the old name, and a closure generic over such a parameter reported nothing).
+    for (old, new) in records { logical.types.rename_record(&old, &new); logical.impls.rename_owner(&old, &new); }
     Ok((logical, main_parameters))
 }
 

@@ -1,0 +1,45 @@
+// Refused: a sum that owns and borrows is moved, so its type parameter says `Any` too.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn first_of(items: &Vec<U64>) -> Option<&U64>:
+    match items.at(0):
+        Ok(n):
+            return Some(n)
+        Err(e):
+            return None
+
+fn value(found: Option<&U64>) -> U64:
+    match found:
+        Some(n):
+            return *n
+        None:
+            return 999
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+fn same<T: Borrowed>(x: T) -> T:
+    return x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5, 40)
+    let held: Option<Both> = Some(Both(&numbers, filled(&allocator, 2, 1)))
+    let again = same(held)
+    numbers.close()

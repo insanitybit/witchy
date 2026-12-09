@@ -1,0 +1,9 @@
+// An impl for every type, a reference or a slice too: its method prints, whatever `Self` is.
+import console
+
+pub trait Say:
+    fn say(self: Self, c: &Console<Write>)
+
+impl<K: Borrowed> Say for K:
+    fn say(self: K, c: &Console<Write>):
+        c.print_int(77)

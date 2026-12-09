@@ -103,9 +103,31 @@ the statement that made it ends, as a scope's end disposes of a name. Three rule
 - The owner is made on every path of its statement and disposed of once. So it is refused
   in the right side of `&&` and `||`, which runs on one path
   (`temporary-right-of-and.refused.wy`), in the condition of a `while`, which runs each
-  time round (`temporary-in-while.refused.wy`), and where a `return`, a `?`, a `break` or
-  a `continue` leaves before the statement ends (`temporary-left-by-*.refused.wy`). In a
-  loop body it is disposed of each time round (`temporary-in-loop.wy`).
+  time round (`temporary-in-while.refused.wy`), and where a `?`, or a `return`, `break` or
+  `continue` in a block the statement holds, leaves before the statement ends
+  (`temporary-left-by-*.refused.wy`). In a loop body it is disposed of each time round
+  (`temporary-in-loop.wy`).
+
+Two forms are worked out first, so that control leaves after the owner is disposed of:
+
+- `return make().len()`: the value a `return` gives, when the function's result holds no
+  reference. It is a statement of its own, whose end disposes of the owner; then the
+  function returns. A closure's body is such a `return`.
+- `if make().len() > n: break`: the condition of an `if` whose blocks hold a `return`, a
+  `break` or a `continue`. The owner is disposed of before the blocks run.
+
+Both only where the words themselves lend a value with no name (`&make()`, a method called
+on what a call gave); any other statement is as written (`borrowed/temporary-leaves.wy`,
+`references/temporary-left-by-break.wy`; a result that borrows stays refused,
+`borrowed/temporary-leaves-borrowed.refused.wy`).
+
+One owner with no name may borrow another (`both(&fill(&allocator, 10)).len()`): the
+statement's end disposes of them last made first, so the borrower's `discard` reads what it
+borrows while that is still held. A name that would keep either is refused as above
+(`borrowed/temporary-borrows-temporary*.wy`). A method that says `borrows from past self`
+gives, on a receiver with no name, a result that keeps only what the receiver borrowed
+from named values: `let h = both(&numbers).head()` (`borrowed/temporary-past-*.refused.wy`
+for the edges).
 
 ## Checked and trusted
 

@@ -1,0 +1,29 @@
+// Refused: a derived wrapper around a value that owns and borrows keeps the source lent to
+// where its scope ends.
+import console
+import vec
+
+type Wrap<T> derive(Discard):
+    inner: T
+    tag: U64
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own) = self
+        own.close()
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5)
+    let wrapped = Wrap(Both(&numbers, filled(&allocator, 1)), 3)
+    console.print_int(wrapped.tag)
+    numbers.close()

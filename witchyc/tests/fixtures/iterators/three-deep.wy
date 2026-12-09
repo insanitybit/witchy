@@ -1,0 +1,23 @@
+// Three adapters deep: `map` over `filter` over `map`, in a `for` and stepped by hand; each
+// closure holds a number of its own.
+import iter
+import console
+
+fn main(console: Console<Write>):
+    let base: U64 = 10
+    let low: U64 = 11
+    let mut sum: U64 = 0
+    for x in map(filter(map(0..6, fn(n: U64) -> U64: n + base), fn(n: U64) -> Bool: n > low), fn(n: U64) -> U64: n * 2):
+        console.print_int(x)
+        sum += x
+    console.print_int(sum)
+    let mut stepped = map(filter(map(0..=3, fn(n: U64) -> U64: n * n), fn(n: U64) -> Bool: n != 1), fn(n: U64) -> U64: n + base)
+    match stepped.next():
+        Some(first):
+            console.print_int(first)
+        None:
+            console.print_int(999)
+    let mut rest: U64 = 0
+    for x in stepped:
+        rest += x
+    console.print_int(rest)

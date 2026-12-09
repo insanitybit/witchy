@@ -1,0 +1,30 @@
+// A type that is moved, with a `discard` of its own that does more than take the value apart:
+// the end of its scope runs that `discard`, though everything the value holds (a reference, a
+// capability) would end by doing nothing. (Until 2026-12-09 it was never run.)
+import console
+import vec
+
+type Both:
+    seen: &Vec<U64>
+    out: Console<Write>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, out) = self
+        match seen.at(0):
+            Ok(n):
+                out.print_int(*n)
+            Err(e):
+                out.print_int(999)
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5, 40)
+    if true:
+        let b = Both(&numbers, console)
+    numbers.close()

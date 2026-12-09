@@ -1,0 +1,4 @@
+# What policy-blanket-tuple.refused.wy may use: the imported file is allowed nothing.
+<standard>/: nothing
+parts/speak_any.wy: nothing
+policy-blanket-tuple.refused.wy: Console<Write> ; no unchecked

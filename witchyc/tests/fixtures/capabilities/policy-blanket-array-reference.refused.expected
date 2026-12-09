@@ -1,0 +1,1 @@
+parts/speak_borrowed.wy can use Console<Write>, which the policy does not allow

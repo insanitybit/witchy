@@ -8,11 +8,13 @@ fn number(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, arguments) if arguments.is_empty() && matches!(name.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64"))
 }
 
-pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)], traits: &[String]) -> String {
+/// `plain`: the type states no invariant (one that does holds no reference: no proof reads it).
+pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)], traits: &[String], plain: bool) -> String {
     let mut out = String::new();
     let head = applied(name, generics);
     for derived in traits {
-        let bounds = bounded(generics, derived);
+        let whole = if plain { held_whole(generics, fields.iter().map(|(_, ty)| ty)) } else { vec![false; generics.len()] };
+        let bounds = bounded(generics, derived, &whole);
         match derived.as_str() {
             // Equal when every field is: `==` on a value that is not a number is `eq`.
             "Eq" => {
@@ -83,7 +85,7 @@ pub(super) fn shape_discard(labels: &[String]) -> Option<String> {
         (format!(".{{{}}}", labels.iter().zip(&generics).map(|(label, g)| format!("{label}: {g}")).collect::<Vec<_>>().join(", ")),
          format!(".{{{}}}", labels.iter().zip(&names).map(|(label, n)| format!("{label}: {n}")).collect::<Vec<_>>().join(", ")))
     };
-    Some(discard(&bounded(&generics, "Discard"), &head, &opening, &names))
+    Some(discard(&bounded(&generics, "Discard", &vec![true; generics.len()]), &head, &opening, &names))
 }
 
 /// The same traits for a sum type: a `match` on the variant, then each value it holds through its
@@ -103,7 +105,7 @@ pub(super) fn sum_source(name: &str, generics: &[String], variants: &[(String, O
     };
     let mut out = String::new();
     for derived in traits {
-        let bounds = bounded(generics, derived);
+        let bounds = bounded(generics, derived, &held_whole(generics, held.iter().flat_map(|(_, values)| values)));
         match derived.as_str() {
             "Eq" => {
                 out += &format!("impl{bounds} Eq for {head}:\n    fn eq(self: &{head}, other: &{head}) -> Bool:\n        match self:\n");
@@ -162,6 +164,17 @@ fn applied(name: &str, generics: &[String]) -> String {
 /// `<T: Any + Eq, U: Any + Eq>`: each type parameter has the trait derived, as each field must,
 /// and may be an owner (`Pair<String>`): the derived bodies reach a `T` only through a reference,
 /// or move it out once (`Discard`), so nothing copies one.
-fn bounded(generics: &[String], derived: &str) -> String {
-    if generics.is_empty() { String::new() } else { format!("<{}>", generics.iter().map(|g| format!("{g}: Any + {derived}")).collect::<Vec<_>>().join(", ")) }
+/// `Discard` takes a value that holds a reference too (`T: Any + Borrowed + Discard`) for each
+/// type parameter the type holds only whole (`whole`): the derived `discard` opens the value and
+/// discards each part, which is what a `Borrowed` value allows, and a `Wrap<T>` so derived holds
+/// a value that owns and borrows. A parameter named inside another type (`all: Vec<T>`) stays
+/// a stored value's.
+fn bounded(generics: &[String], derived: &str, whole: &[bool]) -> String {
+    if generics.is_empty() { return String::new(); }
+    format!("<{}>", generics.iter().zip(whole).map(|(g, whole)| if derived == "Discard" && *whole { format!("{g}: Any + Borrowed + {derived}") } else { format!("{g}: Any + {derived}") }).collect::<Vec<_>>().join(", "))
+}
+/// For each type parameter, whether every field that names it is of that type exactly.
+fn held_whole<'a>(generics: &[String], fields: impl Iterator<Item = &'a Type> + Clone) -> Vec<bool> {
+    fn names(ty: &Type, parameter: &str) -> bool { format!("{ty:?}").contains(&format!("Named({parameter:?}")) }
+    generics.iter().map(|g| fields.clone().all(|ty| matches!(ty, Type::Named(name, arguments) if name == g && arguments.is_empty()) || !names(ty, g))).collect()
 }

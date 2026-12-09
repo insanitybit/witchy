@@ -1,0 +1,17 @@
+// Refused: the element walked is lent for the whole loop, so its container is not changed in
+// the body.
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64, from: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, from + index)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut grid: Vec<Vec<U64>> = Vec.new()
+    let _ = grid.push_mut(&allocator, filled(&allocator, 3, 1))
+    for x in &grid[0]:
+        let _ = grid.push_mut(&allocator, filled(&allocator, 1, *x))
+    grid.discard()

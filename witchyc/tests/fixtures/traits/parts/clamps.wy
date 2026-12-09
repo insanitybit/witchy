@@ -1,0 +1,20 @@
+// A type offered with `pub`, and a trait with a type parameter that is not: the methods of the
+// type's impls of it are this file's own.
+pub type Limit:
+    most: U64
+
+trait Clamp<T>:
+    fn clamp(self: &Self, value: T) -> T
+
+impl Clamp<U64> for Limit:
+    fn clamp(self: &Limit, value: U64) -> U64:
+        if value > self.most:
+            return self.most
+        return value
+
+impl Clamp<Bool> for Limit:
+    fn clamp(self: &Limit, value: Bool) -> Bool:
+        return value && self.most > 0
+
+pub fn limit(most: U64) -> Limit:
+    return Limit(most)

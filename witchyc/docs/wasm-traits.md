@@ -109,6 +109,10 @@ and a trap's report name such a method with its impl, `Limit.clamp (impl Clamp<B
 Limit)` (`diagnostic::source_spelling`, `Plan::instance_name`); the machine-read check and
 measure reports keep the compiler's own names, as they do for closures and private types.
 
+Such a method is as private as its trait: a file that does not reach the trait calls none of
+its impls' methods, as `value.method()` or as `Type.method(value)`, whether the type has one
+impl of it or several (`traits/private-impl-method.refused.wy`).
+
 The suspension check reads the trait's arguments too (`src/compiler/effects.rs`): of two
 impls where one may pause, a `nosuspend` bound or block refuses the call whose arguments
 name that one and takes the other (`effects/impl-arguments*.wy`). Where an argument is
@@ -216,6 +220,31 @@ of `Self.Item` itself, since a pure method in a clause takes only its receiver.
 
 Fixtures: `traits/associated-type*.wy`, `traits/associated-constant.refused.wy`,
 `traits/contract-associated-type*.wy`.
+
+## `borrows` clauses on a trait's method
+
+```
+trait Source:
+    type Item: Borrowed
+    fn pull(self: &mut Self) -> Option<Self.Item>:
+        borrows Some from past self
+```
+
+A trait's method may say what its result borrows from, with the clauses a function has
+([wasm-references.md](wasm-references.md)): `borrows from p`, `borrows Variant from p`,
+`borrows from past p`. The clauses are every impl's:
+
+- each impl's body is held to them, under the names that impl gives its parameters, and
+  writes none of its own ("the trait says what this method's result borrows from, for
+  every implementation: write no `borrows` clause here");
+- a caller through the trait (`T: Source`, `source.pull()`) reads the trait's: an argument
+  the clauses leave out is free when the call returns, and one named `from past` is lent
+  only as far as what it borrows;
+- a method with no clause is read by its types, as any function is. `Iterator.next` has
+  none, since an iterator may own what it gives: an item of a generic `I: Iterator` keeps
+  the iterator lent.
+
+Fixtures: `traits/borrows-clause.wy`, `borrows-past.wy`, and `borrows-*.refused.wy`.
 
 ## Methods without a receiver: `T.zero()`
 

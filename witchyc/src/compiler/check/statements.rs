@@ -9,6 +9,34 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DropWay { Nothing, Discard, Fields, Variants, Cannot }
 
+/// Whether an expression's own words lend a value with no name: `&make()`, or a method
+/// called on what a call gave (`make().len()`).
+fn lends_unnamed(value: &a::Expr) -> bool {
+    let mut found = false;
+    value.clone().visit_mut(&mut |e| {
+        match &e.kind {
+            a::Expression::Unary("&", inner) if matches!(inner.kind, a::Expression::Call(..)) => found = true,
+            a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(receiver, _) if matches!(receiver.kind, a::Expression::Call(..))) => found = true,
+            _ => {}
+        }
+        found
+    });
+    found
+}
+/// Whether control may leave these statements for outside them: a `return`, or a `break` or
+/// `continue` of a loop that holds them.
+fn leaves(body: &[a::Statement], looped: bool) -> bool {
+    body.iter().any(|statement| match statement {
+        a::Statement::Return(_) => true,
+        a::Statement::Break | a::Statement::Continue => !looped,
+        a::Statement::If { yes, no, .. } => leaves(yes, looped) || leaves(no, looped),
+        a::Statement::While { body, .. } | a::Statement::For { body, .. } => leaves(body, true),
+        a::Statement::Match { arms, .. } => arms.iter().any(|arm| leaves(&arm.body, looped)),
+        a::Statement::Guard { failure, .. } => leaves(&failure.body, looped),
+        a::Statement::Using { body, .. } | a::Statement::Block(body) => leaves(body, looped),
+        _ => false,
+    })
+}
 impl Checker<'_> {
     /// Records the disposal call of each `using` name in an expanded block.
     pub(super) fn note_disposers(&mut self, body: &[a::Statement]) {
@@ -65,18 +93,24 @@ impl Checker<'_> {
         let p = self.layouts.properties(ty);
         if p.copy || p.implicit_discard { return DropWay::Nothing; }
         if self.satisfies(ty, "Discard", &[]).is_ok() { return DropWay::Discard; }
+        // A type with a `discard` written for it, which does not hold for these type
+        // arguments: nothing else ends it in that one's place.
+        if self.layouts.nominal(ty).is_some_and(|name| self.layouts.own_discard.contains(name)) { return DropWay::Cannot; }
         if depth >= 6 { return DropWay::Cannot; }
         // A sum is disposed of by the variant it holds.
         if let Some(arms) = self.layouts.sum(ty).filter(|sum| !sum.anonymous).map(|sum| sum.arms.clone()) {
             return if arms.into_iter().all(|arm| arm == Ty::Unit || self.drop_way(arm, depth + 1) != DropWay::Cannot) { DropWay::Variants } else { DropWay::Cannot };
         }
-        if self.layouts.record_name(ty).is_none() || self.layouts.is_anonymous(ty) { return DropWay::Cannot; }
+        if self.layouts.record_name(ty).is_none() { return DropWay::Cannot; }
+        // A tuple or an anonymous record whose fields have no `Discard` of their own to ask a
+        // type parameter for (one that holds a capability beside what it owns) is its fields.
+        let anonymous = self.layouts.is_anonymous(ty);
         // A type another file seals, or one with an invariant, is taken apart only by its own
         // file under a proof: it says how it is discarded itself. Asked without `unsealed`,
         // which notes that the function owes a proof.
         // A generator's record is its arguments and counters, whichever file's `gen fn` made
         // it: disposed of as what it holds is, wherever it ends.
-        if (!self.sealed_reach(ty) && !self.layouts.generator(ty)) || self.layouts.invariants(ty).is_some() { return DropWay::Cannot; }
+        if !anonymous && ((!self.sealed_reach(ty) && !self.layouts.generator(ty)) || self.layouts.invariants(ty).is_some()) { return DropWay::Cannot; }
         let fields: Vec<Ty> = self.layouts.get(ty).map(|record| record.fields.iter().map(|field| field.ty).collect()).unwrap_or_default();
         if fields.into_iter().all(|field| self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
     }
@@ -157,6 +191,36 @@ impl Checker<'_> {
         for (index, stmt) in body.iter().enumerate() {
             if index < skip { continue; }
             let temporaries = self.temporaries.len();
+            // `return make().len()`, `if make().len() > n: break`: a value with no name that owns
+            // something is disposed of where its statement ends, and control would leave before
+            // that. The value (one that holds no reference, so it borrows nothing of the
+            // temporary) is worked out first, in a statement of its own, whose end disposes of
+            // the temporary; then control leaves. Only where the value's own words lend a value
+            // with no name, and only where control leaves: any other statement is as written.
+            if !self.modelled() && !self.hoisting {
+                let hidden = |value: &a::Expr| format!("?leave{}.{}", value.span.start, value.span.end);
+                let named = |value: &a::Expr| a::Expr { kind: a::Expression::Name(hidden(value)), span: value.span.clone() };
+                let ordered = match stmt {
+                    a::Statement::Return(Some(value)) if !self.layouts.lends(self.result) && lends_unnamed(value) => Some(vec![
+                        a::Statement::Bind { mutable: false, name: hidden(value), ty: Some(self.written_result.clone()), value: value.clone(), proof: None },
+                        a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(named(value))), span: value.span.clone() }))]),
+                    a::Statement::If { condition, yes, no } if lends_unnamed(condition) && (leaves(yes, false) || leaves(no, false)) => Some(vec![
+                        a::Statement::Bind { mutable: false, name: hidden(condition), ty: Some(a::Type::Named("Bool".into(), Vec::new())), value: condition.clone(), proof: None },
+                        a::Statement::If { condition: named(condition), yes: yes.clone(), no: no.clone() }]),
+                    _ => None,
+                };
+                if let Some(ordered) = ordered {
+                    if index > 0 { self.settle(&mut watch, index - 1, body); }
+                    self.hoisting = true;
+                    let checked = self.block(&ordered);
+                    self.hoisting = false;
+                    let (inner, inner_returns) = checked?;
+                    out.extend(inner);
+                    returns |= inner_returns;
+                    continue;
+                }
+            }
+            self.hoisting = false;
             // Disposals a scope's end asks for, then a `return` whose value reads one of the
             // owners: where one is to be made, the value is worked out first.
             if let Some(end) = self.late_disposals(body, index) {
@@ -185,6 +249,8 @@ impl Checker<'_> {
             if index > 0 { self.settle(&mut watch, index - 1, body); }
             // A scope's end where there is nothing to dispose of is no work of the function's.
             if !matches!(stmt, a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() && !self.to_drop(name)) { self.count()?; }
+            // A type the statement before wrote that no value may have is refused at it.
+            self.layouts.made_at(&self.at)?;
             // A refusal of the statement itself (a type, a name) is placed at its own first
             // expression, not at the last one checked before it.
             if let Some(span) = leading(stmt) { self.at = span; }
@@ -431,6 +497,14 @@ impl Checker<'_> {
                             let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
                             return Err(error(format!("this returns a `&` reference into what the `&mut` parameter `{name}` points at: say so with a clause, `borrows from {name}` (or `borrows Variant from {name}`), and a caller keeps its argument lent while the result is in use")));
                         }
+                        // What a `&mut` parameter gave (`lines.next()` of `lines: &mut I`): the
+                        // result borrows from it, or from past it, and only a clause says so.
+                        if id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: true, .. }) {
+                            let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
+                            let variant = self.layouts.sum(self.result).and_then(|sum| sum.names.iter().zip(&sum.arms).find(|(_, arm)| self.layouts.lends(**arm)).map(|(name, _)| name.clone()));
+                            let clause = match variant { Some(variant) => format!("`borrows {variant} from {name}`"), None => format!("`borrows from {name}`") };
+                            return Err(error(format!("this returns a value that borrows from what the `&mut` parameter `{name}` gave: say so with a clause, {clause} (`from past {name}` when it only reads references the value holds), and a caller keeps its argument lent while the result is in use")));
+                        }
                         return Err(error("a returned reference must borrow from a reference parameter or a reference carried by a value parameter, not from a value this function owns"));
                     }
                     // A caller has these parameters' arguments free when the call returns.
@@ -530,7 +604,9 @@ impl Checker<'_> {
                             let names: Vec<String> = (0..count).map(|field| format!("?field{}.{field}", local.id)).collect();
                             let at = call.span.clone();
                             let whole = a::Expr { kind: a::Expression::Unary("move", Box::new(a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() })), span: at.clone() };
-                            let mut apart = vec![a::Statement::Open { record, names: names.clone(), value: whole }];
+                            let labels: Vec<String> = self.layouts.get(local.ty).map(|record| record.fields.iter().map(|field| field.name.clone()).collect()).unwrap_or_default();
+                            let mut apart = vec![if self.layouts.is_anonymous(local.ty) { a::Statement::OpenFields { fields: labels.into_iter().zip(names.iter().cloned()).collect(), value: whole, mutable: false, ty: None } }
+                                else { a::Statement::Open { record, names: names.clone(), value: whole } }];
                             for field in names.iter().rev() {
                                 let receiver = a::Expr { kind: a::Expression::Name(field.clone()), span: at.clone() };
                                 let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
@@ -751,6 +827,31 @@ impl Checker<'_> {
                     let walked = crate::compiler::iteration::walked(start);
                     // An array written out has its length on the page, whatever its elements are.
                     let written = match &walked.kind { a::Expression::Array(values) => Some(values.len() as u64), _ => None };
+                    // An element that owns something, reached through its container's `index`
+                    // (`for x in &grid[0]`, a `Vec` in a `Vec`): lent once, and the loop walks
+                    // through that reference. Read again each step it would be copied out.
+                    let owned_element = |this: &mut Self, base: &a::Expr| -> Result<bool> {
+                        let Some(base) = this.infer_hint(base, None, 0, &mut 0)?.map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other }) else { return Ok(false) };
+                        let Some(sig) = this.layouts.nominal(base).and_then(|owner| this.signatures.get(&crate::compiler::methods::name(owner, "index"))).cloned() else { return Ok(false) };
+                        let [Ty::Borrow { mutable: false, pointee }, Ty::Unsigned(Scalar::U64)] = sig.params.as_slice() else { return Ok(false) };
+                        let mut bindings = vec![None; sig.generics.len()];
+                        if this.layouts.unify(pointee.ty(), base, sig.definition, &mut bindings).is_err() { return Ok(false); }
+                        let Some(bindings) = bindings.into_iter().collect::<Option<Vec<_>>>() else { return Ok(false) };
+                        let Ok(element) = this.layouts.substitute(sig.result, sig.definition, &bindings) else { return Ok(false) };
+                        // An `index` that gives a reference is asked again each step, as before.
+                        Ok(!matches!(element, Ty::Borrow { .. }) && !this.layouts.properties(element).copy)
+                    };
+                    if let (a::Expression::Unary(op @ ("&" | "&mut"), _), a::Expression::Index(base, _)) = (&start.kind, &walked.kind)
+                        && owned_element(self, base)? {
+                        let held = format!("for#{}.element", start.span.start);
+                        let named = a::Expr { kind: a::Expression::Unary("*", Box::new(a::Expr { kind: a::Expression::Name(held.clone()), span: start.span.clone() })), span: start.span.clone() };
+                        let over = a::Expr { kind: a::Expression::Unary(op, Box::new(named)), span: start.span.clone() };
+                        let statements = [a::Statement::Bind { mutable: false, name: held, ty: None, value: start.clone(), proof: None },
+                            a::Statement::For { index: index.clone(), binding: binding.clone(), start: over, end: None, invariants: invariants.clone(), body: body.clone() }];
+                        let (inner, _) = self.block(&statements)?;
+                        out.extend(inner);
+                        break 'walk;
+                    }
                     let ty = if written.is_some() { None } else { self.infer_hint(walked, None, 0, &mut 0)?.map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other }) };
                     let array = if written.is_some() { written } else { ty.and_then(|ty| self.layouts.get(ty)).and_then(|layout| if let Kind::Array(_, length) = layout.kind { Some(length as u64) } else { None }) };
                     // A shared slice, not walked through `&mut`: reached at a counter below its length.
@@ -895,7 +996,9 @@ impl Checker<'_> {
                     let checked = self.block(body);
                     self.loops.pop();
                     let (body, body_returns) = checked?;
-                    if !body_returns && self.flow != before {
+                    // A value the body made and no name holds (a record it opened, whole) is
+                    // gone by here: the next time round finds the owners this one found.
+                    if !body_returns && !self.flow.as_before(&before) {
                         return Err(error("loop backedge changes outer ownership availability"));
                     }
                     self.flow = exit;
@@ -907,7 +1010,11 @@ impl Checker<'_> {
                     ));
                 }
             }
-            // What the statement borrowed with no name is disposed of now that it has ended.
+            // What the statement borrowed with no name is disposed of now that it has ended:
+            // the last made first, so one that borrows another (`both(&fill(..))`) is disposed
+            // of, by a `discard` that may read it, before what it borrows. `disposed`: the ones
+            // this statement's end has disposed of, whose loans on the rest are over.
+            let mut disposed: Vec<u32> = Vec::new();
             for name in self.temporaries.split_off(temporaries).into_iter().rev() {
                 if !self.to_drop(&name) { self.scope.remove(&name); continue; }
                 // The statement's own loans are not settled yet (`settle` runs when the next
@@ -920,7 +1027,7 @@ impl Checker<'_> {
                 let (on_temporary, kept): (Vec<u32>, Vec<u32>) = std::mem::take(&mut self.carried).into_iter().partition(|root| self.decode(*root).0 == held);
                 let names_it = |this: &Self, loans: &[u32]| loans.iter().any(|root| this.decode(*root).0 == held);
                 let bound_later = self.bound.is_some() || !self.opened_views.is_empty();
-                if (!on_temporary.is_empty() && bound_later) || self.holds.values().any(|loans| names_it(self, loans)) || self.scope_kept.iter().any(|(holder, loan)| *holder != held && self.decode(*loan).0 == held) {
+                if (!on_temporary.is_empty() && bound_later) || self.holds.values().any(|loans| names_it(self, loans)) || self.scope_kept.iter().any(|(holder, loan)| *holder != held && !disposed.contains(holder) && self.decode(*loan).0 == held) {
                     self.carried = kept;
                     return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
                 }
@@ -943,6 +1050,7 @@ impl Checker<'_> {
                 // it finds the same values each time round.
                 self.flow.remove(held);
                 self.scope.remove(&name);
+                disposed.push(held);
             }
         }
         if !body.is_empty() { self.settle(&mut watch, body.len() - 1, body); }

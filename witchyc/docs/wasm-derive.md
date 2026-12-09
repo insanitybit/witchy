@@ -24,6 +24,13 @@ the containers (`vec`, `hashmap`). A derived `Point` is a
 `HashMap` key and sorts in a `Vec` (`derive/point.wy`); a record holding a `String` derives
 `Eq`, `Hash` and `Discard` (`derive/owner.wy`).
 
+A derived `Discard` on a type with type parameters asks `T: Any + Discard` of each. One the
+type holds only whole (a field `inner: T`, a variant `Just(T)`), in a type with no invariant,
+is asked `T: Any + Borrowed + Discard`: the wrapper then takes a value that owns and borrows,
+and keeps what that borrows lent to where it is disposed of (`derive/discard-borrowed.wy`,
+`discard-borrowed-closed.refused.wy`). A parameter the type stores (`Vec<T>`) stays a stored
+value's (`derive/discard-stored-view.refused.wy`).
+
 `Before` exists for every number type and for `Bool` (`false` first), `String` and `Duration`, so a
 record of them derives it (`derive/before-small.wy`).
 

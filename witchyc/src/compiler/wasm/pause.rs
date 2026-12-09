@@ -138,7 +138,9 @@ pub(super) fn count(stmt: &Stmt, pausing: &[bool]) -> u32 {
 }
 
 /// Which functions may pause, from the calls they make; then the rewrite of each that may.
-pub(super) fn lower(program: &mut Program) -> Result<()> {
+/// `spans`: where each function is written, for the place of a refusal.
+pub(super) fn lower(program: &mut Program, spans: &[(usize, usize)]) -> Result<()> {
+    let placed = |index: usize, mut refusal: Diagnostic| { if refusal.span == (0..0) && let Some(&(start, end)) = spans.get(index) { refusal.span = start..end; } refusal };
     let n = program.functions.len();
     let mut uses = false;
     let mut entries = Vec::new();
@@ -184,12 +186,12 @@ pub(super) fn lower(program: &mut Program) -> Result<()> {
         }
         if !changed { break; }
     }
-    if pausing[program.main as usize] { return Err(refuse("`main` may pause, but nothing would resume it: run pausing code in a task, `Task.spawn`")); }
+    if pausing[program.main as usize] { return Err(placed(program.main as usize, refuse("`main` may pause, but nothing would resume it: run pausing code in a task, `Task.spawn`"))); }
     for (i, function) in program.functions.iter_mut().enumerate() {
         if !pausing[i] { continue; }
         let body = std::mem::take(&mut function.body);
         let mut flatten = Flatten { pausing: &pausing, layouts: &program.layouts, locals: &mut function.locals, prelude: Vec::new() };
-        function.body = flatten.block(body)?;
+        function.body = flatten.block(body).map_err(|refusal| placed(i, refusal))?;
     }
     program.tasks = Tasks { pausing, entries, used: uses };
     Ok(())

@@ -1,0 +1,1 @@
+`Limit.clamp (impl Clamp<U64> for Limit)` is private to the module that declares it

@@ -1,0 +1,16 @@
+// Refused: a closure that captured a lent callable holds a reference, and is given for a type
+// parameter that is not `Borrowed`. The refusal is placed at the call.
+import console
+fn noted(console: &Console<Write>, n: U64) -> U64:
+    console.print_int(n)
+    return n * 2
+type Holder<F>:
+    f: F
+
+pure fn copyrun<F: fn(U64) -> U64>(f: F, n: U64) -> U64:
+    return f(n)
+fn relay(g: &fn(U64) -> U64) -> U64:
+    return copyrun(fn(n: U64) -> U64: g(n), 7)
+fn main(console: Console<Write>):
+    let f = fn(n: U64) -> U64: noted(&console, n)
+    let k = relay(&f)

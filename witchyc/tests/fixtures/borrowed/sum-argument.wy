@@ -1,0 +1,97 @@
+// A sum that holds a reference is a type argument for a `Borrowed` type parameter: an
+// `Option<&T>`, a `Result<&T, E>`, a declared sum with a view in it. Generic code passes it,
+// returns it and calls its by-value methods; what it borrows stays lent while the result is used.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Found:
+    At(Peek)
+    Nowhere
+
+trait Tell:
+    fn tell(self: Self) -> U64
+
+impl<T: Borrowed> Tell for Option<T>:
+    fn tell(self: Option<T>) -> U64:
+        match self:
+            Some(held):
+                return 1
+            None:
+                return 0
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn first_of(items: &Vec<U64>) -> Option<&U64>:
+    match items.at(0):
+        Ok(n):
+            return Some(n)
+        Err(e):
+            return None
+
+fn value(found: Option<&U64>) -> U64:
+    match found:
+        Some(n):
+            return *n
+        None:
+            return 999
+
+fn same<T: Borrowed>(x: T) -> T:
+    return x
+
+fn either<T: Borrowed>(x: T, y: T, first: Bool) -> T:
+    if first:
+        return x
+    return y
+
+fn told<T: Borrowed + Tell>(x: T) -> U64:
+    return x.tell()
+
+gen fn firsts(grid: &Vec<Vec<U64>>) -> Option<&U64>:
+    for row in grid:
+        yield first_of(row)
+
+fn total<I: Borrowed + Iterator<Item = Option<&U64>>>(source: I) -> U64:
+    let mut sum: U64 = 0
+    for item in source:
+        sum += value(item)
+    return sum
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5, 40)
+    let others = filled(&allocator, 5, 60)
+    let found = same(first_of(&numbers))
+    console.print_int(value(found))
+    let chosen = either(first_of(&numbers), first_of(&others), false)
+    console.print_int(value(chosen))
+    let at = same(numbers.at(1))
+    match at:
+        Ok(n):
+            console.print_int(*n)
+        Err(code):
+            console.print_int(code)
+    let somewhere: Found = Found.At(Peek(&numbers, 2))
+    match same(somewhere):
+        At(peek):
+            console.print_int(peek.at)
+        Nowhere:
+            console.print_int(0)
+    console.print_int(told(first_of(&numbers)))
+    numbers.close()
+    others.close()
+    let mut grid: Vec<Vec<U64>> = Vec.new()
+    let _ = grid.push_mut(&allocator, filled(&allocator, 3, 1))
+    let _ = grid.push_mut(&allocator, Vec.new())
+    let _ = grid.push_mut(&allocator, filled(&allocator, 2, 10))
+    for item in firsts(&grid):
+        console.print_int(value(item))
+    console.print_int(total(firsts(&grid)))
+    grid.discard()

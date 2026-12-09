@@ -1,0 +1,14 @@
+// Refused by the policy beside it: generic code calls a trait method with `Self` a reference to a record, which
+// runs the method of an impl for every type in a file the policy allows nothing.
+import console
+import "parts/speak_borrowed.wy"
+
+type Rec:
+    a: U64
+
+fn drive<T: Borrowed + Say>(t: T, c: &Console<Write>):
+    t.say(c)
+
+fn main(console: Console<Write>):
+    let y = Rec(1)
+    drive(&y, &console)

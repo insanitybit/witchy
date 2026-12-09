@@ -1,0 +1,57 @@
+// `derive(Discard)` on a type that holds its type parameter whole takes a value that owns and
+// borrows (`T: Any + Borrowed + Discard`): a record and a sum, by `discard()` and by a scope's end.
+import console
+import vec
+import shared
+
+type Wrap<T> derive(Discard):
+    inner: T
+    tag: U64
+
+type Maybe<T> derive(Discard):
+    Just(T)
+    Nothing
+
+type Counted:
+    items: Vec<U64>
+    closed: &Shared<U64>
+
+fn bump(n: &mut U64) -> U64:
+    *n += 1
+    return *n
+
+impl Discard for Counted:
+    fn discard(self: Counted):
+        let Counted(items, closed) = self
+        let _ = closed.update(fn(n: &mut U64) -> U64: bump(n))
+        items.close()
+
+fn counted(closed: &Shared<U64>, allocator: &Allocator) -> Counted:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..5:
+        let _ = items.push_mut(allocator, i)
+    return Counted(items, closed)
+
+fn count(closed: &Shared<U64>) -> U64:
+    match closed.update(fn(n: &mut U64) -> U64: *n):
+        Ok(n):
+            return n
+        Err(_):
+            return 99
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(closed): Shared<U64> = Shared.new(&allocator, 0) else Err(back):
+        return
+    let wrapped = Wrap(counted(&closed, &allocator), 1)
+    wrapped.discard()
+    console.print_int(count(&closed))
+    let just: Maybe<Counted> = Maybe.Just(counted(&closed, &allocator))
+    just.discard()
+    console.print_int(count(&closed))
+    if true:
+        let scoped = Wrap(Wrap(counted(&closed, &allocator), 1), 2)
+        console.print_int(scoped.tag)
+    console.print_int(count(&closed))
+    let plain: Wrap<U64> = Wrap(7, 8)
+    plain.discard()
+    let _ = closed.into_inner()

@@ -1,5 +1,5 @@
-// Refused: a `break` inside an `if` whose condition made an owner with no name, which is
-// disposed of where the `if` ends.
+// A `break` inside an `if` whose condition made an owner with no name: the condition is worked
+// out first, and the owner disposed of where that ends, before control can leave.
 import console
 import vec
 

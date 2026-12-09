@@ -237,3 +237,18 @@ fn a_borrowed_type_parameter_is_held_as_a_view() {
     // No proof reads one.
     refused("fn pick<T: Borrowed>(value: T, n: U64) -> U64:\n    requires n > 0\n    return n\n", "a function with a contract cannot use a record that holds a reference yet");
 }
+#[test]
+fn a_refusal_of_a_type_or_an_instance_has_a_place() {
+    // Each was reported for the whole program, with no line.
+    let placed = |source: &str, why: &str, at: &str| {
+        let refusal = checked(source).unwrap_err();
+        assert!(refusal.message.contains(why), "{source}: {}", refusal.message);
+        let whole = format!("{PRELUDE}{source}");
+        assert!(whole[refusal.span.clone()].starts_with(at) || whole[refusal.span.start..].starts_with(at), "{source}: at `{}`", &whole[refusal.span.clone()]);
+    };
+    const STORED: &str = "stored values cannot contain references";
+    placed("fn pick(seen: &mut Seen, ok: Bool) -> Result<&mut Seen, U64>:\n    if ok:\n        return Ok(seen)\n    return Err(1)\n", STORED, "pick");
+    placed("type Wrap<T>:\n    inner: T\n\nfn run<T: Borrowed>(value: T) -> U64:\n    let held: Option<&Wrap<T>> = None\n    return 1\n", STORED, "None");
+    placed("type Id:\n    k: U64\n\nimpl fn(Seen) -> Seen for Id:\n    fn call(self: &Id, seen: Seen) -> Seen:\n        return seen\n", "its result holds no reference", "impl");
+    placed("type Wrap<T>:\n    inner: T\n\nfn deep<T>(value: T, n: U64) -> U64:\n    if n == 0:\n        return 0\n    return deep(Wrap(value), n - 1)\n", "polymorphic recursion", "deep");
+}

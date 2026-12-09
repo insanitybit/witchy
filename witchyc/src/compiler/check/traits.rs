@@ -171,7 +171,14 @@ impl Checker<'_> {
         match found.as_slice() {
             [] => Ok(None),
             [(_, only)] => Ok(Some(only.clone())),
-            [(first, _), rest @ ..] if rest.iter().all(|(other, _)| other == first) => Ok(Some(crate::compiler::methods::name(first, method))),
+            [(first, lifted), rest @ ..] if rest.iter().all(|(other, _)| other == first) => {
+                // The trait's own method stands for them here, and each is as private as the
+                // trait is: a file that does not reach one of them does not call it this way.
+                if let Some(sig) = self.signatures.get(lifted.as_str()) && !sig.public && !self.may_reach(sig.module, Some(owner)) {
+                    return Err(Diagnostic::new("W0401", at.clone(), format!("`{lifted}` is private to the module that declares it; that module marks what it offers with `pub`")));
+                }
+                Ok(Some(crate::compiler::methods::name(first, method)))
+            }
             [(first, _), rest @ ..] => {
                 let other = rest.iter().map(|(other, _)| *other).find(|other| other != first).unwrap_or(first);
                 let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();

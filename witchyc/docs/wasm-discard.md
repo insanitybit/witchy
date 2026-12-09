@@ -52,3 +52,24 @@ of its scope, and is not closed, moved or changed before that
 ([wasm-views.md](wasm-views.md#a-view-that-owns-lent-until-it-is-disposed-of);
 `tests/fixtures/borrowed/disposal-*.refused.wy`). `value.discard()` written out
 ends the loans where it is written.
+
+## A `discard` of the type's own runs at the end of its scope
+
+A type that is moved, with an `impl Discard` written by hand that does more than take the
+value apart and discard, close or release its parts, is ended by that `discard` where its
+scope ends, though everything it holds (a reference, a capability) would end by doing
+nothing. What it borrows stays lent until then, as above (`discard/own-at-scope-end.wy`,
+`own-at-scope-end-lent.refused.wy`). Where that impl does not hold for the type's arguments
+(`impl<F: Discard> Discard for Guard<F>` given a closure), nothing else ends the value in its
+place: it is refused as an owner left behind (`discard/own-unmet.refused.wy`).
+
+A `discard` that only takes the value apart, as `derive(Discard)` writes and the library's
+are, does for a value that holds no owner what doing nothing does, and is not called for one.
+A type that is copied has no one end: its `discard` runs where it is called, and nowhere
+else. So a guard made only of `&` references and numbers is not run by a scope's end: give
+it something that is moved.
+
+A tuple or an anonymous record of values that own and borrow is disposed of whole, by
+`discard()` or by its scope's end, each value once, the last first
+(`borrowed/discard-tuple.wy`). A record that is opened, or left to its scope's end, in a loop
+body is taken apart each time round (`using/record-in-loop.wy`).

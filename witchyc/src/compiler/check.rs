@@ -458,6 +458,8 @@ struct Checker<'a> {
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,
+    /// Checking the statements a leaving statement was written out as (statements.rs).
+    hoisting: bool,
     /// For each loop being checked, how many locals there were when it began.
     loop_starts: Vec<u32>,
     /// Its parameters' names, for refusals.

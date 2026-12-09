@@ -322,18 +322,19 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         if let s::Ty::Host(h)|s::Ty::Borrow{pointee:s::Pointee::Host(h),..}=local.ty && h.imported() { host[h.family().ordinal()]=true; }
     }
     // A refusal found while laying out a declared type has no position: it names the type.
-    let in_type=|t:s::Ty,e:Diagnostic| match plan.types.type_name(t) {
+    // It is placed where the type was first written, when that is known.
+    let in_type=|t:s::Ty,at:Option<std::ops::Range<usize>>,e:Diagnostic| match plan.types.type_name(t) {
         Ok(name) if e.span==(0..0) && !e.message.starts_with("the whole program") && !e.message.starts_with("in type `") =>
-            Diagnostic::new(e.code,0..0,format!("in type `{name}`: {}",e.message)),
+            Diagnostic::new(e.code,at.unwrap_or(0..0),format!("in type `{name}`: {}",e.message)),
         _=>e };
     for entry in &plan.types.order {
         match *entry {
             LayoutEntry::Value(t) if plan.types.concrete(t) && !matches!(t, s::Ty::Sum(_)) => {
-                lower.ty(t).map_err(|e| in_type(t, e))?;
+                lower.ty(t).map_err(|e| in_type(t, plan.types.site(t), e))?;
             }
             LayoutEntry::Element(id) if plan.types.concrete(plan.types.element_layouts()[id as usize].element) => {
                 let element = plan.types.element_layouts()[id as usize].element;
-                lower.element_layout(id).map_err(|e| in_type(element, e))?;
+                lower.element_layout(id).map_err(|e| in_type(element, plan.types.element_site(id).or_else(|| plan.types.site(element)), e))?;
             }
             _ => {}
         }
@@ -345,7 +346,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     }
     for entry in &plan.types.order {
         if let LayoutEntry::Value(t) = *entry && plan.types.concrete(t) {
-            lower.ty(t).map_err(|e| in_type(t, e))?;
+            lower.ty(t).map_err(|e| in_type(t, plan.types.site(t), e))?;
         }
     }
     // Likewise the allocator and the heap: a library may name `Allocator` or an Allocation in
@@ -363,7 +364,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
     for i in &plan.unreached {
         let name=i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string();
-        let at=i.function.locals.iter().find_map(|l| l.span).map(|(s,e)| s..e).unwrap_or(0..0);
+        let at=i.function.locals.iter().find_map(|l| l.span).or(Some(i.function.span).filter(|span| *span!=(0,0))).map(|(s,e)| s..e).unwrap_or(0..0);
         let refuse=|message:&str| Diagnostic::new("W0401",at.clone(),format!("in `{name}`: {message}"));
         let mut params=0;
         for t in &i.function.params { let t=probe.ty(*t)?; params+=probe.layouts.flat(t).len(); }
@@ -379,9 +380,10 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     }
     // A refusal found while laying out one function's instance has no position of its own:
     // it names the function, at its first parameter (from adversarial review round 12).
+    let spans=plan.instances.iter().map(|i|i.function.span).collect::<Vec<_>>();
     let functions=plan.instances.into_iter().map(|i| {
         let name=i.function.name.split('#').next().unwrap_or("").to_string();
-        let at=i.function.locals.iter().find_map(|l| l.span).map(|(s,e)| s..e);
+        let at=i.function.locals.iter().find_map(|l| l.span).or(Some(i.function.span).filter(|span| *span!=(0,0))).map(|(s,e)| s..e);
         lower.function(i.function).map_err(|e| if e.span==(0..0) && !name.is_empty() {
             let message=format!("in `{name}`: {}",e.message);
             Diagnostic::new(e.code,at.unwrap_or(0..0),message)
@@ -398,7 +400,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         }
     }
     // Functions that may pause are made resumable (pause.rs).
-    super::pause::lower(&mut program)?;
+    super::pause::lower(&mut program,&spans)?;
     super::indices::Indices::new(&program).check_function_limit(&program)?;
     if executable { granted_by_main(&plan.types,&main_params,&holders,&program)?; }
     Ok(program)

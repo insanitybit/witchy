@@ -137,6 +137,12 @@ load_config: Allocator, Dir<Read>
 22 reachable functions hold no capability
 ```
 
+A trait's method reached with a given `Self` reaches the method of the impl that `Self`
+has, found as a call finds it: a type's own impl by the type's name, and an impl for every
+type whatever `Self` is, a tuple, an array, a slice, a reference or an anonymous record
+too (`capabilities/policy-blanket-*.refused.wy`, one for each, and one whose method does
+something unchecked in a file whose policy line forbids it).
+
 Each function `main` can reach, with the capabilities its parameters hold:
 directly, through a reference, or inside a record or sum. One held through a
 record is named with it, as the book reports a refined capability: a function
@@ -175,8 +181,9 @@ gives the same footprint for tools: `{"functions": {...}, "pure": n, "total": [.
 
 `witchyc wasm-caps --by-file PROGRAM` reports, for each file of a program (the standard
 libraries as `<standard>/...`), the functions `main` reaches there, what they can use, how many
-have a contract Lean proved, and which perform unchecked memory operations (each shown safe by
-its function's proof). An imported package can only use what the program passes it.
+have a contract Lean proved, and which perform unchecked memory operations: those in a function
+with a contract, each shown safe by that function's proof, and on a line of their own those in
+a function with no contract, which has no proof of its own. An imported package can only use what the program passes it.
 Every file of the program is listed, one that holds only constants or types too (`0 reachable
 functions; can use nothing`): it is part of the program, so a policy must hold it to a line and
 a draft pins it.

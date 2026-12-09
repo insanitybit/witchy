@@ -233,6 +233,7 @@ pub(super) fn declarations(
                 ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
             });
         }
+        layouts.made_at(&f.span)?;
         let (borrows, past) = variant_sources(f, &params, result, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);

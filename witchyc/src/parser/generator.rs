@@ -487,7 +487,8 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
     let mut out = Vec::with_capacity(statements.len());
     for statement in statements {
         let statement = match statement {
-            Statement::For { index, binding, start, end: None, invariants, body } if contains_yield(&body) => {
+            // A sequence the generator holds is stepped in the record whether or not the loop yields.
+            Statement::For { index, binding, start, end: None, invariants, body } if contains_yield(&body) || matches!(&start.kind, Expression::Name(n) if sources.contains(n)) => {
                 if !invariants.is_empty() { return Err(refuse(span, "a loop of a `gen fn` that yields states no invariants yet")); }
                 // Read again at each step: a name, a field of one (`self.items`), or `*name`.
                 fn place(e: &Expr) -> bool { match &e.kind { Expression::Name(_) => true, Expression::Field(inner, _) => place(inner), Expression::Unary("*", inner) => matches!(inner.kind, Expression::Name(_)), _ => false } }
@@ -520,7 +521,8 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
             }
             Statement::If { condition, yes, no } => Statement::If { condition, yes: containers(yes, span, generators, sources)?, no: containers(no, span, generators, sources)? },
             Statement::While { condition, invariants, body } => Statement::While { condition, invariants, body: containers(body, span, generators, sources)? },
-            Statement::For { index, binding, start, end: end @ Some(_), invariants, body } => Statement::For { index, binding, start, end, invariants, body: containers(body, span, generators, sources)? },
+            Statement::For { index, binding, start, end, invariants, body } => Statement::For { index, binding, start, end, invariants, body: containers(body, span, generators, sources)? },
+            Statement::Block(body) => Statement::Block(containers(body, span, generators, sources)?),
             Statement::Match { value, arms } => Statement::Match { value, arms: arms.into_iter().map(|mut arm| { arm.body = containers(std::mem::take(&mut arm.body), span, generators, sources)?; Ok(arm) }).collect::<Result<_, Diagnostic>>()? },
             other => other,
         };
@@ -603,7 +605,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let mut sources = std::collections::BTreeSet::new();
     fn stepped(statements: &[Statement], name: &str) -> usize {
         statements.iter().map(|statement| match statement {
-            Statement::For { start, end: None, body, .. } => usize::from(matches!(&start.kind, Expression::Name(n) if n == name) && contains_yield(body)) + stepped(body, name),
+            Statement::For { start, end: None, body, .. } => usize::from(matches!(&start.kind, Expression::Name(n) if n == name)) + stepped(body, name),
             Statement::If { yes, no, .. } => stepped(yes, name) + stepped(no, name),
             Statement::While { body, .. } | Statement::For { body, .. } | Statement::Using { body, .. } | Statement::Block(body) => stepped(body, name),
             Statement::Match { arms, .. } => arms.iter().map(|arm| stepped(&arm.body, name)).sum(),

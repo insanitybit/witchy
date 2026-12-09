@@ -1,0 +1,9 @@
+// An impl for every type: its method prints, whatever `Self` is.
+import console
+
+pub trait Speak:
+    fn speak(self: &Self, c: &Console<Write>)
+
+impl<K: Any> Speak for K:
+    fn speak(self: &K, c: &Console<Write>):
+        c.print_int(77)

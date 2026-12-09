@@ -1,0 +1,41 @@
+// A record that owns something is opened, or left to the end of its scope, in a loop body:
+// each time round takes it apart and disposes of what it held. ("loop backedge changes outer
+// ownership availability" before: the record taken apart whole stayed counted.)
+import console
+import vec
+
+type Loud:
+    own: Vec<U64>
+    out: &Console<Write>
+
+impl Discard for Loud:
+    fn discard(self: Loud):
+        let Loud(own, out) = self
+        out.print_int(own.len())
+        own.close()
+
+type Named:
+    held: Loud
+    n: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut round: U64 = 0
+    while round < 3:
+        let named = Named(Loud(filled(&allocator, round + 1), &console), round)
+        round += 1
+    for again in 0..2:
+        let named = Named(Loud(filled(&allocator, 7), &console), again)
+        let Named(held, n) = named
+        console.print_int(n)
+    for again in 0..2:
+        let pair = (filled(&allocator, 4), again)
+        let (items, n) = pair
+        console.print_int(items.len() + n)
+        items.close()
+    console.print_int(100)

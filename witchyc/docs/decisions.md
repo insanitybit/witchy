@@ -5050,3 +5050,101 @@ raw pointers. Fixtures: `capabilities/policy-callable-self.refused.wy` and
   (`generators/yield-owner.refused.wy`).
 - `once fn` as a result or a field stays refused, and says what to write: a record
   generic over the work (`closures/once-held-record.wy`).
+
+## A sum that holds a reference is a `Borrowed` type argument (2026-12-09)
+
+`Option<&T>`, `Result<Span, E>` and a declared sum with a view in a variant are given
+for `T: Borrowed` (with `Any` when not copied; never with a `&mut` inside). Generic
+code is checked once with its parameter read as a value that may hold a reference, and
+what it does with one by value (pass, return, match, wrap in another sum) is what code
+that is not generic already does with such a sum. What code that is not generic refuses
+for one is refused when the instance is made: pointing at it (`&T`, `&mut T`, `&self`),
+and keeping it in a record, a tuple, a `Vec`, a closure or a generator. The refusal is
+placed at the call written in code that is not generic. `Option<Option<Counted>>` is
+discarded through the same rule. Fixtures: `borrowed/sum-argument.wy`, `sum-discard.wy`,
+and `borrowed/sum-argument-*.refused.wy`, one for each edge.
+
+## Refusals of a type or an instance have a place (2026-12-09)
+
+A refusal made while a type or an instance was built carried no line ("whole program").
+A type no value may have is now refused at the statement, signature, impl or call that
+first wrote it (`Types::made_at`), an instance's at the nearest call in code that is not
+generic, polymorphic recursion at the function, and a layout's or `main`'s pause at the
+function. Left with no line by intent: a missing `main`, and the limits of a whole program
+(types, literals, functions). Fixtures: `diagnostics/sum-reference-to-view.refused.wy`,
+`polymorphic-recursion.refused.wy`.
+
+## Tuples, derived wrappers and loop bodies dispose of what owns and borrows (2026-12-09)
+
+- A tuple or anonymous record whose values own and borrow is disposed of whole, field by
+  field at its scope's end, and by `discard()` where its values are type arguments
+  (`borrowed/discard-tuple.wy`).
+- `derive(Discard)` asks `T: Any + Borrowed + Discard` of a parameter the type holds only
+  whole, in a type with no invariant (`derive/discard-borrowed.wy`).
+- A loop body that opens a record, or leaves one to its scope's end, was refused as
+  "loop backedge changes outer ownership availability": the record taken apart whole
+  stayed counted. A value the body made and no path still holds is not a change
+  (`using/record-in-loop.wy`).
+- A `gen fn` stepping a held source in a `for` with no `yield` (`generators/source-no-yield.wy`).
+- `for x in &grid[0]` over an element that owns something lends it once
+  (`for/element-of-owners.wy`).
+- A range has `Discard` (`iterators/range-discard.wy`).
+
+## A type's own `discard` runs at its scope's end (2026-12-09)
+
+A type that is moved and holds only what ends by doing nothing (a reference and a
+capability) was never given to its hand-written `discard` by a scope's end. It is now,
+and what it borrows stays lent until then, when that `discard` does more than take the
+value apart and discard its parts; one that only does that (a derived one, the
+library's) changes nothing by not running. Where the impl does not hold for the type's
+arguments the value is refused as an owner left behind, never ended some other way.
+Not done: a type that is copied (a guard of `&` references and numbers, a `Guard<F>`
+around a closure that is copied) still has no end, so its `discard` runs only where it
+is called. Making such a type moved was tried and breaks a copied payload with a
+`discard` kept in a container (`composed-links/payload-panic.refused.wy`): it needs the
+layouts to hold an owner that owns no storage. Fixtures: `discard/own-*.wy`.
+
+## Owners with no name: one may borrow another, `past` applies, and leaving waits (2026-12-09)
+
+- `both(&fill(&allocator, 10), ..).len()`: an owner with no name that borrows another one.
+  Both end with the statement, last made first, so the borrower is disposed of while what
+  it borrows is held; the loan it kept is over once it is disposed of there, and only then.
+  One that was moved into something named keeps its loan, and is refused as before.
+- `let h = both(&numbers, ..).head()` with `borrows from past self`: the loan on the
+  receiver itself ends with the call, as for a named view; what the receiver borrowed
+  from named values stays with the result.
+- `return make().len()` and `if make().len() > n: break` are worked out in a statement of
+  their own first, so the owner is disposed of before control leaves. Only for a value
+  that holds no reference (a `return`'s, when the result's type holds none; a condition).
+  Every program this changes was refused before.
+
+Fixtures: `borrowed/temporary-borrows-temporary*.wy`, `temporary-past-*.refused.wy`,
+`temporary-leaves*.wy`, `references/temporary-left-by-break.wy`.
+
+## `wasm-caps` reaches an impl for every type whatever `Self` is (2026-12-09)
+
+Found by review: a trait method called with `Self` a tuple, an array, a slice, a reference
+or an anonymous record ran the method of an impl for every type, and the report passed
+over any `Self` with no type name before it looked at those impls. The file holding the
+impl was reported as using nothing, and a policy giving it nothing passed, for a native
+build too; an unchecked operation there passed `; no unchecked` the same way. `Self` is
+now read as a call reads it (`impl_owner`, then the impls for every type). The other
+readers were checked: `effects.rs` already reads `impl_owner` and then every blanket impl;
+`proof_reach.rs` keeps every function whose name ends in the method's, blanket ones
+included. A closure's impls are renamed with its record for the report, so a closure
+generic over a type parameter of the function it is written in reports what that
+parameter is given. Fixtures: `capabilities/policy-blanket-*.refused.wy`.
+
+## A private trait's impl methods are private with several impls too (2026-12-09)
+
+A type with two impls of a trait with type parameters has its method called through the
+trait's own method, which skipped the check that the impl's method is in reach: another
+file called a method of a trait it could not name. Refused now, named with its impl
+(`traits/private-impl-method.refused.wy`).
+
+## Closures: source the compiler writes is read as its own; a lent callable is captured (2026-12-09)
+
+A closure that captured a parameter lent as a function type wrote that parameter's hidden
+type name into its record, which the lexer refused as "unexpected character" at a line of
+another file. The text is read as the compiler's own, and the hidden parameter is in
+scope, so the closure is generic over it (`closures/captures-callable.wy`).

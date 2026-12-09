@@ -71,6 +71,11 @@ the loop body, by the ordinary rule for references (`docs/wasm-references.md`). 
 the body may change the container; the next step asks `at` again, so a loop over a
 shrinking or growing container is still safe.
 
+`for x in &grid[0]`, where the element that `grid`'s `index` gives owns something (a `Vec`
+in a `Vec`): the element is lent once, before the loop, and walked through that reference,
+so `grid` is lent for the whole loop. `&mut grid[1]` changes the element in place
+(`for/element-of-owners.wy`, `element-of-owners-changed.refused.wy`).
+
 ## Stepping a sequence: `Iterator`
 
 ```

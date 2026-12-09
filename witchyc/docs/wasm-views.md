@@ -82,9 +82,16 @@ last written use:
   match`, a name a `match` arm or a pattern gives, `let _ = value`, and the
   sequence a `for` took;
 - for a value lent with no name (`f(&Both(..))`), to the end of its statement,
-  through any block the statement holds;
+  through any block the statement holds. One such value may borrow another
+  (`both(&fill(..))`): the statement's end disposes of the borrower first
+  ([wasm-references.md](wasm-references.md#borrowing-a-value-that-has-no-name));
 - whatever holds it: a record, a tuple, an `Option`, a `Result`, a type
   parameter declared `Any + Borrowed`.
+
+A method that says `borrows from past self` gives a result that keeps only what
+the view borrows, not the view: the view may be stepped again, dropped, or be a
+value with no name (`let h = both(&numbers).head()`), while the result is in use
+([wasm-references.md](wasm-references.md#borrows-from-past-p-what-was-read-out-of-p)).
 
 The loans end sooner only where the value is gone: handed on or discarded on
 every path, with no later assignment to its name. Then nothing is left to
@@ -136,12 +143,20 @@ What each kind is given:
 - `T: Borrowed`: a value that is copied. A number, a copied record, a `&U`
   whose `U` holds no reference, a `&str` or slice, a view whose other fields
   are copied (`Span`), a generator over a borrowed container, a closure that
-  captured a reference.
-- `T: Any + Borrowed`: those, an owner, and a record that owns one thing and
-  borrows another. The value is moved and ended once, as under `Any`.
-- Never: a `&mut U` or a value that holds one; a sum that holds a reference
-  (`Option<&T>`: `match` on it and pass what it holds); a reference to a view
-  (pass the view); a capability.
+  captured a reference, a sum that holds `&` references and is copied
+  (`Option<&T>`, `Result<Span, U64>`).
+- `T: Any + Borrowed`: those, an owner, and a record or sum that owns one
+  thing and borrows another. The value is moved and ended once, as under `Any`.
+- Never: a `&mut U` or a value that holds one; a reference to a view (pass
+  the view); a capability.
+
+A sum that holds a reference lives in a local, in generic code as anywhere:
+it is passed, returned, matched on and wrapped in another sum by value.
+Generic code that would point at its type parameter's value (`&T`, `&mut T`,
+a method that takes `&self`), or keep it in a record, a tuple, a `Vec`, a
+closure or a generator, is refused where it is given such a sum, at the call
+written in code that is not generic: "generic code reached from here lends a
+value of its type parameter … `match` on it and pass what it holds".
 
 The kind is asked for wherever a type parameter is given a type: a function's,
 an impl's (when a bound asks for the impl and when its method is called), an

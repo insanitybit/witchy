@@ -1,0 +1,26 @@
+// `for x in &grid[0]`: an element that owns something is lent once, where its container's
+// `index` reaches it, and walked through that reference; `&mut grid[1]` changes it in place.
+// ("this copies a `Vec<U64>`" before: the element was read again each step.)
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64, from: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, from + index)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut grid: Vec<Vec<U64>> = Vec.new()
+    let _ = grid.push_mut(&allocator, filled(&allocator, 3, 1))
+    let _ = grid.push_mut(&allocator, filled(&allocator, 2, 10))
+    for x in &grid[0]:
+        console.print_int(*x)
+    for x in &mut grid[1]:
+        *x += 5
+    let mut row: U64 = 0
+    while row < grid.len():
+        for at, x in &grid[row]:
+            console.print_int(at * 100 + *x)
+        row += 1
+    grid.discard()

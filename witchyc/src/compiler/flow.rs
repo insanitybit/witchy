@@ -57,6 +57,11 @@ impl Flow {
     pub fn within(&self, outer: &Self) -> Self {
         Self { slots: self.slots.iter().filter(|(slot, _)| outer.slots.contains_key(slot)).map(|(slot, state)| (*slot, *state)).collect() }
     }
+    /// Whether a loop's body leaves what its start found: every value `before` knows as it
+    /// was, and any other, made in the body, held on no path.
+    pub fn as_before(&self, before: &Self) -> bool {
+        self.within(before) == *before && self.slots.iter().all(|(slot, state)| before.slots.contains_key(slot) || *state == Availability::Consumed)
+    }
     pub fn join(base: &Self, branches: &[(&Self, bool)]) -> Self {
         let continuing = branches.iter().filter(|(_, exited)| !*exited).collect::<Vec<_>>();
         let selected = if continuing.is_empty() { branches.iter().collect::<Vec<_>>() } else { continuing };

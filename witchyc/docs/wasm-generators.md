@@ -106,8 +106,9 @@ gen fn doubled<I: Any + Borrowed + Iterator<Item = U64>>(source: I, by: U64) -> 
 
 A parameter whose type is a type parameter bounded `Iterator` is a sequence the generator
 holds: `for item in source` with a `yield` in it steps it where it is kept, in the record,
-one item for each step of the generator (`generators/source.wy`). It is named nowhere
-else in the body (`source-named.refused.wy`). With `Any` the sequence may own something,
+one item for each step of the generator (`generators/source.wy`). A `for` over it with no
+`yield` in it runs to the end within one step (`generators/source-no-yield.wy`). It is
+named nowhere else in the body (`source-named.refused.wy`). With `Any` the sequence may own something,
 and goes with the generator; with `Borrowed` it may hold references (a generator over a
 borrowed Vec), which stay lent while the generator is in use.
 

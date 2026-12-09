@@ -10,6 +10,9 @@ fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Dia
 /// No type is `&&T`: said where a generic body is made for a type argument that is a reference,
 /// and shown at the call that gave it (instances.rs).
 pub(super) const REFERENCE_TO_REFERENCE: &str = "generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`; a `gen fn` lends each parameter it keeps to its steps), and the type given for that parameter is itself a reference, which nothing points at: give a record that holds the reference";
+/// A sum that holds a reference lives in a local and nothing points at it: said where a generic
+/// body that lends its value is made for one, and shown at the call (instances.rs).
+pub(super) const REFERENCE_TO_SUM: &str = "generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`), and the type given for that parameter is a sum that holds a reference (`Option<&T>`, `Result<Span, E>`), which nothing points at: `match` on it and pass what it holds";
 pub(super) const NOT_BORROWED: &str = "a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), is a type argument only for a type parameter declared `Borrowed`: write `T: Borrowed`, or `T: Any + Borrowed` where it may own something too";
 /// `message`, saying which type: these refusals have no place in the source of their own.
 /// Edits from one name to another.
@@ -97,6 +100,9 @@ pub(super) struct Types {
     text_literals: Vec<std::sync::Arc<str>>,
     /// `grantable capability` names: reported by `wasm-caps` as user capabilities.
     pub grantable: BTreeSet<String>,
+    /// The types with an `impl Discard` written by hand in the program's own files: a value
+    /// of one is not ended by doing nothing, whatever it holds (see `properties`).
+    pub own_discard: BTreeSet<String>,
     /// The records `gen fn`s became (parser/generator.rs).
     pub generators: BTreeSet<String>,
     pub order: Vec<LayoutEntry>,
@@ -115,10 +121,27 @@ pub(super) struct Types {
     /// opened, for messages (docs/design-brands.md).
     brands: Vec<(Ty, String)>,
     brand_sites: BTreeMap<(u32, usize), Ty>,
+    /// How many element layouts, records and sums `made_at` has read.
+    validated: [usize; 3],
+    /// The counts before and after each `made_at` that was given a place, with the place, in order.
+    sites: Vec<([usize; 3], [usize; 3], (usize, usize))>,
 }
 fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
+}
+/// Whether a `discard` body only takes values apart and discards, closes or releases names:
+/// what a derived one does.
+fn only_takes_apart(body: &[a::Statement]) -> bool {
+    fn name(e: &a::Expr) -> bool { match &e.kind { a::Expression::Name(_) => true, a::Expression::Unary("move" | "*", inner) | a::Expression::Field(inner, _) => name(inner), _ => false } }
+    body.iter().all(|statement| match statement {
+        a::Statement::Return(None) => true,
+        a::Statement::Open { value, .. } | a::Statement::OpenFields { value, .. } => name(value),
+        a::Statement::Match { value, arms } => name(value) && arms.iter().all(|arm| only_takes_apart(&arm.body)),
+        a::Statement::Expr(e) | a::Statement::Bind { name: _, value: e, .. } => matches!(&e.kind, a::Expression::Call(callee, arguments) if arguments.is_empty()
+            && matches!(&callee.kind, a::Expression::Field(receiver, method) if name(receiver) && matches!(method.as_str(), "discard" | "close" | "release"))),
+        _ => false,
+    })
 }
 impl Types {
     pub fn unsigned(&self, name: &str) -> Option<Scalar> {
@@ -151,6 +174,16 @@ impl Types {
             text_literals: program.text_literals.iter().map(|text| text.as_str().into()).collect(),
             ..Self::default()
         };
+        // The types whose own `discard` does more than take the value apart and discard its
+        // parts: that one runs where a value of the type ends. (One that only does that, as
+        // `derive` writes and the library's are, does for a value that holds no owner what
+        // doing nothing does.)
+        for i in &program.implements {
+            if i.trait_name != "Discard" || i.derived || i.target.starts_with('#') || !matches!(i.self_type, a::Type::Named(..)) { continue; }
+            let method = super::methods::name(&i.target, "discard");
+            let plain = program.declarations.iter().any(|d| matches!(d, a::Declaration::Function(f) if f.name == method && f.module == i.module && only_takes_apart(&f.body)));
+            if !plain { types.own_discard.insert(i.target.clone()); }
+        }
         // Borrowed UTF-8 exists in every program: a literal is one.
         types.str_borrow();
         for d in &program.declarations {
@@ -236,11 +269,11 @@ impl Types {
         }
         for id in 0..types.definitions.len() {
             *at = record_spans.get(id).and_then(place);
-            if types.definitions[id].parameters.is_empty() { types.record(id, &[])?; }
+            if types.definitions[id].parameters.is_empty() { types.record(id, &[])?; types.made_at(&at.clone().unwrap_or(0..0))?; }
         }
         for id in 0..types.sum_definitions.len() {
             *at = sum_spans.get(id).and_then(place);
-            if types.sum_definitions[id].parameters.is_empty() { types.declared_sum(id, &[])?; }
+            if types.sum_definitions[id].parameters.is_empty() { types.declared_sum(id, &[])?; types.made_at(&at.clone().unwrap_or(0..0))?; }
         }
         *at = None;
         types.validate_reference_storage()?;
@@ -912,7 +945,29 @@ impl Types {
     /// Storage does not carry loan origins. In particular, recursive placeholders
     /// can have been accepted before their fields/variants were materialized;
     /// recheck the completed graph before admitting a checked program.
-    pub fn validate_reference_storage(&self) -> Result<()> {
+    pub fn validate_reference_storage(&self) -> Result<()> { self.reference_storage([0; 3]) }
+    /// The types made since this was last asked were written at `at` (a statement, a signature,
+    /// the call that made an instance; `0..0` for none). They are held to
+    /// `validate_reference_storage` there, and a later refusal of one of them is placed there
+    /// (`site`). The whole graph is still read once at the end.
+    pub fn made_at(&mut self, at: &std::ops::Range<usize>) -> Result<()> {
+        let made = [self.element_layouts.len(), self.aggregates.len(), self.sums.len()];
+        if made == self.validated { return Ok(()); }
+        let from = std::mem::replace(&mut self.validated, made);
+        if *at != (0..0) { self.sites.push((from, made, (at.start, at.end))); }
+        self.reference_storage(from).map_err(|mut refusal| { refusal.span = at.clone(); refusal })
+    }
+    /// Where a record, array or sum type was first written, when a place was given for it.
+    pub fn site(&self, ty: Ty) -> Option<std::ops::Range<usize>> {
+        match ty { Ty::Aggregate(i) => self.site_of(1, i as usize), Ty::Sum(i) => self.site_of(2, i as usize), _ => None }
+    }
+    /// Where the element layout `id` was first asked for.
+    pub fn element_site(&self, id: u32) -> Option<std::ops::Range<usize>> { self.site_of(0, id as usize) }
+    fn site_of(&self, kind: usize, index: usize) -> Option<std::ops::Range<usize>> {
+        let found = self.sites.partition_point(|(_, made, _)| made[kind] <= index);
+        self.sites.get(found).filter(|(from, ..)| from[kind] <= index).map(|(.., (start, end))| *start..*end)
+    }
+    fn reference_storage(&self, [elements, aggregates, sums]: [usize; 3]) -> Result<()> {
         // A named view may hold shared references or nested views. Sums carrying
         // references live in locals, where matching them preserves loan origins.
         let pointee = |t: &Ty| matches!(t, Ty::Borrow { pointee, .. } if self.lends(pointee.ty()));
@@ -920,14 +975,14 @@ impl Types {
             pointee(t) || matches!(t, Ty::Borrow { mutable: true, .. })
                 || (matches!(t, Ty::Sum(_)) && self.lends(*t))
         };
-        if self.element_layouts.iter().any(|b| self.lends(b.element))
-            || self.aggregates.iter().any(|a| match a.kind {
+        if self.element_layouts.iter().skip(elements).any(|b| self.lends(b.element))
+            || self.aggregates.iter().skip(aggregates).any(|a| match a.kind {
                 Kind::Record(_) => a.fields.iter().any(|f| invalid_field(&f.ty)),
                 _ => a.fields.iter().any(|f| self.lends(f.ty)) })
-            || self.sums.iter().any(|s| s.arms.iter().any(pointee)) {
+            || self.sums.iter().skip(sums).any(|s| s.arms.iter().any(pointee)) {
             return Err(error("stored values cannot contain references, including inside nested sums"));
         }
-        for (index, a) in self.aggregates.iter().enumerate() {
+        for (index, a) in self.aggregates.iter().enumerate().skip(aggregates) {
             if a.origin.as_ref().is_some_and(|(id, _)| !self.definitions[*id].invariants.is_empty()) && self.lends(Ty::Aggregate(index as u32)) {
                 return Err(error("a type that holds a reference states no invariant: no proof reads it yet"));
             }
@@ -1081,6 +1136,7 @@ impl Types {
     /// A type argument that is a reference or holds one, for a `Borrowed` type parameter: a
     /// `&` reference to a value that holds none, a record that holds `&` references (with
     /// `Any`, one that owns something too), or the caller's own `Borrowed` type parameter.
+    /// A sum that holds such values is one too (`Option<&T>`, `Result<Span, E>`).
     /// Never a `&mut` reference or a value that holds one: generic code copies a value of a
     /// parameter without `Any`, and a second holder would break the one loan.
     fn borrowed_argument(&self, ty: Ty, any: bool) -> Result<()> {
@@ -1088,8 +1144,11 @@ impl Types {
         match ty {
             Ty::Borrow { pointee, .. } if self.lends(pointee.ty()) => return Err(error("a reference to a value that holds a reference is not a type argument: pass the value itself")),
             Ty::Borrow { .. } => return Ok(()),
-            Ty::Aggregate(_) | Ty::Param { .. } => {}
-            _ => return Err(error("a sum that holds a reference (`Option<&T>`, `Result<Span, E>`) is not a type argument: `match` on it and pass what it holds")),
+            // A sum that holds one is passed, returned and wrapped as a view is. Nothing points
+            // at it and no record holds it: a body that does either is refused where it is made
+            // concrete for the sum (`REFERENCE_TO_SUM`, `storable`).
+            Ty::Aggregate(_) | Ty::Param { .. } | Ty::Sum(_) => {}
+            _ => return Err(error("this type holds a reference and is not a type argument: pass what it holds")),
         }
         // Without `Any` the generic code copies it, so it owns nothing.
         if !any && !self.properties(ty).copy {
@@ -1138,6 +1197,9 @@ impl Types {
         // A reference as `T` (`Result<&Json, U64>.is_err()`, whose `T: Any` is a stored value).
         if matches!(ty,Ty::Borrow{..}|Ty::Slice(_)) {
             return Err(error("a type argument here is a stored value, and this one is a reference (as in `Result<&T, E>`): `match` on it instead of calling a generic method (a type parameter declared `Borrowed` takes a reference)")); }
+        // A sum that holds a reference: also what generic code given one would keep in a record.
+        if matches!(ty,Ty::Sum(_)) && self.lends(ty) {
+            return Err(error("a sum that holds a reference (`Option<&T>`, `Result<Span, E>`) lives in a local: no record, tuple or Vec holds one, in generic code given one as a type argument too; `match` on it and keep what it holds")); }
         // A view that holds a reference (`Vec<Span>`).
         if self.lends(ty) {
             return Err(error("this type holds a reference (a view such as `Span`), and a Vec or record stores values: store an owner (a `String`) or the positions instead")); }
@@ -1454,7 +1516,9 @@ impl Types {
     pub fn record_name(&self,t:Ty)->Option<&str> { match &self.get(t)?.kind { Kind::Record(name)=>Some(name),_=>None } }
     pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
-        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some(),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t)),_=>false } }
+        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
+    /// Whether the type has a `discard` written for it by hand (`own_discard`).
+    pub fn discards_itself(&self,t:Ty)->bool { !self.own_discard.is_empty()&&self.nominal(t).is_some_and(|name|self.own_discard.contains(name)) }
     pub fn properties(&self,t:Ty)->Properties { match t {
         // Function parameters carry the explicit fixed CopyStorage family, never a layout.
         Ty::Param{owner,index} if self.any.contains(&(owner.0,index))=>Properties{copy:false,implicit_discard:false},
@@ -1464,8 +1528,14 @@ impl Types {
         // A unique reference is not copied; dropping one loses nothing.
         Ty::Borrow{..}=>Properties{copy:false,implicit_discard:true},
         Ty::OwnedBox(_) | Ty::Allocation(_)=>Properties{copy:false,implicit_discard:false},
-        Ty::Aggregate(i)=>self.aggregates[i as usize].properties,
-        Ty::Sum(i)=>self.sums[i as usize].properties,_=>Properties{copy:true,implicit_discard:true} } }
+        Ty::Aggregate(_)|Ty::Sum(_)=>{
+            let p=match t { Ty::Aggregate(i)=>self.aggregates[i as usize].properties, Ty::Sum(i)=>self.sums[i as usize].properties, _=>unreachable!() };
+            // A type that says itself how it is discarded is ended by that, at its scope's end
+            // too: never by doing nothing, though everything it holds would be. (One that is
+            // copied has no one end: its `discard` runs where it is called.)
+            if p.implicit_discard&&!p.copy&&self.discards_itself(t) { Properties{copy:false,implicit_discard:false} } else { p }
+        },
+        _=>Properties{copy:true,implicit_discard:true} } }
     fn combine(&self,types:impl Iterator<Item=Ty>)->Properties { types.fold(Properties{copy:true,implicit_discard:true},|p,t| { let next=self.properties(t); Properties{copy:p.copy&&next.copy,implicit_discard:p.implicit_discard&&next.implicit_discard} }) }
     pub fn type_name(&self,t:Ty)->Result<String> {
         let mut out=String::new();self.name_inner(t,&mut out,0,&mut 0)?;Ok(out)
@@ -1561,6 +1631,8 @@ impl Types {
             Ty::Borrow{mutable,pointee}=>{let t=self.sub_inner(pointee.ty(),owner,args,depth+1,visits)?;
                 // A reference to `()` refers to nothing, and is nothing.
                 if t==Ty::Unit{return Ok(Ty::Unit);}
+                // Nothing points at a sum that holds a reference, as where a type is written.
+                if matches!(t,Ty::Sum(_))&&self.lends(t){return Err(error(REFERENCE_TO_SUM));}
                 // Nothing points at a reference: no type is `&&T`.
                 Ty::Borrow{mutable,pointee:super::logical_body::Pointee::from_ty(t).ok_or_else(||error(REFERENCE_TO_REFERENCE))?}},
             _=>t })
@@ -1570,7 +1642,9 @@ impl Types {
         if needed.iter().enumerate().any(|(i,n)|*n&&args[i].is_none()){return Ok(None);}
         // Unused entries retain THEIR real symbolic identity, never a physical stand-in.
         let args=args.iter().enumerate().map(|(i,t)|t.unwrap_or(Ty::Param{owner,index:i as u32})).collect::<Vec<_>>();
-        Ok(Some(self.substitute(t,owner,&args)?))
+        // A reference to a sum that holds one is refused where the call's types are made
+        // (`substitute`), after each type argument was asked for its kind, which says more.
+        match self.substitute(t,owner,&args) { Err(refusal) if refusal.message==REFERENCE_TO_SUM=>Ok(None), other=>other.map(Some) }
     }
     /// Whether a type written in `owner`'s signature names any of its `count` type parameters:
     /// one that names none has nothing for an argument to settle.

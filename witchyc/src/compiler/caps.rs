@@ -128,7 +128,9 @@ pub(super) fn report(program: &Program, main_parameters: usize) -> String {
 /// reach is only what the program passes it, and the operations it is trusted for are listed.
 /// One file's part of a program: what the functions `main` reaches there can use. Every file of
 /// the bundle has one, with `functions: 0` where `main` reaches none.
-pub(super) struct FileUse { pub file: String, pub functions: usize, pub authority: BTreeSet<String>, pub unchecked: Vec<String>, pub contracts: usize }
+pub(super) struct FileUse { pub file: String, pub functions: usize, pub authority: BTreeSet<String>, pub unchecked: Vec<String>, pub contracts: usize,
+    /// Those of `unchecked` whose function has no contract, so no proof of its own.
+    pub unproved: Vec<String> }
 
 pub(super) fn file_uses(program: &Program, main_parameters: usize, files: &[String]) -> Vec<FileUse> {
     let footprint = footprint(program, main_parameters);
@@ -144,7 +146,8 @@ pub(super) fn file_uses(program: &Program, main_parameters: usize, files: &[Stri
         // Read proof-only storage operations and UTF-8 refinements from the typed body.
         let unchecked = here.iter().filter(|f| super::record_state::has_unchecked_operations(&f.body)).map(|f| f.name.clone()).collect::<Vec<_>>();
         let contracts = here.iter().filter(|f| f.contract.is_some()).count();
-        out.push(FileUse { file: file.clone(), functions: here.len(), authority, unchecked, contracts });
+        let unproved = here.iter().filter(|f| f.contract.is_none() && super::record_state::has_unchecked_operations(&f.body)).map(|f| f.name.clone()).collect::<Vec<_>>();
+        out.push(FileUse { file: file.clone(), functions: here.len(), authority, unchecked, contracts, unproved });
     }
     out
 }
@@ -155,7 +158,12 @@ pub(super) fn by_file(program: &Program, main_parameters: usize, files: &[String
         out.push_str(&format!("{}: {} reachable functions; can use {}\n", used.file, used.functions, if used.authority.is_empty() { "nothing".to_string() } else { used.authority.iter().cloned().collect::<Vec<_>>().join(", ") }));
         if used.contracts > 0 { out.push_str(&format!("  {} with a contract proved by Lean\n", used.contracts)); }
         if used.unchecked.is_empty() { out.push_str("  no unchecked memory operations\n"); }
-        else { out.push_str(&format!("  unchecked memory operations, each shown safe by its function's proof: {}\n", used.unchecked.join(", "))); }
+        else {
+            // Only a function with a contract has a proof to speak of.
+            let proved = used.unchecked.iter().filter(|name| !used.unproved.contains(name)).cloned().collect::<Vec<_>>();
+            if !proved.is_empty() { out.push_str(&format!("  unchecked memory operations, each shown safe by its function's proof: {}\n", proved.join(", "))); }
+            if !used.unproved.is_empty() { out.push_str(&format!("  unchecked memory operations in functions with no contract, so with no proof of their own: {}\n", used.unproved.join(", "))); }
+        }
     }
     out
 }
@@ -427,15 +435,23 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
                 // are given here, for an impl parameter the implementing type does not fix.
                 let others: Vec<Ty> = (1..f.type_parameters.len() as u32).flat_map(|index| given.get(&(at, index)).cloned().unwrap_or_default()).collect();
                 for t in selves {
-                    let Some(owner) = types.nominal(t) else { continue };
+                    // The name the type's own impls are filed under, as the call itself is
+                    // resolved (impls.rs `select`): a tuple, an array, a slice or a reference
+                    // has none, and an impl for every type is its impl all the same. (Until
+                    // 2026-12-09 such a `Self` was passed over, and the method of an impl for
+                    // every type that ran for it was reached by no report.)
+                    let owner = types.impl_owner(t).map(std::borrow::Cow::into_owned);
+                    let owner = owner.as_deref().unwrap_or("#");
                     // Each of the type's impls of the trait: which one runs is the trait arguments' to say.
-                    let (exact, numbered) = (super::methods::name(owner, method), super::methods::numbered(owner, method));
-                    for (_, &target) in by_name.range(exact.as_str()..).take_while(|(name, _)| **name == exact || name.starts_with(&numbered)) { changed |= reached.insert(target); }
+                    if owner != "#" {
+                        let (exact, numbered) = (super::methods::name(owner, method), super::methods::numbered(owner, method));
+                        for (_, &target) in by_name.range(exact.as_str()..).take_while(|(name, _)| **name == exact || name.starts_with(&numbered)) { changed |= reached.insert(target); }
+                    }
                     // The impl's method is generic over the impl's own parameters, and holds what
                     // they are given: `Holder<F>.call` holds what the `F` of this `Holder` holds
                     // (until 2026-12-09 it was reached and given nothing, so a closure behind a
                     // hand-written callable's `Self` was reported by none of what ran it).
-                    for found in program.impls.own(trait_name, owner).iter().chain(program.impls.blankets(trait_name)) {
+                    for found in (if owner == "#" { &[][..] } else { program.impls.own(trait_name, owner) }).iter().chain(program.impls.blankets(trait_name)) {
                         let Some(&target) = by_name.get(found.method(method).as_str()) else { continue };
                         changed |= reached.insert(target);
                         let mut solved: Vec<Option<Ty>> = vec![None; found.parameters.len()];
@@ -666,7 +682,7 @@ fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
     /// A policy holds each file to its longest matching line; a file no line covers may use nothing.
     #[test]
     fn a_policy_names_each_file_that_reaches_too_far() {
-        let used = |file: &str, authority: &[&str], unchecked: &[&str]| super::FileUse { file: file.into(), functions: 1, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: unchecked.iter().map(|s| s.to_string()).collect(), contracts: 0 };
+        let used = |file: &str, authority: &[&str], unchecked: &[&str]| super::FileUse { file: file.into(), functions: 1, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: unchecked.iter().map(|s| s.to_string()).collect(), contracts: 0 , unproved: Vec::new()};
         let uses = vec![used("<standard>/wasm-vec.wy", &["Allocator"], &["Vec.get"]), used("app/main.wy", &["Console<Write>", "Dir<Read>"], &[]), used("deps/config.wy", &["Allocator"], &[]), used("deps/net.wy", &["Net"], &[])];
         let policy = "<standard>/: *\napp/: *\ndeps/: Allocator ; no unchecked\n";
         assert_eq!(super::check_policy(&uses, policy).unwrap(), vec!["deps/net.wy can use Net, which the policy does not allow".to_string()]);
@@ -688,7 +704,7 @@ fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
     /// no other package whose name starts the same way.
     #[test]
     fn a_package_line_covers_the_package_and_nothing_else() {
-        let used = |file: &str| super::FileUse { file: file.into(), functions: 1, authority: ["Net".to_string()].into(), unchecked: Default::default(), contracts: 0 };
+        let used = |file: &str| super::FileUse { file: file.into(), functions: 1, authority: ["Net".to_string()].into(), unchecked: Default::default(), contracts: 0 , unproved: Vec::new()};
         let uses = vec![used("@cfg"), used("@cfg/util.wy"), used("@cfg-evil"), used("@cfgx/a.wy"), used("cfg")];
         let found = super::check_policy(&uses, "@cfg/: Net\ncfg/: Net\n").unwrap();
         assert_eq!(found, ["@cfg-evil", "@cfgx/a.wy", "cfg"].map(|f| format!("{f} is in no line of the policy")).to_vec());

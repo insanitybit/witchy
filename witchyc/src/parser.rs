@@ -409,6 +409,11 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             for plain in ["U64", "Bool", "U8", "U16", "U32", "F64"].into_iter().chain(text_type.then_some(text_literal::TYPE)) {
                 text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n"));
             }
+            // So is a range, which is two numbers: a sequence that must say how it ends
+            // (`I: Any + Iterator + Discard`) may be one.
+            if parser.ranges.is_some() {
+                for plain in [RANGE, RANGE_INCLUSIVE] { text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n")); }
+            }
             // So is the unit value: `Result<(), E>` is then discarded as any other `Result` is.
             text.push_str("impl Discard for ():\n    fn discard(self: ()):\n        return\n\n");
             text.push_str("impl<T: Any + Discard, E: Any + Discard> Discard for Result<T, E>:\n    fn discard(self: Result<T, E>):\n        match self:\n            Ok(item):\n                item.discard()\n            Err(error):\n                error.discard()\n\n");
@@ -1432,7 +1437,7 @@ impl Parser {
                 self.apply_recipe(recipe, &name, &generics, for_type.as_deref(), at, &span, recipe::Shape::Fields(&chosen))?;
             }
             if !derived.is_empty() {
-                let source = derive::source(&name, &generics, &fields, &derived);
+                let source = derive::source(&name, &generics, &fields, &derived, invariants.is_empty() && conditions.is_empty());
                 let mut tokens = lex_written(&source)?;
                 respan(&mut tokens, |_| span.clone());
                 let mut written = Parser::written(tokens, &self.modules);

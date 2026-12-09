@@ -541,6 +541,8 @@ pub struct Implements {
     /// The file the impl is written in, and where.
     pub module: u32,
     pub at: usize,
+    /// Written by `derive` on the type's declaration, not by hand.
+    pub derived: bool,
     /// Its own type parameters (`impl<T> Walk<T> for Vec<T>`), none for most: its trait arguments
     /// may name them, so they are not types the checker can read on their own. After them, the
     /// associated types its bounds leave unbound (`I.Item`), each a parameter no source names.

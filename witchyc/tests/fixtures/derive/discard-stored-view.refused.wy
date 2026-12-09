@@ -1,0 +1,18 @@
+// Refused: a derived `Discard` takes a value that holds a reference only for a type parameter
+// the type holds whole. One it stores in a `Vec` is a stored value's.
+import console
+import vec
+
+type Bag<T> derive(Discard):
+    all: Vec<T>
+    tag: U64
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers: Vec<U64> = Vec.new()
+    let bag: Bag<Peek> = Bag(Vec.new(), 1)
+    bag.discard()
+    numbers.close()

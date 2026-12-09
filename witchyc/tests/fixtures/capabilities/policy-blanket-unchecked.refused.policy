@@ -1,0 +1,4 @@
+# What policy-blanket-unchecked.refused.wy may use: the imported file may do nothing unchecked.
+<standard>/: *
+parts/speak_unchecked.wy: nothing ; no unchecked
+policy-blanket-unchecked.refused.wy: * ; no unchecked

@@ -1,0 +1,50 @@
+// A tuple of values that own and borrow is disposed of whole: by `discard()`, and by the end
+// of its scope, each value once, the last first. One whose values hold a capability's
+// reference too is no type argument, and is taken apart where its scope ends.
+import console
+import vec
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    out: &Console<Write>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own, out) = self
+        out.print_int(seen.len() * 10 + own.len())
+        own.close()
+
+type Quiet:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+impl Discard for Quiet:
+    fn discard(self: Quiet):
+        let Quiet(seen, own) = self
+        own.close()
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5)
+    if true:
+        let pair = (Both(&numbers, filled(&allocator, 1), &console), Both(&numbers, filled(&allocator, 2), &console))
+        console.print_int(1)
+    console.print_int(2)
+    for round in 0..2:
+        let labelled = .{count: round, first: Both(&numbers, filled(&allocator, 3), &console)}
+        console.print_int(labelled.count)
+    let quiet = (Quiet(&numbers, filled(&allocator, 1)), Quiet(&numbers, filled(&allocator, 2)), 7)
+    quiet.discard()
+    let kept = (Quiet(&numbers, filled(&allocator, 4)), 9)
+    console.print_int(kept.1)
+    kept.discard()
+    numbers.close()
+    let again = filled(&allocator, 6)
+    console.print_int(again.len())
+    again.close()

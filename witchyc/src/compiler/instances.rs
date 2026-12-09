@@ -33,7 +33,8 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
     for (i,f)in functions.iter().enumerate(){for edge in &f.calls{let callee=&functions[edge.definition.0 as usize];
         if component[edge.definition.0 as usize]==component[i]&&(!f.type_parameters.is_empty()||!callee.type_parameters.is_empty()) {
             if edge.substitutions.len()!=f.type_parameters.len()||edge.substitutions.iter().zip(&f.type_parameters).any(|(a,p)|*a!=p.ty){
-                return Err(error("polymorphic recursion requires identical type substitutions"));
+                let shown=|name:&str|name.split('@').next().unwrap_or(name).to_string();
+                return Err(Diagnostic::new("W0401",f.span.0..f.span.1,format!("polymorphic recursion requires identical type substitutions: `{}` reaches `{}` again with other type arguments than its own type parameters",shown(&f.name),shown(&callee.name))));
             }
         }
     }}
@@ -174,7 +175,7 @@ impl Builder {
                 call.result=self.types.substitute(call.result,owner,args)?;
                 call.args=call.args.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?;
                 // A reference given as a type argument here, or a call written in code that is not generic.
-                let gave=args.is_empty()||call.substitutions.iter().any(|t|matches!(t,Ty::Borrow{..}));
+                let gave=args.is_empty()||call.substitutions.iter().any(|t|matches!(t,Ty::Borrow{..})||(matches!(t,Ty::Sum(_))&&self.types.concrete(*t)&&self.types.lends(*t)));
                 call.substitutions=call.substitutions.into_iter().map(|t|self.types.substitute(t,owner,args)).collect::<Result<_>>()?;
                 if self.functions[call.definition.0 as usize].required {
                     // A trait method: `Self` and the trait's arguments are known now, so the call is
@@ -189,13 +190,17 @@ impl Builder {
                     call.substitutions=given;call.definition=implementation;call.contract_site=None;
                 }
                 // A body that cannot be made for these type arguments is refused at the call that gave
-                // them; an instance a `nosuspend` parameter refuses, at the nearest call written in
-                // code that is not generic.
+                // them; any other refusal of an instance (one a `nosuspend` parameter refuses, a
+                // record it would make of a value no record holds), at the nearest call written in
+                // code that is not generic. A limit of the whole program has no call.
                 let placed=|mut refusal:Diagnostic|{
-                    let here=if refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE{gave}else{args.is_empty()&&refusal.message.contains(super::effects::NEVER_PAUSES)};
-                    if here&&refusal.span==(0..0){refusal.code="W0401";refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
+                    let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE||refusal.message==super::semantic_types::REFERENCE_TO_SUM;
+                    let here=if given{gave}else{args.is_empty()&&!refusal.message.starts_with("the program needs")};
+                    if here&&refusal.span==(0..0){if given||refusal.message.contains(super::effects::NEVER_PAUSES){refusal.code="W0401";}refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
                 let instance=self.register(call.definition,call.substitutions.clone()).map_err(placed)?;call.instance=Some(instance);
                 self.expand(instance).map_err(placed)?;
+                // A type this instance made that no value may have, at the call written in code that is not generic.
+                if args.is_empty(){self.types.made_at(&(call.at.0 as usize..call.at.1 as usize))?;}
                 Value::Call(call)
             },
             Value::TryAlloc{allocator,capacity,type_id}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1},
@@ -240,6 +245,16 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let reached=b.pending.len();b.limit=usize::MAX;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
     b.types.validate_reference_storage()?;
+    // Nothing points at a sum that holds a reference: every type of an instance came through
+    // `substitute`, which refuses it; read again here so that no other way in is trusted.
+    for instance in &b.pending {
+        let Some(function)=instance.body.as_ref() else { continue };
+        for t in function.locals.iter().map(|local|local.ty).chain(function.params.iter().copied()).chain(std::iter::once(function.result)) {
+            if let Ty::Borrow{pointee,..}=t&&matches!(pointee.ty(),Ty::Sum(_))&&b.types.lends(pointee.ty()) {
+                return Err(Diagnostic::new("W0401",function.span.0..function.span.1,super::semantic_types::REFERENCE_TO_SUM));
+            }
+        }
+    }
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
         function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))
     }))?;

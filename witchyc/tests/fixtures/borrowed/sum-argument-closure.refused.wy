@@ -1,0 +1,44 @@
+// Refused: nor a closure, whose record would hold it.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn first_of(items: &Vec<U64>) -> Option<&U64>:
+    match items.at(0):
+        Ok(n):
+            return Some(n)
+        Err(e):
+            return None
+
+fn value(found: Option<&U64>) -> U64:
+    match found:
+        Some(n):
+            return *n
+        None:
+            return 999
+
+fn later<T: Borrowed>(x: T) -> U64:
+    let f = fn() -> U64: taken(x)
+    return f()
+
+fn taken<T: Borrowed>(x: T) -> U64:
+    return 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5, 40)
+    console.print_int(later(first_of(&numbers)))
+    numbers.close()
