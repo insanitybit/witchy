@@ -15,9 +15,9 @@ mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c871
 <standard>/wasm-certificates.wy: nothing ; no unchecked ; digest sha384:64d117b8c40d38ff0f7f1c2b68c5d59a0faa916332eb0b8bc76a47d46ab29e14319b7b42c95cbbbf1adbba2332f67e40
 <standard>/wasm-crypto.wy: TlsSigner ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 tls13/identity_match.wy: TlsSigner ; no unchecked ; digest sha384:60c16c15c81f02d32f4cb1454c37c911219a9b4c6269f116b1d07ce3def1d44ca2c23d60689762e54f8bf7b77e8c01aa
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 <standard>/wasm-tls-certificates.wy: Allocator ; no unchecked ; digest sha384:24451394e655587c020d6d188ef5aef1b04b0cd58d6bd8a2bf0d526f888840124671694ef7f8cbeadfed0245c2786355
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
 <standard>/wasm-tls-trust-pem.wy: Allocator, File<Read> ; no unchecked ; digest sha384:f08ae37844ba67ce63c6e7735c7165d9b8e8f2bf0e3de85637b6394a6998a3870f0b024db729179f43e0aff4b50483f3

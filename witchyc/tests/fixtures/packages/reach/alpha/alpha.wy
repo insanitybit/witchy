@@ -11,7 +11,8 @@ impl Shown:
     pub fn value(self: &Shown) -> U64:
         return (*self).n
 
-impl Add for Shown:
+impl Add<Shown> for Shown:
+    type Output = Shown
     fn add(self: Shown, other: Shown) -> Shown:
         return Shown(n: self.n + other.n)
 

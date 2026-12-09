@@ -1,1 +1,1 @@
-or scale with `value * n`
+the left operand of `*` is a number, and a number implements no `Mul<Duration>`

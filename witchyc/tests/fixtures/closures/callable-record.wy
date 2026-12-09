@@ -3,7 +3,7 @@
 import console
 type Plain:
     k: U64
-impl WitchyFn1<U64, U64> for Plain:
+impl fn(U64) -> U64 for Plain:
     fn call(self: &Plain, a0: U64) -> U64:
         return a0 + (*self).k
 fn apply(f: fn(U64) -> U64, x: U64) -> U64:

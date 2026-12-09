@@ -1,0 +1,8 @@
+// Refused: running work that is run once consumes it, so it is handed over, never lent.
+import console
+
+fn run(work: &once fn() -> U64) -> U64:
+    return 1
+
+fn main(console: Console<Write>):
+    console.print_int(1)

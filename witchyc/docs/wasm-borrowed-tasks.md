@@ -43,7 +43,7 @@ fn(value: &T) -> U64: weighed(value, k)` in a function over `T`, or work that is
 `&X` and takes over a `C` where `X: Reads<C>`
 ([`borrowed-tasks/generic.wy`](../tests/fixtures/borrowed-tasks/generic.wy);
 [closures](wasm-closures.md), "Closures in generic functions"). Work may also be a
-program's own type that implements `WitchyOnce1<&T, R>`, with type parameters of its own:
+program's own type that implements `once fn(&T) -> R`, with type parameters of its own:
 the [HTTP server](wasm-http-server.md)'s connections are such work, lent the routes.
 
 ## What is checked
@@ -71,7 +71,7 @@ times; a helper that says `keeps`.
 ### `keeps`
 
 ```
-pub fn spawn<T: Any, W: Any + WitchyOnce1<&T, R>>(scope: &mut Scope<G, R>, lent: &T, work: W) -> ... suspends:
+pub fn spawn<T: Any, W: Any + once fn(&T) -> R>(scope: &mut Scope<G, R>, lent: &T, work: W) -> ... suspends:
     keeps lent
 ```
 

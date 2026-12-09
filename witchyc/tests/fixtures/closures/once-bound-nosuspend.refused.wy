@@ -1,0 +1,19 @@
+// Refused: `W: Any + once fn() -> U64 nosuspend` takes work that never pauses.
+import console
+import tasks
+import scheduler
+
+fn slow(n: U64) -> U64 suspends:
+    pass()
+    return n + 1
+
+fn once_bound<W: Any + once fn() -> U64 nosuspend>(work: W) -> U64:
+    return work.call_once()
+
+fn all() -> U64 suspends:
+    return once_bound(once fn() -> U64: slow(1))
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    console.print_int(runtime.block_on(once fn() -> U64: all())?)
+    return Ok(())

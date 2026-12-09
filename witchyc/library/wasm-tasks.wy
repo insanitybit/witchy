@@ -100,7 +100,7 @@ pub fn first(tasks: &mut [Task]) -> Result<U64, U64> suspends:
 
 // Starts `work` as a task with a stack of `bytes` and keeps it in `tasks`. False: there was no
 // memory, and `work` was given up unstarted (discarded) or, once started, cancelled.
-fn start<W: Any + WitchyOnce0<()>>(tasks: &mut Vec<Task>, allocator: &Allocator, bytes: U64, work: W) -> Bool:
+fn start(tasks: &mut Vec<Task>, allocator: &Allocator, bytes: U64, work: once fn() -> ()) -> Bool:
     match Task.spawn(allocator, bytes, work):
         Ok(task):
             match tasks.push_spare_mut(task):
@@ -156,7 +156,7 @@ impl TaskSet:
 
     // Starts `work` as a task in the set. If it cannot be (no memory, no room), the work is
     // discarded and the set will give Err(1).
-    pub fn add<W: Any + WitchyOnce0<()>>(set: &mut TaskSet, work: W):
+    pub fn add(set: &mut TaskSet, work: once fn() -> ()):
         // `first` and `join` run at most 32 (review: a 33rd would have been closed unfinished).
         if set.tasks.len() >= 32:
             work.discard()
@@ -196,7 +196,7 @@ impl TaskSet:
 // Err(CANCELLED): the task running the race was cancelled, and so were both.
 //
 //     match race(&allocator, 2048, fn() -> (): listen(move reader), fn() -> (): nap(move clock)):
-pub fn race<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allocator, bytes: U64, a: A, b: B) -> Result<U64, U64> suspends:
+pub fn race(allocator: &Allocator, bytes: U64, a: once fn() -> (), b: once fn() -> ()) -> Result<U64, U64> suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 2) else Err(code):
         a.discard()
         b.discard()
@@ -215,7 +215,7 @@ pub fn race<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allo
 
 // Runs `a` and `b` as tasks, each with a stack of `bytes`, until both finish (`join`). Err(1):
 // there was no memory, as for `race`; Err(CANCELLED): the task running them was cancelled.
-pub fn both<A: Any + WitchyOnce0<()>, B: Any + WitchyOnce0<()>>(allocator: &Allocator, bytes: U64, a: A, b: B) -> Result<(), U64> suspends:
+pub fn both(allocator: &Allocator, bytes: U64, a: once fn() -> (), b: once fn() -> ()) -> Result<(), U64> suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 2) else Err(code):
         a.discard()
         b.discard()

@@ -23,7 +23,7 @@ type Serving<C, X>:
     command: C
     extra: U64
 
-impl<C: Any + Discard, X: Any + Reads<C>> WitchyOnce1<&X, U64> for Serving<C, X>:
+impl<C: Any + Discard, X: Any + Reads<C>> once fn(&X) -> U64 for Serving<C, X>:
     fn call_once(self: Serving<C, X>, a0: &X) -> U64:
         let Serving(command, extra) = self
         let got = a0.read(&command)
@@ -37,7 +37,7 @@ impl<C: Any + Discard, X: Any + Reads<C>> WitchyOnce1<&X, U64> for Serving<C, X>
 type Same<T>:
     wanted: &T
 
-impl<T: Any + Eq> WitchyFn1<&T, Bool> for Same<T>:
+impl<T: Any + Eq> fn(&T) -> Bool for Same<T>:
     fn call(self: &Same<T>, a0: &T) -> Bool:
         return a0.eq((*self).wanted)
 

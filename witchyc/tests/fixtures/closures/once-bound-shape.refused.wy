@@ -1,0 +1,11 @@
+// Refused: work that gives a U64 is not `once fn() -> Bool`. The refusal spells the trait as
+// a source does.
+import console
+
+fn wants<W: Any + once fn() -> Bool>(work: W) -> Bool:
+    return work.call_once()
+
+fn main(console: Console<Write>):
+    let n: U64 = 3
+    if wants(once fn() -> U64: n):
+        console.print_int(1)

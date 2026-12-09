@@ -19,7 +19,7 @@ tls13/identity_match.wy: TlsSigner ; no unchecked ; digest sha384:60c16c15c81f02
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read> ; no unchecked ; digest sha384:98a431aff8a85b5d907e32e4fcf21f2e2d954f111c67645d654af50c214a2ffaba40c6207de5ba7c4b1ee6b96bdb935f
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 tls_prepare.wy: Allocator, Clock, Console<Write>, Dir<Read>, TlsSigner ; no unchecked ; digest sha384:a7dd8204713b2247b0559cf38e2b340e1096699a7f25b606f2c5879b253fc4db2ee123fa5a40af2b4594775d69b3ff81

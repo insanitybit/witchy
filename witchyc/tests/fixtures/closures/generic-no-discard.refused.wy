@@ -9,7 +9,7 @@ fn spent<T: Any>(value: T) -> T suspends:
     pass()
     return value
 
-fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R suspends:
+fn run_once<R: Any, W: Any + once fn() -> R>(work: W) -> R suspends:
     return work.call_once()
 
 fn through<T: Any>(value: T) -> T suspends:

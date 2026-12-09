@@ -1,0 +1,11 @@
+// Refused: `<` is `Before.before`, which takes two of the one type.
+import console
+import sort
+
+type Money derive(Before):
+    cents: U64
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    if price < 300:
+        console.print_int(1)

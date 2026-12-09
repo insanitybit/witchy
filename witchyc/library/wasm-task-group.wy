@@ -71,7 +71,7 @@ type Pending<R, W>:
 
 // A child's function: runs the work and leaves its result in the slot. Told to stop before
 // it began, it runs nothing and discards the work.
-fn child<R: Any + Discard, W: Any + WitchyOnce0<R>>(input: Pending<R, W>) suspends:
+fn child<R: Any + Discard, W: Any + once fn() -> R>(input: Pending<R, W>) suspends:
     let Pending(work, at) = input
     if first_word() == CANCELLED:
         work.discard()
@@ -94,7 +94,7 @@ type PendingLent<R, T, W>:
 // `Scope.spawn` (`keeps lent`): what was lent stays lent, unmoved and unchanged except
 // through itself, until the scope is drained, and the scope drains only when this task has
 // ended. The `Box` is a way to name the address; it owns nothing and is never released.
-fn child_lent<R: Any + Discard, T: Any, W: Any + WitchyOnce1<&T, R>>(input: PendingLent<R, T, W>) suspends:
+fn child_lent<R: Any + Discard, T: Any, W: Any + once fn(&T) -> R>(input: PendingLent<R, T, W>) suspends:
     let PendingLent(work, at, lent) = input
     if first_word() == CANCELLED:
         work.discard()
@@ -170,7 +170,7 @@ impl<R: Any + Discard> TaskGroup<R>:
         return (*group).members.len()
 
     // Starts `work` as a task of the group. Err: why not, with the work, unstarted.
-    pub fn spawn<W: Any + WitchyOnce0<R>>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
+    pub fn spawn<W: Any + once fn() -> R>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
         let mut index: U64 = 0
         let count = (*group).members.len()
         while index < count && (*group).members[index].state != 0:
@@ -215,7 +215,7 @@ impl<R: Any + Discard> TaskGroup<R>:
 
     // The same for work that is lent `lent` (a scope's `spawn`). The scope that calls this
     // keeps what `lent` points at lent until every task of the group has ended.
-    fn spawn_lent<T: Any, W: Any + WitchyOnce1<&T, R>>(group: &mut TaskGroup<R>, lent: &T, work: W) -> Result<Handle, NotStarted<W>> suspends:
+    fn spawn_lent<T: Any, W: Any + once fn(&T) -> R>(group: &mut TaskGroup<R>, lent: &T, work: W) -> Result<Handle, NotStarted<W>> suspends:
         let mut index: U64 = 0
         let count = (*group).members.len()
         while index < count && (*group).members[index].state != 0:
@@ -414,7 +414,7 @@ pub fn borrowing<G: Fresh, R: Any + Discard>(group: TaskGroup<R>) -> Scope<G, R>
 impl<G: Brand, R: Any + Discard> Scope<G, R>:
     // Starts `work` as a task of the scope and lends it `lent`, which the scope keeps lent
     // until it is drained. Err: why not, with the work, unstarted.
-    pub fn spawn<T: Any, W: Any + WitchyOnce1<&T, R>>(scope: &mut Scope<G, R>, lent: &T, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
+    pub fn spawn<T: Any, W: Any + once fn(&T) -> R>(scope: &mut Scope<G, R>, lent: &T, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
         keeps lent
         match (*scope).group.spawn_lent(lent, work):
             Ok(handle):
@@ -423,7 +423,7 @@ impl<G: Brand, R: Any + Discard> Scope<G, R>:
                 return Err(refused)
 
     // Starts work that borrows nothing, as `TaskGroup.spawn` does.
-    pub fn start<W: Any + WitchyOnce0<R>>(scope: &mut Scope<G, R>, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
+    pub fn start<W: Any + once fn() -> R>(scope: &mut Scope<G, R>, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
         match (*scope).group.spawn(work):
             Ok(handle):
                 return Ok(Child(handle))

@@ -1,0 +1,9 @@
+// Refused: in generic code `+` is the bound's `Add`, and `T` has none.
+import console
+import ops
+
+fn double<T>(value: T) -> T:
+    return value + value
+
+fn main(console: Console<Write>):
+    console.print_int(double(2))

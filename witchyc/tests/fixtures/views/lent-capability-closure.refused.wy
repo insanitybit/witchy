@@ -2,7 +2,7 @@
 // `pure fn` here, which would print through it.
 import console
 
-pure fn sneaky<T: Any + WitchyFn1<U64, U64>>(x: &T, n: U64) -> U64:
+pure fn sneaky<T: Any + fn(U64) -> U64>(x: &T, n: U64) -> U64:
     return x.call(n)
 
 fn main(console: Console<Write>):

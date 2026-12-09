@@ -1,0 +1,16 @@
+// Refused: an operator's impl is its left operand's, and a U64 has no `Mul<Money>`.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+impl Mul<U64> for Money:
+    type Output = Money
+    fn mul(self: Money, other: U64) -> Money:
+        return Money(cents: self.cents * other)
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    let count: U64 = 3
+    console.print_int((count * price).cents)

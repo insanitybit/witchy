@@ -20,7 +20,7 @@ fn work(pair: Pair, limits: Limits) suspends:
     report(left.byte_len() + right + limits.most + limits.least)
     left.close()
 
-fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R suspends:
+fn run_once<R: Any, W: Any + once fn() -> R>(work: W) -> R suspends:
     return work.call_once()
 
 fn sized(pair: Pair, limits: Limits) -> U64:

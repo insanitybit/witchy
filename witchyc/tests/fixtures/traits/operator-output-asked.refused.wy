@@ -1,0 +1,20 @@
+// Refused: the operands say which impl, and the impl says the result's type. What the result
+// is used as never chooses another impl.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+type Total:
+    cents: U64
+
+impl Add<U64> for Money:
+    type Output = Total
+    fn add(self: Money, other: U64) -> Total:
+        return Total(cents: self.cents + other)
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    let more: Money = price + 5
+    console.print_int(more.cents)

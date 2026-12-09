@@ -1,0 +1,20 @@
+// Refused: the impl is found by both operand types, and `Length` has none for a `Money` on
+// the right. The refusal names the ones it has.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+type Length:
+    mm: U64
+
+impl Add<Length> for Length:
+    type Output = Length
+    fn add(self: Length, other: Length) -> Length:
+        return Length(mm: self.mm + other.mm)
+
+fn main(console: Console<Write>):
+    let side = Length(mm: 7)
+    let price = Money(cents: 250)
+    console.print_int((side + price).mm)

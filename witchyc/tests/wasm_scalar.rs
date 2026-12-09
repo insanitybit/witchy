@@ -1278,7 +1278,8 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
     for (source,reason) in [
         // `id(1)` is a U64 call: a bare number falls back to U64 (2026-11-18 entry on guards).
         ("fn phantom<T>() -> U64:\n    return 1\nfn main():\n    let x = phantom()\n", "generic call has ambiguous type arguments"),
-        ("fn bad<T>(x: T) -> T:\n    return x + x\nfn main():\n    return\n", "numeric operation requires unsigned scalar operands"),
+        // `+` on a type parameter is its bound's `Add.add` (2026-12-09).
+        ("fn bad<T>(x: T) -> T:\n    return x + x\nfn main():\n    return\n", "on a value that is not a number call `Add.add`"),
         // `==` goes through `Eq.eq` since 2026-11-15.
         ("fn bad<T>(x: T) -> Bool:\n    return x == x\nfn main():\n    return\n", "no trait this type parameter is bound by has a method of this name"),
         ("fn bad<T>(x: T) -> T:\n    if true:\n        return x\n    return unknown(x)\nfn main():\n    return\n", "unsupported or unknown function"),

@@ -255,31 +255,27 @@ impl Checker<'_> {
             let call = self.method_call(&call)?.unwrap_or(call);
             return Ok(Some(if *op == "==" { call } else { a::Expr { kind: a::Expression::Unary("!", Box::new(call)), span: expr.span.clone() } }));
         }
-        // `a + b`, `a - b`, `a * b` on values that are not numbers: `a.add(b)` and so on, from the
-        // type's `Add`, `Sub`, `Mul` (library/wasm-ops.wy). `a < b` is `a.before(&b)`, `a > b`
-        // is `b.before(&a)`, `a <= b` is `!b.before(&a)` and `a >= b` is `!a.before(&b)`, from
-        // `Before`. Numbers keep their own operators; a reference is read through first.
+        // `a + b`, `a - b`, `a * b` on values that are not both numbers: `Add.add(a, b)` and so on,
+        // from `Add<Rhs>`, `Sub<Rhs>`, `Mul<Rhs>` (library/wasm-ops.wy): the impl is the one for
+        // the left operand's type with the right operand's as `Rhs`, and the result is its
+        // `Output`. `a < b` is `a.before(&b)`, `a > b` is `b.before(&a)`, `a <= b` is
+        // `!b.before(&a)` and `a >= b` is `!a.before(&b)`, from `Before`. Two numbers keep their
+        // own operators.
         if let a::Expression::Binary(op @ ("+" | "-" | "*" | "<" | "<=" | ">" | ">="), left, right) = &expr.kind {
             let mut visits = 0;
             let left_ty = self.infer_hint(left, None, 0, &mut visits)?;
             let right_ty = self.infer_hint(right, None, 0, &mut visits)?;
-            let own = |ty: Option<Ty>| ty.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)));
+            let arithmetic = matches!(*op, "+" | "-" | "*");
+            // A value of a program's type; for `+ - *`, one of a type parameter of this function
+            // too, whose bound says what it adds (`T: Add<T, Output = T>`).
+            let definition = self.definition;
+            let own = |ty: Option<Ty>| ty.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || (arithmetic && matches!(ty, Ty::Param { owner, .. } if owner == definition)));
             if !own(left_ty) && !own(right_ty) {
-                if matches!(*op, "+" | "-" | "*") { self.operands = Some((expr as *const a::Expr, left_ty, right_ty)); }
+                if arithmetic { self.operands = Some((expr as *const a::Expr, left_ty, right_ty)); }
                 return Ok(None);
             }
-            // A number beside a program's type (`30s + 5`): the trait takes two of the type.
-            let number = |ty: Option<Ty>, e: &a::Expr| matches!(e.kind, a::Expression::Integer(_) | a::Expression::Float(_)) || ty.is_some_and(|ty| matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64));
-            // `250ms * 4`: a value of the type scaled by a number, through `Scale`.
-            if *op == "*" && own(left_ty) && number(right_ty, right) {
-                let span = expr.span.clone();
-                let callee = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name("Scale".into()), span: span.clone() }), "scale".into()), span: span.clone() };
-                let call = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![(**left).clone(), (**right).clone()]), span };
-                self.operator = true;
-                let written = self.method_call(&call);
-                self.operator = false;
-                return Ok(Some(written?.unwrap_or(call)));
-            }
+            let literal = |e: &a::Expr| matches!(e.kind, a::Expression::Integer(_) | a::Expression::Float(_));
+            let number = |ty: Option<Ty>, e: &a::Expr| literal(e) || ty.is_some_and(|ty| matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64));
             // A number beside a `Result` (`total - I64.from(n)`): the number is inside it.
             for (ty, side, other, operand) in [(left_ty, "left", right_ty, left), (right_ty, "right", left_ty, right)] {
                 if let Some(ty) = ty && number(other, if side == "left" { right } else { left }) && self.layouts.result_sum(ty).is_some() {
@@ -287,8 +283,25 @@ impl Checker<'_> {
                     return Err(Diagnostic::new("W0401", operand.span.clone(), format!("the {side} operand of `{op}` is a `{shown}`, not a number: take the value out first, with `?` where the function returns a `Result` with the same error type (`let n = ...?`), or with `match`")));
                 }
             }
-            if number(left_ty, left) || number(right_ty, right) {
-                return Err(Diagnostic::new("W0401", expr.span.clone(), "an operator on a program's type takes two values of that type, not a number: write the number as one (`5ms`, `Money(cents: 5)`), or scale with `value * n`"));
+            if !arithmetic && (number(left_ty, left) || number(right_ty, right)) {
+                return Err(Diagnostic::new("W0401", expr.span.clone(), "a comparison of a program's type takes two values of that type, not a number: write the number as one (`5ms`, `Money(cents: 5)`)"));
+            }
+            let operator_trait = match *op { "+" => "Add", "-" => "Sub", _ => "Mul" };
+            // A bare number on the right takes the `Rhs` of the left type's only impl
+            // (check/inference.rs, `infer_call`). Where that is no number, say so here.
+            if arithmetic && literal(right) && let Some(held) = left_ty.filter(|ty| !matches!(ty, Ty::Param { .. }))
+                && let Some([rhs]) = self.only_trait_arguments(operator_trait, held)?.as_deref()
+                && !matches!(rhs, Ty::Unsigned(_) | Ty::I64 | Ty::F64) {
+                let shown = |this: &Self, ty: Ty| this.layouts.type_name(ty).unwrap_or_else(|_| "this type".into());
+                let (held, rhs) = (shown(self, held), shown(self, *rhs));
+                return Err(Diagnostic::new("W0401", right.span.clone(), format!("the right operand of `{op}` is a number, and `{held}` implements `{operator_trait}<{rhs}>` alone: write the number as a `{rhs}`, or implement `{operator_trait}<U64>` for `{held}`")));
+            }
+            // A number on the left: the impl is the left operand's type's, and a number has one
+            // only where a program gives it. Looked up by the two types, as any impl is.
+            if arithmetic && number(left_ty, left) && let Some(other) = right_ty
+                && self.select(operator_trait, left_ty.unwrap_or(Ty::U64), &[other])?.is_none() {
+                let shown = self.layouts.type_name(other).unwrap_or_else(|_| "this type".into());
+                return Err(Diagnostic::new("W0401", expr.span.clone(), format!("the left operand of `{op}` is a number, and a number implements no `{operator_trait}<{shown}>`: an operator's impl is its left operand's, so write the `{shown}` first where it takes a number on the right (`value {op} 4`)")));
             }
             let span = expr.span.clone();
             // Through the trait by name (`Add.add(a, b)`), so only the trait's method, with the
@@ -326,7 +339,9 @@ impl Checker<'_> {
         if let a::Expression::Name(local) = &callee.kind && self.scope.contains_key(local) {
             // A closure that took over an owner has `call_once` alone: called once, consumed.
             let record = self.layouts.record_name(self.scope[local].ty).map(str::to_string);
-            let once = record.as_ref().is_some_and(|r| self.method_named(r, "call_once").is_some() && crate::compiler::methods::implementations(self.signatures, r, "call").next().is_none());
+            let once = record.as_ref().is_some_and(|r| self.method_named(r, "call_once").is_some() && crate::compiler::methods::implementations(self.signatures, r, "call").next().is_none())
+                // Work given as a type parameter (`work: once fn() -> R`): its bound says it is run once.
+                || matches!(self.scope[local].ty, Ty::Param { owner, index } if owner == self.definition && self.bounds.get(index as usize).is_some_and(|bounds| bounds.iter().any(|b| crate::compiler::methods::once_bound(b))));
             let callee = a::Expr { kind: a::Expression::Field(callee.clone(), if once { "call_once" } else { "call" }.into()), span: callee.span.clone() };
             let call = a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() };
             return Ok(Some(self.method_call(&call)?.unwrap_or(call)));

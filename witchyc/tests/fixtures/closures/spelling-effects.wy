@@ -1,0 +1,58 @@
+// `nosuspend` after a call trait bounds the type parameter, written as a bound or as a
+// parameter's type, for `fn` and `once fn` alike: what is given never pauses. `suspends`
+// after a function's result is the function's, whatever its parameters' types.
+import console
+import tasks
+import scheduler
+
+fn slow(n: U64) -> U64 suspends:
+    pass()
+    return n + 1
+
+fn quick(n: U64) -> U64:
+    return n + 1
+
+fn once_quiet(work: once fn() -> U64 nosuspend) -> U64:
+    return work()
+
+fn once_bound<W: Any + once fn() -> U64 nosuspend>(work: W) -> U64:
+    return work.call_once()
+
+fn fn_quiet(f: fn(U64) -> U64 nosuspend, n: U64) -> U64:
+    return f(n)
+
+fn fn_bound<F: fn(U64) -> U64 nosuspend>(f: F, n: U64) -> U64:
+    return f.call(n)
+
+fn lent_quiet(f: &fn(U64) -> U64 nosuspend, n: U64) -> U64:
+    return f(n)
+
+fn once_may(work: once fn() -> U64) -> U64 suspends:
+    return work()
+
+fn once_may_bound<W: Any + once fn() -> U64>(work: W) -> U64 suspends:
+    return work.call_once()
+
+fn fn_may(f: fn(U64) -> U64, n: U64) -> U64 suspends:
+    return f(n)
+
+fn all() -> U64 suspends:
+    let a = once_quiet(once fn() -> U64: quick(1))
+    let b = once_bound(once fn() -> U64: quick(2))
+    let c = fn_quiet(fn(n: U64) -> U64: quick(n), 3)
+    let d = fn_bound(fn(n: U64) -> U64: quick(n), 4)
+    let add = fn(n: U64) -> U64: quick(n)
+    let e = lent_quiet(&add, 5)
+    let f = once_may(once fn() -> U64: slow(6))
+    let g = fn_may(fn(n: U64) -> U64: slow(n), 7)
+    let h = once_may_bound(once fn() -> U64: slow(8))
+    return a * 10000000 + b * 1000000 + c * 100000 + d * 10000 + e * 1000 + f * 100 + g * 10 + h
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(once fn() -> U64: all())?
+    console.print_int(got)
+    nosuspend:
+        console.print_int(once_quiet(once fn() -> U64: quick(8)))
+        console.print_int(fn_quiet(fn(n: U64) -> U64: quick(n), 9))
+    return Ok(())

@@ -1,0 +1,65 @@
+// An operator in generic code, through a bound: `T: Add<T, Output = T>` adds two of a type
+// and gives one, `T: Mul<U64, Output = T>` takes a number, and a bound that binds `Output` to
+// another parameter gives that. A bare number takes the `Rhs` of the parameter's one bound.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+type Length:
+    mm: U64
+
+type Area:
+    square: U64
+
+impl Add<Money> for Money:
+    type Output = Money
+    fn add(self: Money, other: Money) -> Money:
+        return Money(cents: self.cents + other.cents)
+
+impl Mul<U64> for Money:
+    type Output = Money
+    fn mul(self: Money, other: U64) -> Money:
+        return Money(cents: self.cents * other)
+
+impl Mul<U8> for Length:
+    type Output = Length
+    fn mul(self: Length, other: U8) -> Length:
+        return Length(mm: self.mm * U8.to_u64(other))
+
+impl Mul<Length> for Length:
+    type Output = Area
+    fn mul(self: Length, other: Length) -> Area:
+        return Area(square: self.mm * other.mm)
+
+fn double<T: Add<T, Output = T>>(value: T) -> T:
+    return value + value
+
+fn sum3<T: Add<T, Output = T>>(a: T, b: T, c: T) -> T:
+    let mut total = a + b
+    total += c
+    return total
+
+fn tripled<T: Mul<U64, Output = T>>(value: T) -> T:
+    return value * 3
+
+fn small<T: Mul<U8, Output = T>>(value: T) -> T:
+    return value * 200
+
+fn squared<T: Mul<T, Output = R>, R>(value: T) -> R:
+    return value * value
+
+fn product<T: Mul<T>>(a: T, b: T) -> T.Output:
+    return a * b
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    console.print_int(double(price).cents)
+    console.print_int(sum3(price, price, Money(cents: 1)).cents)
+    console.print_int(tripled(price).cents)
+    let side = Length(mm: 7)
+    console.print_int(small(side).mm)
+    let area: Area = squared(side)
+    console.print_int(area.square)
+    console.print_int(product(side, Length(mm: 2)).square)

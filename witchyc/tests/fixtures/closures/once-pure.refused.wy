@@ -4,7 +4,7 @@ import console
 fn say(console: Console<Write>):
     console.line("effect")
 
-pure fn sneaky<W: Any + WitchyOnce0<()>>(work: W):
+pure fn sneaky<W: Any + once fn() -> ()>(work: W):
     work.call_once()
 
 fn main(console: Console<Write>):

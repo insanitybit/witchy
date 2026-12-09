@@ -1,0 +1,8 @@
+// Refused: `suspends` after a call trait in a bound, as in a parameter's type.
+import console
+
+fn run<W: Any + once fn() -> U64 suspends>(work: W) -> U64:
+    return work.call_once()
+
+fn main(console: Console<Write>):
+    console.print_int(1)

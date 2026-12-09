@@ -1,0 +1,20 @@
+// Refused: the impl says its sum is at most 10, and does not keep to it.
+import console
+import ops
+
+type Dial:
+    at: U64
+
+impl Add<U64> for Dial:
+    type Output = U64
+    fn add(self: Dial, other: U64) -> U64:
+        ensures result <= 10
+        proof:
+            auto
+        if other >= 10:
+            return 11
+        return other
+
+fn main(console: Console<Write>):
+    let dial = Dial(at: 4)
+    console.print_int(dial + 3)

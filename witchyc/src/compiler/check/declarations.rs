@@ -209,7 +209,7 @@ pub(super) fn declarations(
             }
             // Nor work to run once (`W: WitchyOnce0<R>`), which may hold authority by value.
             if f.bounds.iter().flatten().any(|bound| crate::compiler::methods::once_bound(bound)) {
-                return Err(error("a `pure fn` takes no work to run once (`W: WitchyOnce0<R>`): it may hold authority, and running it would have an effect"));
+                return Err(error("a `pure fn` takes no work to run once (`W: once fn() -> R`): it may hold authority, and running it would have an effect"));
             }
             for ((name, _), ty) in f.parameters.iter().zip(&params) {
                 let mut held = std::collections::BTreeSet::new();

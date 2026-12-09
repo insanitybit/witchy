@@ -1,0 +1,19 @@
+// A program may give a number an operator with its own type on the right: the impl is the
+// left operand's, here U64's. Two numbers keep the built-in operator whatever is implemented.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+impl Mul<Money> for U64:
+    type Output = Money
+    fn mul(self: U64, other: Money) -> Money:
+        return Money(cents: self * other.cents)
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    let count: U64 = 3
+    console.print_int((count * price).cents)
+    console.print_int((2 * price).cents)
+    console.print_int(count * 2)

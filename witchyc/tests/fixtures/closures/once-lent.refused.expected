@@ -1,0 +1,1 @@
+`work`: work run once is handed over, not lent, since running it consumes it: `work: once fn() -> R`

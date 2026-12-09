@@ -1,0 +1,37 @@
+// One type, two impls of an operator: `Mul<U64>` and `Mul<Money>`. The right operand's type
+// says which, and a bare number, with several impls to take it, is a U64. `*=` and `+=` are
+// `x = x * y` and `x = x + y` where the impl's `Output` is the type of `x`.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+impl Mul<U64> for Money:
+    type Output = Money
+    fn mul(self: Money, other: U64) -> Money:
+        return Money(cents: self.cents * other)
+
+impl Mul<Money> for Money:
+    type Output = Money
+    fn mul(self: Money, other: Money) -> Money:
+        return Money(cents: self.cents * other.cents / 100)
+
+impl Add<Money> for Money:
+    type Output = Money
+    fn add(self: Money, other: Money) -> Money:
+        return Money(cents: self.cents + other.cents)
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    let count: U64 = 3
+    console.print_int((price * 4).cents)
+    console.print_int((price * count).cents)
+    console.print_int((price * Money(cents: 200)).cents)
+    console.print_int(Mul.mul(price, 2).cents)
+    console.print_int(price.mul(price).cents)
+    let mut total = Money(cents: 1)
+    total += price
+    total *= 2
+    total *= Money(cents: 300)
+    console.print_int(total.cents)

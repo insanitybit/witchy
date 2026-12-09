@@ -331,7 +331,7 @@ their place. `Pair<U64>` is a `Holds<U64>` and meets `C: Holds<U64>`; it is not 
 that parameter and with its arguments worked out for that type: `Both<U64, Pair<U64>>`
 needs `Pair<U64>: Holds<U64>`, which holds, and `Both<U64, Pair<Bool>>` is refused
 (`src/compiler/check/traits.rs`, `satisfies` and `impl_trait_arguments`). A call trait is
-implemented this way too (`impl<T: Any + Eq> WitchyFn1<&T, Bool> for Same<T>`,
+implemented this way too (`impl<T: Any + Eq> fn(&T) -> Bool for Same<T>`,
 [closures](wasm-closures.md)), which is what a closure written in a generic function is.
 
 Fixtures: `traits/impl-own-parameters.wy`, `traits/impl-own-parameters-bound.wy`,
@@ -411,17 +411,67 @@ owner writes `<T: Any + Trait>`. It is written only as a parameter's type
 
 ## Operators
 
-On a value that is not a number, `a + b` is `Add.add(a, b)`, `a - b` is `Sub.sub(a, b)` and
-`a * b` is `Mul.mul(a, b)`, from the traits (`import ops`, library/wasm-ops.wy, both operands of
-the one type, copied in): the trait's method, never another method of the same name
-(`operators-own-method.refused.wy`). `a < b` is `Before.before(&a, &b)`, `a > b` is
-`sort_after(&a, &b)` (whether `b` is before `a`, with `a` evaluated first), and `<=`/`>=`
-their negations (`operators-order.wy`), from `Before` (which `derive(Before)` makes); `==` is `eq`
-from `Eq`. `value * n`, with `n` a U64, is `Scale.scale(value, n)` (`250ms * 4`); any other
-number beside a value of the type is refused. `total += price` on a record is
-`total = total + price`. Numbers keep their own
-operators. A type without the trait is refused with the trait's name
-(`traits/operators.wy`, `operators-missing.refused.wy`). A chain (`a + b + c + ...`) is typed
-in steps in proportion to its length; one expression holds up to 41 such operators, and a
-longer one is refused at once (`generic inference complexity limit`: give its parts names with
-`let`; `traits/operator-chain.wy`, `operator-chain-depth.refused.wy`).
+```
+pub trait Add<Rhs>:
+    type Output: Any
+    fn add(self: Self, other: Rhs) -> Self.Output
+
+impl Add<Duration> for Duration:
+    type Output = Duration
+    fn add(self: Duration, other: Duration) -> Duration:
+        ...
+
+impl Mul<U64> for Duration:        // `250ms * 4`
+    type Output = Duration
+    ...
+
+impl Mul<Length> for Length:       // a length times a length is an area
+    type Output = Area
+    ...
+```
+
+On values that are not both numbers, `a + b` is `Add.add(a, b)`, `a - b` is `Sub.sub(a, b)`
+and `a * b` is `Mul.mul(a, b)`, from `Add<Rhs>`, `Sub<Rhs>` and `Mul<Rhs>` (`import ops`,
+library/wasm-ops.wy): the trait's method, never another method of the same name
+(`operators-own-method.refused.wy`). The impl is the left operand's type's, with the right
+operand's type as `Rhs`, so a type has one impl for each type it is used with
+(`operator-rhs.wy`), and the expression's type is that impl's `Output`, which need be
+neither operand's (`operator-output.wy`). Both operands are passed by value: copied in, or
+moved where the type is not copied, and `Output` may be an owner (`operator-owner.wy`). Two
+numbers keep their own operators, and the library gives a number no impl; a program may
+(`impl Mul<Money> for U64`, `operator-number-left.wy`).
+
+- The left operand is typed first, then the right. A bare number on the right takes the
+  `Rhs` of the left type's impl when the type has exactly one impl of that trait (`level +
+  255` with `Add<U8>` alone, `operator-literal-one.wy`). With several it is a `U64`, as a
+  bare number is anywhere nothing else says, and the impl for `U64` is looked up; a type
+  without one is refused with the impls it has ("`Money` does not implement `Mul<U64>`; it
+  implements `Mul<U8>` and `Mul<Money>`", `operator-literal-several*.wy`). No impl is tried
+  to see whether an operand would fit. The same holds for a bare number given to any
+  trait's method called on a type with one impl of the trait (`Holds.hold(&p, 1)`,
+  `impl-arguments-literal-one.wy`).
+- What the result is used as never chooses the impl: `let more: Money = price + 5` where
+  `Add<U64>` gives a `Total` is refused (`operator-output-asked.refused.wy`).
+- `total += price` is `total = total + price`, and `-=` and `*=` likewise. It is refused
+  where the impl's `Output` is not the type of `total`
+  (`operator-assign-output.refused.wy`, `operator-scale-assign-output.refused.wy`).
+- In generic code the bound says what a type parameter adds: `T: Add<T, Output = T>`, `T:
+  Mul<U64, Output = T>`, or `T: Mul<T>` with the result a `T.Output` (`operator-generic.wy`).
+- An impl may state an `ensures`, proved as any method's (`operator-contract*.wy`). The
+  traits state none.
+- Refusals: a type with no impl for the right operand's type, with the impls it has
+  (`operator-other-type.refused.wy`); a bare number beside a type whose one impl takes
+  another type ("the right operand of `+` is a number, and `Length` implements
+  `Add<Length>` alone", `operator-literal-other.refused.wy`); a number on the left with no
+  impl of its own (`operator-number-left.refused.wy`, `arithmetic/durations-scale-left.refused.wy`);
+  a type without the trait, or without `import ops` (`operators-missing.refused.wy`).
+
+`a < b` is `Before.before(&a, &b)`, `a > b` is `sort_after(&a, &b)` (whether `b` is before
+`a`, with `a` evaluated first), and `<=`/`>=` their negations (`operators-order.wy`), from
+`Before` (which `derive(Before)` makes); `==` is `eq` from `Eq`. These take two values of
+the one type (`operator-compare-number.refused.wy`).
+
+A chain (`a + b + c + ...`) is typed left to right in one pass, in steps in proportion to
+its length. One expression holds up to 40 such operators, over 41 values, and a longer one
+is refused at once (`generic inference complexity limit`: give its parts names with `let`;
+`traits/operator-chain.wy`, `operator-chain-depth.refused.wy`).

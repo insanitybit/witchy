@@ -1,4 +1,4 @@
-// The count goes on the right: `4 * 250ms` is refused, naming `value * n`.
+// The count goes on the right: `4 * 250ms` is refused, since the impl is the left operand's.
 import console
 import time
 

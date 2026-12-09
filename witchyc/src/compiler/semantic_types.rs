@@ -981,7 +981,7 @@ impl Types {
     /// one twice).
     pub fn work_argument(&self, ty: Ty, any: bool) -> Result<()> {
         if self.shared_view(ty) || matches!(ty, Ty::Borrow { .. }) { return Err(error("work to run once takes over what it needs, so it holds no reference")); }
-        if !any { return self.copy_storage(ty).map_err(|_| error("work that takes over an owner or a capability is given to `W: Any + WitchyOnce0<R>`: without `Any` it could be copied and run twice")); }
+        if !any { return self.copy_storage(ty).map_err(|_| error("work that takes over an owner or a capability is given to `W: Any + once fn() -> R`: without `Any` it could be copied and run twice")); }
         self.storable(ty)
     }
     fn argument(&self, ty: Ty, any: bool, callable: bool) -> Result<()> {

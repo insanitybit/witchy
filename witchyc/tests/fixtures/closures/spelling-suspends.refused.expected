@@ -1,0 +1,1 @@
+`suspends` is said of a function, after its result: what is called through a function type may always pause, and `nosuspend` after it says this one never does

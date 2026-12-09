@@ -623,7 +623,7 @@ type Serving<C, X>:
     clock: Clock
     limits: Limits
 
-impl<C: Any + Discard, X: Any + Extract<C>> WitchyOnce1<&X, U64> for Serving<C, X>:
+impl<C: Any + Discard, X: Any + Extract<C>> once fn(&X) -> U64 for Serving<C, X>:
     fn call_once(self: Serving<C, X>, a0: &X) -> U64:
         let Serving(socket, port, allocator, clock, limits) = self
         return connection(a0, socket, port, allocator, clock, limits)

@@ -1,4 +1,4 @@
-// Generic code is given work to run once (`W: Any + WitchyOnce0<()>`) and starts it as a task;
+// Generic code is given work to run once (`W: Any + once fn() -> ()`) and starts it as a task;
 // each instance runs that closure's own `call_once`. Work not started is discarded.
 import console
 import tasks
@@ -11,7 +11,7 @@ fn total(numbers: Vec<U64>) suspends:
     numbers.close()
     report(sum)
 
-fn start<W: Any + WitchyOnce0<()>>(allocator: &Allocator, work: W) -> Result<Task, U64>:
+fn start<W: Any + once fn() -> ()>(allocator: &Allocator, work: W) -> Result<Task, U64>:
     match Task.spawn(allocator, 2048, work):
         Ok(task):
             return Ok(task)

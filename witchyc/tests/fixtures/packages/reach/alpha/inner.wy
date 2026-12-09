@@ -13,7 +13,8 @@ impl Hidden:
     pub fn peek(self: &Hidden) -> U64:
         return (*self).value
 
-impl Add for Hidden:
+impl Add<Hidden> for Hidden:
+    type Output = Hidden
     fn add(self: Hidden, other: Hidden) -> Hidden:
         return Hidden(value: self.value + other.value)
 

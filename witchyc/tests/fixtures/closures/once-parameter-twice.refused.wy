@@ -1,0 +1,8 @@
+// Refused: `work()` on work run once consumes it.
+import console
+
+fn twice(work: once fn() -> U64) -> U64:
+    return work() + work()
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -1,0 +1,1 @@
+`once_bound` needs a type whose methods never pause (`nosuspend`), and this one's `call_once` may

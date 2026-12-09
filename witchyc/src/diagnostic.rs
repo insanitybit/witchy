@@ -67,6 +67,17 @@ pub(crate) fn name_impl_method(function: &str, header: &str) {
 /// method of one of a type's several impls of a trait is `Type.method#n`: shown as the method
 /// and the impl, `Limit.clamp (impl Clamp<Bool> for Limit)`.
 pub(crate) fn source_spelling(message: &str) -> Cow<'_, str> {
+    // A call trait is `WitchyFn<n>` or `WitchyOnce<n>` inside the compiler, and is written
+    // `fn(A) -> R` or `once fn(A) -> R`.
+    if message.contains("WitchyFn") || message.contains("WitchyOnce") {
+        let spelled = call_spelling(message);
+        return Cow::Owned(written_names(&spelled).into_owned());
+    }
+    written_names(message)
+}
+
+/// `source_spelling` for the names that carry `@` or `#`.
+fn written_names(message: &str) -> Cow<'_, str> {
     let bytes = message.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     // `.method#n`: where the name of an impl's method starts, and where its number ends.
@@ -108,8 +119,62 @@ pub(crate) fn source_spelling(message: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `message` with each call trait as a source writes it: `WitchyFn1<&T, Bool>` is `fn(&T) ->
+/// Bool`, `WitchyOnce0<R>` is `once fn() -> R`, one named without its arguments is `fn(..)`
+/// or `once fn(..)`, and a method of one is the method (`call`, `call_once`).
+fn call_spelling(message: &str) -> String {
+    let bytes = message.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::with_capacity(message.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let once = message[i..].starts_with("WitchyOnce");
+        let prefix = if once { "WitchyOnce".len() } else if message[i..].starts_with("WitchyFn") { "WitchyFn".len() } else { 0 };
+        let mut end = i + prefix;
+        while end < bytes.len() && bytes[end].is_ascii_digit() { end += 1; }
+        if prefix == 0 || end == i + prefix || (i > 0 && word(bytes[i - 1])) || bytes.get(end).is_some_and(|b| word(*b)) {
+            let c = message[i..].chars().next().expect("in bounds");
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        // Its method (`WitchyOnce0.call_once`): the method's name says which trait.
+        if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(|b| word(*b)) { i = end + 1; continue; }
+        if once { out.push_str("once "); }
+        // Its arguments, the result last: split where no bracket is open.
+        let mut parts: Vec<&str> = Vec::new();
+        let mut close = None;
+        if bytes.get(end) == Some(&b'<') {
+            let (mut depth, mut start) = (0usize, end + 1);
+            for at in end..bytes.len() {
+                match bytes[at] {
+                    b'<' | b'(' | b'[' | b'{' => depth += 1,
+                    // `->` in a function type closes nothing.
+                    b'>' if at > 0 && bytes[at - 1] == b'-' => {}
+                    b'>' | b')' | b']' | b'}' => { depth -= 1; if depth == 0 { parts.push(message[start..at].trim()); close = Some(at + 1); break; } }
+                    b',' if depth == 1 => { parts.push(message[start..at].trim()); start = at + 1; }
+                    _ => {}
+                }
+            }
+        }
+        match (close, parts.split_last()) {
+            (Some(close), Some((result, arguments))) => { out.push_str(&format!("fn({}) -> {result}", arguments.join(", "))); i = close; }
+            _ => { out.push_str("fn(..)"); i = end; }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_traits_are_shown_as_written() {
+        assert_eq!(super::source_spelling("`Same<U64>` does not implement `WitchyFn1<&Bool, Bool>`; it implements `WitchyFn1<&U64, Bool>`"),
+            "`Same<U64>` does not implement `fn(&Bool) -> Bool`; it implements `fn(&U64) -> Bool`");
+        assert_eq!(super::source_spelling("`W: Any + WitchyOnce0<Result<Vec<U64>, (U64, Bool)>>` and `WitchyOnce2<&T@3, U64, ()>`, `WitchyOnce0.call_once`, `WitchyFn2`"),
+            "`W: Any + once fn() -> Result<Vec<U64>, (U64, Bool)>` and `once fn(&T, U64) -> ()`, `call_once`, `fn(..)`");
+        assert_eq!(super::source_spelling("MyWitchyFn1 and WitchyFnord"), "MyWitchyFn1 and WitchyFnord");
+    }
     #[test]
     fn compiler_spellings_of_names_are_shown_as_written() {
         assert_eq!(super::source_spelling("`Unit@7.helper` is private; `#Z.z` too; `Pt@12`"), "`Unit.helper` is private; `Z.z` too; `Pt`");

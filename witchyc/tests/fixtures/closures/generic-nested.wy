@@ -6,7 +6,7 @@ import hash
 import tasks
 import scheduler
 
-fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R suspends:
+fn run_once<R: Any, W: Any + once fn() -> R>(work: W) -> R suspends:
     return work.call_once()
 
 fn spent<T: Any + Discard>(value: T, by: U64) -> U64 suspends:

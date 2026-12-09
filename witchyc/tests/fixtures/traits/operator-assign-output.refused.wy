@@ -1,0 +1,21 @@
+// Refused: `total += fee` is `total = total + fee`, and here `+` gives a `Total`, which is not
+// what `total` holds.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+type Total:
+    cents: U64
+
+impl Add<U64> for Money:
+    type Output = Total
+    fn add(self: Money, other: U64) -> Total:
+        return Total(cents: self.cents + other)
+
+fn main(console: Console<Write>):
+    let mut total = Money(cents: 250)
+    let fee: U64 = 5
+    total += fee
+    console.print_int(total.cents)

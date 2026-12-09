@@ -1,0 +1,1 @@
+the left operand of `*` is a number, and a number implements no `Mul<Money>`: an operator's impl is its left operand's, so write the `Money` first where it takes a number on the right (`value * 4`)

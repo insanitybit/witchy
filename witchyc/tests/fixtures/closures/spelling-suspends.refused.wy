@@ -1,0 +1,9 @@
+// Refused: `suspends` is said of a function. What is called through a function type may
+// always pause, so there is nothing for it to say there.
+import console
+
+fn apply(f: fn(U64) -> U64 suspends, n: U64) -> U64:
+    return f(n)
+
+fn main(console: Console<Write>):
+    console.print_int(1)

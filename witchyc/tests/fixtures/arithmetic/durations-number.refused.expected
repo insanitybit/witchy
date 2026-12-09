@@ -1,1 +1,1 @@
-takes two values of that type, not a number
+the right operand of `+` is a number, and `Duration` implements `Add<Duration>` alone

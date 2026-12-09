@@ -46,7 +46,7 @@ impl<T: Any> Shared<T>:
     // it is set.
     // `F` is a closure `fn(&mut T) -> R`, bounded `nosuspend`: one that may pause is refused
     // where it is passed.
-    pub fn update<R, F: WitchyFn1<&mut T, R> nosuspend>(self: &Shared<T>, f: F) -> Result<R, SharedError>:
+    pub fn update<R, F: fn(&mut T) -> R nosuspend>(self: &Shared<T>, f: F) -> Result<R, SharedError>:
         let at: *const Slot<T> = memory.as_ptr(&(*self).slot)
         let mut alias: Box<Slot<T>> = memory.box_from_word(memory.ptr_address(at))
         let slot = memory.box_mut(&mut alias)

@@ -1,0 +1,1 @@
+a call trait is implemented for a type: `impl fn(U64) -> U64 for Type:`

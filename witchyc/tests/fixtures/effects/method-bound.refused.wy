@@ -6,11 +6,11 @@ import scheduler
 type Holder<T>:
     value: T
 
-fn apply<T, R, F: WitchyFn1<&mut T, R> nosuspend>(holder: &mut Holder<T>, f: F) -> R:
+fn apply<T, R, F: fn(&mut T) -> R nosuspend>(holder: &mut Holder<T>, f: F) -> R:
     return f.call(&mut (*holder).value)
 
 impl<T> Holder<T>:
-    fn apply_method<R, F: WitchyFn1<&mut T, R> nosuspend>(holder: &mut Holder<T>, f: F) -> R:
+    fn apply_method<R, F: fn(&mut T) -> R nosuspend>(holder: &mut Holder<T>, f: F) -> R:
         return f.call(&mut (*holder).value)
 
 fn slow(n: &mut U64) -> U64 suspends:

@@ -1,5 +1,6 @@
-// Operators on a program's own type: `+ - *` from Add, Sub, Mul (import ops), `< <= > >=` from
-// Before (derive), `+=` as `x = x + y`; numbers keep their own operators.
+// Operators on a program's own type: `+ - *` from Add<Rhs>, Sub<Rhs>, Mul<Rhs> (import
+// ops), `< <= > >=` from Before (derive), `+=` as `x = x + y`; numbers keep their own
+// operators.
 import console
 import ops
 import sort
@@ -7,15 +8,18 @@ import sort
 type Money derive(Before):
     cents: U64
 
-impl Add for Money:
+impl Add<Money> for Money:
+    type Output = Money
     fn add(self: Money, other: Money) -> Money:
         Money(cents: self.cents + other.cents)
 
-impl Sub for Money:
+impl Sub<Money> for Money:
+    type Output = Money
     fn sub(self: Money, other: Money) -> Money:
         Money(cents: self.cents - other.cents)
 
-impl Mul for Money:
+impl Mul<Money> for Money:
+    type Output = Money
     fn mul(self: Money, other: Money) -> Money:
         Money(cents: self.cents * other.cents / 100)
 

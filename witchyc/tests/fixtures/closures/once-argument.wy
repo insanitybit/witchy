@@ -9,7 +9,7 @@ fn total(numbers: Vec<U64>, extra: U64) -> U64:
     numbers.close()
     return sum
 
-fn run_with<W: Any + WitchyOnce1<U64, U64>>(work: W, given: U64) -> U64:
+fn run_with<W: Any + once fn(U64) -> U64>(work: W, given: U64) -> U64:
     return work.call_once(given)
 
 fn main(console: Console<Write>, allocator: Allocator):

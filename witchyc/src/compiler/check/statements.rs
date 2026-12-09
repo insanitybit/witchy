@@ -192,7 +192,7 @@ impl Checker<'_> {
             let stmt = match stmt {
                 a::Statement::Assign { target, operation: op @ ("+=" | "-=" | "*="), value }
                     if Self::place_syntax(target) && !matches!(target.kind, a::Expression::Index(..))
-                    && matches!(self.hint(target), Some(Ty::Aggregate(_) | Ty::Sum(_))) => {
+                    && matches!(self.hint(target), Some(Ty::Aggregate(_) | Ty::Sum(_) | Ty::Param { .. })) => {
                     let binary = match *op { "+=" => "+", "-=" => "-", _ => "*" };
                     let span = target.span.start..value.span.end;
                     combined = a::Statement::Assign { target: target.clone(), operation: "=", value: a::Expr { kind: a::Expression::Binary(binary, Box::new(target.clone()), Box::new(value.clone())), span } };
@@ -200,6 +200,17 @@ impl Checker<'_> {
                 }
                 _ => stmt,
             };
+            // The operator's `Output` is what is assigned back: refused here, by name, where it
+            // is another type than the target's (`x *= y` is written out by the parser, its
+            // target one expression used twice).
+            if let a::Statement::Assign { target, operation: "=", value } = stmt
+                && let a::Expression::Binary(op @ ("+" | "-" | "*"), left, _) = &value.kind && **left == *target
+                && let Some(held) = self.hint(target).filter(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_) | Ty::Param { .. }))
+                && let Ok(Some(given)) = self.infer_hint(value, None, 0, &mut 0) && given != held {
+                let shown = |this: &Self, ty: Ty| match ty { Ty::Param { index, .. } => this.generics.get(index as usize).cloned().unwrap_or_default(), _ => this.layouts.type_name(ty).unwrap_or_else(|_| "another type".into()) };
+                let (held, given) = (shown(self, held), shown(self, given));
+                return Err(Diagnostic::new("W0401", value.span.clone(), format!("`{op}=` assigns the result of `{op}` back to its left operand, a `{held}`, and here `{op}` gives a `{given}` (its impl's `Output`): bind the result instead, `let result = left {op} right`")));
+            }
             // `points[i].x = v` (any field chain) on a Vec, not a fixed array: the value first, then
             // the field written through the element's `&mut`, as by hand:
             // `let v# = v; match points.at_mut(i): Ok(e): (*e).x = v#; Err: unreachable`.

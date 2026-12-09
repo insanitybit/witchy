@@ -117,10 +117,33 @@ fn a_bound_with_arguments_is_met_by_an_impl_with_type_parameters_of_its_own(){
     checked(&format!("{HOLDS}fn run(both: Both<U64, Pair<U64>>) -> U64:\n    return total(&both)\n")).unwrap();
     assert!(refused(&format!("{HOLDS}fn run(both: Both<U64, Pair<Bool>>) -> U64:\n    return total(&both)\n")).contains("`Pair<Bool>` does not implement `Holds<U64>`"));
 }
-const ONCE:&str="fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R:\n    return work.call_once()\n\nfn spent<T: Any + Discard>(value: T) -> U64:\n    value.discard()\n    return 1\n\n";
+const ONCE:&str="fn run_once<R: Any, W: Any + once fn() -> R>(work: W) -> R:\n    return work.call_once()\n\nfn spent<T: Any + Discard>(value: T) -> U64:\n    value.discard()\n    return 1\n\n";
+#[test]
+fn the_compilers_own_names_are_not_written_in_source(){
+    // A call trait is written `fn(A) -> R` or `once fn(A) -> R`: in a bound, an impl, a
+    // declaration, a type, an expression. No fixture holds these, since no `.wy` file in the
+    // repository writes such a name.
+    let call="write the trait as `fn(A) -> R`";
+    let once="write the trait as `once fn(A) -> R`";
+    assert!(refused("fn apply<F: WitchyFn1<U64, U64>>(f: F) -> U64:\n    return f.call(1)\n").contains(call));
+    assert!(refused("type Plain:\n    k: U64\n\nimpl WitchyFn1<U64, U64> for Plain:\n    fn call(self: &Plain, a0: U64) -> U64:\n        return a0\n").contains(call));
+    assert!(refused("trait WitchyFn2<A, B, R>:\n    fn grab(self: &Self, a: A, b: B) -> A\n").contains(call));
+    assert!(refused("fn run_once<R: Any, W: Any + WitchyOnce0<R>>(work: W) -> R:\n    return work.call_once()\n").contains(once));
+    assert!(refused("type Job:\n    n: U64\n\nimpl WitchyOnce1<U64, U64> for Job:\n    fn call_once(self: Job, a0: U64) -> U64:\n        return a0\n    fn discard(self: Job):\n        return\n").contains(once));
+    // Every other name of the compiler's own: the template names, and any like them.
+    let own="a name that begins `Witchy` and a capital letter is the compiler's own";
+    for name in ["WitchyCall", "WitchyClosure", "WitchyResult", "WitchyArgument0", "WitchyFormat", "WitchyGrants", "WitchyThing"] {
+        assert!(refused(&format!("type {name}:\n    n: U64\n")).contains(own), "{name}");
+        assert!(refused(&format!("fn run(n: U64) -> U64:\n    let made: {name} = n\n    return n\n")).contains(own), "{name}");
+    }
+    // A derive recipe is source too.
+    assert!(refused("derive Marked:\n    impl WitchyFn1<U64, U64> for Self:\n        fn call(self: &Self, a0: U64) -> U64:\n            return a0\n").contains(call));
+    // In a comment or a literal it is text, and a name in another case is a program's own.
+    checked("// WitchyFn1 was the name.\nfn witchy_fn(n: U64) -> U64:\n    let Witchyness: U64 = n\n    return Witchyness\n").unwrap();
+}
 #[test]
 fn a_closure_in_a_generic_function_is_generic_over_the_parameters_it_names(){
-    // Work that takes over a `T`: `Closure<T>` with `impl<T: Any + Discard> WitchyOnce0<U64>`.
+    // Work that takes over a `T`: `Closure<T>` with `impl<T: Any + Discard> once fn() -> U64`.
     checked(&format!("{ONCE}fn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return run_once(fn() -> U64: spent(held))\n\nfn run(n: U64, pair: (U64, Bool)) -> U64:\n    return through(n) + through(pair)\n")).unwrap();
     // One inside another: the outer names what the inner does.
     checked(&format!("{ONCE}fn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return run_once(fn() -> U64: run_once(fn() -> U64: spent(held)) + 1)\n\nfn run(n: U64) -> U64:\n    return through(n)\n")).unwrap();
@@ -129,13 +152,13 @@ fn a_closure_in_a_generic_function_is_generic_over_the_parameters_it_names(){
     // In a method of a generic type, naming the impl's parameter and the method's own.
     checked(&format!("{ONCE}impl<T: Any + Discard> Pair<T>:\n    fn spend<U: Any + Discard>(self: Pair<T>, other: U) -> U64:\n        let Pair(first, second) = self\n        let mine: T = first\n        let also: T = second\n        let theirs: U = other\n        return run_once(fn() -> U64: spent(mine) + spent(also) + spent(theirs))\n\nfn run(pair: Pair<U64>, flag: Bool) -> U64:\n    return pair.spend(flag)\n")).unwrap();
     // It names `T` in its argument alone: the record's type arguments are given, not inferred.
-    checked("fn run_with<T: Any, W: Any + WitchyOnce1<&T, U64>>(work: W, lent: &T) -> U64:\n    return work.call_once(lent)\n\nfn measured<T: Any + Area>(shape: &T, times: U64) -> U64:\n    return run_with(once fn(shape: &T) -> U64: shape.area() * times, shape)\n\nfn run(square: Square) -> U64:\n    return measured(&square, 3)\n").unwrap();
+    checked("fn run_with<T: Any, W: Any + once fn(&T) -> U64>(work: W, lent: &T) -> U64:\n    return work.call_once(lent)\n\nfn measured<T: Any + Area>(shape: &T, times: U64) -> U64:\n    return run_with(once fn(shape: &T) -> U64: shape.area() * times, shape)\n\nfn run(square: Square) -> U64:\n    return measured(&square, 3)\n").unwrap();
     // What it takes over is given up if it never runs: the parameter says how.
     assert!(refused(&format!("{ONCE}fn keep<T: Any>(value: T) -> T:\n    return value\n\nfn through<T: Any>(value: T) -> T:\n    let held: T = value\n    return run_once(once fn() -> T: keep(held))\n")).contains("`held` is taken over by this closure"));
     // Its bounds are the function's: another shape is still refused.
-    assert!(refused(&format!("{ONCE}fn wants<W: Any + WitchyOnce0<Bool>>(work: W) -> Bool:\n    return work.call_once()\n\nfn through<T: Any + Discard>(value: T) -> Bool:\n    let held: T = value\n    return wants(fn() -> U64: spent(held))\n")).contains("does not implement `WitchyOnce0<Bool>`"));
+    assert!(refused(&format!("{ONCE}fn wants<W: Any + once fn() -> Bool>(work: W) -> Bool:\n    return work.call_once()\n\nfn through<T: Any + Discard>(value: T) -> Bool:\n    let held: T = value\n    return wants(fn() -> U64: spent(held))\n")).contains("does not implement `once fn() -> Bool`"));
     // Without `Any`, work could be copied and run twice, whatever it holds.
-    assert!(refused(&format!("{ONCE}fn twice_run<W: WitchyOnce0<U64>>(work: W) -> U64:\n    let a = work\n    return a.call_once() + work.call_once()\n\nfn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return twice_run(fn() -> U64: spent(held))\n\nfn run(holder: Holder) -> U64:\n    return through(holder)\n")).contains("could be copied and run twice"));
+    assert!(refused(&format!("{ONCE}fn twice_run<W: once fn() -> U64>(work: W) -> U64:\n    let a = work\n    return a.call_once() + work.call_once()\n\nfn through<T: Any + Discard>(value: T) -> U64:\n    let held: T = value\n    return twice_run(fn() -> U64: spent(held))\n\nfn run(holder: Holder) -> U64:\n    return through(holder)\n")).contains("could be copied and run twice"));
 }
 #[test]
 fn a_record_of_numbers_taken_over_by_work_needs_no_discard(){

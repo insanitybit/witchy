@@ -15,10 +15,10 @@ mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c871
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 ci/https_origin.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:b8452981b8aa3a3663ee071d48125c993596e05a9e0e2a0a9d14f2b7af23ec2cafa7299d4a64c9b793ec8c55a6ecdf08
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
-<standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:ba6bec772644272676aa6c82e700d4f08eca8c3f643c26676429721346289bec7ef9b3e767c165da1c06f060a545bc63
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
+<standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:f6466eebbc9849512a83c7086f0b61d41bff05f013b4cdf82e681daded0ddbc9bde34dc0f19227b07405a0d3ddd00111
 <standard>/wasm-net.wy: Listener, Socket ; no unchecked ; digest sha384:fca9f6fbc447f742a97fab501f05216189dd4e1716e3c0c0d2436e2f46e3ecdb60bb6a743ea752a180e4459a9d5459e7
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:62d37aff7e1cfbcb0ba0f3749a67aa9329d1f4ac27200bb5aeb9b0f5ae1b1f9b9183b4909c1ddfceb6b3921d58562048
 <standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:73766095217beef0f68f243213dd6723f3c5e56b03be630dd99ea9ea04bd10a6aa2423d806702704c49b73ef77baca0a

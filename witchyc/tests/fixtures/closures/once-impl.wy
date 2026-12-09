@@ -1,0 +1,55 @@
+// `impl once fn(A) -> R for Type:` makes a program's own type work to run once: it has the
+// trait's `call_once` and `discard`, and with no arguments `start_task` too, as a closure
+// that takes over what it names does. It is given where a bound or a parameter asks for such
+// work.
+import console
+import string
+
+type Count:
+    text: String
+    extra: U64
+
+impl once fn() -> U64 for Count:
+    fn call_once(self: Count) -> U64:
+        let Count(text, extra) = self
+        let size = text.byte_len()
+        text.close()
+        return size + extra
+    fn discard(self: Count):
+        let Count(text, extra) = self
+        text.close()
+    fn start_task(self: Count):
+        self.discard()
+
+type Scaled:
+    by: U64
+
+impl once fn(U64, U64) -> U64 for Scaled:
+    fn call_once(self: Scaled, a0: U64, a1: U64) -> U64:
+        return (a0 + a1) * self.by
+    fn discard(self: Scaled):
+        return
+
+fn bounded<W: Any + once fn() -> U64>(work: W) -> U64:
+    return work.call_once()
+
+fn given(work: once fn() -> U64) -> U64:
+    return work()
+
+fn pair<W: Any + once fn(U64, U64) -> U64>(work: W) -> U64:
+    return work.call_once(2, 3)
+
+fn word(allocator: &Allocator, extra: U64) -> Result<Count, U64>:
+    let mut made = String.new(allocator)?
+    if let Err(code) = made.push_text(allocator, "wand"):
+        made.close()
+        return Err(code)
+    return Ok(Count(made, extra))
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    console.print_int(bounded(word(&allocator, 10)?))
+    console.print_int(given(word(&allocator, 20)?))
+    let unused = word(&allocator, 30)?
+    unused.discard()
+    console.print_int(pair(Scaled(7)))
+    return Ok(())

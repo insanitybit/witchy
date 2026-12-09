@@ -36,6 +36,6 @@ ci/enrollment.wy: Allocator ; no unchecked ; digest sha384:0d8cab292ea09c3581347
 @oidc: Allocator ; no unchecked ; digest sha384:f03d7bad7a08bdcfbb1ad68ebf10f8c3b4eda1af8e136dd5101876d366531eba9d7f23908d3510adb04725cf7f0752b6
 ci/scope.wy: Allocator ; no unchecked ; digest sha384:00663411421837d254a0bd478e25da2bd128614a1a3b18f297584bbcdfd1849555439a7a15a4d3281f0ed38ce1e7c543
 ci/configuration.wy: Allocator ; no unchecked ; digest sha384:1d411011f7b149bf09cda6649cfc65166668713907acac8f41b4859e97fc638160c62325bcda56480ada9fc166783296
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 ci_identity.wy: Allocator, Clock, Console<Read>, Console<Write>, Rand, Secret<Seal> ; no unchecked ; digest sha384:c3de2bb5c1f003ab750f39d492abe2a487800f35136c5d9046ec87603fb563831e271df9fa4c3ca321673c7e9bdb2944

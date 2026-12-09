@@ -174,7 +174,11 @@ impl Checker<'_> {
             let mut arguments=Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
             if arguments.len()!=projection.arguments.len() { continue; }
-            let actual=self.project(of,&projection.trait_name,&arguments,&projection.name)?;
+            let actual=match self.project(of,&projection.trait_name,&arguments,&projection.name) {
+                Ok(actual)=>actual,
+                // No impl for these arguments: said as a bound not met is, with the impls the type has.
+                Err(refusal)=>{ self.satisfies(of,&projection.trait_name,&arguments)?; return Err(refusal); }
+            };
             if self.layouts.unify(projection.ty,actual,sig.definition,solved).is_err() {
                 let asked=self.layouts.partial(projection.ty,sig.definition,solved)?.unwrap_or(projection.ty);
                 return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
@@ -205,15 +209,20 @@ impl Checker<'_> {
         })?;}
         // Twice: first with a call among the arguments leaving a bare number open, so every
         // argument has its say; then, for what is still open, with the U64 default.
+        // An argument that gave its type, with which its parameter's type is whole, has no more
+        // to say: it is not read again on a later pass. (Read again with that type expected, the
+        // left operand of each operator in a chain was typed twice at every level once the
+        // result's type was a type parameter of its own, `Add<Rhs>`'s `Output`.)
+        let mut settled=vec![false;args.len()];
         for open in [true, false] {
             let saved=self.open_numbers;
             self.open_numbers=open;
             let read=(||->Result<()>{loop {let before=solved.clone();
-                for (arg,pattern) in args.iter().zip(&sig.params){
+                for (at,(arg,pattern)) in args.iter().zip(&sig.params).enumerate(){
                     // A parameter whose type names no type parameter settles none: its argument
                     // is read against that type when the call is checked, as a plain call's is
                     // (so a literal given for a `&str` is one, in a generic method too).
-                    if !self.layouts.names_parameter(*pattern,sig.definition,sig.generics.len()) { continue; }
+                    if settled[at] || !self.layouts.names_parameter(*pattern,sig.definition,sig.generics.len()) { continue; }
                     let context=self.layouts.partial(*pattern,sig.definition,&solved)?;
                     if let Some(t)=self.infer_hint(arg,context,depth+1,visits)? {
                         // A brand conflict is placed at the argument, named by its type.
@@ -225,6 +234,7 @@ impl Checker<'_> {
                                 let (what, name) = (self.layouts.nominal(match t { Ty::Borrow{pointee,..}=>pointee.ty(), other=>other }).unwrap_or("value").to_string(), self.brand_parameter_in(t).unwrap_or_default());
                                 Diagnostic::new("W0402",arg.span.clone(),format!("this `{what}` is numbered by `{name}`, and what it is used with here by another brand: rows of different brands do not mix, even when the counts agree")) }
                             None => e })?;
+                        settled[at]=self.layouts.partial(*pattern,sig.definition,&solved)?.is_some();
                     }
                 }
                 // What is settled gives its associated types (`I` gives `I.Item`), never the
@@ -261,6 +271,33 @@ impl Checker<'_> {
         // Inside another call's reading of its arguments, a bare number stays open (above).
         if self.open_numbers && depth > 0 && solved.iter().any(Option::is_none) {
             return Err(error("generic call has ambiguous type arguments"));
+        }
+        // A trait's method called on a type with one impl of the trait: a bare number given for
+        // one of the trait's own parameters takes that impl's argument (`d * 4` where `Duration`
+        // has `Mul<U64>` alone, `T: Mul<U8>` for a type parameter). The impl is the type's only
+        // one, found by the type. With several nothing is tried: the number is a U64, below,
+        // and the impl for that is the one asked for.
+        if solved.iter().any(Option::is_none) && sig.generics.first().is_some_and(|g| g == "Self") && let Some(Some(this)) = solved.first().copied()
+            && let Some([bound]) = sig.bounds.first().map(Vec::as_slice) && let Some((trait_name, _)) = bound.split_once('<')
+            && args.iter().any(|arg| matches!(arg.kind, a::Expression::Integer(_))) {
+            let only = match this {
+                Ty::Param { owner, index } if owner == self.definition => {
+                    let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
+                    let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
+                    match matching.as_slice() { [only] => Some(self.bound_arguments(only, self.definition, &generics, None)?), _ => None }
+                }
+                Ty::Param { .. } => None,
+                _ => self.only_trait_arguments(trait_name, this)?,
+            };
+            if let Some(arguments) = only {
+                for (arg, pattern) in args.iter().zip(&sig.params) {
+                    if !matches!(arg.kind, a::Expression::Integer(_)) { continue; }
+                    let Ty::Param { owner, index } = *pattern else { continue };
+                    let at = index as usize;
+                    if owner == sig.definition && at >= 1 && at <= arguments.len() && solved[at].is_none() { solved[at] = Some(arguments[at - 1]); }
+                }
+                self.project_into(sig, &mut solved)?;
+            }
         }
         // A bare number settles nothing above; where a parameter is still open it is a U64, as a
         // number is everywhere no other type is asked for (`map.get(&7)`).

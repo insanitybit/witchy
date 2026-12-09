@@ -1,0 +1,37 @@
+// Operands are passed by value: a value that is not copied is moved in, and `Output` may be
+// an owner.
+import console
+import ops
+import string
+
+type Label:
+    text: String
+
+impl Add<Label> for Label:
+    type Output = Label
+    fn add(self: Label, other: Label) -> Label:
+        let Label(text) = other
+        text.close()
+        return self
+
+impl Mul<U64> for Label:
+    type Output = U64
+    fn mul(self: Label, other: U64) -> U64:
+        let Label(text) = self
+        let size = text.byte_len()
+        text.close()
+        return size * other
+
+fn label(allocator: &Allocator, text: &str) -> Result<Label, U64>:
+    let mut made = String.new(allocator)?
+    if let Err(code) = made.push_text(allocator, text):
+        made.close()
+        return Err(code)
+    return Ok(Label(made))
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let first = label(&allocator, "wand")?
+    let second = label(&allocator, "broom")?
+    let kept = first + second
+    console.print_int(kept * 10)
+    return Ok(())

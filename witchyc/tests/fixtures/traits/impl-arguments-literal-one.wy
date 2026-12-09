@@ -1,0 +1,22 @@
+// A type with one impl of a trait with a type parameter: a bare number given for that
+// parameter takes the impl's argument, in a method call and in a call by the trait's name.
+import console
+
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+
+type P:
+    base: U64
+
+impl Holds<U8> for P:
+    fn hold(self: &P, value: U8) -> U64:
+        return self.base + U8.to_u64(value)
+
+fn through<T: Holds<U8>>(holder: &T) -> U64:
+    return Holds.hold(holder, 3)
+
+fn main(console: Console<Write>):
+    let p = P(10)
+    console.print_int(p.hold(1))
+    console.print_int(Holds.hold(&p, 2))
+    console.print_int(through(&p))

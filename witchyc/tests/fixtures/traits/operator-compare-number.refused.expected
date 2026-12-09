@@ -1,0 +1,1 @@
+a comparison of a program's type takes two values of that type, not a number: write the number as one (`5ms`, `Money(cents: 5)`)

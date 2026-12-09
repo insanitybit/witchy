@@ -89,10 +89,13 @@ pub(super) fn lift(source: &str, modules: &[usize]) -> Result<(String, BTreeMap<
                 return Err(error);
             }
             // What the recipe's own literals may spell in a `${...}` (interpolation.rs).
-            Ok(tokens) => if let Err(mut error) = super::interpolation::written_names(&tokens) {
-                error.span = error.span.start + body_start..error.span.end + body_start;
-                return Err(error);
-            },
+            Ok(tokens) => {
+                super::closure::refuse_generated(&tokens, body_start)?;
+                if let Err(mut error) = super::interpolation::written_names(&tokens) {
+                    error.span = error.span.start + body_start..error.span.end + body_start;
+                    return Err(error);
+                }
+            }
         }
         let key = (file(at), name.to_string());
         if recipes.contains_key(&key) {

@@ -1,0 +1,19 @@
+// Refused: `f: fn(U64) -> U64 nosuspend` takes a callable that never pauses, lent or handed over.
+import console
+import tasks
+import scheduler
+
+fn slow(n: U64) -> U64 suspends:
+    pass()
+    return n + 1
+
+fn fn_quiet(f: fn(U64) -> U64 nosuspend, n: U64) -> U64:
+    return f(n)
+
+fn all() -> U64 suspends:
+    return fn_quiet(fn(n: U64) -> U64: slow(n), 3)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    console.print_int(runtime.block_on(once fn() -> U64: all())?)
+    return Ok(())

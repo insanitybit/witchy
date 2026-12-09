@@ -1,10 +1,10 @@
-// Work given to `W: WitchyOnce0<()>` without `Any` could be copied and run twice (review: it ran
+// Work given to `W: once fn() -> ()` without `Any` could be copied and run twice (review: it ran
 // a closure holding the console twice); such work must be Copy.
-// W bounded by WitchyOnce0 but not Any: generic code copies work that took over a Console.
+// W bounded by `once fn() -> ()` but not Any: generic code copies work that took over a Console.
 import console
 fn say(console: Console<Write>):
     console.line("ran")
-fn twice<W: WitchyOnce0<()>>(work: W):
+fn twice<W: once fn() -> ()>(work: W):
     let a = work
     a.call_once()
     work.call_once()

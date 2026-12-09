@@ -1,0 +1,25 @@
+// A type with one impl of an operator's trait: a bare number on the right takes that impl's
+// `Rhs`, here a U8 and an I64. So does one given to the trait's method by name.
+import console
+import ops
+
+type Level:
+    at: U64
+
+impl Add<U8> for Level:
+    type Output = Level
+    fn add(self: Level, other: U8) -> Level:
+        return Level(at: self.at + U8.to_u64(other))
+
+impl Sub<I64> for Level:
+    type Output = I64
+    fn sub(self: Level, other: I64) -> I64:
+        return I64.from_bits(self.at) - other
+
+fn main(console: Console<Write>):
+    let level = Level(at: 1000)
+    console.print_int((level + 255).at)
+    console.print_int(Add.add(level, 5).at)
+    console.print_int(level.add(7).at)
+    let below: I64 = level - 1
+    console.print_int(I64.bits(below))

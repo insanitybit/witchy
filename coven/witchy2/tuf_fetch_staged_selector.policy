@@ -30,8 +30,8 @@ tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:d41c6ff28139bc0be2e9a06e93ed1de84289e8b443c4768281a9fbbe56fb5944d9731d8b770b675ebf78bf76e2e5ff65
 tuf/delegated_input.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:53a3ef7e10bf7b1bfd4ebd87c9732154bf05656266daa9cfa257a09ee823f71f8e5d6b1d112325a4839be573e50d0cb4
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 tuf/expiry.wy: nothing ; no unchecked ; digest sha384:fad0e34c741fecc61951b9dc5863c6023b5cd70f55a1e563b414a83b768bea521565b60e0cead8fcdcc5c4549653e154
 tuf/public_key.wy: Allocator ; no unchecked ; digest sha384:df791443d9c3867cdf65f816089b68594a6aa9d09739742c6d8a6363a79a430de8c185b81c6dac569c59518789f8185a
 tuf/signatures.wy: Allocator ; no unchecked ; digest sha384:a1beda31807cdee17722bf48a9f34c89cc32ba41b3cc699dd208f054b8e6f613eaf7ecf1973e98703fcdbbf202095c8c

@@ -4667,3 +4667,50 @@ once.
 Fixtures: `traits/impl-arguments*.wy`, `traits/impl-overlap*.refused.wy`,
 `traits/associated-type*.wy`, `traits/contract-impl-arguments*.wy`. Docs:
 [wasm-traits.md](wasm-traits.md).
+
+## Operators find their impl by both operands; call traits are written `fn(..)` and `once fn(..)` (2026-12-09)
+
+Stage 2 of the type-system design.
+
+- `Add`, `Sub` and `Mul` take the right operand's type and state the result's: `pub trait
+  Add<Rhs>: type Output: Any; fn add(self: Self, other: Rhs) -> Self.Output`. `a + b` is
+  `Add.add(a, b)`, the impl found by the left operand's type and the right's, and the
+  expression's type is that impl's `Output`. `Output` is `Any`: operands were already moved
+  in where their type is not copied, and a result may be an owner. It is never a view.
+- `Scale` is gone, with the rewrite of `value * n` to `value.scale(n)`. `250ms * 4` is
+  `impl Mul<U64> for Duration`. Numbers keep their built-in operators and the library gives
+  them no impl; a number on the left of a program's type is the number type's impl, which a
+  program may write (`impl Mul<Money> for U64`) and is otherwise refused.
+- A bare number on the right: the left operand is typed first; where its type has exactly
+  one impl of the trait the number takes that impl's `Rhs`, and with several it is a `U64`
+  and the `U64` impl is looked up, refused with the impls the type has when there is none.
+  No impl is tried against the number. The rule is `infer_call`'s, so it holds for a bare
+  number given to any trait method's trait-parameter argument, not operators alone.
+- `x += y` stays `x = x + y` and is refused where `Output` is not the type of `x`.
+- An operator on a value of a type parameter is the bound's (`T: Add<T, Output = T>`);
+  before, it was refused as arithmetic on a non-number.
+- One inference no longer reads an argument again once its type is settled. With `Output` a
+  parameter of its own, each level of a chain was re-read with every pass and a chain of
+  ten operators met the work limit. The depth limit is where it was: one expression holds
+  40 such operators over 41 values (earlier entries and docs said "41 operators", counting
+  the values).
+- The call traits are written as their types are: `fn(A, B) -> R` and the new `once fn(A)
+  -> R`, as a parameter's type, a bound, and the trait of an impl. `work: once fn() -> R`
+  makes the function generic as `<W: Any + once fn() -> R>` with `work: W` does, and
+  `work()` runs it. `nosuspend` after either, in a bound or a parameter's type, bounds the
+  type parameter; `suspends` stays a function's and is refused after a call trait, since
+  what is called through one may always pause. `&fn(..)` lending and the `Any` rule are as
+  they were. Not taken: `&once fn`, `once fn` as a result or a field.
+- The compiler's names for these traits are no longer source: any name that begins `Witchy`
+  and a capital letter is refused, a call trait's with the spelling to write. Messages show
+  a call trait as written. The fixture that refused a program declaring one went with the
+  names, since no `.wy` file holds one; a unit test covers the refusal
+  (`the_compilers_own_names_are_not_written_in_source`).
+- The tasks library takes its work as parameters (`work: once fn() -> ()` in `race`,
+  `both` and `TaskSet.add`); where the type parameter is named in a result the bound form
+  stays.
+
+Fixtures: `traits/operator-*.wy`, `traits/impl-arguments-literal-one.wy`,
+`arithmetic/durations-*.wy`, `closures/once-*.wy`, `closures/call-*.wy`,
+`closures/spelling-*.wy`, `closures/fn-*-nosuspend.refused.wy`. Docs:
+[wasm-traits.md](wasm-traits.md#operators), [wasm-closures.md](wasm-closures.md).

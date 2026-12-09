@@ -1,4 +1,4 @@
-// A Duration times a count, through Scale: `250ms * 4` is 1s.
+// A Duration times a count, through `Mul<U64>`: `250ms * 4` is 1s.
 import console
 import time
 

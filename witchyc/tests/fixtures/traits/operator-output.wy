@@ -1,0 +1,53 @@
+// An operator's result is its impl's `Output`, which need be neither operand's type: a
+// length times a length is an area, and two instants apart are a span.
+import console
+import ops
+
+type Length:
+    mm: U64
+
+type Area:
+    square: U64
+
+type Instant:
+    at: U64
+
+type Span:
+    ms: U64
+
+impl Mul<Length> for Length:
+    type Output = Area
+    fn mul(self: Length, other: Length) -> Area:
+        return Area(square: self.mm * other.mm)
+
+impl Sub<Instant> for Instant:
+    type Output = Span
+    fn sub(self: Instant, other: Instant) -> Span:
+        return Span(ms: self.at - other.at)
+
+impl Add<Span> for Instant:
+    type Output = Instant
+    fn add(self: Instant, other: Span) -> Instant:
+        return Instant(at: self.at + other.ms)
+
+impl Add<Area> for Area:
+    type Output = Area
+    fn add(self: Area, other: Area) -> Area:
+        return Area(square: self.square + other.square)
+
+fn floor(width: Length, depth: Length) -> Area:
+    return width * depth
+
+fn main(console: Console<Write>):
+    let side = Length(mm: 7)
+    let area = side * side
+    console.print_int(area.square)
+    console.print_int((floor(side, Length(mm: 3)) + area).square)
+    let start = Instant(at: 100)
+    let end = Instant(at: 350)
+    let took: Span = end - start
+    console.print_int(took.ms)
+    let mut later = end + took
+    later += took
+    console.print_int(later.at)
+    console.print_int((start + (later - end)).at)

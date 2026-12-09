@@ -1,0 +1,8 @@
+// Refused: work run once takes at most 8 arguments, as a closure does.
+import console
+
+fn run(work: once fn(U64, U64, U64, U64, U64, U64, U64, U64, U64) -> U64) -> U64:
+    return 1
+
+fn main(console: Console<Write>):
+    console.print_int(1)

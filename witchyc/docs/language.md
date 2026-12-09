@@ -71,8 +71,10 @@ the number).
 
 Arithmetic traps on overflow; `& | ^ ~ << >>` work on unsigned numbers
 ([wasm-bits.md](wasm-bits.md)). On a program's own types `+ - *` call `add`, `sub`, `mul`
-and `< > <= >=` call `before` ([operators](wasm-traits.md#operators); `traits/operators.wy`;
-a chain of up to 41 of them in one expression, `traits/operator-chain.wy`).
+of `Add<Rhs>`, `Sub<Rhs>`, `Mul<Rhs>`, the impl found by both operands' types and the result
+its `Output` (`impl Mul<U64> for Duration` is `250ms * 4`), and `< > <= >=` call `before`
+([operators](wasm-traits.md#operators); `traits/operators.wy`; a chain of up to 40 of them
+in one expression, `traits/operator-chain.wy`).
 
 ## Functions
 
@@ -299,6 +301,8 @@ gone. Recovering a reference requires a live loan and proof of provenance. The
 
 ```
 let sq = fn(n: U64): n * n                // the result type from the body
+fn apply(f: fn(U64) -> U64, n: U64) -> U64          // called any number of times
+fn run<R: Any>(work: once fn() -> R) -> R           // handed over, run once: `work()`
 gen fn upto(limit: U64) -> U64:
     for i in 0..limit:
         yield i
@@ -311,6 +315,10 @@ let Ok(task): Task = Task.spawn(&allocator, 1024, worker, 3) else Err(given):
 
 ([Closures](wasm-closures.md), [Generators](wasm-generators.md), [Tasks](wasm-tasks.md);
 `closures/inferred-result.wy`, `generators/method.wy`, `programs/scheduler.wy`.)
+
+`fn(A) -> R` and `once fn(A) -> R` are also written as a bound (`F: fn(U64) -> U64`, `W:
+Any + once fn() -> R`) and as the trait of an impl (`impl fn(U64) -> U64 for Adder:`), which
+makes a program's own type callable ([call traits](wasm-closures.md#call-traits-fna---r-and-once-fna---r)).
 
 Public functions that may pause declare `suspends`.
 A `nosuspend:` block limits its calls to functions that cannot pause, and
@@ -448,7 +456,7 @@ sealed type Ring<T: Any + Discard>:
   | `replace(&mut place, next)` | `replace` |
   | `value.discard()` on numbers, `Vec<T>`, `HashMap`, and `using` | `discard` |
   | `sort`, `before`, `Order` | `sort` |
-  | `+ - *` on your own types (`Add`, `Sub`, `Mul`) | `ops` |
+  | `+ - *` on your own types (`Add<Rhs>`, `Sub<Rhs>`, `Mul<Rhs>`) | `ops` |
   | `Some`/`None` helpers (`take`, `is_some`) | `option` |
   | `min`, `max` and other number helpers | `int` |
 

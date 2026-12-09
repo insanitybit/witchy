@@ -1,0 +1,19 @@
+// Refused: `side *= side` is `side = side * side`, an `Area`.
+import console
+import ops
+
+type Length:
+    mm: U64
+
+type Area:
+    square: U64
+
+impl Mul<Length> for Length:
+    type Output = Area
+    fn mul(self: Length, other: Length) -> Area:
+        return Area(square: self.mm * other.mm)
+
+fn main(console: Console<Write>):
+    let mut side = Length(mm: 7)
+    side *= side
+    console.print_int(side.mm)

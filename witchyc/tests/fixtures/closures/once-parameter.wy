@@ -1,0 +1,54 @@
+// `work: once fn() -> R` as a parameter's type: the function is generic over the work, which
+// may hold what it took over, exactly as `<W: Any + once fn() -> R>` with `work: W`. Called as
+// `work()`, which consumes it; a closure or a program's own type may be given.
+import console
+import vec
+
+fn total(numbers: Vec<U64>, extra: U64) -> U64:
+    let mut sum: U64 = extra
+    for n in numbers.as_slice():
+        sum += *n
+    numbers.close()
+    return sum
+
+fn run<R: Any>(work: once fn() -> R) -> R:
+    return work()
+
+fn run_with(work: once fn(U64) -> U64, given: U64) -> U64:
+    return work(given)
+
+fn lent<T: Any>(work: once fn(&T) -> U64, value: &T) -> U64:
+    return work.call_once(value)
+
+fn unless(skip: Bool, work: once fn() -> U64) -> U64:
+    if skip:
+        work.discard()
+        return 0
+    return work()
+
+type Job:
+    base: U64
+
+impl once fn() -> U64 for Job:
+    fn call_once(self: Job) -> U64:
+        return self.base + 1
+    fn discard(self: Job):
+        return
+    fn start_task(self: Job):
+        return
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let first: Vec<U64> = Vec.filled(&allocator, 3, 7)?
+    console.print_int(run(fn() -> U64: total(first, 0)))
+    let second: Vec<U64> = Vec.filled(&allocator, 3, 7)?
+    console.print_int(run_with(fn(extra: U64) -> U64: total(second, extra), 100))
+    let third: Vec<U64> = Vec.filled(&allocator, 2, 5)?
+    let kept: Vec<U64> = run(fn() -> Vec<U64>: third)
+    console.print_int(kept.len())
+    console.print_int(lent(once fn(v: &Vec<U64>) -> U64: v.len() + 40, &kept))
+    kept.close()
+    let fourth: Vec<U64> = Vec.filled(&allocator, 3, 7)?
+    console.print_int(unless(true, fn() -> U64: total(fourth, 0)))
+    console.print_int(unless(false, once fn() -> U64: 9))
+    console.print_int(run(Job(4)))
+    return Ok(())

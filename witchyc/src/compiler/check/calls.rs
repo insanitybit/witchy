@@ -539,10 +539,8 @@ impl Checker<'_> {
             }
             // Every method and function that exists was resolved above. An operator on a
             // program's type calls its trait's method by name (`Add.add`), so say which.
-            a::Expression::Field(receiver, _) if matches!(&receiver.kind, a::Expression::Name(t) if t == "Scale" && !self.scope.contains_key(t)) =>
-                return Err(error("`*` of a value by a number calls `Scale.scale`: implement `Scale` for the type (`import ops`)")),
             a::Expression::Field(receiver, _) if matches!(&receiver.kind, a::Expression::Name(t) if matches!(t.as_str(), "Add" | "Sub" | "Mul") && !self.scope.contains_key(t)) =>
-                return Err(error("`+`, `-` and `*` on a value that is not a number call `Add.add`, `Sub.sub` and `Mul.mul`: implement the trait for the type (`import ops`)")),
+                return Err(error("`+`, `-` and `*` on a value that is not a number call `Add.add`, `Sub.sub` and `Mul.mul`: implement the trait for the type and the right operand's (`impl Add<Other> for Type`, `import ops`)")),
             a::Expression::Field(receiver, _) if matches!(&receiver.kind, a::Expression::Name(t) if t == "Duration" && !self.scope.contains_key(t)) =>
                 return Err(error("a duration (`30s`, `250ms`) is a `Duration`, from `import time`")),
             a::Expression::Field(receiver, _) if matches!(&receiver.kind, a::Expression::Name(t) if t == "Before" && !self.scope.contains_key(t)) =>

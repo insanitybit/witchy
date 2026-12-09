@@ -24,16 +24,20 @@ impl Duration:
     pub fn times(self: Duration, count: U64) -> Duration:
         Duration(millis: self.millis * count)
 
-impl Add for Duration:
+impl Add<Duration> for Duration:
+    type Output = Duration
     fn add(self: Duration, other: Duration) -> Duration:
         Duration(millis: self.millis + other.millis)
 
-impl Scale for Duration:
-    fn scale(self: Duration, by: U64) -> Duration:
-        Duration(millis: self.millis * by)
+// `250ms * 4`.
+impl Mul<U64> for Duration:
+    type Output = Duration
+    fn mul(self: Duration, other: U64) -> Duration:
+        Duration(millis: self.millis * other)
 
 // Below zero traps, as for U64.
-impl Sub for Duration:
+impl Sub<Duration> for Duration:
+    type Output = Duration
     fn sub(self: Duration, other: Duration) -> Duration:
         Duration(millis: self.millis - other.millis)
 

@@ -1,0 +1,13 @@
+// Refused: an impl of a call trait has that trait's method, with the arguments and the
+// result the impl's header states.
+import console
+
+type Adder:
+    by: U64
+
+impl fn(U64) -> U64 for Adder:
+    fn call(self: &Adder, a0: U64) -> Bool:
+        return a0 > self.by
+
+fn main(console: Console<Write>):
+    console.print_int(1)

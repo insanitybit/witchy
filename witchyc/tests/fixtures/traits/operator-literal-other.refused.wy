@@ -1,0 +1,16 @@
+// Refused: `Length` adds a `Length` and nothing else, so a bare number is not its right
+// operand.
+import console
+import ops
+
+type Length:
+    mm: U64
+
+impl Add<Length> for Length:
+    type Output = Length
+    fn add(self: Length, other: Length) -> Length:
+        return Length(mm: self.mm + other.mm)
+
+fn main(console: Console<Write>):
+    let side = Length(mm: 7)
+    console.print_int((side + 4).mm)

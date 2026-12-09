@@ -1,0 +1,21 @@
+// Refused: with several impls a bare number is a U64, and `Money` has no `Mul<U64>`. The
+// number is never made a U8 because an impl takes one.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+impl Mul<U8> for Money:
+    type Output = Money
+    fn mul(self: Money, other: U8) -> Money:
+        return Money(cents: 8)
+
+impl Mul<Money> for Money:
+    type Output = Money
+    fn mul(self: Money, other: Money) -> Money:
+        return Money(cents: self.cents * other.cents / 100)
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    console.print_int((price * 2).cents)

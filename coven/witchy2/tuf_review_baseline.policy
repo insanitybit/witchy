@@ -55,6 +55,6 @@ tuf/target_path.wy: Allocator ; no unchecked ; digest sha384:1d13689424d73d6c2f2
 tuf/review_target.wy: Allocator, Console<Write>, Dir<Read>, File<Write> ; no unchecked ; digest sha384:a117ec008f69e8111d838496c419cd191f3537950176d4cfa524acaef2f9973892714477117d836946b814367baf16ad
 <standard>/wasm-console-bytes.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ee35f41f1676747975a94aa357a8cfb18a08ea868f2f2062cb2699c4fcd08b3684221c34a1e52d1f8a17b991e11da28c
 tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:f07c45cd068cc702f958cfee31f8a3ddff1c0b84a1a02d708d0293fb3ce5a00081b40971255dd7f0b01fab5b3c267640
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 tuf_review_baseline.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read>, File<Write> ; no unchecked ; digest sha384:4ff35a1e079278a240ec17c022660914ed5040ffe3e925e1490a0a9f7fc66c409a19d7fe1bc7dfadaf39c42e31f3f4dd

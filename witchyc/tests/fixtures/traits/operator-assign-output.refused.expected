@@ -1,0 +1,1 @@
+`+=` assigns the result of `+` back to its left operand, a `Money`, and here `+` gives a `Total` (its impl's `Output`): bind the result instead, `let result = left + right`

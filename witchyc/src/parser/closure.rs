@@ -7,6 +7,10 @@
 //! - A parameter `f: fn(U64) -> U64` makes the function generic: `f: #F0` with the bound
 //!   `#F0: WitchyFn1<U64, U64>`, so any closure of that shape may be passed.
 //! - `f(x)` where `f` is such a parameter, or a local bound to a closure, is `f.call(x)`.
+//! - The call traits are the compiler's: `WitchyFn<n>` and `WitchyOnce<n>` are names no source
+//!   writes (`refuse_generated`). A source spells them `fn(A) -> R` and `once fn(A) -> R`, as a
+//!   parameter's type, as a bound and as the trait of an impl (`call_spelling`), and a message
+//!   shows them so (diagnostic.rs).
 //! - A closure written in a generic function is generic over the type parameters of that
 //!   function it names: `sealed type Closure#<at><T>` with `impl<T: Bounds> WitchyOnce0<R> for
 //!   Closure#<at><T>` (`closure_generics_of`). Where it is made, the checker gives the record
@@ -21,9 +25,32 @@ use crate::{ast::{Declaration, Expr, Expression, Statement, Type}, diagnostic::D
 /// The type `fn(A) -> R` as parsed, before a parameter of it is made generic.
 pub(super) const FN_TYPE: &str = "#Fn";
 
-/// Spellable, since bounds are read again as text: a program may implement one for its own
-/// type, which makes that type callable where a function type is expected.
+/// After the result of a function type written as a parameter's type: `nosuspend` followed it.
+const QUIET: &str = "#nosuspend";
+
+/// The type `once fn(A) -> R` as parsed, before a parameter of it is made generic.
+pub(super) const ONCE_TYPE: &str = "#Once";
+
+/// A name, since bounds are read again as text; no source writes it (`refuse_generated`).
 fn trait_name(arity: usize) -> String { format!("WitchyFn{arity}") }
+fn once_trait_name(arity: usize) -> String { format!("WitchyOnce{arity}") }
+
+/// The compiler's own names, which a source file does not write: every name that begins
+/// `Witchy` and a capital letter (the call traits, a closure's record before it is named, the
+/// types grants and formats are written with).
+pub(super) fn refuse_generated(tokens: &[super::Token], base: usize) -> Result<(), Diagnostic> {
+    for token in tokens {
+        let Kind::Name(name) = &token.kind else { continue };
+        let Some(rest) = name.strip_prefix("Witchy") else { continue };
+        if !rest.starts_with(|c: char| c.is_ascii_uppercase()) { continue; }
+        let span = token.span.start + base..token.span.end + base;
+        let numbered = |prefix: &str| rest.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        return Err(refuse(&span, if numbered("Fn") { "this is the compiler's own name for a call trait: write the trait as `fn(A) -> R`, in a bound (`F: fn(U64) -> U64`) and in an impl (`impl fn(U64) -> U64 for Type:`)".into() }
+            else if numbered("Once") { "this is the compiler's own name for a call trait: write the trait as `once fn(A) -> R`, in a bound (`W: Any + once fn() -> R`) and in an impl (`impl once fn() -> R for Type:`)".into() }
+            else { "a name that begins `Witchy` and a capital letter is the compiler's own: choose another".into() }));
+    }
+    Ok(())
+}
 
 /// In `call_arities`, the call-once trait of closures that take over owners: `WitchyOnce0<R>`,
 /// with `call_once(self: Self) -> R`, run once and consumed (docs/wasm-closures.md).
@@ -85,20 +112,53 @@ impl Parser {
         Generic { applied: format!("<{}>", names.join(", ")), declared: format!("<{}>", declared.join(", ")), names }
     }
 
-    /// `fn(A, B) -> R` in a type, after the `fn`.
-    pub(super) fn function_type(&mut self) -> Result<Type, Diagnostic> {
+    /// `fn(A, B) -> R` in a type, after the `fn`; `once`: after `once fn`.
+    pub(super) fn function_type(&mut self, once: bool) -> Result<Type, Diagnostic> {
+        let at = self.token().span.clone();
         self.expect(Kind::Symbol("("))?;
         let mut parts = self.parameters(")", Self::ty)?;
-        if !self.symbol("->") { return Err(self.error("a function type states its result: `fn(U64) -> U64`")); }
+        if !self.symbol("->") { return Err(self.error(if once { "work run once states its result: `once fn() -> U64`" } else { "a function type states its result: `fn(U64) -> U64`" })); }
         parts.push(self.ty()?);
-        Ok(Type::Named(FN_TYPE.into(), parts))
+        if once && parts.len() > 9 { return Err(refuse(&at, "a closure takes at most 8 arguments".into())); }
+        // A callable may always pause its task, and its caller's effect follows it: `suspends`
+        // is said of a function. What never pauses is said of the type parameter.
+        if matches!(&self.token().kind, Kind::Name(n) if n == "suspends") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("," | ")" | "+" | ">")) | Some(Kind::Name(_))) {
+            return Err(self.error("`suspends` is said of a function, after its result: what is called through a function type may always pause, and `nosuspend` after it says this one never does"));
+        }
+        // `f: fn(U64) -> U64 nosuspend`: as `F: fn(U64) -> U64 nosuspend` bounds a type
+        // parameter, for the one a parameter of this type is given (`function_parameters`).
+        if self.impl_parameters && self.keyword("nosuspend") { parts.push(Type::Named(QUIET.into(), Vec::new())); }
+        Ok(Type::Named(if once { ONCE_TYPE } else { FN_TYPE }.into(), parts))
+    }
+
+    /// A call trait where a trait is named, in a bound or at the head of an impl: `fn(A) -> R`
+    /// is `WitchyFn<n><A, R>` and `once fn(A) -> R` is `WitchyOnce<n><A, R>`, the trait the
+    /// program is then given (`call_arities`). None: what is written here is no call trait.
+    pub(super) fn call_spelling(&mut self) -> Result<Option<Type>, Diagnostic> {
+        let named = |parser: &Self, at: usize, word: &str| matches!(parser.peek_token(at).map(|t| &t.kind), Some(Kind::Name(n)) if n == word);
+        let once = named(self, self.cursor, "once") && named(self, self.cursor + 1, "fn");
+        let start = self.cursor + usize::from(once);
+        if !named(self, start, "fn") || !matches!(self.peek_token(start + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) { return Ok(None); }
+        if once { self.take(); }
+        self.take();
+        let Type::Named(_, parts) = self.function_type(once)? else { unreachable!("a function type is named") };
+        let arity = parts.len() - 1;
+        self.call_arities.insert(if once { ONCE - arity } else { arity });
+        Ok(Some(Type::Named(if once { once_trait_name(arity) } else { trait_name(arity) }, parts)))
     }
 
     /// Each parameter of a function type becomes a type parameter bounded by the call trait
     /// of its shape. Returns the names of those parameters, which calls rewrite.
-    pub(super) fn function_parameters(&mut self, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, parameters: &mut [(String, Type)]) -> Result<Vec<String>, Diagnostic> {
+    pub(super) fn function_parameters(&mut self, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, nosuspend: &mut Vec<bool>, parameters: &mut [(String, Type)]) -> Result<Vec<String>, Diagnostic> {
         let span = self.token().span.clone();
         let mut names = Vec::new();
+        // `nosuspend` after a function type, taken off its parts: the flag of its type parameter.
+        fn quiet(ty: &mut Type) -> bool {
+            let parts = match ty { Type::Named(_, parts) => parts, Type::Borrow { inner, .. } => match inner.as_mut() { Type::Named(_, parts) => parts, _ => return false }, _ => return false };
+            let marked = matches!(parts.last(), Some(Type::Named(n, _)) if n == QUIET);
+            if marked { parts.pop(); }
+            marked
+        }
         // A function type may also name the type parameters in scope (`fn(T) -> Bool` in a
         // method of `Vec<T>`): a closure literal's own types are still numbers and Bools, and
         // ownership through a call trait is checked like any generic call.
@@ -109,6 +169,11 @@ impl Parser {
         // A result may also be nothing: `fn(U64) -> ()`, a callback run for what it does.
         let shape = |parts: &[Type]| parts.split_last().is_some_and(|(result, arguments)| (named(result) || *result == Type::Unit) && arguments.iter().all(allowed));
         for (index, (name, ty)) in parameters.iter_mut().enumerate() {
+            let function = |t: &Type| matches!(t, Type::Named(n, _) if n == FN_TYPE || n == ONCE_TYPE);
+            if function(ty) || matches!(&*ty, Type::Borrow { inner, .. } if function(inner)) {
+                nosuspend.resize(generics.len(), false);
+                nosuspend.push(quiet(ty));
+            }
             match ty {
                 Type::Named(n, parts) if n == FN_TYPE => {
                     if !shape(parts) { return Err(refuse(&span, format!("`{name}`: a function type takes and gives numbers, Bools or type parameters in this first version"))); }
@@ -134,7 +199,26 @@ impl Parser {
                     *ty = Type::Borrow { mutable: false, inner: Box::new(Type::Named(generic, Vec::new())) };
                     names.push(name.clone());
                 }
-                other if format!("{other:?}").contains(&format!("{FN_TYPE:?}")) => {
+                // `work: once fn() -> R`: work handed over, to run once or give up. It may hold
+                // what it took over, so its type parameter is `Any`, as `W: Any + once fn() -> R`
+                // with `work: W` is: without `Any` it could be copied and run twice. Called as
+                // `work()` (check/methods.rs), which consumes it.
+                Type::Named(n, parts) if n == ONCE_TYPE => {
+                    let lends = |t: &Type| { let shown = format!("{t:?}"); shown.contains("Borrow") || shown.contains("Slice") };
+                    if !parts.split_last().is_some_and(|(result, arguments)| !lends(result) && arguments.iter().all(allowed)) {
+                        return Err(refuse(&span, format!("`{name}`: work run once takes numbers, Bools, type parameters or shared references, and gives a value that holds no reference")));
+                    }
+                    let generic = format!("#F{index}");
+                    generics.push(generic.clone());
+                    any.push(true);
+                    bounds.push(vec![Type::Named(once_trait_name(parts.len() - 1), parts.clone()).render()]);
+                    self.call_arities.insert(ONCE - (parts.len() - 1));
+                    *ty = Type::Named(generic, Vec::new());
+                }
+                Type::Borrow { inner, .. } if matches!(inner.as_ref(), Type::Named(n, _) if n == ONCE_TYPE) => {
+                    return Err(refuse(&span, format!("`{name}`: work run once is handed over, not lent, since running it consumes it: `{name}: once fn() -> R`")));
+                }
+                other if format!("{other:?}").contains(&format!("{FN_TYPE:?}")) || format!("{other:?}").contains(&format!("{ONCE_TYPE:?}")) => {
                     return Err(refuse(&span, format!("`{name}`: a function type is a parameter's own type in this first version, not inside `&` or another type")));
                 }
                 _ => {}
@@ -395,6 +479,7 @@ pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<us
     if !own {
         // `-> &fn(...)` would hand back a callback lent to the function, which outlives it.
         if format!("{result:?}").contains(&format!("{FN_TYPE:?}")) { return Err(refuse(at, "a function returns a closure as `fn(...)`, not inside `&` or another type, in this first version".into())); }
+        if format!("{result:?}").contains(&format!("{ONCE_TYPE:?}")) { return Err(refuse(at, "`once fn(...)` is a parameter's type, a bound or the trait of an impl: a function does not return work to run once in this first version".into())); }
         return Ok(result);
     }
     let Type::Named(_, parts) = &result else { unreachable!() };
@@ -568,22 +653,10 @@ fn through_self_in(statement: &mut Statement, names: &[String]) {
     }
 }
 
-/// Whether a trait name is a call trait's, `WitchyFn<n>`, in any file.
-pub(super) fn reserved(name: &str) -> bool {
-    let name = name.split('@').next().unwrap_or(name);
-    ["WitchyFn", "WitchyOnce"].iter().any(|prefix| name.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
-}
-
 /// Whether a closure's block returns a value anywhere (a `return` inside a nested closure is that
 /// closure's, but closures are already lifted out of the block by now).
 fn returns_value(statements: &[Statement]) -> bool {
     // A block ending in a value other than a call's (`n + 1`) means to give it back.
     let ends_in_value = matches!(statements.last(), Some(Statement::Expr(e)) if !matches!(e.kind, Expression::Call(..) | Expression::Unit));
     ends_in_value || format!("{statements:?}").contains("Return(Some(")
-}
-/// The entry of `call_arities` a call trait's name stands for: `WitchyFn1` is 1, `WitchyOnce1`
-/// is `ONCE - 1`.
-pub(super) fn arity_named(name: &str) -> Option<usize> {
-    if let Some(n) = name.strip_prefix("WitchyOnce") { return n.parse::<usize>().ok().filter(|n| *n < 16).map(|n| ONCE - n); }
-    name.strip_prefix("WitchyFn").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < 16)
 }

@@ -103,6 +103,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     let source = source.as_str();
     let split = if crate::compiler::resident_analysis_active() { modules.last().copied().unwrap_or(0) } else { 0 };
     let tokens = crate::lexer::lex_with_prefix(source, split)?;
+    if source.contains("Witchy") { closure::refuse_generated(&tokens, 0)?; }
     let tokens = if source.contains("static") { static_if::select(tokens, target)? } else { tokens };
     // The program's own literals: what their `${...}` values may spell (interpolation.rs).
     interpolation::written_names(&tokens)?;
@@ -386,14 +387,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         language.insert("Vec.discard".into());
     }
     grants::desugar(&mut declarations, &parser.grantable, modules)?;
-    // `WitchyFn<n>` is the language's call trait, which closures and the checker's rules for
-    // them rely on: a program implements it, never declares it (also private, `name@file`).
-    for declaration in &declarations {
-        if let Declaration::Trait { name, .. } = declaration && closure::reserved(name) {
-            return Err(Diagnostic::new("W0401", 0..0, "`WitchyFn<n>` is the call trait of closures: a program may implement it for its own type, and does not declare it"));
-        }
-    }
-    // The call-once trait is always there: the tasks library takes work as `W: WitchyOnce0<()>`.
+    // The call-once trait is always there: the tasks library takes work as `W: once fn() -> ()`.
     let mut arities = parser.call_arities.clone();
     arities.insert(closure::ONCE);
 
@@ -736,13 +730,18 @@ impl Parser {
             let (mut any, mut traits) = (false, Vec::new());
             if parser.symbol(":") {
                 loop {
+                    // A call trait: `W: Any + once fn(&T) -> R` (a scope's `spawn`), `F: fn(&mut T)
+                    // -> R nosuspend` (`Shared.update`). Kept as the text of the trait it is.
+                    if let Some(call) = parser.call_spelling()? {
+                        let bound = call.render();
+                        if !traits.contains(&bound) { traits.push(bound); }
+                        if !parser.symbol("+") { break; }
+                        continue;
+                    }
                     let at = parser.token().span.clone();
                     let bound = parser.name()?;
                     parser.type_use(&bound, at);
                     // `Equivalent<K>`: a trait with type arguments, kept as its text.
-                    // A call trait named in a bound is declared for the program: `W: WitchyOnce1<&T, R>`
-                    // (a scope's `spawn`), `F: WitchyFn1<&mut T, R> nosuspend` (`Shared.update`).
-                    if let Some(arity) = closure::arity_named(&bound) { parser.call_arities.insert(arity); }
                     // `Seq<Item = U64>`: after the trait's arguments, its associated types by name.
                     let bound = if parser.symbol("<") { Type::Named(bound, parser.parameters(">", Self::bound_argument)?).render() } else { bound };
                     if bound == "Any" { any = true; } else if !traits.contains(&bound) { traits.push(bound); }
@@ -792,7 +791,15 @@ impl Parser {
         if matches!(&self.token().kind, Kind::Name(n) if n == "fn") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
             if !self.fn_types { return Err(self.error("a function type is a parameter's type in this first version: `f: fn(U64) -> U64`")); }
             self.take();
-            return self.function_type();
+            return self.function_type(false);
+        }
+        // `once fn() -> R`: work handed over to run once (closure.rs).
+        if matches!(&self.token().kind, Kind::Name(n) if n == "once") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn")
+            && matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Symbol("("))) {
+            if !self.fn_types { return Err(self.error("`once fn(...)` is a parameter's type, a bound or the trait of an impl: `work: once fn() -> U64`")); }
+            self.take();
+            self.take();
+            return self.function_type(true);
         }
         if self.symbol("*") {
             let name = if self.keyword("const") { "*const" }
@@ -1079,7 +1086,11 @@ impl Parser {
             let (generics, any, bounds, quiet) = self.bounded_generics()?;
             if quiet.contains(&true) { return Err(Diagnostic::new("W0100", span.clone(), "`nosuspend` bounds a function's type parameter, not an impl's")); }
             let mut head_at = self.cursor;
-            let first = self.ty()?;
+            // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.
+            let called = self.call_spelling()?;
+            if called.is_some() && matches!(&self.token().kind, Kind::Name(n) if n == "nosuspend") { return Err(self.error("`nosuspend` bounds a function's type parameter, not an impl's")); }
+            if called.is_some() && !matches!(&self.token().kind, Kind::Name(n) if n == "for") { return Err(self.error("a call trait is implemented for a type: `impl fn(U64) -> U64 for Type:`")); }
+            let first = match called { Some(call) => call, None => self.ty()? };
             let mut head_end = self.cursor;
             let (implements, trait_arguments, target) = if self.keyword("for") {
                 let Type::Named(name, arguments) = first else { return Err(self.error("`impl Trait for Type` names a trait")); };
@@ -1607,7 +1618,7 @@ impl Parser {
         if parameters.iter().skip(1).any(|(_, t)| matches!(t, Type::Named(v, _) if v == "#View")) { return Err(Diagnostic::new("W0100", start.clone(), "only a method's first parameter, `self`, may be a view")); }
         // A function's parameters are bound one level inside it: its body's own level.
         let level = self.indent + 1;
-        self.fn_locals = self.function_parameters(&mut generics, &mut any, &mut bounds, &mut parameters)?.into_iter().map(|n| (n, level)).collect();
+        self.fn_locals = self.function_parameters(&mut generics, &mut any, &mut bounds, &mut nosuspend, &mut parameters)?.into_iter().map(|n| (n, level)).collect();
         self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level)).collect();
         // A function may return a closure: `-> fn(U64) -> U64` (closure.rs `returned`).
         self.fn_types = true;
@@ -1616,7 +1627,7 @@ impl Parser {
         let result = result?;
         // `-> T suspends`: this function may pause its task (docs/design-async.md).
         let suspends = self.keyword("suspends");
-        // Parameters made generic by the signature (closures) have no `nosuspend` of their own.
+        // A parameter made generic by the signature has `nosuspend` where its function type says so.
         nosuspend.resize(generics.len(), false);
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;

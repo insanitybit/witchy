@@ -1,0 +1,8 @@
+// Refused: `once fn(...)` is not a field's type; a record that holds work is generic over it.
+import console
+
+type Held:
+    work: once fn() -> U64
+
+fn main(console: Console<Write>):
+    console.print_int(1)

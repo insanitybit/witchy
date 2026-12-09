@@ -1,0 +1,12 @@
+// Refused: `nosuspend` bounds a type parameter; an impl's methods say what they do themselves.
+import console
+
+type Adder:
+    by: U64
+
+impl fn(U64) -> U64 nosuspend for Adder:
+    fn call(self: &Adder, a0: U64) -> U64:
+        return a0 + self.by
+
+fn main(console: Console<Write>):
+    console.print_int(1)

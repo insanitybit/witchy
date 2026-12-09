@@ -1,0 +1,8 @@
+// Refused: `once fn()` states its result, as `fn()` does.
+import console
+
+fn run(work: once fn()) -> U64:
+    return 1
+
+fn main(console: Console<Write>):
+    console.print_int(1)

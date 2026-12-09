@@ -29,7 +29,7 @@ fn sum_of<A: Any + Discard + Weigh, B: Any + Discard + Weigh>(a: A, b: B) -> U64
     b.discard()
     return total
 
-fn run_once<W: Any + WitchyOnce0<U64>>(work: W) -> U64 suspends:
+fn run_once<W: Any + once fn() -> U64>(work: W) -> U64 suspends:
     return work.call_once()
 
 impl<T: Any + Discard + Weigh> Shelf<T>:

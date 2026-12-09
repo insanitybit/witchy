@@ -2,7 +2,7 @@
 //! operator on a program's own type is written as a call whose arguments are read again at
 //! every level, and that made a chain of n operators take about 3^n steps.
 use crate::diagnostic::Diagnostic;
-const MONEY:&str="type Money:\n    cents: U64\n\ntrait Add:\n    fn add(self: Self, other: Self) -> Self\n\nimpl Add for Money:\n    fn add(self: Money, other: Money) -> Money:\n        return Money(self.cents + other.cents)\n\n";
+const MONEY:&str="type Money:\n    cents: U64\n\ntrait Add<Rhs>:\n    type Output: Any\n    fn add(self: Self, other: Rhs) -> Self.Output\n\nimpl Add<Money> for Money:\n    type Output = Money\n    fn add(self: Money, other: Money) -> Money:\n        return Money(self.cents + other.cents)\n\n";
 fn checked(body:&str)->Result<String,Diagnostic>{
     let source=format!("{MONEY}fn total(m: Money, n: Money) -> Money:\n    return {body}\n\nfn main():\n    return\n");
     let logical=super::check::program(&crate::compiler::parse(&source)?)?;

@@ -1,0 +1,30 @@
+// A type with several impls of an operator's trait: a bare number on the right is a U64, as a
+// bare number is wherever nothing else says, and the impl for U64 is the one called. No impl
+// is tried to see whether the number would fit it.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+impl Mul<U8> for Money:
+    type Output = Money
+    fn mul(self: Money, other: U8) -> Money:
+        return Money(cents: 8)
+
+impl Mul<U64> for Money:
+    type Output = Money
+    fn mul(self: Money, other: U64) -> Money:
+        return Money(cents: self.cents * other)
+
+impl Mul<Bool> for Money:
+    type Output = Money
+    fn mul(self: Money, other: Bool) -> Money:
+        return Money(cents: 1)
+
+fn main(console: Console<Write>):
+    let price = Money(cents: 250)
+    console.print_int((price * 2).cents)
+    let small: U8 = 2
+    console.print_int((price * small).cents)
+    console.print_int((price * true).cents)

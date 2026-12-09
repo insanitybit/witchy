@@ -1,0 +1,8 @@
+// Refused: `once fn(...)` is not a function's result.
+import console
+
+fn make(n: U64) -> once fn() -> U64:
+    return once fn() -> U64: n
+
+fn main(console: Console<Write>):
+    console.print_int(1)

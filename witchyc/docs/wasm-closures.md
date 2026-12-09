@@ -29,14 +29,64 @@ own so that the Vec library's proof does not grow for programs that do not use t
 The parser turns closures into ordinary declarations (src/parser/closure.rs), so the
 checker, the proof models and the code generator see nothing new:
 
-- each closure is a sealed record holding its captures, and an `impl WitchyFn1<U64, U64>`
-  (by arity) whose `call` copies the captures into locals and returns the body;
-- `f: fn(U64) -> U64` makes the function generic, `f: F` with `F: WitchyFn1<U64, U64>`,
+- each closure is a sealed record holding its captures, and an `impl fn(U64) -> U64`
+  whose `call` copies the captures into locals and returns the body;
+- `f: fn(U64) -> U64` makes the function generic, `f: F` with `F: fn(U64) -> U64`,
   so each closure passed gets its own copy of the function (no indirect calls);
 - `f(x)` is `f.call(x)` where `f` is such a parameter or a local bound to a closure.
 
 A trait method called through a bound takes the trait's arguments from that bound
 (`src/compiler/check/inference.rs`, `infer_call`), which is what types `f(f(x))`.
+
+## Call traits: `fn(A) -> R` and `once fn(A) -> R`
+
+| Written | Its method | Meaning |
+|---|---|---|
+| `fn(A, B) -> R` | `call(self: &Self, a0: A, a1: B) -> R` | Called through a reference, any number of times |
+| `once fn(A) -> R` | `call_once(self: Self, a0: A) -> R`, `discard(self: Self)` | Takes over what it holds; run once, or given up |
+
+Each is a trait, one for each number of arguments, with its arguments and result as the
+trait's type arguments. It is written in three places:
+
+```
+fn apply(f: fn(U64) -> U64, x: U64) -> U64                    // a parameter's type
+fn run<R: Any>(work: once fn() -> R) -> R
+fn twice<F: fn(U64) -> U64>(f: F, n: U64) -> U64              // a bound
+fn start<W: Any + once fn() -> ()>(allocator: &Allocator, work: W) -> Result<Task, U64>
+impl<T: Any + Eq> fn(&T) -> Bool for Same<T>:                 // the trait of an impl
+impl once fn() -> U64 for Job:
+```
+
+- As a parameter's type it makes the function generic over what is given, with that trait
+  as the bound. `f: fn(..)` takes a copied value; `f: &fn(..)` is lent, and its type
+  parameter is `Any` ("Callbacks that hold authority" below). `work: once fn(..)` is
+  handed over, and its type parameter is `Any`, exactly as `<W: Any + once fn() -> R>` with
+  `work: W`: work may hold what it took over (`closures/once-parameter.wy`). It is called
+  `work()`, which consumes it, or given up with `work.discard()`. It is never lent
+  (`once-lent.refused.wy`).
+- As a bound it is one of the type parameter's bounds, beside `Any` and others. `W: once
+  fn() -> R` without `Any` takes only work that is copied: work that took over an owner or
+  a capability is refused there, since it could be copied and run twice
+  (`once-copied.refused.wy`). A bound is written where the type parameter must be named: in
+  a result (`NotStarted<W>`), in a record's argument, or twice.
+- As the trait of an impl it makes a program's own type callable (`closures/call-bound.wy`,
+  `callable-record.wy`) or work to run once (`closures/once-impl.wy`): the impl has the
+  methods above, and for `once fn()` with no arguments `start_task(self: Self)` too, which
+  is what a task runs. A type has one call trait: two would each give it a `call`.
+- `nosuspend` after either, in a bound or a parameter's type, says the type parameter's
+  methods never pause, as it does after any bound (`F: fn(&mut T) -> R nosuspend`, `work:
+  once fn() -> U64 nosuspend`; `closures/spelling-effects.wy`,
+  `*-nosuspend.refused.wy`). `suspends` is a function's own, after its result: what is
+  called through a call trait may always pause, so it is not written after one
+  (`spelling-suspends*.refused.wy`).
+- Elsewhere a call trait is not a type: not a field's (`once-field.refused.wy`), and a
+  function returns `fn(..)` only as "a function may return a closure" below, never `once
+  fn(..)` (`once-returned.refused.wy`).
+
+The compiler's names for these traits (`src/parser/closure.rs`) are its own. A source file
+that writes one is refused and told the spelling, as it is for any name that begins
+`Witchy` and a capital letter; a message that names a call trait shows it as written
+("`Same<U64>` does not implement `fn(&Bool) -> Bool`").
 
 ## What the first version takes
 
@@ -82,12 +132,11 @@ of a plain function whose signature names a number, Bool or F64: `closures/captu
   and a counted loop's counter (`closures/scopes.wy`); a name a finished block bound is
   not. A `match` arm's or container `for`'s binding is not captured yet (refused; copy it
   into a typed `let`).
-- `WitchyFn1` may be implemented by hand for a program's own type, which is then callable
+- A call trait may be implemented by hand for a program's own type, which is then callable
   where a function type is expected, beside closures of the same shape
-  (`closures/callable-record.wy`). A program does not declare its own `WitchyFn<n>`
-  (`declare-call-trait.refused.wy`). The type may have type parameters of its own, which
-  the impl's trait arguments and bounds name: `impl<T: Any + Eq> WitchyFn1<&T, Bool> for
-  Same<T>`, `impl<C: Any + Discard, X: Any + Reads<C>> WitchyOnce1<&X, U64> for
+  (`closures/callable-record.wy`). The type may have type parameters of its own, which
+  the impl's trait arguments and bounds name: `impl<T: Any + Eq> fn(&T) -> Bool for
+  Same<T>`, `impl<C: Any + Discard, X: Any + Reads<C>> once fn(&X) -> U64 for
   Serving<C, X>` (`closures/callable-generic.wy`; [traits](wasm-traits.md), "An impl with
   type parameters of its own").
 
@@ -106,7 +155,7 @@ fn count_same<T: Any + Eq>(items: &[T], wanted: &T) -> U64:
 A closure written in a generic function may name that function's type parameters: in the
 type of what it captures, takes or gives, and in its body. Its record is then generic over
 the parameters it names, under their own names, and its impl of the call trait carries
-their bounds (`sealed type Closure<T>` and `impl<T: Any + Discard + Measure> WitchyOnce0<U64>
+their bounds (`sealed type Closure<T>` and `impl<T: Any + Discard + Measure> once fn() -> U64
 for Closure<T>`). Each instance of the function has its own instance of the closure, made
 when the function's is (src/compiler/instances.rs), as for any generic record and its
 methods.
@@ -127,7 +176,7 @@ methods.
   `fn(n: U64) -> U64: n * T.factor() + by` (`closures/generic-returned.wy`).
 - Work that takes over a value of a type parameter gives it up if it is never run, so the
   parameter is bound `Discard` (`closures/generic-no-discard.refused.wy`). Work given to
-  `W: WitchyOnce0<R>` without `Any` is refused as before
+  `W: once fn() -> R` without `Any` is refused as before
   (`closures/generic-once-copied.refused.wy`).
 - `Task.spawn(&allocator, bytes, closure)` takes such a closure: the task's function is
   that instance's own `call_once` (`closures/generic-task.wy`).
@@ -150,7 +199,7 @@ match race(&allocator, 2048, fn() -> (): listen(reader), fn() -> (): nap(clock))
 
 A closure whose body moves something it captured (`reader`) takes it over: owners
 (a `Socket`, a `Vec`, a record holding them) and capabilities alike are moved into its
-record, and it is run once. It implements `WitchyOnce0<R>`: `call_once(self)` takes the
+record, and it is run once. It implements `once fn() -> R`: `call_once(self)` takes the
 record apart into locals of the captured names and runs the body; `discard(self)` gives up
 what it took over without running it. Each thing is given up as the end of a scope gives up
 a value of its type: a number or a record of numbers needs nothing, an owner has its
@@ -159,7 +208,7 @@ Where the end of a scope has no way, the type's own method `discard` is called, 
 has one. A type with neither is not taken over (`once-no-discard.refused.wy`). So what a
 closure takes over needs what a declared record of the same fields needs, and no more.
 It holds no reference in this first version. It may take
-arguments: `fn(extra: U64) -> U64: total(numbers, extra)` is `WitchyOnce1<U64, U64>`, called
+arguments: `fn(extra: U64) -> U64: total(numbers, extra)` is a `once fn(U64) -> U64`, called
 `work.call_once(100)` (`once-argument.wy`); only one with none can be a task's work.
 One with no arguments may give back any owned type, not only a number: a
 [task group](wasm-task-groups.md)'s work is `fn() -> R` for the group's result type.
@@ -172,7 +221,8 @@ One with no arguments may give back any owned type, not only a number: a
 - `Task.spawn(&allocator, bytes, closure)` runs one as a task: the task's function is the
   closure's own `call_once` (`once-task.wy`). If there is no memory, `Err(closure)` gives it
   back, unstarted; `closure.discard()` gives up what it holds.
-- A type parameter bounded by `WitchyOnce0` (`W: Any + WitchyOnce0<()>`) is work: it may be
+- A type parameter bounded by `once fn` (`W: Any + once fn() -> ()`, or the parameter
+  `work: once fn() -> ()`) is work: it may be
   given authority by value, which its bound shows, and `wasm-caps` reports it through the
   type argument (`race: Clock (in a closure) (through a type argument)`). Generic code may
   start it as a task; each instance runs that closure's own `call_once` (`once-generic.wy`).

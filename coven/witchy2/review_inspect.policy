@@ -37,6 +37,6 @@ review/inspect_bindings.wy: Allocator, Rand ; no unchecked ; digest sha384:75ba2
 review/inspect_plan.wy: Allocator ; no unchecked ; digest sha384:8ef2f788a188da8a7fd9d81fec0352f4124328a4ad6e7d390bf4b1c96042d07d4e7d61575314c29962e68a27760a18da
 @sqlite: Sqlite ; no unchecked ; digest sha384:9163e5c382011b4807298892fb2569c55b14eb9e124b6ccae5a09b45f73ecca547f89a5eab9f42788465f6f8ed0ebc33
 sqlite_reply.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:272635389ad9f28b952ccaef16756932bb940750ff676dba8aabd6e0b7b3c5c7964e315f44fd79138e0519f2a75d2ce2
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 review_inspect.wy: Allocator, Clock, Console<Read>, Console<Write>, Rand, Sqlite ; no unchecked ; digest sha384:fbf343caf9df781243bb7b704778d859aca3ea154b970e90c2767f25e088f8fe5ab06c39b7ef7cff3f7b338f5be069e2

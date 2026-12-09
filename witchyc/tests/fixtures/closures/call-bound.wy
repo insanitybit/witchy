@@ -1,0 +1,39 @@
+// `F: fn(A) -> R` as a bound and `impl fn(A) -> R for Type:` as an impl: the call trait a
+// parameter `f: fn(A) -> R` is bounded by, written where a trait is. A closure and a
+// program's own type both meet it.
+import console
+
+type Adder:
+    by: U64
+
+impl fn(U64) -> U64 for Adder:
+    fn call(self: &Adder, a0: U64) -> U64:
+        return a0 + self.by
+
+type Both:
+    scale: U64
+
+impl fn(U64, U64) -> U64 for Both:
+    fn call(self: &Both, a0: U64, a1: U64) -> U64:
+        return (a0 + a1) * self.scale
+
+fn twice<F: fn(U64) -> U64>(f: F, n: U64) -> U64:
+    return f.call(f.call(n))
+
+fn lent<F: Any + fn(U64) -> U64>(f: &F, n: U64) -> U64:
+    return f.call(n)
+
+fn apply(f: fn(U64) -> U64, n: U64) -> U64:
+    return f(n)
+
+fn joined<G: Any + fn(U64, U64) -> U64>(g: &G) -> U64:
+    return g.call(1, 2)
+
+fn main(console: Console<Write>):
+    console.print_int(twice(Adder(3), 1))
+    console.print_int(twice(fn(n: U64) -> U64: n * 3, 1))
+    let adder = Adder(10)
+    console.print_int(lent(&adder, 1))
+    console.print_int(apply(adder, 2))
+    let both = Both(5)
+    console.print_int(joined(&both))

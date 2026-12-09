@@ -46,7 +46,7 @@ tuf/publication_roots.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; dige
 tuf/target_path.wy: Allocator ; no unchecked ; digest sha384:1d13689424d73d6c2f2be581e6ee9d61ebbf84b9221a409533502d03dc775d7b927e1dca864f273210921bc1364f7c5d
 tuf/publication_targets.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:d0f15cf166954e5aeb9ef55e638b27dfde915b887c70ddc944fccf674dc5e0681e4ca982cae849db1b723c0edcd17ad1
 tuf/publication.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:9770cbd0b5e16b1a6b7fe0c635fc3261cdd1bb690cd38dbb979822c0fa30ab8a35f46558d82758d3256b5af52a6dea7a
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:fdcf769bf5fa7f077ae961cd06f669302da52f8f2a43f57427f6ff6350fc0ff028915d22da51f8f7fbb16dcda912a4a5
-<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:c3fad612b37a3699b3a9eaa7733009db7c79827cb6009eddd38c7f9637bd06b4c65c3629f370ac0ed3779cd54d7e1e53
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
+<standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 tuf/repository_preparation.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:a39c34cd2a41c105e47d2e2901dcf2ab251dcc22f7041b972744f2267e9ec1fa63d5670d57e04f1b3e8cb84303aabddc
 tuf_prepare_repository.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:2beaf887257dfe65e1539397bb1c883bcff332200b029eaa1674b31d106415dc90600af7b570c1397faeee06b48e462d
