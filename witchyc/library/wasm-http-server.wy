@@ -10,24 +10,33 @@
 //                 return Ok(ShowUser(request.param(&(*self).show, "id", allocator)?))
 //             return Err(not_found())
 //
-//     impl Apply<Command> for Api:                // in `serve`, with the state lent
+//     impl Apply<Command> for Api:                // in `serve`'s task, with the state lent
 //         fn apply(self: &mut Api, command: Command, reply: &mut Reply, allocator: &Allocator):
 //             match move command:
 //                 ShowUser(id):
 //                     reply.send(show_user(id, &(*self).users))
 //
-//     fn main(listener: Listener, allocator: Allocator, clock: Clock):
+//     // The program's work, a task of its runtime: it owns the state and lends it to `serve`.
+//     fn run(listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64> suspends:
 //         ...
-//         let served = serve(&listener, &allocator, &clock, routes, &mut api, limits())
+//         let served = serve(&listener, &allocator, &clock, &routes, &mut api, limits())
+//
+//     fn main(listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+//         let mut runtime = Runtime.with_limits(&allocator, 65, 65536)?
+//         return runtime.block_on(fn() -> Result<(), U64>: run(listener, allocator, clock))?
+//
+// `serve` is a function that pauses, run in a task of the program's runtime
+// (library/wasm-scheduler.wy) beside whatever other tasks the program has. It accepts
+// connections and starts a task for each, lent the routes; the runtime steps them all.
 //
 // One exchange has three phases. The connection's task reads and frames the request, a
 // pause at a time, and extracts an owned command from it; a request it cannot make a
-// command of is answered there and never reaches the state. `serve`, which steps the tasks
-// and is not one, takes commands one at a time in the order they were handed over and
-// applies each to the state: `apply` has no socket, runs to its end with nothing else
-// running, and its reply is owned text of bounded length. The task then writes the reply.
-// Nothing borrowed from the state reaches a task: what `apply` reads from the state is
-// written into the reply before `apply` returns.
+// command of is answered there and never reaches the state. `serve`'s task takes commands
+// one at a time in the order they were handed over and applies each to the state: `apply`
+// has no socket, runs to its end with nothing else running, and its reply is owned text of
+// bounded length. The connection's task then writes the reply. Nothing borrowed from the
+// state reaches another task: what `apply` reads from the state is written into the reply
+// before `apply` returns.
 //
 // A connection that is slow to send or slow to read holds up only its own task, and is
 // closed at its time limit. Connections past the limit are refused, and commands past the
@@ -49,7 +58,8 @@ import "wasm-json-typed.wy"
 
 // The bounds a server keeps.
 pub type Limits:
-    // Connections served at once; one more is answered 503 and closed.
+    // Connections served at once; one more is answered 503 and closed. Each is a task of
+    // the runtime `serve` runs under, which must have room for them all.
     connections: U64
     // Commands waiting for the state at once; one more waits in its task.
     queue: U64
@@ -595,20 +605,73 @@ impl<T: Any + Respond, E: Any + Respond> Respond for Result<T, E>:
 pub trait Extract<C>:
     fn extract(self: &Self, request: &Request, allocator: &Allocator) -> Result<C, Direct>
 
-// A command applied to the state, and the reply written, in `serve`. It runs to its end
-// with no task running: it cannot pause, and holds no socket. The state holds no
+// A command applied to the state, and the reply written, in `serve`'s task. It runs to its
+// end with no other task running: it cannot pause, and holds no socket. The state holds no
 // capability (no type argument does), so the allocator for what it builds is lent here.
 pub trait Apply<C>:
     fn apply(self: &mut Self, command: C, reply: &mut Reply, allocator: &Allocator)
 
 // --- A connection ---
 
+// What the connections' tasks leave for `serve`, in a box named by its address. The address
+// is also the signal raised when one of them finishes.
+type Tally:
+    // Requests answered.
+    answered: U64
+    // The places of the tasks that have run to their end and that `serve` has not yet
+    // taken back.
+    ended: Vec<U64>
+
+fn tally_new(allocator: &Allocator, places: U64) -> Result<U64, U64>:
+    let ended: Vec<U64> = Vec.with_capacity(allocator, places)?
+    let made: Result<Box<Tally>, Tally> = memory.try_box(allocator, Tally(0, ended))
+    match made:
+        Ok(owner):
+            return Ok(memory.box_into_word(owner))
+        Err(lost):
+            let Tally(answered, unused) = lost
+            unused.close()
+            return Err(1)
+
+fn tally_answered(word: U64):
+    let mut owner: Box<Tally> = memory.box_from_word(word)
+    let tally = memory.box_mut(&mut owner)
+    (*tally).answered += 1
+    let kept = memory.box_into_word(owner)
+
+// A task's last act: its place is `serve`'s to take back.
+fn tally_ended(word: U64, place: U64):
+    let mut owner: Box<Tally> = memory.box_from_word(word)
+    let tally = memory.box_mut(&mut owner)
+    // A place is held by one task, which ends once: there is room for every place.
+    if let Err(_) = (*tally).ended.push_spare_mut(place):
+        unreachable
+    let kept = memory.box_into_word(owner)
+
+// A place whose task has ended, if there is one.
+fn tally_take_ended(word: U64) -> Result<U64, U64>:
+    let mut owner: Box<Tally> = memory.box_from_word(word)
+    let tally = memory.box_mut(&mut owner)
+    let taken = (*tally).ended.take_last_mut()
+    let kept = memory.box_into_word(owner)
+    return taken
+
+// Gives the tally back: how many requests were answered.
+fn tally_close(word: U64) -> U64:
+    let owner: Box<Tally> = memory.box_from_word(word)
+    let Tally(answered, ended) = memory.unbox(owner)
+    ended.close()
+    return answered
+
+// What a connection's task takes over.
 type Conn<C, X>:
     socket: Socket
     port: Port<C, Sent>
-    // The routes, in a box `serve` owns until every connection has finished.
-    routes: U64
-    like: *const X
+    // The routes, which `serve` was lent and lends on: it returns only when every
+    // connection's task has ended.
+    routes: *const X
+    tally: U64
+    place: U64
     allocator: Allocator
     clock: Clock
     limits: Limits
@@ -719,31 +782,38 @@ fn framing_status(reason: FramingError) -> U64:
         _:
             return 400
 
-fn extract_with<C: Any, X: Any + Extract<C>>(routes: U64, like: *const X, request: &Request, allocator: &Allocator) -> Result<C, Direct>:
-    let owner: Box<X> = memory.box_from_word(routes)
-    let lent: &X = memory.box_ref(&owner)
+// `extract`, with the routes a connection's task was lent. The reference is made again from
+// an address: `serve` keeps the routes lent, unmoved, until every task has ended. The `Box`
+// is a way to name the address; it owns nothing and is never released.
+fn extract_with<C: Any, X: Any + Extract<C>>(routes: *const X, request: &Request, allocator: &Allocator) -> Result<C, Direct>:
+    let alias: Box<X> = memory.box_from_word(memory.ptr_address(routes))
+    let lent: &X = memory.box_ref(&alias)
     let outcome: Result<C, Direct> = lent.extract(request, allocator)
-    let kept = memory.box_into_word(owner)
+    let left = memory.box_into_word(alias)
     return outcome
 
 // Serves one connection: request after request until it closes, is told to stop, or runs
-// out of time. Reports 1 for each request it answered.
-fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>) suspends:
-    let Conn(socket, given, routes, like, allocator, clock, limits) = input
+// out of time. Counts each request it answered in the tally, and leaves its place there
+// when it ends.
+fn connection<C: Any + Discard, X: Any + Extract<C>>(input: Conn<C, X>) suspends:
+    let Conn(socket, given, routes, tally, place, allocator, clock, limits) = input
     let mut port = given
     if first_word() == CANCELLED:
         socket.close()
         port.close()
+        tally_ended(tally, place)
         return
     let zero: U8 = 0
     let Ok(head): Vec<U8> = Vec.filled(&allocator, limits.head_bytes, zero) else Err(code):
         refuse(socket)
         port.close()
+        tally_ended(tally, place)
         return
     let Ok(content): Vec<U8> = Vec.filled(&allocator, limits.body_bytes, zero) else Err(code):
         head.close()
         refuse(socket)
         port.close()
+        tally_ended(tally, place)
         return
     let mut head_space = head
     let mut body_space = content
@@ -799,7 +869,7 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
         if status != 0:
             // Refused by its framing: answered, and the connection closed.
             let sent = respond_by(&socket, &clock, &allocator, timer, due, status, "text/plain", reason(status).as_str().as_bytes(), false)
-            report(1)
+            tally_answered(tally)
             serving = false
         else if serving:
             let mut keep = false
@@ -816,7 +886,7 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
                         else if option.equals_text_ignore_ascii_case("keep-alive"):
                             keep = true
                     let request = Request(parts.method, parts.target, parts.headers, Span.of(body_space.as_slice().part(0, decoder.body_len())))
-                    let extracted: Result<C, Direct> = extract_with(routes, like, &request, &allocator)
+                    let extracted: Result<C, Direct> = extract_with(routes, &request, &allocator)
                     match extracted:
                         Err(answer):
                             answered = respond_by(&socket, &clock, &allocator, timer, due, answer.status, answer.kind.as_str(), answer.body.as_str().as_bytes(), keep)
@@ -842,13 +912,15 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
                 Err(bad):
                     answered = respond_by(&socket, &clock, &allocator, timer, due, 400, "text/plain", "Bad Request".as_bytes(), false)
             if answered:
-                report(1)
+                tally_answered(tally)
             serving = answered && keep
         clock.end_timer(timer)
     socket.close()
     port.close()
     head_space.close()
     body_space.close()
+    // Last: nothing of this task is left to run when `serve` takes its place back.
+    tally_ended(tally, place)
 
 // --- The server ---
 
@@ -856,10 +928,19 @@ fn connection<C: Any + Discard, X: Any + Extract<C> + Discard>(input: Conn<C, X>
 pub type ServeError:
     // No memory to start.
     ServeNoMemory
-    // Called inside a task: `serve` steps the tasks itself.
-    ServeInsideTask
-    // A limit is zero, or past what a server holds (4096 connections, 4096 queued).
+    // Nothing stepping this task is a runtime: run the program's work with a runtime's
+    // `block_on` (library/wasm-scheduler.wy).
+    ServeNoRuntime
+    // The runtime has room for fewer tasks than `limits.connections`: make it with
+    // `Runtime.with_limits` for the connections, `serve`'s own task and the program's others.
+    RuntimeTooSmall
+    // A limit is zero, or past what a server holds (1999 connections, 4096 queued).
     BadLimits
+
+// What a runtime's work may give back (`Discard`), as `Served` is.
+impl Discard for ServeError:
+    fn discard(self: ServeError):
+        return
 
 // What a server did before it stopped.
 pub type Served:
@@ -871,135 +952,238 @@ pub type Served:
     // Requests answered, from the state or without it.
     answered: U64
 
+impl Discard for Served:
+    fn discard(self: Served):
+        return
+
 // Answers 503 to a connection past the limit, or one with no memory for its buffers, with
 // whatever the socket takes at once. Its request is not read.
 fn refuse(socket: Socket):
     let sent = socket.try_write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_bytes())
     socket.close()
 
-// Starts a task for every connection that is waiting now; one past the limit is refused.
-fn admit<C: Any + Discard, X: Any + Extract<C> + Discard>(listener: &Listener, allocator: &Allocator, clock: &Clock, scheduler: &mut Scheduler, desk: &mut Exchange<C, Sent>, word: U64, like: *const X, limits: &Limits, served: &mut Served):
-    while true:
-        let Ok(socket): Socket = listener.try_accept() else Err(error):
-            return
-        if scheduler.len() >= (*limits).connections:
-            (*served).refused += 1
-            refuse(socket)
-        else:
-            match desk.port(allocator):
-                Ok(port):
-                    let input: Conn<C, X> = Conn(socket, port, word, like, allocator.share(), clock.share(), *limits)
-                    if start_connection(allocator, scheduler, (*limits).stack_bytes, input):
-                        (*served).accepted += 1
-                    else:
-                        (*served).refused += 1
-                Err(code):
-                    (*served).refused += 1
-                    refuse(socket)
+// The connections' tasks. Each is registered with the scheduler stepping this task
+// (library/wasm-scheduler.wy), which steps it; `serve` owns its core, and takes its place
+// back when it has ended.
+type Crowd:
+    // Two numbers to a place: the task's core (0 for a free place) and its registration.
+    places: Vec<U64>
+    free: Vec<U64>
+    live: U64
+    // What `serve` asks the scheduler with.
+    asking: U64
+    tally: U64
 
-fn start_connection<C: Any + Discard, X: Any + Extract<C> + Discard>(allocator: &Allocator, scheduler: &mut Scheduler, bytes: U64, input: Conn<C, X>) -> Bool:
-    match Task.spawn(allocator, bytes, connection, input):
+fn crowd_new(allocator: &Allocator, capacity: U64) -> Result<Crowd, U64>:
+    let Ok(table): Vec<U64> = Vec.filled(allocator, capacity * 2, 0) else Err(code):
+        return Err(1)
+    let Ok(made): Vec<U64> = Vec.with_capacity(allocator, capacity) else Err(code):
+        table.close()
+        return Err(1)
+    let mut free = made
+    let mut place = capacity
+    while place > 0:
+        place -= 1
+        if let Err(_) = free.push_spare_mut(place):
+            unreachable
+    let Ok(asking): U64 = scheduler.request(allocator) else Err(code):
+        table.close()
+        free.close()
+        return Err(1)
+    let Ok(tally): U64 = tally_new(allocator, capacity) else Err(code):
+        table.close()
+        free.close()
+        end_request(asking)
+        return Err(1)
+    return Ok(Crowd(table, free, 0, asking, tally))
+
+// Gives back a crowd every task of which has ended: how many requests they answered.
+fn crowd_close(crowd: Crowd) -> U64:
+    let Crowd(places, free, live, asking, tally) = crowd
+    places.close()
+    free.close()
+    end_request(asking)
+    return tally_close(tally)
+
+// What `serve` pauses on to be stepped when a connection's task finishes.
+fn crowd_entry(crowd: &Crowd) -> U64:
+    return signal_entry((*crowd).tally)
+
+// Takes back the place of every task that has ended.
+fn crowd_reap(crowd: &mut Crowd):
+    while true:
+        let Ok(place): U64 = tally_take_ended((*crowd).tally) else Err(none):
+            return
+        core_end((*crowd).places[place * 2])
+        (*crowd).places.index_set(place * 2, 0)
+        if let Err(_) = (*crowd).free.push_spare_mut(place):
+            unreachable
+        (*crowd).live -= 1
+
+// Tells every task to stop: each is handed CANCELLED at its pauses from now on.
+fn crowd_cancel(crowd: &mut Crowd) suspends:
+    let mut place: U64 = 0
+    while place * 2 < (*crowd).places.len():
+        if (*crowd).places[place * 2] != 0:
+            let told = ask((*crowd).asking, CANCEL, (*crowd).places[place * 2 + 1], 0)
+        place += 1
+
+// Starts a task for a connection. false: there was no memory for it, or no room in the
+// runtime, and the connection was answered 503.
+fn crowd_start<C: Any + Discard, X: Any + Extract<C>>(crowd: &mut Crowd, allocator: &Allocator, clock: &Clock, limits: &Limits, routes: *const X, socket: Socket, port: Port<C, Sent>) -> Bool suspends:
+    let Ok(place): U64 = (*crowd).free.take_last_mut() else Err(none):
+        port.close()
+        refuse(socket)
+        return false
+    // The core is made and the task registered before the task exists, so each step that
+    // can fail does so while the connection can still be refused.
+    let Ok(cell): U64 = core(allocator, (*crowd).tally) else Err(code):
+        if let Err(_) = (*crowd).free.push_spare_mut(place):
+            unreachable
+        port.close()
+        refuse(socket)
+        return false
+    let Ok(registration): U64 = ask((*crowd).asking, REGISTER, cell, 0) else Err(why):
+        core_end(cell)
+        if let Err(_) = (*crowd).free.push_spare_mut(place):
+            unreachable
+        port.close()
+        refuse(socket)
+        return false
+    let input: Conn<C, X> = Conn(socket, port, routes, (*crowd).tally, place, allocator.share(), clock.share(), *limits)
+    match Task.spawn(allocator, (*limits).stack_bytes, connection, input):
         Ok(task):
-            match scheduler.start(allocator, task):
-                Ok:
-                    return true
-                Err(back):
-                    let mut lost = back
-                    let told = lost.cancel()
-                    lost.close()
-                    return false
+            core_fill(cell, task)
+            // The registration was made in this call and nothing has run since: it is there.
+            let started = ask((*crowd).asking, START, registration, 0)
+            (*crowd).places.index_set(place * 2, cell)
+            (*crowd).places.index_set(place * 2 + 1, registration)
+            (*crowd).live += 1
+            return true
         Err(back):
-            let Conn(unserved, unused, routes_word, routes_like, own, time, bounds) = back
+            let Conn(unserved, unused, lent, tally, at, own, time, bounds) = back
+            let undone = ask((*crowd).asking, UNREGISTER, registration, 0)
+            core_end(cell)
+            if let Err(_) = (*crowd).free.push_spare_mut(place):
+                unreachable
             unused.close()
             refuse(unserved)
             return false
 
-// Applies every command that waits, one at a time, in the order they were handed over.
-// true: the server is to stop.
-fn apply_waiting<C: Any + Discard, S: Any + Apply<C>>(allocator: &Allocator, scheduler: &mut Scheduler, desk: &mut Exchange<C, Sent>, state: &mut S, limits: &Limits, served: &mut Served) -> Bool:
-    while true:
-        match desk.try_next_on(scheduler, allocator):
-            Some(pair):
-                let (ticket, command) = pair
-                match Reply.new(allocator, (*limits).reply_bytes):
-                    Ok(empty):
-                        let mut reply = empty
-                        state.apply(command, &mut reply, allocator)
-                        (*served).applied += 1
-                        let stop = reply.stop || ((*limits).requests != 0 && (*served).applied >= (*limits).requests)
-                        desk.reply_on(scheduler, allocator, ticket, sent(reply))
-                        if stop:
-                            return true
-                    Err(code):
-                        command.discard()
-            None:
-                return false
-    return false
+// The server, between its start and its end. Every task of the crowd has ended when it
+// returns.
+fn run<C: Any + Discard, X: Any + Extract<C>, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: &Limits, crowd: &mut Crowd, served: &mut Served) -> Result<(), ServeError> suspends:
+    let opened: Result<Exchange<C, Sent>, U64> = Exchange.new(allocator, (*limits).queue)
+    let Ok(open): Exchange<C, Sent> = opened else Err(code):
+        return Err(ServeNoMemory)
+    let lent: *const X = memory.as_ptr(routes)
+    // Leaving this block gives the exchange back; by then every task has closed its port.
+    using mut desk = open:
+        let mut stopping = false
+        // Whether this task was itself told to stop.
+        let mut told = false
+        while !stopping:
+            crowd_reap(crowd)
+            // A task for every connection that is waiting now; one past the limit is refused.
+            let mut waiting = true
+            while waiting:
+                let Ok(socket): Socket = listener.try_accept() else Err(error):
+                    waiting = false
+                    continue
+                if (*crowd).live >= (*limits).connections:
+                    (*served).refused += 1
+                    refuse(socket)
+                    continue
+                let Ok(port): Port<C, Sent> = desk.port(allocator) else Err(code):
+                    (*served).refused += 1
+                    refuse(socket)
+                    continue
+                if crowd_start(crowd, allocator, clock, limits, lent, socket, port):
+                    (*served).accepted += 1
+                else:
+                    (*served).refused += 1
+            // Every command that waits, one at a time, in the order they were handed over.
+            let mut taking = true
+            while taking:
+                let Ok(found): Option<(Ticket, C)> = desk.try_next() else Err(why):
+                    taking = false
+                    stopping = true
+                    continue
+                match found:
+                    None:
+                        taking = false
+                    Some(pair):
+                        let (ticket, command) = pair
+                        match Reply.new(allocator, (*limits).reply_bytes):
+                            Ok(empty):
+                                let mut reply = empty
+                                state.apply(command, &mut reply, allocator)
+                                (*served).applied += 1
+                                if reply.stop || ((*limits).requests != 0 && (*served).applied >= (*limits).requests):
+                                    taking = false
+                                    stopping = true
+                                desk.reply(ticket, sent(reply))
+                            Err(code):
+                                command.discard()
+            if !stopping:
+                // Nothing ran between those looks and this wait: a connection, a command
+                // or a task's end that comes now steps this task again.
+                pause(ALSO + listener.wait_entry())
+                pause(ALSO + crowd_entry(crowd))
+                if pause_for(desk.entry()) == CANCELLED:
+                    stopping = true
+                    told = true
+        // Stopping: no more commands are taken. What is in flight has what is left of its
+        // time, unless this task was itself told to stop.
+        desk.shut()
+        if !told:
+            let until = clock.now_ms() + (*limits).exchange_ms
+            let timer = clock.timer(until)
+            let mut finishing = true
+            while finishing:
+                crowd_reap(crowd)
+                if (*crowd).live == 0 || clock.now_ms() >= until:
+                    finishing = false
+                else:
+                    pause(ALSO + timer)
+                    if pause_for(crowd_entry(crowd)) == CANCELLED:
+                        finishing = false
+            clock.end_timer(timer)
+        // The rest are told to stop. Told to stop itself or not, this task waits for each:
+        // their memory is the crowd's, and they are lent the routes.
+        crowd_cancel(crowd)
+        crowd_reap(crowd)
+        while (*crowd).live > 0:
+            let woke = pause_for(crowd_entry(crowd))
+            crowd_reap(crowd)
+    return Ok(())
 
 // Serves the listener's connections until a reply asks the server to stop
-// (`reply.stop_server()`), `limits.requests` commands were applied, or the run's deadline
-// ends the wait for a connection. The routes are lent to every connection's task, and
-// disposed of when the server has stopped; the
-// state is lent to `apply` alone, a command at a time. When it stops, a connection with no
-// request begun is closed at once, connections in flight get what is left of their time to
-// finish, the rest are told to stop, and it
-// returns once every task has finished: nothing of the state is in use after that.
-pub fn serve<C: Any + Discard, X: Any + Extract<C> + Discard, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: X, state: &mut S, limits: Limits) -> Result<Served, ServeError>:
-    if memory.in_task():
-        routes.discard()
-        return Err(ServeInsideTask)
+// (`reply.stop_server()`), `limits.requests` commands were applied, or the task it runs in is
+// told to stop. It pauses: it is called in a task of a runtime (`Runtime.block_on`,
+// library/wasm-scheduler.wy), and every connection is a task of that runtime too, so the
+// runtime has room for `limits.connections` more tasks when this is called
+// (`RuntimeTooSmall` otherwise). `apply` runs in this task, on its stack.
+//
+// The routes are lent to every connection's task; the state is lent to `apply` alone, a
+// command at a time. When the server stops, a connection with no request begun is closed at
+// once, connections in flight get what is left of their time to finish, the rest are told to
+// stop, and it returns once every task has ended: nothing of the routes or the state is in
+// use after that.
+pub fn serve<C: Any + Discard, X: Any + Extract<C>, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: Limits) -> Result<Served, ServeError> suspends:
     if limits.connections == 0 || limits.connections > 1999 || limits.queue == 0 || limits.queue > 4096 || limits.head_bytes < 64 || limits.exchange_ms == 0:
-        routes.discard()
         return Err(BadLimits)
-    let like: *const X = memory.null_ptr()
-    let boxed: Result<Box<X>, X> = memory.try_box(allocator, routes)
-    let Ok(owner): Box<X> = boxed else Err(back):
-        back.discard()
+    let Ok(made): Crowd = crowd_new(allocator, limits.connections) else Err(code):
         return Err(ServeNoMemory)
-    let Ok(made): Scheduler = Scheduler.new(allocator, limits.connections) else Err(code):
-        let unused: X = memory.unbox(owner)
-        unused.discard()
-        return Err(ServeNoMemory)
-    let mut scheduler = made
-    // Connections are admitted between rounds, so every round waits on the listener too.
-    scheduler.watch(listener.wait_entry())
-    let opened: Result<Exchange<C, Sent>, U64> = Exchange.new(allocator, limits.queue)
-    let Ok(open): Exchange<C, Sent> = opened else Err(code):
-        let unused: X = memory.unbox(owner)
-        unused.discard()
-        match scheduler.close():
-            Ok:
-                return Err(ServeNoMemory)
-            Err(left):
-                unreachable
-    let mut desk = open
-    let word = memory.box_into_word(owner)
+    let mut crowd = made
+    let Ok(room): U64 = ask(crowd.asking, ROOM, 0, 0) else Err(why):
+        let none = crowd_close(crowd)
+        return Err(ServeNoRuntime)
+    if room < limits.connections:
+        let none = crowd_close(crowd)
+        return Err(RuntimeTooSmall)
     let mut served = Served(0, 0, 0, 0)
-    let mut stopping = false
-    while !stopping:
-        let round = scheduler.step_ready(allocator)
-        admit(listener, allocator, clock, &mut scheduler, &mut desk, word, like, &limits, &mut served)
-        stopping = apply_waiting(allocator, &mut scheduler, &mut desk, state, &limits, &mut served)
-    // Stopping: no more commands are taken. What is in flight has what is left of its time.
-    desk.shut_on(&mut scheduler, allocator)
-    let until = clock.now_ms() + limits.exchange_ms
-    while scheduler.len() > 0 && clock.now_ms() < until:
-        let round = scheduler.step_ready(allocator)
-    scheduler.cancel_all(allocator)
-    while scheduler.len() > 0:
-        let round = scheduler.step_ready(allocator)
-    served.answered = scheduler.reported()
-    match scheduler.close():
-        Ok:
-            served.answered = served.answered
-        Err(left):
-            unreachable
-    match desk.close():
-        Ok:
-            served.applied = served.applied
-        Err(left):
-            unreachable
-    let owner_back: Box<X> = memory.box_from_word(word)
-    let finished: X = memory.unbox(owner_back)
-    finished.discard()
+    let outcome = run(listener, allocator, clock, routes, state, &limits, &mut crowd, &mut served)
+    served.answered = crowd_close(crowd)
+    outcome?
     return Ok(served)

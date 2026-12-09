@@ -39,13 +39,19 @@ entries, which it polls together.
 | `Discard` | A runtime's memory is given back when its scope ends. No task is left then: a runtime waits in `block_on` and nowhere else. |
 | `pass()` | In a task: lets every task already queued run first. |
 | `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
-| `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered until the scheduler next waits on its host, so a wait that begins in the same round still sees it. |
-| `scheduler.raise(&allocator, key)` | The same, from the code that owns the scheduler and is not one of its tasks. |
+| `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered for the waits that begin among the steps it was raised in. |
+| `ask(request, ROOM, 0, 0)` | How many more tasks the scheduler stepping this task can step. The [HTTP server](wasm-http-server.md) asks before it accepts a connection. |
 
 Rules the scheduler keeps:
 
 - A task is registered under a slot and the slot's generation. A step queued for a
   registration that has ended is dropped, whoever holds the slot now.
+- A round steps what is queued when it begins. When those steps raised a signal, it
+  steps what they queued as well, and once more after that, before it waits on the host
+  again: a task woken by another's signal goes on, and the one it wakes in turn, with no
+  poll between (a request read, applied by the task that owns the state, and answered).
+  What is queued after that waits for the next round, so tasks that wake each other
+  without end do not keep the host from being asked.
 - A wakeup carries no meaning of its own. Every wait in these libraries reads the state it
   waits for after waking and waits again if it has not changed.
 - A task being cancelled is handed `CANCELLED` at every pause until it finishes.
@@ -55,15 +61,13 @@ Rules the scheduler keeps:
   again as if its entry had closed.
 
 A runtime is made of a `Scheduler`: the table of tasks, what each waits for, and the queue
-of those to step. Code that has work of its own to do between rounds, as the
-[HTTP server](wasm-http-server.md) does, holds one and steps it:
+of those to step. Code that steps tasks itself, a round at a time, holds one:
 
 | | |
 |---|---|
 | `Scheduler.new(&allocator, limit)` | A scheduler for up to `limit` tasks at once (1 to 2000). |
 | `scheduler.start(&allocator, task)` | Takes a task over and queues its first step. `Err(task)`: no memory, or at the limit. |
 | `scheduler.step_ready(&allocator)` | One round: waits until something a task waits for is ready, or the run's deadline, and steps every task that is ready or queued. While tasks are queued it does not wait. With nothing of the host's to wait for it does not ask the host: tasks that wait only on each other are stepped without a poll. |
-| `scheduler.watch(entry)` | Has every round wait on `entry` too, for the code holding the scheduler: the round's `watched` says when it is ready. A server that accepts between rounds watches its listener's entry. |
 | `scheduler.idle()` | Whether nothing can happen: no task is queued and nothing of the host's is waited for. |
 | `scheduler.len()`, `scheduler.finished()`, `scheduler.reported()` | Tasks not yet finished; tasks of its own that have; the sum of what tasks reported. |
 | `scheduler.cancel_all(&allocator)` | Tells every task to stop, as a shutdown does. |

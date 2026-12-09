@@ -1,0 +1,179 @@
+// `serve` pauses: it runs in a task of the program's runtime, and its client here is a second
+// task of the same runtime.
+//
+// 1. A runtime with no room for `limits.connections` more tasks is refused before anything
+//    is accepted (`RuntimeTooSmall`).
+// 2. `serve` called by the runtime's work, with the client beside it: three requests on one
+//    connection, then one that stops the server. The state is the calling task's own, lent
+//    to `serve`, and read again once it has returned.
+// 3. `serve` in a task of a group, told to stop while a connection is open and idle: it
+//    closes the connection, waits for its task, and gives back what it served.
+import console
+import net
+import tasks
+import scheduler
+import task_group
+import http_server
+
+type Command:
+    Count
+    Stop
+
+impl Discard for Command:
+    fn discard(self: Command):
+        return
+
+type Routes:
+    count: Route
+    stop: Route
+
+impl Extract<Command> for Routes:
+    fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Command, Direct>:
+        if self.count.matches(request):
+            return Ok(Count)
+        if self.stop.matches(request):
+            return Ok(Stop)
+        return Err(not_found())
+
+fn routes() -> Result<Routes, RouteError>:
+    return Ok(Routes(Route.get("/count")?, Route.post("/stop")?))
+
+type Counter:
+    hits: U64
+
+impl Apply<Command> for Counter:
+    fn apply(self: &mut Counter, command: Command, reply: &mut Reply, allocator: &Allocator):
+        match command:
+            Count:
+                self.hits += 1
+                reply.number(self.hits)
+            Stop:
+                reply.number(0)
+                reply.stop_server()
+
+// Sends one request and reads its answer, whose body is the one byte `last`: 1 if it came.
+fn ask(socket: &Socket, request: &str, last: U8) -> U64 suspends:
+    if let Err(failure) = socket.write(request.as_bytes()):
+        return 0
+    let mut buffer: [U8; 256] = [0; 256]
+    let mut held: U64 = 0
+    while held < 256:
+        match socket.read(buffer.slice_mut().part(held, 256)):
+            Ok(count):
+                if count == 0:
+                    return 0
+                held += count
+                if held > 4 && buffer[held - 1] == last && buffer[held - 2] == 10 && buffer[held - 3] == 13:
+                    return 1
+            Err(error):
+                return 0
+    return 0
+
+// What `run` waits for: the client has its answers from the second server.
+let VISITED = 4242
+
+// The servers' client, a task beside them: how many of its requests were answered, and a
+// thousand if the second server then closed the connection it left open and idle. Its
+// second connection waits to be accepted until the second server runs.
+fn client(net: Net, allocator: Allocator) -> U64 suspends:
+    let Ok(first): Socket = net.connect("127.0.0.1:47652") else Err(error):
+        return 9003
+    let mut answered: U64 = 0
+    answered += ask(&first, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 49)
+    answered += ask(&first, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 50)
+    answered += ask(&first, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 51)
+    answered += ask(&first, "POST /stop HTTP/1.1\r\nHost: 127.0.0.1:47652\r\nContent-Length: 0\r\n\r\n", 48)
+    first.close()
+    let Ok(second): Socket = net.connect("127.0.0.1:47652") else Err(error):
+        return 9004
+    answered += ask(&second, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 49)
+    answered += ask(&second, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 50)
+    let Ok(word): U64 = request(&allocator) else Err(code):
+        second.close()
+        return 9005
+    let told = raise(word, VISITED)
+    end_request(word)
+    // Idle from here: the server closes its end when it is told to stop.
+    let mut byte: [U8; 1] = [0]
+    if let Ok(count) = second.read(byte.slice_mut()):
+        if count == 0:
+            answered += 1000
+    second.close()
+    return answered
+
+// 3. A server that is a task of its own, with a counter of its own: what it applied, and
+// a hundred for each connection it accepted.
+fn server(listener: Listener, allocator: Allocator, clock: Clock) -> U64 suspends:
+    let Ok(table): Routes = routes() else Err(error):
+        return 9001
+    let mut counter = Counter(0)
+    let mut bounds = limits()
+    bounds.connections = 4
+    bounds.head_bytes = 512
+    bounds.body_bytes = 256
+    bounds.stack_bytes = 16384
+    match serve(&listener, &allocator, &clock, &table, &mut counter, bounds):
+        Ok(served):
+            return served.applied + 100 * served.accepted
+        Err(why):
+            return 9002
+
+fn run(console: Console<Write>, listener: Listener, net: Net, allocator: Allocator, clock: Clock) -> Result<(), U64> suspends:
+    let Ok(table): Routes = routes() else Err(error):
+        return Err(1)
+    let mut counter = Counter(0)
+    let mut bounds = limits()
+    // 1. The runtime steps 8 tasks: no room for 64 connections beside this one.
+    match serve(&listener, &allocator, &clock, &table, &mut counter, bounds):
+        Ok(served):
+            console.line("served")
+        Err(why):
+            match why:
+                RuntimeTooSmall:
+                    console.line("too small")
+                _:
+                    console.line("another error")
+    bounds.connections = 4
+    bounds.head_bytes = 512
+    bounds.body_bytes = 256
+    bounds.stack_bytes = 16384
+    bounds.exchange_ms = 2000
+    using mut clients: TaskGroup<U64> = TaskGroup.new(&allocator, 1, 16384)?:
+        let lent = allocator.share()
+        let Ok(asking): Handle = clients.spawn(fn() -> U64: client(net, lent)) else Err(refused):
+            refused.work.discard()
+            return Err(2)
+        // 2.
+        let Ok(served): Served = serve(&listener, &allocator, &clock, &table, &mut counter, bounds) else Err(why):
+            return Err(3)
+        console.print("${served.applied} applied, ${served.accepted} accepted, ${served.refused} refused, ${served.answered} answered")
+        console.print("${counter.hits} hits")
+        // 3.
+        using mut servers: TaskGroup<U64> = TaskGroup.new(&allocator, 1, 32768)?:
+            let own = allocator.share()
+            let time = clock.share()
+            let Ok(serving): Handle = servers.spawn(fn() -> U64: server(listener, own, time)) else Err(refused):
+                refused.work.discard()
+                return Err(4)
+            // The client's second connection is accepted only once this task has paused.
+            let woke = pause_for(signal_entry(VISITED))
+            servers.cancel(serving)
+            let Ok(stopped): Ended<U64> = servers.join(serving) else Err(why):
+                return Err(5)
+            match stopped:
+                Completed(did):
+                    console.print("told to stop: ${did}")
+                Unstarted:
+                    console.line("the server never ran")
+            let Ok(ended): Ended<U64> = clients.join(asking) else Err(why):
+                return Err(6)
+            match ended:
+                Completed(answered):
+                    console.print("the client: ${answered}")
+                Unstarted:
+                    console.line("the client never ran")
+    return Ok(())
+
+fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    let mut runtime = Runtime.with_limits(&allocator, 8, 65536)?
+    return runtime.block_on(fn() -> Result<(), U64>: run(console, listener, net, allocator, clock))?

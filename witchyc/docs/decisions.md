@@ -4456,8 +4456,8 @@ where the runtime owns the reactor and I/O objects register with it.
   memory is given back at the end of its scope like any owner's.
 - What tasks report (`report(value)`) is summed by the scheduler and read with
   `runtime.reported()`. It is not the result of `block_on`: a report comes
-  from any task at any depth, the cancelled included, and the fixtures and the
-  HTTP server's `serve` count with it.
+  from any task at any depth, the cancelled included, and the fixtures count
+  with it.
 - One function runs every program's tasks. With nothing queued and nothing of
   the host's waited for, `block_on` tells every task to stop and gives
   `Err(Stalled)`; it never polls with nothing to wait for, where the Wasm host
@@ -4465,8 +4465,8 @@ where the runtime owns the reactor and I/O objects register with it.
 - `listener.accept()` pauses its task on the listener's wait entry. A function
   that may pause cannot be called from `main`, so the call that blocks the
   whole program is its own method, `listener.accept_blocking()`.
-- `Scheduler.new` takes no entry. Code that works between rounds (the HTTP
-  server's `serve`) names the entry it waits on itself with `scheduler.watch`.
+- `Scheduler.new` takes no entry, and a scheduler waits on nothing of its
+  own: every entry it polls is one a task paused with.
 - A task queued again after 1024 reports keeps the entries it already handed on
   (`net/parked-keeps-waits.wy`, `net/parked-first.wy`).
 - `poll` is the one effect that needs no capability, so `pure fn` is checked
@@ -4478,3 +4478,58 @@ Gone: `Waiting`, `run_task`, `run_task_net`, `run`, `run_net`, `run_local`,
 intrinsic, the Wasm import `net_poll` and native operation 14. A Wasm module
 that imports `net_poll` is not canonical and does not start. This reverses
 "`Waiting.cancel_all`" (2026-11-17).
+
+The HTTP server runs under the program's runtime like any other task.
+`http_server.serve` is `suspends`: `serve(&listener, &allocator, &clock,
+&routes, &mut state, limits) -> Result<Served, ServeError>`. `main` makes the
+runtime and its work calls `serve`, as a Rust program's runtime runs an async
+`serve`; other tasks of the program run beside it
+(`http-server/under-runtime.wy`). This reverses "The HTTP server applies
+commands from outside the tasks" (2026-12-07).
+
+- `serve` borrows what it is given, the state by `&mut` and the routes by
+  `&`. A function that pauses holds its references across its pauses on its
+  own stack, so the state stays where the calling task made it and is that
+  task's again when `serve` returns. A closure handed to `block_on` takes over
+  what it uses, so the program's work owns the state, or makes it, and lends
+  it; the examples do all of it in one function, `run`, that `main` hands to
+  the runtime.
+- The task that calls `serve` owns the state and applies every command, taken
+  from the task exchange with `try_next` and answered with `reply`. `apply`
+  is not `suspends`, so no other task runs while it does: the compiler's
+  refusal of a pause is what makes applying a command synchronous.
+- A connection is a task registered with the runtime's scheduler (`REGISTER`,
+  `START`), whose core `serve` owns. `serve` does not use `TaskGroup` or
+  `Scope`: their work is a closure, and a closure made in a generic function
+  cannot capture a value whose type names the function's type parameters
+  (`Port<C, Sent>`), nor can a call trait be implemented by hand for a generic
+  type. `Task.spawn` takes a generic named function, so `serve` registers the
+  tasks itself, as a group does. For the same reason the routes reach a task
+  as an address and not through `Scope.spawn`; `serve` returns only when every
+  task has ended, which is what a scope's drain guarantees.
+- `serve` waits on the listener's entry, the exchange's entry and its
+  connections' signal in one pause, and accepts with `try_accept`:
+  `listener.accept()` waits for a connection alone.
+- Limits that are the runtime's come from the runtime. `ask(request, ROOM, 0,
+  0)` gives how many more tasks the scheduler can step, and `serve` returns
+  `RuntimeTooSmall` when that is fewer than `limits.connections`. `apply`
+  runs on the stack of the task that calls `serve`, the runtime's
+  `stack_bytes` when that task is the work. `Limits.stack_bytes` remains each
+  connection task's stack.
+- Connections count what they answered in a box they share with `serve`, not
+  with `report`: the runtime's sum belongs to the program, and a report costs
+  a step.
+- A round of the scheduler steps what is queued when it begins and, when
+  those steps raised a signal, what they queued, and what those queue in
+  turn, before it asks the host again. An
+  exchange is three such steps: the connection's task hands the command over,
+  the server's task applies it, the connection's task writes the reply. One
+  pass to a round would put a poll between each of those, three polls for a
+  request; three passes make it one. A key raised is remembered for the
+  waits that begin in the same pass. The bound of three passes keeps tasks
+  that wake each other without end from holding off the poll.
+- The scheduler's record of a request is `Ask`, so a program that imports
+  `scheduler` and `http_server` has one `Request`, the HTTP one.
+
+Gone: `ServeInsideTask`, `Scheduler.watch`, `Round.watched`,
+`Scheduler.raise`, and the exchange's `try_next_on`, `reply_on` and `shut_on`.

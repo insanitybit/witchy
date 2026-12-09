@@ -7,7 +7,7 @@
 //
 // `extract` runs in the connection's task and makes an owned `Command` from the request, or
 // answers on the spot: a bad id or a body that is not the JSON the route takes never reaches
-// the store. `apply` runs with the store lent to it and cannot pause. `find` gives a borrowed
+// the store. `apply` runs in the server's task with the store lent to it and cannot pause. `find` gives a borrowed
 // `&User`; `reply.json` copies it into the bounded reply before that loan ends, and a reply
 // that would pass `reply_bytes` becomes a 500 with nothing of the store in it.
 import console
@@ -16,6 +16,7 @@ import vec
 import string
 import json_tree
 import json_typed
+import scheduler
 import http_server
 import "user.wy"
 
@@ -47,10 +48,6 @@ type Routes:
     add: Route
     list: Route
     stop: Route
-
-impl Discard for Routes:
-    fn discard(self: Routes):
-        return
 
 impl Extract<Command> for Routes:
     fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Command, Direct>:
@@ -125,7 +122,8 @@ fn store(allocator: &Allocator) -> Result<Store, U64>:
     let _ = users.push_spare_mut(User(1, name))
     return Ok(Store(users, 2))
 
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+// The server's task: it owns the store, and lends it to `serve` until the server stops.
+fn run(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64> suspends:
     let Ok(table): Routes = routes() else Err(error):
         console.line("users: the routes overlap")
         return Err(1)
@@ -133,10 +131,16 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     let mut bounds = limits()
     bounds.reply_bytes = 4096
     bounds.exchange_ms = 2000
-    match serve(&listener, &allocator, &clock, table, &mut state, bounds):
+    match serve(&listener, &allocator, &clock, &table, &mut state, bounds):
         Ok(served):
             console.print("users: ${served.applied} commands, ${state.users.len()} users")
         Err(error):
             console.line("users: could not serve")
             return Err(2)
     return Ok(())
+
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    // A task for each of the 64 connections `limits()` allows and one for the server, whose
+    // stack `apply` runs on.
+    let mut runtime = Runtime.with_limits(&allocator, 65, 65536)?
+    return runtime.block_on(fn() -> Result<(), U64>: run(console, listener, allocator, clock))?

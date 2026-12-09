@@ -6,16 +6,18 @@
 //     GET  /map/{scale}      the world drawn as text, each square `scale` characters wide
 //     POST /stop             stops the server
 //
-// The world is made once, in `main`, and `serve` lends it to `apply` a command at a time.
-// Each connection is a task that reads its request, turns it into a `Command`, hands that
-// over and writes the answer. A client that is slow to send or to read holds up its own
-// task and nothing else; the world is never lent across a pause.
+// `main` makes the program's runtime and hands it `run`, the server's task. The world is
+// made once, there, and `serve` lends it to `apply` a command at a time. Each connection is
+// a task that reads its request, turns it into a `Command`, hands that over and writes the
+// answer. A client that is slow to send or to read holds up its own task and nothing else;
+// the world is never lent across a pause.
 import console
 import net
 import vec
 import string
 import span
 import json_typed
+import scheduler
 import http_server
 
 let WIDTH = 16
@@ -57,10 +59,6 @@ type Routes:
     step: Route
     map: Route
     stop: Route
-
-impl Discard for Routes:
-    fn discard(self: Routes):
-        return
 
 fn routes() -> Result<Routes, RouteError>:
     let made = Routes(Route.get("/")?, Route.get("/world")?, Route.post("/move/{direction}")?, Route.get("/map/{scale}")?, Route.post("/stop")?)
@@ -176,7 +174,7 @@ impl ToJson for World:
         out.u64(self.eaten)
         out.end_object()
 
-// In `serve`, with the world lent: one command, to its end.
+// In `serve`'s task, with the world lent: one command, to its end.
 impl Apply<Command> for World:
     fn apply(self: &mut World, command: Command, reply: &mut Reply, allocator: &Allocator):
         match command:
@@ -194,7 +192,8 @@ impl Apply<Command> for World:
                 reply.text("goodbye")
                 reply.stop_server()
 
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+// The server's task: it owns the world, and lends it to `serve` until the server stops.
+fn run(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64> suspends:
     let Ok(table): Routes = routes() else Err(error):
         console.line("pengi: its routes are wrong")
         return Err(1)
@@ -203,10 +202,16 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
     // A map at the largest scale is a little over eight megabytes.
     bounds.reply_bytes = 16777216
     bounds.exchange_ms = 2000
-    match serve(&listener, &allocator, &clock, table, &mut world, bounds):
+    match serve(&listener, &allocator, &clock, &table, &mut world, bounds):
         Ok(served):
             console.print("pengi: ${served.applied} commands, ${served.accepted} connections, ${world.moves} moves")
         Err(error):
             console.line("pengi: did not serve")
             return Err(2)
     return Ok(())
+
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    // A task for each of the 64 connections `limits()` allows and one for the server, whose
+    // stack `apply` runs on.
+    let mut runtime = Runtime.with_limits(&allocator, 65, 65536)?
+    return runtime.block_on(fn() -> Result<(), U64>: run(console, listener, allocator, clock))?

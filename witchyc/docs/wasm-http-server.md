@@ -1,10 +1,11 @@
 # HTTP server
 
-An HTTP/1.1 server over a granted `Listener`. `import http_server`. One piece of state is
-owned by the code that calls `serve`. Each connection is a task that reads a request,
-makes an owned command from it, hands the command over, and writes the owned reply it
-gets back. The state is never lent to a task, and nothing runs while a command is applied
-to it. Working programs: [`examples/pengi/pengi.wy`](../examples/pengi/pengi.wy) and
+An HTTP/1.1 server over a granted `Listener`. `import http_server`. `serve` is a function
+that pauses: it runs in a task of the program's [runtime](wasm-task-groups.md), beside
+whatever other tasks the program has. One piece of state is owned by the code that calls
+`serve`. Each connection is a task that reads a request, makes an owned command from it,
+hands the command over, and writes the owned reply it gets back. The state is never lent
+to a connection's task, and nothing runs while a command is applied to it. Working programs: [`examples/pengi/pengi.wy`](../examples/pengi/pengi.wy) and
 [`examples/http/users.wy`](../examples/http/users.wy). The `User` type of the second is in
 [`examples/http/user.wy`](../examples/http/user.wy), shared with the
 [client example](wasm-http-client.md).
@@ -24,7 +25,7 @@ impl Extract<Command> for Routes:            // in the connection's task
             return Ok(Add(new))
         return Err(not_found())
 
-impl Apply<Command> for Store:               // in `serve`, with the state lent
+impl Apply<Command> for Store:               // in `serve`'s task, with the state lent
     fn apply(self: &mut Store, command: Command, reply: &mut Reply, allocator: &Allocator):
         match command:
             Show(id):
@@ -35,11 +36,59 @@ impl Apply<Command> for Store:               // in `serve`, with the state lent
                         reply.send(missing)
             ...
 
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
+// The server's task: it owns the routes and the state, and lends them to `serve`.
+fn run(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64> suspends:
     ...
     let mut state = Store.new(&allocator)?               // made once
-    let served = serve(&listener, &allocator, &clock, routes, &mut state, limits())
+    let served = serve(&listener, &allocator, &clock, &routes, &mut state, limits())
+    ...
+
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    let mut runtime = Runtime.with_limits(&allocator, 65, 65536)?
+    return runtime.block_on(fn() -> Result<(), U64>: run(console, listener, allocator, clock))?
 ```
+
+## Running it
+
+```
+pub fn serve<C: Any + Discard, X: Any + Extract<C>, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: Limits) -> Result<Served, ServeError> suspends
+```
+
+`main` makes the runtime and hands it the program's work with `block_on`; the work calls
+`serve`, or starts a task that does and others beside it
+([`http-server/under-runtime.wy`](../tests/fixtures/http-server/under-runtime.wy) runs a
+server and its client as two tasks of one runtime). `serve` borrows everything it is
+given. The listener, the allocator, the clock, the routes and the state belong to the task
+that calls it, are in use until it returns, and are that task's again afterwards: the
+examples print from the state once the server has stopped. A closure handed to `block_on`
+takes over what it uses and borrows nothing of `main`, so what the server uses is moved
+into the work, or made there.
+
+The runtime is the program's, and so are its limits:
+
+- **Tasks.** Each connection is a task of the runtime, and `serve` runs in one. Make the
+  runtime with `Runtime.with_limits(&allocator, tasks, stack_bytes)`, where `tasks` is
+  `limits.connections`, plus one for the task that calls `serve`, plus the program's other
+  tasks. `serve` asks the runtime how many more tasks it can step before it accepts
+  anything, and returns `Err(RuntimeTooSmall)` when that is fewer than
+  `limits.connections`. A runtime steps at most 2000 tasks, so `connections` is at most
+  1999. A task the program starts later takes a place too; a connection that arrives when
+  the runtime is full is answered 503.
+- **Stack.** `apply` runs in the task that calls `serve`, on its stack. When that task is
+  the runtime's work, its stack is the runtime's `stack_bytes`; the examples give it
+  64 KiB. A connection's task has `Limits.stack_bytes` (32 KiB), which `extract` runs on.
+- `Runtime.new` is 64 tasks and a 16 KiB stack: room for 63 connections, so it is too
+  small for the default limits.
+
+| `ServeError` | |
+| --- | --- |
+| `BadLimits` | A limit is zero, `connections` is past 1999, `queue` is past 4096, or `head_bytes` is under 64. |
+| `ServeNoRuntime` | Nothing stepping the calling task is a runtime. |
+| `RuntimeTooSmall` | The runtime has room for fewer tasks than `limits.connections`. |
+| `ServeNoMemory` | No memory to start. |
+
+`Served` and `ServeError` implement `Discard`, so either can be what a runtime's work
+gives back.
 
 ## The three phases of an exchange
 
@@ -48,11 +97,11 @@ fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock
    request framing of [HTTP](wasm-http.md). When a request is whole, `extract` makes an
    owned command from it. `Err(Direct)` is an answer given on the spot: a refusal (400,
    404, 405) or a route that needs no state. Such a request never reaches the state.
-2. **Apply, in `serve`.** `serve` steps the tasks and is not one. It takes commands one
-   at a time, in the order they were handed over, and calls `apply` with the state. `apply`
-   is not `suspends`: an implementation that pauses is refused at compile time, so the
-   state is never seen half changed. `apply` has no socket. Its `Reply` is owned text
-   with a byte limit.
+2. **Apply, in `serve`'s task.** `serve` takes commands one at a time, in the order they
+   were handed over, and calls `apply` with the state. `apply` is not `suspends`: an
+   implementation that pauses is refused at compile time, so no other task runs while it
+   does and the state is never seen half changed. `apply` has no socket. Its `Reply` is
+   owned text with a byte limit.
 3. **Write, in the connection's task.** The task writes the reply, pausing while the
    socket takes no more.
 
@@ -120,7 +169,7 @@ taken back if it passed the limit. No memory for the reply is a 503.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `connections` | 64 | Connections served at once. One more is answered 503 and closed. |
+| `connections` | 64 | Connections served at once, each a task of the runtime. One more is answered 503 and closed. |
 | `queue` | 16 | Commands waiting for the state. One more waits in its task. |
 | `head_bytes` | 8192 | Longest request head (431 past it). |
 | `body_bytes` | 65536 | Longest request body (413 past it). |
@@ -144,7 +193,7 @@ What a connection is answered without `extract`:
 | 413, 431 | The body or the head passed its limit. |
 | 417, 501 | An `Expect` or a transfer coding the framing does not support. |
 | 421 | The `Host` is not the address the connection was accepted on. |
-| 503 | Past `connections`, no memory, or the server is stopping. |
+| 503 | Past `connections`, no memory, no room in the runtime, or the server is stopping. |
 
 HTTP/1.1 connections are kept open between requests unless either side says `close`;
 requests sent together on one connection are answered in order.
@@ -157,19 +206,23 @@ when `serve` reaches it and is not applied. Once `apply` has run, a reply whose
 connection has gone is discarded. A late reply never reaches a later request in the same
 slot.
 
-`serve` returns when `apply` calls `reply.stop_server()` or `Limits.requests` is
-reached. No more commands are taken; a connection with no request begun (idle between
+`serve` returns when `apply` calls `reply.stop_server()`, `Limits.requests` is
+reached, or its task is told to stop. No more commands are taken; a connection with no request begun (idle between
 requests, or silent since it was accepted) is closed at once; requests in flight are
 answered 503; connections have the rest of `exchange_ms` to finish writing, and are then
-cancelled. Every task has
-ended and every buffer is returned before `serve` returns `Served`: commands applied,
+cancelled. A `serve` whose own task was told to stop gives them no such time. Every task
+has ended and every buffer is returned before `serve` returns `Served`: commands applied,
 connections accepted and refused, and requests answered.
 
-`serve` must be called from code that is not a task (`ServeInsideTask`), such as `main`.
-It holds a `Scheduler` of its own ([task groups](wasm-task-groups.md)) and steps it a round
-at a time: the scheduler watches the listener's wait entry (`scheduler.watch`), so a round
-ends when a connection is waiting, and `serve` admits connections and applies commands
-between rounds. The listener is lent to `serve` to accept from, never to the scheduler.
+`serve` holds no scheduler. It registers each connection's task with the runtime stepping
+its own ([task groups](wasm-task-groups.md)), which steps it; `serve` owns the task's
+memory and takes it back when the task has ended. Its own task pauses on three things at
+once: the listener's wait entry, the exchange's entry for a command, and the signal a
+connection's task raises by finishing. Stepped, it takes back the places of the tasks that
+have ended, accepts every connection that is waiting (`listener.try_accept`), applies
+every command that waits, and pauses again. The routes are lent to every connection's
+task from where the caller keeps them, which holds because `serve` returns only when
+every one has ended.
 
 A native process holds 16 streams ([native backend](native-backend.md)), so a native
 server serves at most 16 connections at once whatever `Limits.connections` says. One more
