@@ -145,7 +145,11 @@ Coven's 162 tests and its HTTPS witness. A `LocalService` exchange for each acce
 connection was driven end to end on both. On Linux ARM64, in a container: the compiler and
 runtime build, the library tests pass, and 54 of 55 `wasm_cli` tests pass, all 26
 `native_linux` tests among them; the one failure needs clang, which the image lacks. The
-fixtures and harnesses were not rerun on Linux.
+HTTP server harness passes there natively, and of the 105 fixtures in `net`, `http-server`
+and `host`, 53 pass, 7 are unsupported (one needs a compiler built with AWS-LC, six a secret
+launch grant that native has not got), 44 trap fixtures are not run, and one fails:
+`net/greet-server.wy`, at the launcher's deadline, as before. The rest of the corpus was
+not rerun on Linux.
 
 `scripts/bench-http.py` again on that commit, five repetitions, macOS ARM64. On Wasmtime at
 32 connections: 50,919 requests/s against echo's 107,238 (0.47), p99 935 us against 569
