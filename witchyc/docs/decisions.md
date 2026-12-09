@@ -4799,3 +4799,54 @@ With it:
 Fixtures: `borrowed/` (21 run, 106 refused); `references/view-mut-generic*.refused.wy`,
 `views/lent-*.wy` and `traits/associated-type-*.refused.wy` say the new refusals. Docs:
 [wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed).
+
+## `for` goes by `Iterator`, `Walk` and `WalkMut`; generators are iterators (2026-12-09)
+
+What a `for` walked was decided by method names: a type with `at` by index, one with
+`next(self, cursor: &mut U64)` by a cursor, a generator by `next_mut`. That rule is deleted,
+with `Way::Next`, the cursor form and `next_mut`. Three traits are the language's, in every
+file ([wasm-iteration.md](wasm-iteration.md)):
+
+- `Iterator`: `type Item: Any + Borrowed` and `next(self: &mut Self) -> Option<Self.Item>`.
+  `for x in e` moves `e` into a hidden `let mut`, asks `next()` until `None`, and disposes
+  of the value where the loop ends, on every way out, as a local at the end of its scope.
+- `Walk` and `WalkMut`: `at(self: &Self, index: U64) -> Result<&Self.Item, U64>` and
+  `at_mut`. `for item in &c` and `for item in &mut c` are lowered as before (hidden
+  counter, the position form, invariants, the slice walk). The methods keep the `Result`
+  the library's `at` already had: every `v.at(i)` in the library and in programs reads it.
+- `Option` is the language's type, since `next` answers with it; `import option` gives its
+  methods, and a program declares none of its own.
+
+A `gen fn` makes `impl Iterator` for its record. A range written as a `let` value or an
+argument is a `Range` or `RangeInclusive`, which implement `Iterator`; `for i in a..b`
+still counts directly, and a `for` over a `gen fn` still runs its body in place where it
+did.
+
+Chosen against:
+
+- Keeping the method-name rule beside the traits. Nothing superseded is kept.
+- `Walk.at` returning `Option<&Item>`. It would rewrite every caller of `at` for a
+  spelling; the error value says nothing a caller uses, and can go later in one step.
+- Making a `for` over a `Walk` type go through an iterator value. The indexed lowering asks
+  the container afresh each step, which is what lets the body change it between elements
+  and what the proofs and the slice walk read.
+
+What it costs:
+
+- An item that holds a reference keeps the loop's sequence lent, uniquely, until its last
+  use (the rule for any result of a `&mut self` method), so it is not kept across a step
+  or returned. The cursor form's `next(self: &Self, ..)` let a `Span` word be kept. The
+  loan judgement is unchanged; `Span.word_from` and `Span.line_from` are plain methods for
+  the code that keeps a word (Coven's import reader, four `views/` fixtures). Letting an
+  item of a view iterator outlive the step needs the judgement to know the item points
+  into what the view borrows, not into the view: a change there, not made here.
+- A map is lent for a whole `for entry in map.entries():`. A loop that changes the map
+  counts over its slots.
+- `for scalar in &text` is `for scalar in text.chars()`.
+
+With it a generator yields references and values that hold one: its `next` is held to the
+rules of any method that returns a reference, and the two refusals that said otherwise are
+deleted ([wasm-generators.md](wasm-generators.md#yielding-references)).
+
+Fixtures: `iterators/` (7 run, 13 refused), `generators/yield-*.wy`, `for/`. Every `.wy`
+loop in the library, the examples, the fixtures and Coven is written the new way.

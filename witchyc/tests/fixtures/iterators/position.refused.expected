@@ -1,0 +1,1 @@
+`for index, item in` walks a container by position; an `Iterator` gives items only: count them in a `let mut` of the loop's own

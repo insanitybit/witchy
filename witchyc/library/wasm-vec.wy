@@ -69,7 +69,9 @@ impl<T> Vec<T>:
             return Ok(memory.get_unchecked(&(*value).data, index))
         return Err(1)
 
-impl<T: Any> Vec<T>:
+// `for item in &vector:` walks by this.
+impl<T: Any> Walk for Vec<T>:
+    type Item = T
     // A reference to an element in place. The vector stays lent while the reference is used.
     pub fn at(value: &Vec<T>, index: U64) -> Result<&T, U64>:
         ensures match result:
@@ -85,7 +87,9 @@ impl<T: Any> Vec<T>:
             return Ok(memory.ref_unchecked(&(*value).data, index))
         return Err(1)
 
-impl<T: Any> Vec<T>:
+// `for item in &mut vector:` walks by this.
+impl<T: Any> WalkMut for Vec<T>:
+    type Item = T
     // A reference to an element for changing it where it is. The vector stays lent,
     // and cannot be used otherwise, while the reference is.
     pub fn at_mut(value: &mut Vec<T>, index: U64) -> Result<&mut T, U64>:

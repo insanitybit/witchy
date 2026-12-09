@@ -1,0 +1,1 @@
+`Countdown` has `next` and does not implement `Iterator`: `for item in sequence` steps a type by that trait, whose `next(self: &mut Self) -> Option<Self.Item>` takes no cursor; write `impl Iterator for Countdown:` with `type Item` and that `next`

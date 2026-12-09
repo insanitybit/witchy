@@ -4,14 +4,15 @@ type Triple:
     second: U64
     third: U64
 
-impl Triple:
-    fn at(self: &Triple, index: U64) -> Result<U64, U64>:
+impl Walk for Triple:
+    type Item = U64
+    fn at(self: &Triple, index: U64) -> Result<&U64, U64>:
         if index == 0:
-            return Ok((*self).first)
+            return Ok(&(*self).first)
         if index == 1:
-            return Ok((*self).second)
+            return Ok(&(*self).second)
         if index == 2:
-            return Ok((*self).third)
+            return Ok(&(*self).third)
         return Err(index)
 
 fn make(console: &Console<Write>, base: U64) -> Triple:
@@ -20,6 +21,6 @@ fn make(console: &Console<Write>, base: U64) -> Triple:
 
 fn main(console: Console<Write>):
     for item in make(&console, 1):
-        console.print_int(item)
+        console.print_int(*item)
     for item in &make(&console, 5):
-        console.print_int(item)
+        console.print_int(*item)

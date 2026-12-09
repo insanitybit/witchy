@@ -1,0 +1,79 @@
+// Generic code bounded by `Iterator` takes any sequence: a generator, a range written as a
+// value, a type of the program's own, and a view that yields references.
+import console
+import vec
+
+gen fn squares(limit: U64) -> U64:
+    let mut n: U64 = 1
+    while n <= limit:
+        yield n * n
+        n += 1
+
+type Countdown:
+    from: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.from == 0:
+            return None
+        self.from -= 1
+        return Some(self.from)
+
+type Cells:
+    items: &Vec<U64>
+    at: U64
+
+impl Iterator for Cells:
+    type Item = &U64
+    fn next(self: &mut Cells) -> Option<&U64>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn sum<I: Iterator<Item = U64>>(source: I) -> U64:
+    let mut total: U64 = 0
+    for n in source:
+        total += n
+    return total
+
+// A sequence that holds a reference is `Borrowed`; so are its items.
+fn sum_of<I: Borrowed + Iterator<Item = &U64>>(source: I) -> U64:
+    let mut total: U64 = 0
+    for n in source:
+        total += *n
+    return total
+
+// Stepped where it is, through `&mut`: the caller still has it afterwards.
+fn take_two<I: Iterator<Item = U64>>(source: &mut I) -> U64:
+    let mut total: U64 = 0
+    let mut taken: U64 = 0
+    while taken < 2:
+        match source.next():
+            Some(n):
+                total += n
+            None:
+                break
+        taken += 1
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(sum(squares(3)))
+    console.print_int(sum(0..5))
+    console.print_int(sum(1..=4))
+    console.print_int(sum(Countdown(4)))
+    // A range bound to a name is a value like any other.
+    let range = 10..13
+    console.print_int(sum(range))
+    let mut rest = squares(4)
+    console.print_int(take_two(&mut rest))
+    console.print_int(sum(rest))
+    console.print_int(sum(7..=9))
+    let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    console.print_int(sum_of(Cells(&made, 0)))
+    made.close()

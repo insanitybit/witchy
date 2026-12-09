@@ -43,13 +43,13 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-trait Walk:
+trait Steps:
     type Item: Borrowed
     fn next(self: &mut Self) -> Option<Self.Item>
 type Owned:
     v: Vec<U64>
     at: U64
-impl Walk for Owned:
+impl Steps for Owned:
     type Item = &U64
     fn next(self: &mut Owned) -> Option<&U64>:
         borrows Some from self
@@ -66,7 +66,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(*n)
         None:
             console.print_int(0)
-    match Walk.next(&mut o):
+    match Steps.next(&mut o):
         Some(n):
             console.print_int(*n)
         None:

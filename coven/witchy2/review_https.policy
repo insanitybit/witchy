@@ -1,5 +1,5 @@
 # Reviewed source capabilities for the maintainer HTTPS origin.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:7888b7d12c7f00738ea863bf1ed7eaa68fd8f64bbc5ed50cf842448ee014f49cade7c080d9446d3ff20dec55f8c890a0
+<standard>/wasm-vec.wy: Allocator ; digest sha384:25c7d4119810a4ad96f03236642d574ffef1ce468e9071bd2d2e8d9d4d7df6a4b013ed6d867c3de125d421828cc88018
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:e15df7093844362072b9b830ff3ebf496dc881aff90d2ee57589bbbac8e7d7ccbf69a360df7cdbe6cd0bfae1c6e6dbb1
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
@@ -7,11 +7,11 @@
 <standard>/wasm-fs.wy: Dir<Read>, File<Read> ; no unchecked ; digest sha384:98a431aff8a85b5d907e32e4fcf21f2e2d954f111c67645d654af50c214a2ffaba40c6207de5ba7c4b1ee6b96bdb935f
 mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c8715ad25712a72ba9045124237ff0ca6de87f13366287dab1d199d112f18dde071abf0a654a4a1a7
 <standard>/wasm-console.wy: nothing ; no unchecked ; digest sha384:7428b915ea2f4e5dc9ae199ba0b3688d8744fb2c7a1b23e14163b5f7b8199361e4b04cc372370cb2cd69e0d743a11106
-<standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:0ae8286e9d9566f53fa88afac319adf261f07eef180840da3ae9faa36336bdee8118496606a2dda13081384e867ecd65
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:6e99b3a48ff863a8928899a8364575399b1850e78774fee854dd245005154dde5be0dc37e53069fc42ffbb34da514dda
+<standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:235de41a22e9882745df60007766b2f8938905592691d0bc93e772e29cf202050173ac86ef45d12378520419f1295209
+<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3d1f17a0c2495f45153196afe58daf42dea10d43c2d26ce9c2d7878dfcb948dc99a5e825e8b08cfd8f20e30fee88a334
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 ci/https_origin.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:b8452981b8aa3a3663ee071d48125c993596e05a9e0e2a0a9d14f2b7af23ec2cafa7299d4a64c9b793ec8c55a6ecdf08

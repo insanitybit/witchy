@@ -5,6 +5,10 @@ use crate::token::{Kind, Token};
 
 /// The marked call an opening's `brand` is read as; no source name can spell it.
 pub const OPENING: &str = "#open";
+/// What a range written as a value is: `a..b` and `a..=b` (`Parser::ranged`, parser/range.wy).
+const RANGE: &str = "Range";
+const RANGE_INCLUSIVE: &str = "RangeInclusive";
+const OPTION: &str = "Option";
 
 mod constant;
 mod generator;
@@ -38,7 +42,7 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     for token in &mut tokens {
         if let Kind::Name(name) = &mut token.kind && name.contains("__witchy_") { *name = name.replace("__witchy_at__", "@").replace("__witchy_hash__", "#"); }
     }
-    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
+    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
 }
 
 /// A bound written as text: its trait, the trait's arguments, and the associated types it binds
@@ -135,7 +139,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         renamer,
         derived: Vec::new(),
         grantable: Vec::new(),
-        generators: Vec::new(), inline_generators: Default::default(),
+        generators: Vec::new(), inline_generators: Default::default(), ranges: None,
         fn_types: false,
         fn_locals: Vec::new(),
         scope_types: Vec::new(),
@@ -323,7 +327,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -346,6 +350,54 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         // Only a program that names it carries it.
         let wanted = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == "Discard" || name == "discard"));
         let mut text = String::new();
+        // What `for` walks by (docs/wasm-iteration.md): `Iterator`, `Walk` and `WalkMut` are the
+        // language's, with `Range` for a range written as a value. Each is in a program that
+        // names it, makes a generator or writes such a range.
+        {
+            for declaration in &declarations {
+                let (Declaration::Trait { name, .. } | Declaration::Record { name, .. } | Declaration::Sum { name, .. } | Declaration::Alias { name, .. }) = declaration else { continue };
+                let bare = name.split('@').next().unwrap_or(name);
+                let at = || parser.declared.get(name).map_or(0..0, |(_, at, _)| at.clone());
+                if matches!(bare, "Iterator" | "Walk" | "WalkMut") {
+                    return Err(Diagnostic::new("W0401", at(), format!("`{bare}` is the language's trait, which `for` walks by: give this declaration another name")));
+                }
+                if bare == OPTION {
+                    return Err(Diagnostic::new("W0401", at(), "`Option` is the language's type, `Some(T)` or `None`, in every file with no import (`import option` gives its methods): remove this declaration, or give it another name"));
+                }
+                if matches!(bare, RANGE | RANGE_INCLUSIVE) && let Some(at) = &parser.ranges {
+                    return Err(Diagnostic::new("W0401", at.clone(), format!("a range written as a value is the language's `{bare}`, and this program declares a `{bare}` of its own: rename that type, or count with `for i in a..b`")));
+                }
+            }
+            let names = |wanted: &str| parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == wanted));
+            let iterator = !parser.generators.is_empty() || parser.ranges.is_some() || names("Iterator");
+            // `Option` is what `Iterator.next` answers, so it is the language's too: the type
+            // here, its methods in `library/wasm-option.wy`.
+            if iterator || names(OPTION) {
+                // Its type parameter has a name no source spells: a program's own `T`, type or
+                // variant, takes nothing from it.
+                let item = "#T".to_string();
+                declarations.push(Declaration::Sum { name: OPTION.into(), generics: vec![item.clone()],
+                    variants: vec![("Some".into(), Some(Type::Named(item, Vec::new()))), ("None".into(), None)], span: 0..0, module: 0 });
+                language.insert(OPTION.into());
+            }
+            if iterator {
+                text.push_str("pub trait Iterator:\n    type Item: Any + Borrowed\n    fn next(self: &mut Self) -> Option<Self.Item>\n\n");
+                language.extend(["Iterator", "Iterator.next"].map(String::from));
+            }
+            if names("Walk") {
+                text.push_str("pub trait Walk:\n    type Item: Any\n    fn at(self: &Self, index: U64) -> Result<&Self.Item, U64>\n\n");
+                language.extend(["Walk", "Walk.at"].map(String::from));
+            }
+            if names("WalkMut") {
+                text.push_str("pub trait WalkMut:\n    type Item: Any\n    fn at_mut(self: &mut Self, index: U64) -> Result<&mut Self.Item, U64>\n\n");
+                language.extend(["WalkMut", "WalkMut.at_mut"].map(String::from));
+            }
+            if parser.ranges.is_some() {
+                text.push_str(include_str!("parser/range.wy"));
+                language.extend([RANGE, RANGE_INCLUSIVE].map(String::from));
+                for ty in [RANGE, RANGE_INCLUSIVE] { language.insert(format!("{ty}.next")); }
+            }
+        }
         if !declares && wanted {
             text.push_str("pub trait Discard:\n    fn discard(self: Self)\n\n");
             // A value that owns nothing is discarded by doing nothing, so it can sit beside owners.
@@ -506,6 +558,9 @@ struct Parser {
     generators: Vec<(String, std::ops::Range<usize>)>,
     /// `gen fn`s as written, that a `for` may run in place (`Program::inline_generators`).
     inline_generators: std::collections::BTreeMap<String, Vec<Function>>,
+    /// Where a range is first written as a value (`sum(0..n)`): the language's `Range` is then
+    /// in the program (`ranges`).
+    ranges: Option<std::ops::Range<usize>>,
     /// Closures (closure.rs): whether a function type may be parsed here (a parameter's type),
     /// the current function's parameters and locals that are called as functions, its
     /// bindings with their types (what a closure may capture), and the call traits used.
@@ -551,7 +606,7 @@ impl Parser {
     }
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
     }
 }
 
@@ -1023,7 +1078,7 @@ impl Parser {
             self.declared.insert(made, (home, at, false));
             if !public { if let Declaration::Record { name, module, .. } = &record { self.private.insert(name.clone(), *module); } }
             self.extra.push(record);
-            self.extra.push(methods);
+            self.extra.extend(methods);
             return Ok(Declaration::Function(constructor));
         }
         let pure = self.keyword("pure");
@@ -1126,7 +1181,7 @@ impl Parser {
                 let pure = self.keyword("pure");
                 let at = self.token().span.clone();
                 let nopanic = self.keyword("nopanic").then_some(at);
-                // `gen fn` in an impl: a generator method. Its state type and `next_mut` go beside
+                // `gen fn` in an impl: a generator method. Its state type and `next` go beside
                 // the program's other declarations; the method itself makes the state.
                 if implements.is_none() && matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
                     if pure || nopanic.is_some() { return Err(Diagnostic::new("W0100", method_span, "a generator method is not `pure` or `nopanic`")); }
@@ -1144,7 +1199,7 @@ impl Parser {
                         return Err(Diagnostic::new("W0401", at, format!("the generator method `{}` makes a type named `{made}`, and that name is already declared", function.name)));
                     }
                     let home = function.module;
-                    // The state type's `next_mut` has its own `self`: the method's is held under a
+                    // The state type's `next` has its own `self`: the method's is held under a
                     // name no source writes, and is `self` again in the method that makes the state.
                     const HELD: &str = "self#held";
                     let rename = |expr: &mut Expr, from: &str, to: &str| expr.visit_mut(&mut |e| { if let Expression::Name(n) = &mut e.kind && n == from { *n = to.to_string(); } false });
@@ -1167,7 +1222,7 @@ impl Parser {
                     self.declared.insert(made, (home, at, false));
                     if !public { if let Declaration::Record { name, module, .. } = &record { self.private.insert(name.clone(), *module); } }
                     self.extra.push(record);
-                    self.extra.push(state_methods);
+                    self.extra.extend(state_methods);
                     methods.push((constructor, method_span));
                     continue;
                 }
@@ -2296,6 +2351,21 @@ impl Parser {
             _ => Err("each path of a `match` or `if` used as a value ends with the value, or leaves with `return`, `break`, `continue` or `unreachable`"),
         }
     }
+    /// `a..b` or `a..=b` written as a value (an argument, a `let`): the language's `Range` or
+    /// `RangeInclusive` from `start`, an `Iterator` over U64 (`prelude_iteration`). A counting
+    /// `for` reads its range itself and makes no value.
+    pub(super) fn ranged(&mut self, start: Expr) -> Result<Expr, Diagnostic> {
+        if !self.at(&Kind::Symbol("..")) { return Ok(start); }
+        let at = self.take().span.clone();
+        let inclusive = self.symbol("=");
+        let end = self.expression(0)?;
+        let span = start.span.start..end.span.end;
+        self.ranges.get_or_insert(at.clone());
+        let name = Expr { kind: Expression::Name((if inclusive { RANGE_INCLUSIVE } else { RANGE }).into()), span: at.clone() };
+        let mut values = vec![start, end];
+        if inclusive { values.push(Expr { kind: Expression::Bool(false), span: at }); }
+        Ok(Expr { kind: Expression::Call(Box::new(name), values), span })
+    }
     fn binding(&mut self, mutable: bool) -> Result<Statement, Diagnostic> {
         let name = self.name()?;
         let ty = if self.symbol(":") {
@@ -2309,6 +2379,7 @@ impl Parser {
             return Ok(Statement::Choose { mutable, name, ty, inner: Box::new(inner) });
         }
         let value = self.expression(0)?;
+        let value = self.ranged(value)?;
         // What a later closure may capture, and whether this name is now called as a function.
         // Unwritten, the type is taken from what is plainly evident (`allocator.share()`, `move x`).
         let known = ty.clone().or_else(|| self.evident(&value));

@@ -8,6 +8,8 @@ impl Box4:
     pub fn elements(b: &Box4) -> &[U64]:
         return b.items.slice()
 
+impl Walk for Box4:
+    type Item = U64
     pub fn at(b: &Box4, index: U64) -> Result<&U64, U64>:
         return b.items.slice().at(index)
 

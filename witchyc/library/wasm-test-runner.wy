@@ -9,8 +9,10 @@ pub sealed type Tests:
     schemas: [U64; 13]
     count: U64
 
+// The cases of a suite, each in turn. `at`: the next one.
 pub sealed type CaseList:
     tests: &Tests
+    at: U64
 
 pub fn empty_tests() -> Tests:
     return Tests([0; 13], [0; 13], 0)
@@ -26,19 +28,20 @@ pub fn add_test(tests: &mut Tests, name: Text, schema: Text):
 
 impl Tests:
     pub fn collect(self: &Tests) -> CaseList:
-        return CaseList(self)
+        return CaseList(self, 0)
 
-impl CaseList:
-    pub fn next(self: &CaseList, cursor: &mut U64) -> Result<TestCase, ()>:
+impl Iterator for CaseList:
+    type Item = TestCase
+    pub fn next(self: &mut CaseList) -> Option<TestCase>:
         let suite = (*self).tests
-        let at = *cursor
+        let at = (*self).at
         if at >= (*suite).count:
-            return Err(())
-        *cursor = at + 1
+            return None
+        (*self).at = at + 1
         let shift = (at % 5) * 12
         let name = ((*suite).names[at / 5] >> shift) % 4096
         let schema = ((*suite).schemas[at / 5] >> shift) % 4096
-        return Ok(TestCase(at, Text(name), Text(schema)))
+        return Some(TestCase(at, Text(name), Text(schema)))
 
 impl TestCase:
     pub fn named(self: TestCase, name: &str) -> Bool:

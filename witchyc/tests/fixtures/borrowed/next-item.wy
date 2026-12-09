@@ -43,13 +43,13 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-trait Walk:
+trait Steps:
     type Item: Borrowed
     fn next(self: &mut Self) -> Option<Self.Item>
 type Cells:
     v: &Vec<U64>
     at: U64
-impl Walk for Cells:
+impl Steps for Cells:
     type Item = &U64
     fn next(self: &mut Cells) -> Option<&U64>:
         let v = self.v
@@ -59,7 +59,7 @@ impl Walk for Cells:
                 return Some(n)
             Err(e):
                 return None
-fn sum<W: Borrowed + Walk<Item = &U64>>(w: W) -> U64:
+fn sum<W: Borrowed + Steps<Item = &U64>>(w: W) -> U64:
     let mut held = w
     let mut total: U64 = 0
     while true:

@@ -1,0 +1,6 @@
+// Refused: `Iterator`, `Walk` and `WalkMut` are the language's traits.
+trait Walk:
+    fn step(self: &mut Self) -> U64
+
+fn main(console: Console<Write>):
+    return

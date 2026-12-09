@@ -1,0 +1,81 @@
+// An iterator that is a view over a borrowed container: the container is lent while the loop
+// runs and is the program's again after it, on every way out. Its items are references, each
+// good until the next step.
+import console
+import vec
+
+type Cells:
+    items: &Vec<U64>
+    at: U64
+
+impl Iterator for Cells:
+    type Item = &U64
+    fn next(self: &mut Cells) -> Option<&U64>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn cells(items: &Vec<U64>) -> Cells:
+    return Cells(items, 0)
+
+fn filled(allocator: &Allocator, count: U64) -> Result<Vec<U64>, U64>:
+    let mut items: Vec<U64> = Vec.with_capacity(allocator, count + 1)?
+    for n in 0..count:
+        if let Err(back) = items.push_mut(allocator, n + 40):
+            items.close()
+            return Err(1)
+    return Ok(items)
+
+fn checked(n: U64) -> Result<U64, U64>:
+    if n == 42:
+        return Err(n)
+    return Ok(n)
+
+fn position(items: &Vec<U64>, wanted: U64) -> Result<U64, U64>:
+    let mut at: U64 = 0
+    for n in cells(items):
+        if *n == wanted:
+            return Ok(at)
+        at += 1
+    return Err(0)
+
+fn all_checked(items: &Vec<U64>) -> Result<U64, U64>:
+    let mut sum: U64 = 0
+    for n in cells(items):
+        sum += checked(*n)?
+    return Ok(sum)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut numbers = filled(&allocator, 5)?
+    let mut sum: U64 = 0
+    for n in cells(&numbers):
+        sum += *n
+    console.print_int(sum)
+    // The loop is over: the Vec may change.
+    let _ = numbers.push_mut(&allocator, 7)
+    let mut seen: U64 = 0
+    for n in cells(&numbers):
+        if *n == 41:
+            continue
+        if *n == 43:
+            break
+        seen += 1
+    console.print_int(seen)
+    let _ = numbers.set(0, 1)
+    match position(&numbers, 44):
+        Ok(at):
+            console.print_int(at)
+        Err(code):
+            console.print_int(99)
+    match all_checked(&numbers):
+        Ok(total):
+            console.print_int(total)
+        Err(code):
+            console.print_int(code)
+    console.print_int(numbers.len())
+    numbers.close()
+    return Ok(())

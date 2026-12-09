@@ -58,22 +58,6 @@ impl String:
             index += 1
         return true
 
-    // For `for scalar in &text:`. The scalar that starts at byte `cursor`, which
-    // moves past it. Err(1): the end of the text.
-    pub fn next(self: &String, cursor: &mut U64) -> Result<U64, U64>:
-        // ASCII from the byte slice, directly; the rest decodes through `scalar_at`.
-        let bytes = self.as_bytes()
-        let at = *cursor
-        if at < bytes.len() && U8.to_u64(bytes[at]) < 128:
-            *cursor = at + 1
-            return Ok(U8.to_u64(bytes[at]))
-        match self.scalar_at(*cursor):
-            Ok(scalar):
-                *cursor += scalar.width
-                return Ok(scalar.value)
-            Err(code):
-                return Err(1)
-
     // Byte order, which for UTF-8 is the order of the scalars. A text comes
     // before every longer text that begins with it.
     pub fn compare(self: &String, other: &String) -> Order:
@@ -230,7 +214,7 @@ impl String:
         let mut made = room
         let mut word: U64 = 0
         let mut filled: U64 = 0
-        for scalar in self:
+        for scalar in self.chars():
             if scalar < 128:
                 let mut byte = scalar
                 if lower && byte >= 65 && byte <= 90:

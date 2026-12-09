@@ -61,18 +61,13 @@ fn report(console: &Console<Write>, dir: &Dir, allocator: &Allocator) -> Result<
     using mut map: HashMap<String, U64> = HashMap.new(allocator, 8)?:
         let rows = totals(dir, allocator, &mut map)?
         using mut order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
-            let mut cursor: U64 = 0
-            let mut walking = true
-            while walking:
-                match map.next(&mut cursor):
-                    Ok(entry):
-                        match order.push_mut(allocator, Total(cursor - 1, entry.value)):
-                            Ok:
-                                ()
-                            Err(back):
-                                return Err(TooLarge)
-                    Err(end):
-                        walking = false
+            for slot in 0..map.capacity():
+                if let Ok(entry) = map.entry(slot):
+                    match order.push_mut(allocator, Total(slot, entry.value)):
+                        Ok:
+                            ()
+                        Err(back):
+                            return Err(TooLarge)
             sort(&mut order)
             using mut out: String = String.new(allocator)?:
                 if let Err(_) = out.push_format(allocator, "${rows} rows\n"):

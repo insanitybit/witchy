@@ -8,10 +8,6 @@ type Shape:
     Rectangle(Size)
     Empty
 
-type Option<T>:
-    Some(T)
-    None
-
 fn area(shape: Shape) -> U64:
     match shape:
         Circle(radius):

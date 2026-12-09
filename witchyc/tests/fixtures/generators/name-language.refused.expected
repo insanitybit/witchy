@@ -1,0 +1,1 @@
+the generator `walk` makes a type named `Walk`, and that name is already declared: rename the generator

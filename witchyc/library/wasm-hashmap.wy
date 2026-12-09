@@ -128,6 +128,27 @@ impl MapProbeIndex:
     fn capacity(index: &MapProbeIndex) -> U64:
         return (*index).capacity_and_active >> 1
 
+// A walk over a map's entries (`HashMap.entries`): the map, and the cell to look at next.
+pub sealed type HashMapEntries<K, V>:
+    map: &HashMap<K, V>
+    cell: U64
+
+impl<K: Any + Hash + Eq, V: Any> Iterator for HashMapEntries<K, V>:
+    type Item = &Entry<K, V>
+    // The next entry at or after the cell, which moves past it.
+    pub fn next(self: &mut HashMapEntries<K, V>) -> Option<&Entry<K, V>>:
+        let map = self.map
+        let cells = (*map).controls.capacity()
+        while self.cell < cells:
+            let slot = self.cell
+            self.cell += 1
+            match (*map).cells.shared(slot):
+                Ok(entry):
+                    return Some(entry)
+                Err(empty):
+                    continue
+        return None
+
 pub sealed type HashMap<K, V>:
     cells: Buckets<Entry<K, V>>
     count: U64
@@ -404,20 +425,10 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         let entry = (*map).cells.shared(slot)?
         return Ok(entry)
 
-    // For `for entry in &map:`. The next entry at or after cell `cursor`, which
-    // moves past it. Err(1): there is no further entry. The order is the order
-    // of the cells, which is not the order of insertion.
-    pub fn next(map: &HashMap<K, V>, cursor: &mut U64) -> Result<&Entry<K, V>, U64>:
-        let cells = (*map).controls.capacity()
-        while *cursor < cells:
-            let slot = *cursor
-            *cursor += 1
-            match (*map).cells.shared(slot):
-                Ok(entry):
-                    return Ok(entry)
-                Err(empty):
-                    continue
-        return Err(1)
+    // Each entry in turn: `for entry in map.entries():`. The order is the order of the
+    // cells, which is not the order of insertion. The map is lent while it is walked.
+    pub fn entries(map: &HashMap<K, V>) -> HashMapEntries<K, V>:
+        return HashMapEntries(map, 0)
 
     // Store a new key. A key that is already present, or a full table, hands the entry back.
     pub fn insert(map: &mut HashMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>:

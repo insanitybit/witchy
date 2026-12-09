@@ -15,7 +15,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 continue
             Err(entry):
                 break
-    for entry in &map:
+    for entry in map.entries():
         match map.remove(&entry.key):
             Ok(taken):
                 console.print_int(taken.value)

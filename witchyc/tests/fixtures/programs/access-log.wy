@@ -67,8 +67,7 @@ fn summarize(console: &Console<Write>, dir: &Dir<Read>, allocator: &Allocator) -
                 path.close()
         number.close()
         line.close()
-    let mut at: U64 = 0
-    while let Ok(entry) = tallies.next(&mut at):
+    for entry in tallies.entries():
         console.print("${entry.key.span()}: ${entry.value.hits} in ${entry.value.spent}")
     console.print("${tallies.len()} paths, ${total} in all")
     log.close()

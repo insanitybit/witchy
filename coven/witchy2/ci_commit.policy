@@ -1,19 +1,19 @@
 # OIDC and enrolled-key verification followed by the scoped staging transaction.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:7888b7d12c7f00738ea863bf1ed7eaa68fd8f64bbc5ed50cf842448ee014f49cade7c080d9446d3ff20dec55f8c890a0
+<standard>/wasm-vec.wy: Allocator ; digest sha384:25c7d4119810a4ad96f03236642d574ffef1ce468e9071bd2d2e8d9d4d7df6a4b013ed6d867c3de125d421828cc88018
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:e15df7093844362072b9b830ff3ebf496dc881aff90d2ee57589bbbac8e7d7ccbf69a360df7cdbe6cd0bfae1c6e6dbb1
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:0fcd07d76a69b821a0075123eee297d88663f39d8d19792692ac5d702d6b9bcf8025ceca127cb00d74e1073efb43821b
-<standard>/wasm-text.wy: Allocator ; no unchecked ; digest sha384:0ae8286e9d9566f53fa88afac319adf261f07eef180840da3ae9faa36336bdee8118496606a2dda13081384e867ecd65
+<standard>/wasm-text.wy: Allocator ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
 tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-rand.wy: nothing ; no unchecked ; digest sha384:f84c52788d927289d3b5dbc393fac643cb7c16c14b58ee62330335310b9459996d7bfa0338268bfd27cbbfe6f8ec38b5
 <standard>/wasm-secret.wy: Secret<Seal> ; no unchecked ; digest sha384:49bcaf070d27576be0cb6be8a52804b5b0fa963cf9643e7547bca386c858c9132f99f68f77ed764818cb36fdc2584cff
 <standard>/wasm-console.wy: Allocator, Console<Read>, Console<Write> ; no unchecked ; digest sha384:7428b915ea2f4e5dc9ae199ba0b3688d8744fb2c7a1b23e14163b5f7b8199361e4b04cc372370cb2cd69e0d743a11106
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:6e99b3a48ff863a8928899a8364575399b1850e78774fee854dd245005154dde5be0dc37e53069fc42ffbb34da514dda
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:235de41a22e9882745df60007766b2f8938905592691d0bc93e772e29cf202050173ac86ef45d12378520419f1295209
+<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3d1f17a0c2495f45153196afe58daf42dea10d43c2d26ce9c2d7878dfcb948dc99a5e825e8b08cfd8f20e30fee88a334
 ci/challenge.wy: Allocator, Secret<Seal> ; no unchecked ; digest sha384:73781fa928a0a6edce3ed680f66b1abb2f98b678e1ccff133a07e1543adb4954ef78ea432fa1348644b4a5ab796a1998
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:c258f0ab1e6898cb805750fba1275f45c9bbb2390ede72711cf79d49ba0ca4514eadc76f6b36ad9b18b253e845a5408b
 <standard>/wasm-format.wy: nothing ; no unchecked ; digest sha384:8069730b6382ef9e9e8deddce4367f0d0997406d723a42f811bc83a4279e29acd86d573402f5b11ec5b32a4c64986e2c
@@ -37,7 +37,7 @@ ci/enrollment.wy: nothing ; no unchecked ; digest sha384:0d8cab292ea09c35813479a
 ci/scope.wy: Allocator ; no unchecked ; digest sha384:00663411421837d254a0bd478e25da2bd128614a1a3b18f297584bbcdfd1849555439a7a15a4d3281f0ed38ce1e7c543
 tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
 tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:0caa275ef79e3c0ed93f2655ba3db61aa3fb31b0a523d216a9d1ac0ddbf4efd14f578da7ac7842c8e870978f6f711e50
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:ace15428a5c593b46edb98184c8ad2d93f0e801f7b76b21bce8808054e169d6b7132d21acd791449b037e1748c008f2e
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:4e938fc4d089eafc6b10a5171e6b66be9031c1b85ef766822bdce768184eb68049de70bf5045be82a6631961cd81e871
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc986c1a48a284358d312c9b1c93ee48fe2f4ba5aad301f21fee0752e1f8a2b87b428f6589
 ci/request_transcript.wy: Allocator ; no unchecked ; digest sha384:c76c729193898c91655b14034425bb08050e9263dcca205a07ed0c39afac19dec889c11c7e09e7fabb1f31363a435f01
 ci/request_proof.wy: Allocator ; no unchecked ; digest sha384:80555e5eae14600e9a0b0c6663b74783afffd4fb7f4d49fe02580357c21a211bc0a6fe7d621dc0fbb258b308a20a2f97

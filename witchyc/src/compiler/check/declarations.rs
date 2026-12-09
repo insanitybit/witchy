@@ -226,11 +226,6 @@ pub(super) fn declarations(
                 }
             }
         }
-        // What a generator yields holds no reference: its `next_mut` is `&mut self`, and the
-        // value would keep the generator lent past the step (docs/wasm-generators.md).
-        if let Some((record, "next_mut")) = f.name.split_once('.') && layouts.lends(result) && program.generators.iter().any(|(name, _)| name == record) {
-            return Err(error("a `gen fn` yields values, not references or values that hold one: yield a copy, or the position of what is wanted"));
-        }
         let mut projections = Vec::with_capacity(f.projections.len());
         for projection in &f.projections {
             projections.push(Associated {

@@ -59,7 +59,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         if step % 50 == 0:
             let mut visits: [U64; 48] = [0; 48]
             let mut walked: U64 = 0
-            for entry in &map:
+            for entry in map.entries():
                 walked += 1
                 if entry.key >= 48 || want[entry.key] != entry.value + 1:
                     wrong += 1

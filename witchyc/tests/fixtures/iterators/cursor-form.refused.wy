@@ -1,0 +1,17 @@
+// Refused: `next(self, cursor: &mut U64)` is no longer how a `for` steps a type. The refusal
+// names `Iterator`, whose `next` takes no cursor.
+import console
+
+type Countdown:
+    from: U64
+
+impl Countdown:
+    fn next(self: &Countdown, cursor: &mut U64) -> Result<U64, U64>:
+        if *cursor >= self.from:
+            return Err(0)
+        *cursor += 1
+        return Ok(self.from - *cursor)
+
+fn main(console: Console<Write>):
+    for left in Countdown(3):
+        console.print_int(left)

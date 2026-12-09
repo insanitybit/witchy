@@ -187,7 +187,9 @@ if let Some(v) = lookup(1):
 let v = if let Ok(n) = map.get(&k): *n else: 0
 while let Ok(item) = items.take_last_mut():
     item.close()
-for i in 0..n:                            // also a..=b, and `for x in &vec`
+for i in 0..n:                            // also a..=b
+for x in &vec:                            // a `Walk` type by reference; `&mut vec` by `WalkMut`
+for entry in map.entries():               // an `Iterator`: taken, stepped by `next()`, disposed of
 for (i, item) in names.enumerate():       // the index too; `for (a, b) in pairs` takes apart
 let Ok(file): File<Read> = dir.open("in.txt") else Err(error):
     return
@@ -310,6 +312,7 @@ gen fn upto(limit: U64) -> U64:
 impl Counter:
     gen fn upto(self: &Counter) -> U64:   // a generator method
         ...
+fn sum<I: Iterator<Item = U64>>(source: I) -> U64    // takes `upto(9)`, `0..9`, any `Iterator`
 let Ok(task): Task = Task.spawn(&allocator, 1024, worker, 3) else Err(given):
     return
 ```
@@ -494,7 +497,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | `HashKey`, `Equivalent<K>`, and query types by reference | [Key law](wasm-derive.md#the-key-law), [KeyMap](library-collections.md#import-keymap-librarywasm-keymapwy) |
 | Match guards, nested patterns, `if let`, `while let`, conditional expressions, and value-producing blocks | [Sums and matching](wasm-sums.md), [value-producing blocks](wasm-choose.md) |
 | `Result` and `Option`, refutable `let`, and propagation with `?` | [Results](wasm-results.md), [matching](wasm-sums.md), [propagation fixture](../tests/fixtures/try/chain.wy) |
-| Ranges, `for`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md) |
+| Ranges, `for`, `Iterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
 | Moves, `Discard`, `using`, owner records, exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
 | Shared and unique references, loan lifetimes, result borrowing, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |

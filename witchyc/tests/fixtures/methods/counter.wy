@@ -4,10 +4,6 @@ type Counter:
     count: U64
     step: U64
 
-type Option<T>:
-    Some(T)
-    None
-
 type Pair<T>:
     first: T
     second: T

@@ -72,46 +72,48 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Buckets<T>.try_init` | `(buckets: &mut Buckets<T>, index: U64, item: T) -> Result<(), T>` |  |
 | `Buckets<T>.take` | `(buckets: &mut Buckets<T>, index: U64) -> Result<T, U64>` |  |
 | `Buckets<T>.try_release` | `(input: Buckets<T>) -> Result<(), Buckets<T>>` |  |
+| `HashMapEntries<K, V>.next` | `(self: &mut HashMapEntries<K, V>) -> Option<&Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
 | `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | An empty map of `capacity` cells. |
 | `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule asks for, `ceil(4 * entries / 3)`, rounded up to odd (`new` takes cells, not entries). |
 | `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | How many entries it holds. |
 | `HashMap<K, V>.capacity` | `(map: &HashMap<K, V>) -> U64` | How many cells it has. |
 | `HashMap<K, V>.find` | `(map: &HashMap<K, V>, key: &K) -> Result<U64, U64>` | Ok: the cell that holds this key. |
-| `HashMap<K, V>.find_by` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
-| `HashMap<K, V>.contains` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
-| `HashMap<K, V>.get` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<&V, U64>` | A reference to the value stored under this key. |
-| `HashMap<K, V>.get_mut` | `<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<&mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
+| `HashMap<K, V>.find_by` | `<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
+| `HashMap<K, V>.contains` | `<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
+| `HashMap<K, V>.get` | `<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<&V, U64>` | A reference to the value stored under this key. |
+| `HashMap<K, V>.get_mut` | `<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<&mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
 | `HashMap<K, V>.entry` | `(map: &HashMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>` | The entry in one cell, for walking the map in time proportional to its capacity: `for slot in 0..map.capacity():` and skip the cells that answer Err (empty). |
-| `HashMap<K, V>.next` | `(map: &HashMap<K, V>, cursor: &mut U64) -> Result<&Entry<K, V>, U64>` | For `for entry in &map:`. |
+| `HashMap<K, V>.entries` | `(map: &HashMap<K, V>) -> HashMapEntries<K, V>` | Each entry in turn: `for entry in map.entries():`. |
 | `HashMap<K, V>.insert` | `(map: &mut HashMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key. |
 | `HashMap<K, V>.place` | `(map: &mut HashMap<K, V>, entry: Entry<K, V>) -> Result<(), Entry<K, V>>` | Store an entry whose key is not present. |
-| `HashMap<K, V>.remove` | `<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>` | Take a key and its value out. |
+| `HashMap<K, V>.remove` | `<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>` | Take a key and its value out. |
 | `HashMap<K, V>.take_any` | `(map: &mut HashMap<K, V>) -> Result<Entry<K, V>, U64>` | Take any one entry out, for emptying the map before it is released. |
 | `HashMap<K, V>.take_next` | `(map: &mut HashMap<K, V>, cursor: &mut U64) -> Result<Entry<K, V>, U64>` | Take entries out one after another: `while map.take_next(&mut cursor)` empties the map in one pass over its cells (calling `take_any` until Err scanned from cell 0 each time). |
 | `HashMap<K, V>.resize` | `(input: HashMap<K, V>, allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, HashMap<K, V>>` | Move every entry into a table of the requested capacity. |
 | `HashMap<K, V>.put` | `(map: &mut HashMap<K, V>, allocator: &Allocator, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key, moving to a table twice the size when this one is three quarters full. |
 | `HashMap<K, V>.try_release` | `(input: HashMap<K, V>) -> Result<(), HashMap<K, V>>` | Release a map that holds no entries. |
 | `HashMap<K, V>.release` | `(input: HashMap<K, V>) -> ()` | Release a map that holds no entries; one that still holds some stops the run (a trap). |
-| `HashMap<K, V>.get_or_insert` | `<Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
+| `HashMap<K, V>.get_or_insert` | `<Q: Any + Borrowed + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
 
 ## `import keymap` (library/wasm-keymap.wy)
 
 | Function | Signature | What it does |
 | --- | --- | --- |
+| `KeyMapEntries<K, V>.next` | `(self: &mut KeyMapEntries<K, V>) -> Option<&Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
 | `KeyMap<K, V>.new` | `(allocator: &Allocator, capacity: U64, policy: Policy) -> Result<KeyMap<K, V>, U64>` | An empty map of `capacity` cells. |
 | `KeyMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64, policy: Policy) -> Result<KeyMap<K, V>, U64>` | A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule asks for, `ceil(4 * entries / 3)` (`new` takes cells, not entries). |
 | `KeyMap<K, V>.len` | `(map: &KeyMap<K, V>) -> U64` | How many entries it holds. |
 | `KeyMap<K, V>.capacity` | `(map: &KeyMap<K, V>) -> U64` | How many cells it has. |
 | `KeyMap<K, V>.find` | `(map: &KeyMap<K, V>, key: &K) -> Result<U64, U64>` | Ok: the cell that holds this key. |
-| `KeyMap<K, V>.find_by` | `<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
-| `KeyMap<K, V>.contains` | `<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
-| `KeyMap<K, V>.get` | `<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<&V, U64>` | A reference to the value stored under this key. |
-| `KeyMap<K, V>.get_mut` | `<Q: Any + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<&mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
+| `KeyMap<K, V>.find_by` | `<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
+| `KeyMap<K, V>.contains` | `<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
+| `KeyMap<K, V>.get` | `<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<&V, U64>` | A reference to the value stored under this key. |
+| `KeyMap<K, V>.get_mut` | `<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<&mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
 | `KeyMap<K, V>.entry` | `(map: &KeyMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>` | The entry in one cell, for walking the map in time proportional to its capacity: `for slot in 0..map.capacity():` and skip the cells that answer Err (empty). |
-| `KeyMap<K, V>.next` | `(map: &KeyMap<K, V>, cursor: &mut U64) -> Result<&Entry<K, V>, U64>` | For `for entry in &map:`. |
+| `KeyMap<K, V>.entries` | `(map: &KeyMap<K, V>) -> KeyMapEntries<K, V>` | Each entry in turn: `for entry in map.entries():`. |
 | `KeyMap<K, V>.insert` | `(map: &mut KeyMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key. |
 | `KeyMap<K, V>.place` | `(map: &mut KeyMap<K, V>, entry: Entry<K, V>) -> Result<(), Entry<K, V>>` | Store an entry whose key is not present. |
-| `KeyMap<K, V>.remove` | `<Q: Any + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>` | Take a key and its value out. |
+| `KeyMap<K, V>.remove` | `<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>` | Take a key and its value out. |
 | `KeyMap<K, V>.take_any` | `(map: &mut KeyMap<K, V>) -> Result<Entry<K, V>, U64>` | Take any one entry out, for emptying the map before it is released. |
 | `KeyMap<K, V>.take_next` | `(map: &mut KeyMap<K, V>, cursor: &mut U64) -> Result<Entry<K, V>, U64>` | Take entries out one after another: `while map.take_next(&mut cursor)` empties the map in one pass over its cells (calling `take_any` until Err scanned from cell 0 each time). |
 | `KeyMap<K, V>.resize` | `(input: KeyMap<K, V>, allocator: &Allocator, capacity: U64) -> Result<KeyMap<K, V>, KeyMap<K, V>>` | Move every entry into a table of the requested capacity. |

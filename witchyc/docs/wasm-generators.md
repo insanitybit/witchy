@@ -28,19 +28,30 @@ models and the code generator see nothing new:
 - a sealed record named after the function (`squares` makes `Squares`), holding the
   arguments, the locals and the step it stopped at;
 - `squares(limit)`, which builds one;
-- `Squares.next_mut(&mut self, cursor: &mut U64) -> Result<U64, ()>`, which runs the body
-  from where it stopped to the next `yield` (`Ok`) or to its end (`Err(())`, and every
-  call after). The body is cut into steps at each `yield` and at each loop or branch
-  around one; a step is one arm of a loop over the step number.
+- `impl Iterator for Squares` with `type Item = U64`, whose
+  `next(self: &mut Squares) -> Option<U64>` runs the body from where it stopped to the
+  next `yield` (`Some`) or to its end (`None`, and every call after). The body is cut into
+  steps at each `yield` and at each loop or branch around one; a step is one arm of a loop
+  over the step number.
 
-`for x in squares(4)` uses `next_mut` when the type has no `at` and no `next`; a
-generator held in a `let mut` can also be stepped by hand with `next_mut`.
+So a generator is an `Iterator` like any other (docs/wasm-iteration.md): `for x in
+squares(4)` steps it, generic code bounded `I: Iterator<Item = U64>` takes it
+(`iterators/generic.wy`), and one held in a `let mut` is stepped by hand:
 
-## What the first version takes
+```
+let mut g = squares(4)
+while let Some(square) = g.next():
+    console.print_int(square)
+```
 
-- Locals are numbers (F64 included: `f64/generator.wy`) or Bools. Yielded values may also be
-  records without references (2026-11-18, `generators/yield-record.wy`); a value holding a
-  reference is refused (`yield-view.refused.wy`). A `gen fn` may be generic, and a generator
+A `gen fn` is not named for one of the language's traits: `gen fn walk` would make a type
+`Walk` (`generators/name-language.refused.wy`).
+
+## What a `gen fn` takes
+
+- Locals are numbers (F64 included: `f64/generator.wy`) or Bools. Yielded values are any
+  values: numbers, records (`generators/yield-record.wy`), and references or values that
+  hold one (below). A `gen fn` may be generic, and a generator
   method of a generic impl takes the impl's type parameters: the record is generic over them
   (`generators/generic*.wy`); its fields are checked for authority as written, each type
   parameter read as `()` (`generic-capability.refused.wy`). Arguments may also be shared references
@@ -52,7 +63,11 @@ generator held in a `let mut` can also be stepped by hand with `next_mut`.
   `g.finish()` hands it back, done with or not, to be closed or passed on; with several,
   `finish` gives an anonymous record of them (`.{left, right}`). A generator holding one is
   itself an owner, so forgetting `finish` is refused (`owner.wy`, `owners.wy`,
-  `owner-unfinished.refused.wy`). An owner *local* kept across a `yield` is refused with
+  `owner-unfinished.refused.wy`). A `for` that takes such a generator disposes of it, and
+  of the owners with it, where the loop ends (`iterators/owning-generator.wy`). The
+  generator's type does not implement `Discard`, so generic code that takes a sequence
+  holding an owner (`I: Any + Discard + Iterator`) does not take one: step it by `next()`
+  and end it with `finish()`. An owner *local* kept across a `yield` is refused with
   that advice: which owners are initialized at each `yield` is a flow fact, known only after
   checking, and this rewrite runs before; the typed state-machine lowering of
   docs/design-async.md (step 7) is where it belongs.
@@ -75,9 +90,28 @@ generator held in a `let mut` can also be stepped by hand with `next_mut`.
   with its `yield` that value may name the element too: `if *x % 2 == 0: yield *x`
   (`generators/filter.wy`, `filter-field.wy`). One inside a `let ... else`
   or a value `match` is refused with what to write instead.
-- No type parameters and no contracts.
+- No contracts.
 
-Owner and reference arguments kept between steps are covered above.
+## Yielding references
+
+```
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+gen fn halves(text: &String) -> Span:
+    yield text.span()
+```
+
+A generator yields references and values that hold one. Its `next` is checked like any
+method that returns a reference: what it hands out points into what a `&` parameter points
+at, or into an owner the generator holds (then `next` carries `borrows Some from self`,
+written by the rewrite), never at a local of the generator, which the next step changes
+(`generators/yield-view.wy`, `yield-local.refused.wy`). In a `for` the container stays lent
+while the loop runs (`yield-changed.refused.wy`). Stepped by hand or in generic code, an
+item keeps the generator lent until the item's last use, so two items are not in use at
+once (`yield-held.refused.wy`). A parameter whose type is a type parameter is not yielded
+by value (`borrowed/generator-yields.refused.wy`).
 
 An adversarial review found `break` and `continue` inside a `let ... else` arm, a
 `using` body or a value `match` copied through untranslated, aimed at the generator's own
@@ -137,7 +171,7 @@ is made and nothing is saved or restored between items. `break` in the loop's bo
 generator, `continue` goes on to its next `yield`, and the generator's `return` ends the loop, as
 stepping it would (src/compiler/inline_generator.rs; `tests/fixtures/generators/inline-flow.wy`).
 
-A generator is stepped as before when it is generic, holds an owner, the loop is in a function
+A generator is stepped through `next()` instead when it is generic, holds an owner, the loop is in a function
 with a proof (its obligations would change), the loop has an index or invariants, or its body uses
 something the loop's file may not: a private function or type of another file
 (`inline-private.wy`). The result is checked as ordinary code, so nothing here is trusted.

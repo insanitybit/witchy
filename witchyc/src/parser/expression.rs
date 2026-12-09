@@ -238,7 +238,8 @@ impl Parser {
                                 let end = value.span.end;
                                 return Ok(Expr { kind: Expression::Labelled(label, Box::new(value)), span: start..end });
                             }
-                            p.expression(0)
+                            let value = p.expression(0)?;
+                            p.ranged(value)
                         })?)
                     }
                     Kind::Symbol(".") => {

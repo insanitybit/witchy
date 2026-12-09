@@ -1,0 +1,1 @@
+`Triple` has `at` and does not implement `Walk`: `for item in &c` walks a type by that trait; write `impl Walk for Triple:` with `type Item` and this `at`

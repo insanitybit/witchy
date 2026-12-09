@@ -1,0 +1,1 @@
+`Option` is the language's type, `Some(T)` or `None`, in every file with no import (`import option` gives its methods): remove this declaration, or give it another name

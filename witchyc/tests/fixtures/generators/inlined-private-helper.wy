@@ -7,5 +7,5 @@ fn bump(x: U64) -> U64:
     return x + 100
 
 fn main(console: Console<Write>):
-    for v in walk(2):
+    for v in steps(2):
         console.print_int(v)

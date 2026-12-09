@@ -2,10 +2,6 @@
 // Owners are moved level by level; through a reference every level is read in place.
 import "../../../library/wasm-string.wy"
 
-type Option<T>:
-    Some(T)
-    None
-
 type Lookup = .[Missing | Locked(U64)]
 
 fn find(key: U64) -> Result<Option<U64>, Lookup>:

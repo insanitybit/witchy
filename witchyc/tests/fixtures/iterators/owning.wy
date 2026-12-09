@@ -1,0 +1,85 @@
+// An iterator that owns something is the loop's own once `for` takes it: it is disposed of
+// exactly once on every way out of the loop: its end, `break`, an early `return`, and `?`.
+import console
+import vec
+
+type Drain:
+    items: Vec<U64>
+    at: U64
+    out: &Console<Write>
+
+impl Iterator for Drain:
+    type Item = U64
+    fn next(self: &mut Drain) -> Option<U64>:
+        match self.items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Some(*n)
+            Err(e):
+                return None
+
+impl Discard for Drain:
+    fn discard(self: Drain):
+        let Drain(items, at, out) = self
+        out.print("discarded at ${at}")
+        items.close()
+
+fn drain(console: &Console<Write>, allocator: &Allocator, count: U64) -> Result<Drain, U64>:
+    let mut items: Vec<U64> = Vec.with_capacity(allocator, count)?
+    for n in 0..count:
+        if let Err(back) = items.push_mut(allocator, n * 10):
+            items.close()
+            return Err(1)
+    return Ok(Drain(items, 0, console))
+
+fn odd(n: U64) -> Result<U64, U64>:
+    if n == 20:
+        return Err(n)
+    return Ok(n + 1)
+
+// Runs to the end.
+fn total(console: &Console<Write>, allocator: &Allocator) -> Result<U64, U64>:
+    let mut sum: U64 = 0
+    for n in drain(console, allocator, 4)?:
+        sum += n
+    return Ok(sum)
+
+// Leaves by `break`; `continue` goes on to the next step.
+fn first_above(console: &Console<Write>, allocator: &Allocator, limit: U64) -> Result<U64, U64>:
+    let mut found: U64 = 0
+    for n in drain(console, allocator, 5)?:
+        if n <= limit:
+            continue
+        found = n
+        break
+    return Ok(found)
+
+// Leaves by `return` from inside the loop.
+fn position(console: &Console<Write>, allocator: &Allocator, wanted: U64) -> Result<U64, U64>:
+    let mut at: U64 = 0
+    for n in drain(console, allocator, 5)?:
+        if n == wanted:
+            return Ok(at)
+        at += 1
+    return Err(0)
+
+// Leaves by `?` from inside the loop.
+fn checked(console: &Console<Write>, allocator: &Allocator) -> Result<U64, U64>:
+    let mut sum: U64 = 0
+    for n in drain(console, allocator, 5)?:
+        sum += odd(n)?
+    return Ok(sum)
+
+fn show(console: &Console<Write>, result: Result<U64, U64>):
+    match result:
+        Ok(n):
+            console.print("ok ${n}")
+        Err(code):
+            console.print("err ${code}")
+
+fn main(console: Console<Write>, allocator: Allocator):
+    show(&console, total(&console, &allocator))
+    show(&console, first_above(&console, &allocator, 15))
+    show(&console, position(&console, &allocator, 20))
+    show(&console, position(&console, &allocator, 7))
+    show(&console, checked(&console, &allocator))

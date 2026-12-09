@@ -1,0 +1,29 @@
+// A `for` over an `Iterator` in a function with a contract states invariants over the
+// function's other locals, as a `while` does.
+import console
+
+type Countdown:
+    from: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.from == 0:
+            return None
+        self.from -= 1
+        return Some(self.from)
+
+fn capped(from: U64, cap: U64) -> U64:
+    ensures result <= cap
+    proof:
+        auto
+    let mut seen: U64 = 0
+    for left in Countdown(from):
+        invariant seen <= cap
+        if seen < cap:
+            seen += 1
+    return seen
+
+fn main(console: Console<Write>):
+    console.print_int(capped(5, 3))
+    console.print_int(capped(2, 3))

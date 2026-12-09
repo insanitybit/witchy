@@ -1,10 +1,10 @@
 # Reviewed capabilities for read-only review snapshots and the approval commit.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:7888b7d12c7f00738ea863bf1ed7eaa68fd8f64bbc5ed50cf842448ee014f49cade7c080d9446d3ff20dec55f8c890a0
+<standard>/wasm-vec.wy: Allocator ; digest sha384:25c7d4119810a4ad96f03236642d574ffef1ce468e9071bd2d2e8d9d4d7df6a4b013ed6d867c3de125d421828cc88018
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:e15df7093844362072b9b830ff3ebf496dc881aff90d2ee57589bbbac8e7d7ccbf69a360df7cdbe6cd0bfae1c6e6dbb1
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:0fcd07d76a69b821a0075123eee297d88663f39d8d19792692ac5d702d6b9bcf8025ceca127cb00d74e1073efb43821b
-<standard>/wasm-text.wy: Allocator ; no unchecked ; digest sha384:0ae8286e9d9566f53fa88afac319adf261f07eef180840da3ae9faa36336bdee8118496606a2dda13081384e867ecd65
+<standard>/wasm-text.wy: Allocator ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
 tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:c258f0ab1e6898cb805750fba1275f45c9bbb2390ede72711cf79d49ba0ca4514eadc76f6b36ad9b18b253e845a5408b
 <standard>/wasm-format.wy: nothing ; no unchecked ; digest sha384:8069730b6382ef9e9e8deddce4367f0d0997406d723a42f811bc83a4279e29acd86d573402f5b11ec5b32a4c64986e2c
@@ -16,9 +16,9 @@ tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87
 <standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:a8a785a1fd7972e9e88f285c6aaabc687c3663a89b8cfe0acd8739fd9add0d714a3cd2ccf8903e1bdf0a7a26fa4bc710
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:47588df50ae7d0cbc1e266ab1813affc5e93232388ce6e62bb2640aeb340730640776f81ae17373b53a1bc483beaa4ab
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:6e99b3a48ff863a8928899a8364575399b1850e78774fee854dd245005154dde5be0dc37e53069fc42ffbb34da514dda
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:235de41a22e9882745df60007766b2f8938905592691d0bc93e772e29cf202050173ac86ef45d12378520419f1295209
+<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:3d1f17a0c2495f45153196afe58daf42dea10d43c2d26ce9c2d7878dfcb948dc99a5e825e8b08cfd8f20e30fee88a334
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
@@ -35,12 +35,12 @@ review/commit_request.wy: Allocator, Console<Read> ; no unchecked ; digest sha38
 review/policy_document.wy: Allocator ; no unchecked ; digest sha384:1662d7055a1457c94c7a89f9c37ab9b2c30d9bc3452f086174edec9f0bd1e5bfa6ffea29026a4c14c46bfa479cb5fb5e
 tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
 tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:0caa275ef79e3c0ed93f2655ba3db61aa3fb31b0a523d216a9d1ac0ddbf4efd14f578da7ac7842c8e870978f6f711e50
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:ace15428a5c593b46edb98184c8ad2d93f0e801f7b76b21bce8808054e169d6b7132d21acd791449b037e1748c008f2e
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:4e938fc4d089eafc6b10a5171e6b66be9031c1b85ef766822bdce768184eb68049de70bf5045be82a6631961cd81e871
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc986c1a48a284358d312c9b1c93ee48fe2f4ba5aad301f21fee0752e1f8a2b87b428f6589
 review/snapshot_record.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:2d71bd7b900f5a3d1b607dd4b496e1f6806c74e8557c24861b2d4c949a29cc6f34a89de01de468c776dd3b562ca590db
 @sqlite: Sqlite ; no unchecked ; digest sha384:9163e5c382011b4807298892fb2569c55b14eb9e124b6ccae5a09b45f73ecca547f89a5eab9f42788465f6f8ed0ebc33
 review/snapshot.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:e794c655d43e4084036da3bb152ba126dc7bca4fe29e8c77957c009287530544e8d868c3b42e7ac9e51b716941a524cb
 sqlite_reply.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:272635389ad9f28b952ccaef16756932bb940750ff676dba8aabd6e0b7b3c5c7964e315f44fd79138e0519f2a75d2ce2
-<standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:89acdb43a3d510bd38c02fbb71f5852520f984ae788a2ee4fe37a5b4286066471e1d25b7d51a3b2d6e4a8e2a47501ec5
+<standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:29bc38e204612ef2cea539d2d0b42629305481f8a5c7f2a97d358b1a041697d9b529dddef50a6e28d22a37bce85e70e5
 review/challenge_read.wy: Allocator, Console<Write>, Sqlite ; no unchecked ; digest sha384:9c33ad76da445532b7024146b349fd40f7aec56624cb9e77120e2cc6239ce356d0bdf06e2fabd1696762019fd1da8740
 review_commit.wy: Allocator, Console<Read>, Console<Write>, Sqlite ; no unchecked ; digest sha384:2c58777d5aace005739c4ce2e2356c08490f054bd3be482761acb8294defe7c781f9acab5cf7cfc7e6442a5fa972da09

@@ -214,7 +214,7 @@ fn pattern_depth_is_bounded_where_it_is_read() {
             assert!(error.message.starts_with("syntax nesting limit exceeded"), "{depth}: {}", error.message);
         }
         // Three deep is still read (tests/fixtures/match/nested.wy runs one).
-        compile("type Option<T>:\n    None\n    Some(T)\n\nfn depth(value: Option<Option<Option<U64>>>) -> U64:\n    match value:\n        Some(Some(Some(n))):\n            return n\n        _:\n            return 0\nfn main(console: Console<Write>):\n    console.print_int(depth(Some(Some(Some(42)))))\n").unwrap();
+        compile("fn depth(value: Option<Option<Option<U64>>>) -> U64:\n    match value:\n        Some(Some(Some(n))):\n            return n\n        _:\n            return 0\nfn main(console: Console<Write>):\n    console.print_int(depth(Some(Some(Some(42)))))\n").unwrap();
     });
 }
 #[test]

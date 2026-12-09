@@ -1,6 +1,6 @@
-// `for entry in &map:` walks a HashMap's entries through `next`, whose cursor is a
-// `&mut U64` the returned reference cannot point into. A key can be let go while the
-// value found under it is still in use.
+// `for entry in map.entries():` steps a HashMap's entries: `entries()` is a view of the map,
+// an `Iterator` of `&Entry`, so the map is lent while the loop runs. A key can be let go
+// while the value found under it is still in use.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-hashmap.wy"
 
@@ -19,7 +19,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                 break
     let mut total: U64 = 0
     let mut count: U64 = 0
-    for entry in &map:
+    for entry in map.entries():
         total += entry.key * entry.value
         count += 1
     console.print_int(count)
@@ -31,10 +31,13 @@ fn main(console: Console<Write>, allocator: Allocator):
             console.print_int(*value + wanted)
         Err(code):
             console.print_int(0)
-    // Once the entry is no longer in use the map may change; the walk goes on over
-    // the cells as they then are.
+    // To change the map on the way, walk its cells by number: each is asked for again, so
+    // once the entry is no longer in use the map may change, and the walk goes on over the
+    // cells as they then are.
     let mut seen: U64 = 0
-    for entry in &map:
+    for slot in 0..map.capacity():
+        let Ok(entry) = map.entry(slot) else Err(empty):
+            continue
         let key = entry.key
         seen += 1
         if key == 2:

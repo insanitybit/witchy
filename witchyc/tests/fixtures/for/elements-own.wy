@@ -10,6 +10,8 @@ impl Shelf:
     pub fn elements(shelf: &Shelf) -> &[U64]:
         return shelf.items.as_slice()
 
+impl Walk for Shelf:
+    type Item = U64
     pub fn at(shelf: &Shelf, index: U64) -> Result<&U64, U64>:
         return shelf.items.at(index)
 
@@ -21,6 +23,8 @@ impl Tally:
     pub fn elements(tally: &Tally) -> U64:
         return tally.items.len()
 
+impl Walk for Tally:
+    type Item = U64
     pub fn at(tally: &Tally, index: U64) -> Result<&U64, U64>:
         return tally.items.at(index)
 

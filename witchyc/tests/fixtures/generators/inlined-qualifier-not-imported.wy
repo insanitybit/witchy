@@ -5,5 +5,5 @@ import "parts/walk_qualified.wy"
 
 fn main(console: Console<Write>):
     console.print_int(walk_qualified.own_sum())
-    for v in walk(2):
+    for v in steps(2):
         console.print_int(v)

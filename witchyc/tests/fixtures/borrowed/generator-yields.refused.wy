@@ -1,4 +1,5 @@
-// Refused: a `gen fn` yields no value of a `Borrowed` type parameter.
+// Refused: a parameter of a type parameter's type is held behind the generator, and is not
+// yielded out of it by value (the same holds without `Borrowed`).
 import console
 import vec
 
@@ -17,12 +18,11 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-gen fn twice<T: Borrowed>(x: T) -> T:
-    yield x
+gen fn once<T: Borrowed>(x: T) -> T:
     yield x
 
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 3)
-    for n in twice(Peek(&numbers, 0)):
+    for n in once(Peek(&numbers, 0)):
         console.print_int(n.at)
     numbers.close()

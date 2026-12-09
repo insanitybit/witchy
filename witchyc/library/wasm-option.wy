@@ -1,9 +1,7 @@
-// A value that may be absent (book: the `option` module). `Some` and `None` may also be
-// variants of other types: where an `Option` is expected, they build one.
-
-pub type Option<T>:
-    Some(T)
-    None
+// A value that may be absent (book: the `option` module): `Option<T>` is `Some(T)` or `None`.
+// The type is the language's, in every file with no import; this module gives its methods.
+// `Some` and `None` may also be variants of other types: where an `Option` is expected, they
+// build one.
 
 // What is there is discarded; `None` owns nothing. The value may hold a reference (a view
 // that also owns): it is discarded here and kept nowhere.

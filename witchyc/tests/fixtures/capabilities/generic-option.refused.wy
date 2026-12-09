@@ -1,8 +1,4 @@
 // Refused: nor a sum that holds one.
-type Option<T>:
-    Some(T)
-    None
-
 fn hold<T: Any>(thing: Option<T>) -> Option<T>:
     return thing
 

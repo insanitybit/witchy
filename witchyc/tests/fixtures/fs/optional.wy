@@ -4,10 +4,6 @@
 import console
 import fs
 
-type Option<T>:
-    Some(T)
-    None
-
 fn record(out: Option<Dir<Write>>, line: Text) -> Bool:
     match out:
         Some(dir):

@@ -37,6 +37,20 @@ impl Checker<'_> {
     /// Whether the end of `name`'s scope disposes of it here: an owner with a `Discard`,
     /// still held on every path to this point.
     /// A scope's end can dispose of a value of this type.
+    /// Why a `for` does not walk a value of type `ty` (none: not known here), as `start` writes
+    /// it: the trait to implement, by what the type has.
+    pub(super) fn not_walked(&mut self, start: &a::Expr, ty: Option<Ty>, iterator: bool) -> Diagnostic {
+        let Some(ty) = ty else { return error("the type of what this `for` walks is not known here: bind it with `let` and its type first") };
+        let shown = match ty { Ty::Param { owner, index } if owner == self.definition => self.generics.get(index as usize).cloned().unwrap_or_default(),
+            _ => self.layouts.type_name(ty).ok().or_else(|| self.layouts.nominal(ty).map(|n| format!("{n}<...>"))).unwrap_or_else(|| "this type".to_string()) };
+        let has = |method: &str| self.layouts.nominal(ty).is_some_and(|owner| self.method_named(owner, method).is_some());
+        let unique = matches!(start.kind, a::Expression::Unary("&mut", _));
+        let (written, wanted, method) = if unique { ("for item in &mut c", "WalkMut", "at_mut") } else { ("for item in &c", "Walk", "at") };
+        if iterator { return error(format!("`{shown}` is an `Iterator`, which a `for` takes and steps: write `for item in sequence`; `{written}` walks a container that implements `{wanted}`")); }
+        if has(method) { return error(format!("`{shown}` has `{method}` and does not implement `{wanted}`: `{written}` walks a type by that trait; write `impl {wanted} for {shown}:` with `type Item` and this `{method}`")); }
+        if !unique && has("next") { return error(format!("`{shown}` has `next` and does not implement `Iterator`: `for item in sequence` steps a type by that trait, whose `next(self: &mut Self) -> Option<Self.Item>` takes no cursor; write `impl Iterator for {shown}:` with `type Item` and that `next`")); }
+        error(format!("`{shown}` is not walked by `for`: `{written}` walks an array, a slice or a type that implements `{wanted}`, and `for item in sequence` steps a type that implements `Iterator`"))
+    }
     pub(super) fn droppable(&mut self, ty: Ty) -> bool { matches!(self.drop_way(ty, 0), DropWay::Discard | DropWay::Fields | DropWay::Variants) }
     fn to_drop(&mut self, name: &str) -> bool {
         let Some(local) = self.scope.get(name).copied() else { return false };
@@ -721,14 +735,15 @@ impl Checker<'_> {
                     returns |= all_return;
                     out.push(matched);
                 }
-                // A `for` over a container: an array is walked by index, anything else through `at`.
+                // A `for` over a container or a sequence: an array and a slice by index, a type's
+                // elements through its `Walk` or `WalkMut`, a sequence through its `Iterator`.
                 a::Statement::For { index, binding, start, end: None, invariants, body } if let Some((key, statements)) = self.inlined_generator(index.as_deref(), binding, start, invariants, body) => {
                     self.inlining.push(key);
                     let checked = self.block(&statements);
                     self.inlining.pop();
                     out.extend(checked?.0);
                 }
-                a::Statement::For { index, binding, start, end: None, invariants, body } => {
+                a::Statement::For { index, binding, start, end: None, invariants, body } => 'walk: {
                     let walked = crate::compiler::iteration::walked(start);
                     // An array written out has its length on the page, whatever its elements are.
                     let written = match &walked.kind { a::Expression::Array(values) => Some(values.len() as u64), _ => None };
@@ -738,9 +753,28 @@ impl Checker<'_> {
                     let walked_ty = self.infer_hint(walked, None, 0, &mut 0)?;
                     let shared_slice = written.is_none() && !matches!(start.kind, a::Expression::Unary("&mut", _))
                         && matches!(walked_ty, Some(Ty::Borrow { pointee: Pointee::Slice(_), mutable: false }));
-                    // A type with no `at` and a `next` is walked with a cursor: its values are made, not stored.
-                    let has = |method: &str| ty.and_then(|ty| self.layouts.nominal(ty)).is_some_and(|owner| self.signatures.contains_key(&crate::compiler::methods::name(owner, method)));
-                    // A generator (`gen fn`) has only `next_mut`: it changes as it goes.
+                    // What the type implements decides the way, never the names of its methods.
+                    let unique = matches!(start.kind, a::Expression::Unary("&mut", _));
+                    // A value whose type is not read off as written (`make()?`) is bound first,
+                    // and the loop is over that binding, whose type is then known.
+                    if written.is_none() && ty.is_none() && !matches!(walked.kind, a::Expression::Name(_)) {
+                        let held = format!("for#{}.taken", start.span.start);
+                        let named = a::Expr { kind: a::Expression::Name(held.clone()), span: start.span.clone() };
+                        let over = match &start.kind { a::Expression::Unary(op @ ("&" | "&mut"), _) => a::Expr { kind: a::Expression::Unary(op, Box::new(named)), span: start.span.clone() }, _ => named };
+                        let statements = [a::Statement::Bind { mutable: unique, name: held, ty: None, value: walked.clone(), proof: None },
+                            a::Statement::For { index: index.clone(), binding: binding.clone(), start: over, end: None, invariants: invariants.clone(), body: body.clone() }];
+                        let (inner, _) = self.block(&statements)?;
+                        out.extend(inner);
+                        break 'walk;
+                    }
+                    let slice = matches!(walked_ty, Some(Ty::Borrow { pointee: Pointee::Slice(_), .. }));
+                    let plain = written.is_none() && array.is_none() && !slice;
+                    let mut implements = |name: &str| plain && ty.is_some_and(|ty| self.satisfies(ty, name, &[]).is_ok());
+                    let (walk, walk_mut, iterator) = (implements("Walk"), implements("WalkMut"), implements("Iterator"));
+                    // Taken as a sequence: written with no `&`, by a type that is one.
+                    let stepped = iterator && !unique && !matches!(start.kind, a::Expression::Unary("&", _));
+                    if plain && !stepped && !(if unique { walk_mut } else { walk }) { return Err(self.not_walked(start, ty, iterator)); }
+                    if stepped && index.is_some() { return Err(error("`for index, item in` walks a container by position; an `Iterator` gives items only: count them in a `let mut` of the loop's own")); }
                     // A type with `elements(&self) -> &[T]`, its elements in order as one slice, walked
                     // shared: the walk of that slice (the type is lent while the loop holds it).
                     // Only when re-reading the container each step would read the same thing: the body
@@ -760,7 +794,7 @@ impl Checker<'_> {
                     // shared where it would be walked by `at`: the walk of that slice (the type is lent
                     // while the loop holds it). The receiver is the type itself; a type walked by
                     // `next` keeps `next` (review).
-                    let sliced = if array.is_none() && !shared_slice && !named && has("at") && !matches!(start.kind, a::Expression::Unary("&mut", _)) {
+                    let sliced = if array.is_none() && !shared_slice && !named && walk && !stepped && !unique {
                         let owner = ty.and_then(|ty| self.layouts.nominal(ty));
                         owner.and_then(|owner| self.signatures.get(&crate::compiler::methods::name(owner, "elements")))
                             .is_some_and(|sig| sig.params.len() == 1
@@ -768,7 +802,7 @@ impl Checker<'_> {
                                 && matches!(sig.result, Ty::Borrow { pointee: Pointee::Slice(_), mutable: false }))
                     } else { false };
                     // The same through `&mut`: `elements_mut(&mut self) -> &mut [T]` where `at_mut` walks it.
-                    let sliced_mut = array.is_none() && !named && has("at_mut") && matches!(start.kind, a::Expression::Unary("&mut", _)) && {
+                    let sliced_mut = array.is_none() && !named && walk_mut && unique && {
                         let owner = ty.and_then(|ty| self.layouts.nominal(ty));
                         owner.and_then(|owner| self.signatures.get(&crate::compiler::methods::name(owner, "elements_mut")))
                             .is_some_and(|sig| sig.params.len() == 1
@@ -794,10 +828,16 @@ impl Checker<'_> {
                         let callee = a::Expr { kind: a::Expression::Field(Box::new(walked.clone()), (if sliced_mut { "elements_mut" } else { "elements" }).into()), span: start.span.clone() };
                         a::Expr { kind: a::Expression::Call(Box::new(callee), vec![]), span: start.span.clone() }
                     } else { start.clone() };
-                    let way = match array { Some(length) => crate::compiler::iteration::Way::Array(length), None if shared_slice || sliced => crate::compiler::iteration::Way::Slice(false), None if sliced_mut || unique_slice => crate::compiler::iteration::Way::Slice(true), None if !has("at") && has("next") => crate::compiler::iteration::Way::Next,
-                        None if !has("at") && !has("next") && has("next_mut") => crate::compiler::iteration::Way::NextMut, None => crate::compiler::iteration::Way::At };
+                    let way = match array { Some(length) => crate::compiler::iteration::Way::Array(length), None if shared_slice || sliced => crate::compiler::iteration::Way::Slice(false), None if sliced_mut || unique_slice => crate::compiler::iteration::Way::Slice(true),
+                        None if stepped => crate::compiler::iteration::Way::Iterator, None => crate::compiler::iteration::Way::At };
                     let statements = measured.into_iter().chain(crate::compiler::iteration::walk(index.as_deref(), binding, start, invariants, body, way)).collect::<Vec<_>>();
-                    let (inner, _) = self.block(&statements)?;
+                    let (inner, _) = self.block(&statements).map_err(|mut e| {
+                        // The sequence the loop took is ended with the loop: say so of one that cannot be.
+                        if stepped && e.span == start.span && e.message.starts_with("a value with no name of its own still holds an owner") {
+                            e.message = "the sequence this `for` takes holds an owner and has no `Discard`, so the end of the loop cannot dispose of it: give its type `Discard`, or bind it with `let mut` and step it with `next()`, then end it yourself".into();
+                        }
+                        e
+                    })?;
                     out.extend(inner);
                 }
                 a::Statement::While {

@@ -2,10 +2,6 @@
 // match, and still has to be closed. `Named` and `Numbered` share one declared type.
 import "../../../library/wasm-string.wy"
 
-type Option<T>:
-    Some(T)
-    None
-
 type Label:
     Named(String)
     Numbered(U64)

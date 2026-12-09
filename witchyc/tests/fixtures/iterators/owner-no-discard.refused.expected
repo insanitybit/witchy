@@ -1,0 +1,1 @@
+the sequence this `for` takes holds an owner and has no `Discard`, so the end of the loop cannot dispose of it: give its type `Discard`, or bind it with `let mut` and step it with `next()`, then end it yourself

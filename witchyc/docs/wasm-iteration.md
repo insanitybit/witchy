@@ -14,19 +14,147 @@ ends (`loops/inclusive.wy`). Both ends are evaluated once. A loop over `a..=b` t
 invariants, and a generator counts with `a..b` only (`loops/inclusive-invariant.refused.wy`,
 `generators/inclusive.refused.wy`).
 
-`for item in container:` walks a container without taking anything out. It
-calls `container.at(0)`, `container.at(1)`, ... and stops at the first `Err`.
-Any type with a method `at(self: &Type, index: U64) -> Result<Item, Error>`
-can be walked: the library's `Vec` returns `&T`, and
-`tests/fixtures/for/count.wy` walks a record of the program's own that returns
-`U64`. The `&` in `for name in &names` is optional and changes nothing; it
-says that `names` is only borrowed.
+What else a `for` goes over is decided by the traits the type implements, never by the
+names of its methods. Three traits are the language's, in every file with no import:
 
-The loop variable is a `let`. When `at` returns a reference, the container is
-lent until the last use of the variable in the loop body, by the ordinary rule
-for references (`docs/wasm-references.md`). After that the body may change the
-container; the next step asks `at` again, so a loop over a shrinking or growing
-container is still safe.
+```
+pub trait Iterator:
+    type Item: Any + Borrowed
+    fn next(self: &mut Self) -> Option<Self.Item>
+
+pub trait Walk:
+    type Item: Any
+    fn at(self: &Self, index: U64) -> Result<&Self.Item, U64>
+
+pub trait WalkMut:
+    type Item: Any
+    fn at_mut(self: &mut Self, index: U64) -> Result<&mut Self.Item, U64>
+```
+
+`Option` (`Some(T)` or `None`) is the language's type too; `import option` gives its
+methods. A program declares no trait or type of these names
+(`iterators/declares-*.refused.wy`).
+
+| Written | The type | What happens |
+| --- | --- | --- |
+| `for i in a..b` | U64 ends | counts; no value is made |
+| `for x in sequence` | `Iterator` | the loop takes the value and steps it |
+| `for item in &c` | `Walk` | `c.at(0)`, `c.at(1)`, ... until `Err`; `item` is `&Item` |
+| `for item in &mut c` | `WalkMut` | `c.at_mut(0)`, ... ; `item` is `&mut Item` |
+| `for item in c` | `Walk`, not `Iterator` | as `&c`: nothing is taken out |
+| any of them | an array, a slice | by index (below) |
+
+A type that fits none is refused, and the refusal names the trait: a type with a method
+`at` and no `impl Walk` is told to write one, and so for `at_mut` and `next`
+(`iterators/at-no-walk.refused.wy`, `at-mut-no-walk-mut.refused.wy`,
+`cursor-form.refused.wy`, `for/no-at.refused.wy`).
+
+## Walking a container: `Walk` and `WalkMut`
+
+```
+impl Walk for Shelf:
+    type Item = U64
+    fn at(self: &Shelf, index: U64) -> Result<&U64, U64>:
+        if index < self.used && index < 4:
+            return Ok(&self.items[index])
+        return Err(1)
+```
+
+`for item in &shelf:` asks `at` for each position from zero and stops at the first `Err`.
+The library's `Vec`, `Deque` and `Span` implement `Walk`; `Vec` implements `WalkMut`.
+Generic code bounds by the trait: `fn total<C: Walk<Item = U64>>(c: &C) -> U64`, with
+`C: Any + Walk<Item = U64>` where the container may be an owner such as a `Vec`
+(`iterators/walk.wy`).
+
+The loop variable is a `let`. The container is lent until the last use of the variable in
+the loop body, by the ordinary rule for references (`docs/wasm-references.md`). After that
+the body may change the container; the next step asks `at` again, so a loop over a
+shrinking or growing container is still safe.
+
+## Stepping a sequence: `Iterator`
+
+```
+type Countdown:
+    from: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.from == 0:
+            return None
+        self.from -= 1
+        return Some(self.from)
+
+for left in Countdown(3):
+    console.print_int(left)
+```
+
+`for x in e:` over an `Iterator` is
+
+```
+let mut sequence = e            // hidden; moved in, or copied where the type is Copy
+let mut more = true             // hidden
+while more:
+    match sequence.next():
+        Some(x):
+            body
+        None:
+            more = false
+```
+
+`e` is evaluated once and the loop owns the value. Where the loop ends, by its end, `break`,
+a `return` or a `?` in the body, the sequence is disposed of as any local is at the end of
+its scope: exactly once, through its `Discard` if it holds an owner
+(`iterators/owning.wy` prints from one on each way out). A sequence that holds an owner and
+has no `Discard` is refused, with the advice to bind it and step it by hand
+(`owner-no-discard.refused.wy`). `break`, `continue` and invariants are as in a `while`
+(`iterators/plain.wy`, `invariant.wy`). There is no position form: an iterator gives
+items, and `for index, x in` over one is refused (`position.refused.wy`), as is
+`for x in &sequence` (`by-reference.refused.wy`).
+
+An iterator may be a view: a record that holds a reference into a container, whose items
+are references (`type Item = &U64`). The container is then lent for the whole loop, since
+the loop's sequence holds the reference, and is the program's again after it
+(`iterators/view.wy`, `container-changed.refused.wy`). An item that holds a reference
+keeps the sequence lent, uniquely, until the item's last use, as any result of a
+`&mut self` method does. So it is not kept across the next step and not returned from the
+function (`item-held.refused.wy`, `item-returned.refused.wy`): the judgement cannot tell an
+item that points into the container from one that points into the iterator itself. Where
+a kept item is wanted, the library gives a plain method beside the iterator:
+`Span.word_from(&mut cursor)` and `Span.line_from(&mut cursor)` return a `Span` that
+borrows from the text only (`views/word-returned.wy`).
+
+Generic code takes any sequence, and steps it with `for` or by `next()`:
+
+```
+fn sum<I: Iterator<Item = U64>>(source: I) -> U64:
+    let mut total: U64 = 0
+    for n in source:
+        total += n
+    return total
+
+sum(squares(3))      // a generator
+sum(0..5)            // a range
+sum(Countdown(4))
+```
+
+A sequence that holds a reference is bounded `I: Borrowed + Iterator<Item = &U64>`
+(`iterators/generic.wy`).
+
+### Ranges as values
+
+`a..b` and `a..=b` written as a `let` value or a call's argument are values of the
+language's `Range` and `RangeInclusive` (records of numbers), which implement `Iterator`
+with `Item = U64`. A `for i in a..b` still counts directly and makes no value. A program
+that writes a range as a value declares no `Range` of its own (`range-own.refused.wy`).
+
+### The library's iterators
+
+`HashMap.entries()` and `KeyMap.entries()` give a view whose items are `&Entry<K, V>`;
+`Span.words()` and `Span.lines()`, `String.chars()`, a graph's `neighbors` and the test
+runner's case list are iterators. A map is lent while its entries are walked; to change it
+while walking, count over its slots (`for slot in 0..map.capacity():` with
+`map.entry(slot)`, `hashmap/walk.wy`).
 
 ## `break` and `continue`
 
@@ -52,7 +180,8 @@ after a loop that can `break`, its proof knows only the loop's invariants.
 
 The hidden counter moves on before the body runs, so `continue` cannot skip the
 step. `src/compiler/iteration.rs` rewrites `for` into a hidden counter, a `while` and,
-for a container, a `match` on `at`. The checker, the emitter and the proofs see
+for a container, a `match` on `at`; for an `Iterator`, into the hidden sequence, a `while`
+and a `match` on `next()`. The checker, the emitter and the proofs see
 only statements they already know. Nothing is specific to `Vec`.
 
 ## Walking a slice
@@ -63,14 +192,14 @@ no `Result` per element, and the counter's step is unchecked, as a counting `for
 change a shared slice, or what it lends from, while the loop holds it, so every position the
 counter takes is in range by construction; no proof is involved.
 
-A type that has `elements(self: &Self) -> &[T]`, its elements in order as one slice, is walked
+A `Walk` type that has `elements(self: &Self) -> &[T]`, its elements in order as one slice, is walked
 over that slice when the loop is shared and the body does not name the container. `Vec` has
 it. A body that names the container is walked through `at`, asked again each step, so it may
 still change the container once it is done with the element (`for/slice-walk-change.wy`). A
 type whose `elements` is shaped otherwise is walked through `at` as before.
 
 `for item in &mut container` is walked the same way over `elements_mut(self: &mut Self) -> &mut [T]`
-where the type has `at_mut` and the body does not name the container; `Vec` has it.
+where the type implements `WalkMut` and the body does not name the container; `Vec` has it.
 
 A loop over a million-element `Vec<U64>` summing its elements: 0.99 to 0.51 ns per element; one
 writing each element through `&mut`: 1.06 to 0.56
@@ -86,15 +215,9 @@ for value in &mut numbers:
 ```
 
 `for item in &mut container:` calls `container.at_mut(0)`, `at_mut(1)`, ...
-and the loop variable is a `&mut` reference. Any type with a method
-`at_mut(self: &mut Type, index: U64) -> Result<&mut Item, Error>` can be walked
-this way. The container is lent uniquely until the last use of the variable in
+and the loop variable is a `&mut` reference. Any type that implements `WalkMut`
+can be walked this way. The container is lent uniquely until the last use of the variable in
 the body. `tests/fixtures/for/change.wy` runs in Wasmtime.
-
-## Not yet
-
-Iterating by value (taking the elements out) and iterators as values wait for
-traits.
 
 ## Arrays
 
@@ -106,7 +229,7 @@ for value in &mut values:
 for value in [4, 5, 6]:
 ```
 
-An array has no methods, so it is not asked for `at`: it is walked by index, from
+An array implements no trait, so it is not asked for `at`: it is walked by index, from
 zero to its length, and `item` is `&array[index]` (`&mut` after `&mut`). The index
 is below the length by construction, so no element can be missing.
 
@@ -160,40 +283,9 @@ for index, item in &numbers:
 from zero. It is the loop's hidden counter read before the body, so `continue`
 and `break` leave it right, and it cannot be assigned
 (`tests/fixtures/for/positions-assigned.refused.wy`). It works for arrays and
-for anything with `at`, with `&` and `&mut`. A count has one name; `for i, x in
+for any `Walk` or `WalkMut` type, with `&` and `&mut`; an `Iterator` has no positions. A count has one name; `for i, x in
 a..b` is refused. Invariants cannot speak of the position: at the head of the
 loop it has no name. `tests/fixtures/for/positions.wy` runs in Wasmtime.
-
-## Walking values that are not stored: `next`
-
-```
-for scalar in &text:                    // a String's scalars
-for position, scalar in &text:          // and the byte each starts at
-```
-
-A type with no `at` method and a `next` method is walked with a cursor:
-
-```
-fn next(self: &String, cursor: &mut U64) -> Result<U64, U64>
-```
-
-The loop holds a `U64` that starts at zero and calls `next(&mut cursor)` until
-it answers `Err`; `Ok` carries the value and `next` has moved the cursor past
-it. What the cursor counts is the type's business: for `String` it is a byte
-offset (`library/wasm-text.wy`), for the `Countdown` in
-`tests/fixtures/for/scalars.wy` a step. With `for position, value in` the
-position is the cursor before the call. `break` and `continue` work as in any
-loop.
-
-The values are made by the call, not lent from the container, so the container
-is not borrowed across the body. Changing it there is allowed and safe: every
-`next` is an ordinary checked call that reads the container as it then is.
-`for … in &mut` asks for `next_mut`, which no library type has
-(`scalars-mut.refused.wy`).
-
-Which way a `for` goes: an array by index; otherwise `at` if the type has it;
-otherwise `next`. A type with both is walked with `at`. This is still a rule
-about method names, not a trait.
 
 ## Counting up to a slice's length
 

@@ -148,7 +148,8 @@ impl<T> Deque<T>:
             return Ok(memory.get_unchecked(&(*deque).data, at))
         return Err(1)
 
-impl<T: Any> Deque<T>:
+impl<T: Any> Walk for Deque<T>:
+    type Item = T
     // A reference to the value `index` places from the front, for `for item in &deque:`.
     // The deque stays lent while the reference is used. Err(1): there is no such value.
     pub fn at(deque: &Deque<T>, index: U64) -> Result<&T, U64>:

@@ -1,0 +1,28 @@
+// Refused: the container a view iterator walks is lent while the loop runs, so it is not
+// changed in the loop's body, even once the item is done with.
+import console
+import vec
+
+type Cells:
+    items: &Vec<U64>
+    at: U64
+
+impl Iterator for Cells:
+    type Item = &U64
+    fn next(self: &mut Cells) -> Option<&U64>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    let mut numbers = made
+    for n in Cells(&numbers, 0):
+        let value = *n
+        let _ = numbers.set(0, value + 1)
+    numbers.close()

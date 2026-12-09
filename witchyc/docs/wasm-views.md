@@ -166,9 +166,10 @@ Limits:
   `generator-reference.refused.wy`).
 - A value read through a `&` to a view is not returned (`fn head<S: Borrowed +
   Seq>(s: &S) -> S.Item` is refused), as in code with no type parameters.
-- A `gen fn` yields no reference and no value that holds one, a `Borrowed`
-  type parameter included: its `next_mut` takes `&mut self`, and the value
-  would keep the generator lent past the step.
+- A `gen fn` yields references and values that hold one
+  ([wasm-generators.md](wasm-generators.md#yielding-references)); a parameter whose type is a
+  type parameter, `Borrowed` or not, is not yielded by value
+  (`generator-yields.refused.wy`).
 
 `fn next(self: &mut Self) -> Option<Self.Item>` with `type Item: Borrowed` is
 accepted: the receiver stays lent, uniquely, while the item is in use

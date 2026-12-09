@@ -46,9 +46,8 @@ fn main(console: Console<Write>):
     console.print_int(sum)
     // Held in a variable and stepped by hand.
     let mut by_hand = squares(2)
-    let mut cursor: U64 = 0
-    match by_hand.next_mut(&mut cursor):
-        Ok(first):
+    match by_hand.next():
+        Some(first):
             console.print_int(first)
-        Err:
+        None:
             console.print_int(0)

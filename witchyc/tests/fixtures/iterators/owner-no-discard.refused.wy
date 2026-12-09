@@ -1,0 +1,22 @@
+// Refused: the loop takes the sequence and disposes of it where the loop ends, so one that
+// holds an owner has `Discard`.
+import console
+
+type Hold:
+    data: Box<U64>
+    left: U64
+
+impl Iterator for Hold:
+    type Item = U64
+    fn next(self: &mut Hold) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<U64>, U64> = memory.try_box(&allocator, 7)
+    let Ok(data) = made else Err(code):
+        return
+    for n in Hold(data, 2):
+        console.print_int(n)

@@ -1,0 +1,33 @@
+// A range written as a value: `a..b` is `Range(a, b)`, `a..=b` is `RangeInclusive(a, b, false)`.
+// Each counts in U64, as a counting `for` does. `for i in a..b` makes neither.
+pub type Range:
+    start: U64
+    end: U64
+
+impl Iterator for Range:
+    type Item = U64
+    fn next(self: &mut Range) -> Option<U64>:
+        if self.start < self.end:
+            let value = self.start
+            self.start += 1
+            return Some(value)
+        return None
+
+// `done`: the end was handed out. It is not reached by adding, so a range ending at the
+// largest U64 ends.
+pub type RangeInclusive:
+    start: U64
+    end: U64
+    done: Bool
+
+impl Iterator for RangeInclusive:
+    type Item = U64
+    fn next(self: &mut RangeInclusive) -> Option<U64>:
+        if self.done || self.start > self.end:
+            return None
+        let value = self.start
+        if value == self.end:
+            self.done = true
+        else:
+            self.start += 1
+        return Some(value)

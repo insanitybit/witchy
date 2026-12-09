@@ -1,0 +1,29 @@
+// Refused: `Walk` alone does not let `for item in &mut c` change the elements: that is `WalkMut`.
+import console
+
+type Pair:
+    first: U64
+    second: U64
+
+impl Walk for Pair:
+    type Item = U64
+    fn at(self: &Pair, index: U64) -> Result<&U64, U64>:
+        if index == 0:
+            return Ok(&self.first)
+        if index == 1:
+            return Ok(&self.second)
+        return Err(index)
+
+impl Pair:
+    fn at_mut(self: &mut Pair, index: U64) -> Result<&mut U64, U64>:
+        if index == 0:
+            return Ok(&mut self.first)
+        if index == 1:
+            return Ok(&mut self.second)
+        return Err(index)
+
+fn main(console: Console<Write>):
+    let mut pair = Pair(7, 8)
+    for item in &mut pair:
+        *item += 1
+    console.print_int(pair.first)

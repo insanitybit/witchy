@@ -1,0 +1,7 @@
+// Refused: `Option` is the language's type, which `Iterator.next` answers with.
+type Option<T>:
+    Some(T)
+    None
+
+fn main(console: Console<Write>):
+    return

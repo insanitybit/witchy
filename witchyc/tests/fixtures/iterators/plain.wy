@@ -1,0 +1,43 @@
+// A type of the program's own that implements `Iterator` is stepped by `for`: the value is
+// taken into the loop, `next()` is asked until it answers `None`, and each `Some` is the item.
+import console
+
+type Countdown:
+    from: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.from == 0:
+            return None
+        self.from -= 1
+        return Some(self.from)
+
+fn first_even(from: U64) -> U64:
+    for n in Countdown(from):
+        if n % 2 == 0:
+            return n
+    return 99
+
+fn main(console: Console<Write>):
+    for left in Countdown(3):
+        console.print_int(left)
+    // `continue` goes to the next step and `break` leaves.
+    let mut seen: U64 = 0
+    for left in Countdown(10):
+        if left % 2 == 1:
+            continue
+        if left < 4:
+            break
+        seen += left
+    console.print_int(seen)
+    console.print_int(first_even(8))
+    // Bound first, the value is copied in (it holds numbers only), so `held` is as it was.
+    let held = Countdown(2)
+    for left in held:
+        console.print_int(left + 100)
+    console.print_int(held.from)
+    // One loop inside another: each has its own sequence.
+    for outer in Countdown(3):
+        for inner in Countdown(outer):
+            console.print("${outer} ${inner}")

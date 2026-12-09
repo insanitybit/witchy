@@ -111,6 +111,17 @@ impl Checker<'_> {
                 span: expr.span.clone(),
             }));
         }
+        // `c.#walked_at(i)` (iteration.rs `WALKED_AT`): `c.at(i)` of a slice, or of a type that
+        // implements `Walk`.
+        if let a::Expression::Call(callee, arguments) = &expr.kind
+            && let a::Expression::Field(receiver, method) = &callee.kind && method == crate::compiler::iteration::WALKED_AT {
+            let held = self.hint(receiver).or_else(|| self.call_hint(receiver));
+            let slice = matches!(held, Some(Ty::Borrow { pointee: Pointee::Slice(_), .. }));
+            let ty = held.map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other });
+            if !slice && !ty.is_some_and(|ty| self.satisfies(ty, "Walk", &[]).is_ok()) { return Err(self.not_walked(receiver, ty, false)); }
+            let at = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(receiver.clone(), "at".into()), span: callee.span.clone() }), arguments.clone()), span: expr.span.clone() };
+            return Ok(Some(self.method_call(&at)?.unwrap_or(at)));
+        }
         // `v.#counted_view()` (iteration.rs `COUNTED_IN`): the slice `v.m()` when the counted read
         // may use one made before the loop (`hoisted`), else `0`, which runs nothing.
         if let a::Expression::Call(callee, arguments) = &expr.kind && arguments.is_empty()

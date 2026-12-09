@@ -8,6 +8,27 @@ import "wasm-hashmap.wy"
 // `Policy` (library/wasm-hash.wy) and every probe, borrowed lookup, removal's backward shift and
 // growth hashes the key's whole input (`HashKey`) under it. Generated from `HashMap` above with
 // only that changed; `HashMap` itself is unchanged.
+// A walk over a map's entries (`KeyMap.entries`): the map, and the cell to look at next.
+pub sealed type KeyMapEntries<K, V>:
+    map: &KeyMap<K, V>
+    cell: U64
+
+impl<K: Any + HashKey + Eq, V: Any> Iterator for KeyMapEntries<K, V>:
+    type Item = &Entry<K, V>
+    // The next entry at or after the cell, which moves past it.
+    pub fn next(self: &mut KeyMapEntries<K, V>) -> Option<&Entry<K, V>>:
+        let map = self.map
+        let cells = (*map).cells.capacity()
+        while self.cell < cells:
+            let slot = self.cell
+            self.cell += 1
+            match (*map).cells.shared(slot):
+                Ok(entry):
+                    return Some(entry)
+                Err(empty):
+                    continue
+        return None
+
 pub sealed type KeyMap<K, V>:
     cells: Buckets<Entry<K, V>>
     count: U64
@@ -143,20 +164,10 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
         let entry = (*map).cells.shared(slot)?
         return Ok(entry)
 
-    // For `for entry in &map:`. The next entry at or after cell `cursor`, which
-    // moves past it. Err(1): there is no further entry. The order is the order
-    // of the cells, which is not the order of insertion.
-    pub fn next(map: &KeyMap<K, V>, cursor: &mut U64) -> Result<&Entry<K, V>, U64>:
-        let cells = (*map).cells.capacity()
-        while *cursor < cells:
-            let slot = *cursor
-            *cursor += 1
-            match (*map).cells.shared(slot):
-                Ok(entry):
-                    return Ok(entry)
-                Err(empty):
-                    continue
-        return Err(1)
+    // Each entry in turn: `for entry in map.entries():`. The order is the order of the
+    // cells, which is not the order of insertion. The map is lent while it is walked.
+    pub fn entries(map: &KeyMap<K, V>) -> KeyMapEntries<K, V>:
+        return KeyMapEntries(map, 0)
 
     // Store a new key. A key that is already present, or a full table, hands the entry back.
     pub fn insert(map: &mut KeyMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>:

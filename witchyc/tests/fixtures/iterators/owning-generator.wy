@@ -1,0 +1,31 @@
+// A generator that holds an owner, taken by a `for`: the loop disposes of it where it ends,
+// and what it held with it, on every way out. (A generator does not implement `Discard`:
+// handed to generic code, one that holds an owner is stepped by `next()` and ended by `finish()`.)
+import console
+import vec
+
+gen fn above(items: Vec<U64>, limit: U64) -> U64:
+    for index in 0..items.len():
+        let value: U64 = items[index]
+        if value > limit:
+            yield value
+
+fn numbers(allocator: &Allocator) -> Result<Vec<U64>, U64>:
+    let mut made: Vec<U64> = Vec.filled(allocator, 4, 3)?
+    let _ = made.set(1, 9)
+    let _ = made.set(3, 7)
+    return Ok(made)
+
+fn first(allocator: &Allocator) -> Result<U64, U64>:
+    for n in above(numbers(allocator)?, 5):
+        return Ok(n)
+    return Err(0)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    for n in above(numbers(&allocator)?, 5):
+        console.print_int(n)
+    for n in above(numbers(&allocator)?, 5):
+        if n == 9:
+            break
+    console.print_int(first(&allocator)?)
+    return Ok(())

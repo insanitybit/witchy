@@ -304,7 +304,7 @@ pub(super) fn invariant_escape(f: &a::Function, params: &[Ty], covered: &dyn Fn(
                 false
             });
         }
-        // A `for` over a field steps it with a method once desugared (`next_mut` of an iterator).
+        // A `for` over a field steps it with a method once desugared (`next` of an iterator).
         fn walked<'a>(statements: &'a [a::Statement], out: &mut Vec<&'a a::Expr>) {
             for statement in statements {
                 match statement {

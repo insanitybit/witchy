@@ -41,8 +41,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         break
     console.print_int(counts.len())
     let mut total: U64 = 0
-    let mut at: U64 = 0
-    while let Ok(entry) = counts.next(&mut at):
+    for entry in counts.entries():
         total += entry.value
     console.print_int(total)
     counts.discard()

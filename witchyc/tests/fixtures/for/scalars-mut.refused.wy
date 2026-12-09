@@ -1,4 +1,4 @@
-// A cursor walk gives values, so there is nothing to change in place.
+// A String is not walked in place: its scalars are decoded, not stored.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"

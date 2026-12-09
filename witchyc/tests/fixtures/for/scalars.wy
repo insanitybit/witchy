@@ -1,20 +1,20 @@
-// `for scalar in &text:` walks a String's scalars. String has no `at`: its scalars are
-// decoded, not stored, so the loop asks `next(&mut cursor)`. The position is the byte
-// where each scalar starts.
+// `for scalar in text.chars():` steps a String's scalars. They are decoded, not stored, so
+// a String is not walked by position: `chars()` is a generator, an `Iterator`.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
 
-// A countdown is walked the same way: any type with `next` can be.
+// A countdown is stepped the same way: any type that implements `Iterator` is.
 type Countdown:
     from: U64
 
-impl Countdown:
-    fn next(self: &Countdown, cursor: &mut U64) -> Result<U64, U64>:
-        if *cursor >= self.from:
-            return Err(0)
-        *cursor += 1
-        return Ok(self.from - *cursor)
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.from == 0:
+            return None
+        self.from -= 1
+        return Some(self.from)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let mut text = match String.new(&allocator):
@@ -24,7 +24,7 @@ fn main(console: Console<Write>, allocator: Allocator):
             return
     let _ = text.push_text(&allocator, "héllo 世界")
     let mut count: U64 = 0
-    for scalar in &text:
+    for scalar in text.chars():
         count += 1
         if scalar == ' ':
             continue
@@ -32,9 +32,19 @@ fn main(console: Console<Write>, allocator: Allocator):
             break
         console.print_int(scalar)
     console.print_int(count)
-    for position, scalar in &text:
+    // The byte each scalar starts at, counted beside the loop.
+    let mut position: U64 = 0
+    for scalar in text.chars():
         if scalar > 127:
             console.print_int(position)
+        if scalar < 128:
+            position += 1
+        else if scalar < 2048:
+            position += 2
+        else if scalar < 65536:
+            position += 3
+        else:
+            position += 4
     text.close()
     for left in Countdown(3):
         console.print_int(left)

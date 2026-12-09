@@ -82,7 +82,7 @@ struct Walk<'a> { owners: Vec<Owner>, loops: u32, chosen: Vec<String>, result: &
 
 impl Walk<'_> {
     fn eligible(name: &str, rest: &[a::Statement]) -> bool {
-        !name.starts_with('?') && !name.contains('#') && !rebinds(rest, name) && !disposed(rest, name)
+        !name.starts_with('?') && (!name.contains('#') || super::iteration::sequence(name)) && !rebinds(rest, name) && !disposed(rest, name)
     }
     /// Disposals of the owners `leaving` picks, before a way out. One the leaving value
     /// moves is handed on; one it reads is disposed of after the value is worked out (a
@@ -193,9 +193,11 @@ impl Walk<'_> {
 }
 
 /// The name a statement binds for the rest of its block, when the end of that scope disposes
-/// of it: a `let`, a `let mut`, or a `let Ok(name) = value else`. Hidden names are the rewrites' own.
+/// of it: a `let`, a `let mut`, or a `let Ok(name) = value else`. Hidden names are the rewrites'
+/// own, but for the sequence a `for` took (iteration.rs `SEQUENCE`), which ends as a binding does.
 fn scoped(statement: &a::Statement) -> Option<Bound<'_>> {
     match statement {
+        a::Statement::Bind { name, value, .. } if super::iteration::sequence(name) => Some((name, value.span.clone())),
         a::Statement::Bind { name, value, .. } | a::Statement::Guard { binding: name, value, .. } if !name.starts_with('?') && !name.contains('#') => Some((name, value.span.clone())),
         // `let name = value?`, and `let name = match ...:`, once written out.
         a::Statement::Choose { name, .. } if !name.starts_with('?') && !name.contains('#') => Some((name, 0..0)),

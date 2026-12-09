@@ -1,0 +1,1 @@
+`Countdown` is an `Iterator`, which a `for` takes and steps: write `for item in sequence`; `for item in &c` walks a container that implements `Walk`

@@ -10,7 +10,7 @@ Today a `&` never points at a value that holds a reference (a *view*, such as `S
 why the checker is simple. It also blocks:
 
 - closures that capture a shared reference: their `call` takes `&Self`;
-- generators that walk a container, the natural iterator: `next_mut` takes `&mut Self`;
+- generators that walk a container, the natural iterator: `next` takes `&mut Self`;
 - `Show`/`Format` and any trait method taking `&Self` on a view (they take `self` by value
   today as a workaround).
 

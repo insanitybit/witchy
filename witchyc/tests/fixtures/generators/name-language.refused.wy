@@ -1,0 +1,9 @@
+// Refused: a `gen fn` named for one of the language's traits would make a type of that name.
+import console
+
+gen fn walk(n: U64) -> U64:
+    yield n
+
+fn main(console: Console<Write>):
+    for v in walk(2):
+        console.print_int(v)

@@ -34,7 +34,7 @@ fn main(console: Console<Write>, allocator: Allocator):
         counts.discard()
         return
     let mut list = made
-    for e in &counts:
+    for e in counts.entries():
         let pushed = list.push_mut(&allocator, Freq(e.value, e.key))
     sort(&mut list)
     let n = list.len()

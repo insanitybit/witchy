@@ -1,6 +1,6 @@
 //! Declared sum types: variants, exhaustive matches, and what each refusal says.
 use crate::diagnostic::Diagnostic;
-const TYPES:&str="type Shape:\n    Circle(U64)\n    Square(U64)\n    Empty\n\ntype Option<T>:\n    Some(T)\n    None\n\n";
+const TYPES:&str="type Shape:\n    Circle(U64)\n    Square(U64)\n    Empty\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let logical=super::check::program(&crate::compiler::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
@@ -29,7 +29,7 @@ fn a_variant_is_written_with_exactly_what_it_holds(){
     assert!(refused("fn f() -> Shape:\n    return Empty(1)\n").contains("holds nothing"));
     assert!(refused("fn f() -> Shape:\n    return Circle\n").contains("holds a value"));
     assert!(refused("fn f() -> Shape:\n    return Circle(true)\n").contains("type mismatch"));
-    assert!(refused("fn f() -> U64:\n    let a = Some(1)\n    return 0\n").contains("from the context"));
+    assert!(refused("fn g() -> Option<U64>:\n    return None\n\nfn f() -> U64:\n    let a = Some(1)\n    return 0\n").contains("from the context"));
 }
 #[test]
 fn an_owner_inside_a_variant_is_still_owned(){

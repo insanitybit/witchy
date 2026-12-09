@@ -1,1 +1,1 @@
-the receiver's type has no method of this name
+`String` is not walked by `for`: `for item in &mut c` walks an array, a slice or a type that implements `WalkMut`

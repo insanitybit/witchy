@@ -1,21 +1,24 @@
-// Review of the slice walk: a type with `next` and `elements` is walked by `next`, as before.
+// Review of the slice walk: a type that is an `Iterator` and has `elements` is stepped by `next`.
 import console
 
 type C:
     items: [U64; 3]
+    step: U64
 
 impl C:
     pub fn elements(c: &C) -> &[U64]:
         return c.items.slice()
 
-    pub fn next(c: &C, cursor: &mut U64) -> Result<U64, U64>:
-        if *cursor < 5:
-            let k = *cursor
-            *cursor += 1
-            return Ok(k * 100)
-        return Err(0)
+impl Iterator for C:
+    type Item = U64
+    pub fn next(c: &mut C) -> Option<U64>:
+        if c.step < 5:
+            let k = c.step
+            c.step += 1
+            return Some(k * 100)
+        return None
 
 fn main(console: Console<Write>):
-    let c = C([1, 2, 3])
-    for x in &c:
+    let c = C([1, 2, 3], 0)
+    for x in c:
         console.print_int(x)

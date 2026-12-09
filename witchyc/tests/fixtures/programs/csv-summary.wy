@@ -64,7 +64,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         stats.discard()
         return
     let mut keys = k
-    for entry in &stats:
+    for entry in stats.entries():
         match entry.key.span().to_string(&allocator):
             Ok(copy):
                 match keys.push_mut(&allocator, copy):

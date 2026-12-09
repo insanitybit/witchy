@@ -27,7 +27,7 @@ pub sealed type Node<G>:
 pub sealed type Nodes<G>:
     graph: &Graph
 
-// The nodes the edges from one node lead to, one at a time (a `for` steps it by `next_mut`).
+// The nodes the edges from one node lead to, one at a time (an `Iterator`, which a `for` steps).
 pub sealed type Neighbors<G>:
     graph: &Graph
     from: U64
@@ -109,15 +109,16 @@ impl<G: Brand> Nodes<G>:
             return Err(code)
         return Ok(Distances(made))
 
-impl<G: Brand> Neighbors<G>:
-    pub fn next_mut(self: &mut Neighbors<G>, cursor: &mut U64) -> Result<Node<G>, ()>:
+impl<G: Brand> Iterator for Neighbors<G>:
+    type Item = Node<G>
+    pub fn next(self: &mut Neighbors<G>) -> Option<Node<G>>:
         let graph = (*self).graph
         while (*self).at < (*graph).sources.len():
             let at = (*self).at
             (*self).at = at + 1
             if (*graph).sources[at] == (*self).from:
-                return Ok(Node((*graph).targets[at]))
-        return Err(())
+                return Some(Node((*graph).targets[at]))
+        return None
 
 impl<G: Brand> Distances<G>:
     // The value of a node of this opening. The table has one per node, so this is always there.

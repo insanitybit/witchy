@@ -1,0 +1,18 @@
+// Refused: `for item in &c` walks a container by `Walk`; an `Iterator` is taken by the loop.
+import console
+
+type Countdown:
+    from: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.from == 0:
+            return None
+        self.from -= 1
+        return Some(self.from)
+
+fn main(console: Console<Write>):
+    let countdown = Countdown(3)
+    for left in &countdown:
+        console.print_int(left)

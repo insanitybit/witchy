@@ -22,8 +22,7 @@ fn kind(byte: U8) -> U64:
 fn scan(text: &String) -> Stats:
     let mut stats = Stats(words: 0, longest: 0, vowels: 0, mask: 0)
     let mut run: U64 = 0
-    let mut cursor: U64 = 0
-    while let Ok(scalar) = text.next(&mut cursor):
+    for scalar in text.chars():
         let k = if scalar == 32 || scalar == 10: 0 else: 1
         if k == 0:
             if run > 0:

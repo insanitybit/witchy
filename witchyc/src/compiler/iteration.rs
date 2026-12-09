@@ -1,10 +1,10 @@
-//! `for` is a `while` over a hidden counter.
+//! `for` is a `while`.
 //!
 //! `for i in a..b:` counts. `for item in &container:` asks the container for a reference
-//! to each element with `container.at(index)` until it answers `Err`; `for item in &mut
-//! container:` asks `container.at_mut(index)`. Any type with such a method can be walked;
-//! nothing is taken out of it. A type with no `at` and a `next(&mut cursor)` is asked for
-//! each value in turn, the cursor starting at zero.
+//! to each element with `container.at(index)`, its `Walk`, over a hidden counter until it
+//! answers `Err`; `for item in &mut container:` asks `container.at_mut(index)`, its `WalkMut`.
+//! Nothing is taken out of it. `for item in sequence:` takes a value whose type implements
+//! `Iterator` into a hidden `let mut` and asks it `next()` until it answers `None`.
 use crate::ast as a;
 
 /// The end of the hidden counter's name in a counting `for`.
@@ -192,14 +192,12 @@ pub(super) fn walked(start: &a::Expr) -> &a::Expr {
 pub(super) enum Way {
     /// An array of this many elements, by index.
     Array(u64),
-    /// `at(index)`, a reference to the element where it is, until it answers `Err`.
+    /// `at(index)` of `Walk` (`at_mut` of `WalkMut` after `&mut`), a reference to the element
+    /// where it is, until it answers `Err`.
     At,
-    /// `next(&mut cursor)`, the next value and the cursor moved past it, until it answers `Err`.
-    /// The cursor starts at zero and means what the type says it means.
-    Next,
-    /// `next_mut(&mut cursor)` on a value that changes as it goes, as a generator does: the
-    /// container is held as a `let mut` (or must be one, when it is a named place).
-    NextMut,
+    /// `next()` of `Iterator`, on the value moved into a hidden `let mut`, until it answers
+    /// `None`. The hidden local ends with the loop's block, as any local does.
+    Iterator,
     /// A shared slice (`&[T]`): bound once to a hidden `let`, its length read once, and each
     /// element reached at the counter, which counts below that length (`Reach::Walk`: no test,
     /// no `Result`; the counter's step is a counting `for`'s, unchecked). Nothing can change a
@@ -207,6 +205,15 @@ pub(super) enum Way {
     /// `true`: a unique slice from the type's `elements_mut`, its elements given as `&mut`.
     Slice(bool),
 }
+/// `container.#walked_at(index)`, as the parser writes a `for` that yields in a `gen fn`
+/// (parser/generator.rs): `container.at(index)` once the checker has found the container's
+/// `Walk`, or on a slice, which answers `at` itself.
+pub(super) const WALKED_AT: &str = "#walked_at";
+/// The end of the name of the hidden `let mut` that holds the sequence of `Way::Iterator`. The
+/// end of its scope disposes of it as of a binding the program wrote (using.rs `scoped`).
+pub(super) const SEQUENCE: &str = ".sequence";
+/// Whether `name` is such a local.
+pub(super) fn sequence(name: &str) -> bool { name.starts_with("for#") && name.ends_with(SEQUENCE) }
 /// The methods only `Way::Slice` calls: no source name contains `#`.
 pub(super) const WALK: &str = "#walk";
 pub(super) const WALK_MUT: &str = "#walk_mut";
@@ -222,7 +229,7 @@ pub(super) fn walk(index: Option<&str>, binding: &str, start: &a::Expr, invarian
     // `for index, item in …` names where the element is, for the body alone.
     let position: Vec<a::Statement> = index.map(|given| bind(false, given.to_owned(), name(hidden(".at")))).into_iter().collect();
     // `for item in &mut container:` gives `&mut` references.
-    let changing = matches!(&start.kind, a::Expression::Unary("&mut", _)) || matches!(way, Way::NextMut);
+    let changing = matches!(&start.kind, a::Expression::Unary("&mut", _));
     if let Way::Slice(unique) = way {
         let counter = hidden(STEP);
         let slice = hidden(".in");
@@ -239,6 +246,19 @@ pub(super) fn walk(index: Option<&str>, binding: &str, start: &a::Expr, invarian
         inner.extend(body.iter().cloned());
         let condition = expr(a::Expression::Binary("<", Box::new(name(counter)), Box::new(name(hidden(".end")))));
         out.push(a::Statement::While { condition, invariants: invariants.to_vec(), body: inner });
+        return out;
+    }
+    if let Way::Iterator = way {
+        // The sequence is the loop's own from here: moved in, stepped, and ended with the block.
+        out.push(bind(true, hidden(SEQUENCE), start.clone()));
+        out.push(bind(true, hidden(".more"), expr(a::Expression::Bool(true))));
+        let next = expr(a::Expression::Call(Box::new(expr(a::Expression::Field(Box::new(name(hidden(SEQUENCE))), "next".into()))), Vec::new()));
+        let stop = a::Statement::Assign { target: name(hidden(".more")), operation: "=", value: expr(a::Expression::Bool(false)) };
+        let arms = vec![
+            a::MatchArm { variant: "Some".into(), binding: Some(binding.to_owned()), body: body.to_vec(), nested: None, open: vec![] },
+            a::MatchArm { variant: "None".into(), binding: None, body: vec![stop], nested: None, open: vec![] },
+        ];
+        out.push(a::Statement::While { condition: name(hidden(".more")), invariants: invariants.to_vec(), body: vec![a::Statement::Match { value: next, arms }] });
         return out;
     }
     let written = walked(start).clone();
@@ -261,10 +281,8 @@ pub(super) fn walk(index: Option<&str>, binding: &str, start: &a::Expr, invarian
         return out;
     }
     out.push(bind(true, hidden(".more"), expr(a::Expression::Bool(true))));
-    let cursor = matches!(way, Way::Next | Way::NextMut);
-    let method = match (cursor, changing) { (false, false) => "at", (false, true) => "at_mut", (true, false) => "next", (true, true) => "next_mut" };
-    let asked = if cursor { expr(a::Expression::Unary("&mut", Box::new(name(hidden(""))))) } else { name(hidden(".at")) };
-    let at = expr(a::Expression::Call(Box::new(expr(a::Expression::Field(Box::new(container), method.into()))), vec![asked]));
+    let method = if changing { "at_mut" } else { "at" };
+    let at = expr(a::Expression::Call(Box::new(expr(a::Expression::Field(Box::new(container), method.into()))), vec![name(hidden(".at"))]));
     let stop = a::Statement::Assign { target: name(hidden(".more")), operation: "=", value: expr(a::Expression::Bool(false)) };
     let arms = vec![
         a::MatchArm { variant: "Ok".into(), binding: Some(binding.to_owned()), body: position.iter().chain(body).cloned().collect(), nested: None, open: vec![] },
@@ -274,10 +292,7 @@ pub(super) fn walk(index: Option<&str>, binding: &str, start: &a::Expr, invarian
     // contract has to show that the step cannot overflow, and this is what shows it.
     let below = expr(a::Expression::Binary("<", Box::new(name(hidden(""))), Box::new(expr(a::Expression::Integer(u64::MAX)))));
     let condition = expr(a::Expression::Binary("&&", Box::new(below), Box::new(name(hidden(".more")))));
-    // With a cursor the call itself moves on, and `.at` is where this value began.
-    let mut inner = vec![bind(false, hidden(".at"), name(hidden("")))];
-    if !cursor { inner.push(step); }
-    inner.push(a::Statement::Match { value: at, arms });
+    let inner = vec![bind(false, hidden(".at"), name(hidden(""))), step, a::Statement::Match { value: at, arms }];
     out.push(a::Statement::While { condition, invariants: invariants.to_vec(), body: inner });
     out
 }

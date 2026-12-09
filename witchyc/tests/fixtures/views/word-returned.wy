@@ -1,12 +1,14 @@
-// A word found by `for word in fields.words()` is returned: it is part of the String, not of
-// the loop's own `Words` value.
+// A word found by `fields.word_from(&mut cursor)` is returned: it is part of the String. The
+// item of `for word in fields.words()` is not: it keeps the loop's own `Words` lent
+// (`iterators/item-returned.refused.wy`).
 import console
 import span
 import string
 
 fn second(fields: Span) -> Result<Span, U64>:
     let mut at: U64 = 0
-    for word in fields.words():
+    let mut cursor: U64 = 0
+    while let Ok(word) = fields.word_from(&mut cursor):
         if at == 1:
             return Ok(word)
         at += 1

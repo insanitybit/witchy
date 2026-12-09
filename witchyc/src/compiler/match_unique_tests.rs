@@ -39,7 +39,7 @@ fn the_sum_is_not_touched_while_a_name_into_it_is_in_use() {
 }
 #[test]
 fn a_nested_pattern_reaches_the_inner_value_and_keeps_the_outer_sum_lent() {
-    let nested = |arm: &str| checked(&format!("type Option<T>:\n    Some(T)\n    None\n\nfn change(r: &mut Result<Option<U64>, U64>):\n    match r:\n        Ok(Some(x)):\n{arm}        Ok(None):\n            return\n        Err(code):\n            *code = 0\n\nfn main(console: Console<Write>):\n    let mut value: Result<Option<U64>, U64> = Ok(Some(3))\n    change(&mut value)\n"));
+    let nested = |arm: &str| checked(&format!("fn change(r: &mut Result<Option<U64>, U64>):\n    match r:\n        Ok(Some(x)):\n{arm}        Ok(None):\n            return\n        Err(code):\n            *code = 0\n\nfn main(console: Console<Write>):\n    let mut value: Result<Option<U64>, U64> = Ok(Some(3))\n    change(&mut value)\n"));
     nested("            *x += 1\n").unwrap();
     refused(nested("            *r = Err(1)\n            *x = 2\n"), "this value is lent");
 }

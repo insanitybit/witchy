@@ -41,8 +41,7 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
 
 // Use the same header scan when capturing and verifying a release.
 pub fn next_quoted_import(body: Span, cursor: &mut U64) -> Result<Span, U64>:
-    let lines = body.lines()
-    while let Ok(line) = lines.next(cursor):
+    while let Ok(line) = body.line_from(cursor):
         let text = trim_end(line)
         if text.len() >= 9 && text.starts_with_text("import \"") && text.ends_with_text("\""):
             return Ok(text.part(8, text.len() - 1))

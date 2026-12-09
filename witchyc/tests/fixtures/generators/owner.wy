@@ -16,7 +16,9 @@ fn main(console: Console<Write>, allocator: Allocator):
     let _ = numbers.set(1, 9)
     let _ = numbers.set(3, 7)
     let mut g = above(numbers, 5)
-    for n in g:
+    // Stepped by hand, so it is still held to be finished: a `for` would take it and
+    // dispose of it, and the Vec with it (`iterators/owning-generator.wy`).
+    while let Some(n) = g.next():
         console.print_int(n)
     let back = g.finish()
     console.print_int(back.len())

@@ -29,8 +29,11 @@ gen fn evens(items: &Vec<U64>) -> U64:
 
 impl Step for Evens:
     fn step(self: &mut Evens) -> Result<U64, ()>:
-        let mut cursor: U64 = 0
-        return self.next_mut(&mut cursor)
+        match self.next():
+            Some(n):
+                return Ok(n)
+            None:
+                return Err(())
 
 fn total<I: Borrowed + Step>(source: I) -> U64:
     let mut held = source

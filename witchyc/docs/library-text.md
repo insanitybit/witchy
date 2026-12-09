@@ -45,7 +45,6 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.byte_or_end` | `(self: &String, index: U64) -> U64` | The byte at `index` as a number, or 256 past the end. |
 | `String.equals_text` | `(self: &String, text: &str) -> Bool` | Whether the text is exactly these bytes. |
 | `String.starts_with_text` | `(self: &String, text: &str) -> Bool` | Whether the text begins with these bytes. |
-| `String.next` | `(self: &String, cursor: &mut U64) -> Result<U64, U64>` | For `for scalar in &text:`. |
 | `String.compare` | `(self: &String, other: &String) -> Order` | Byte order, which for UTF-8 is the order of the scalars. |
 | `String.less` | `(self: &String, other: &String) -> Bool` | Whether this text comes before the other in byte order. |
 | `String.find_byte` | `(self: &String, byte: U8, from: U64) -> Result<U64, U64>` | Where `byte` first appears at or after `from`. |
@@ -73,7 +72,6 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Span.byte_len` | `(self: Span) -> U64` | The same, by the name a String and a Text give their length. |
 | `Span.is_empty` | `(self: Span) -> Bool` | Whether the view holds no bytes. |
 | `Span.as_bytes` | `(self: Span) -> &[U8]` | The bytes themselves. |
-| `Span.at` | `(self: Span, index: U64) -> Result<&U8, U64>` | The byte at `index`, as `for b in view:` asks for it (src/compiler/iteration.rs). |
 | `Span.byte_or_end` | `(self: Span, index: U64) -> U64` | The byte at `index` as a number, or 256 past the end. |
 | `Span.part` | `(self: Span, from: U64, to: U64) -> Span` | Bytes `from..to` of this Span; an end past the Span is its end. |
 | `Span.find_byte` | `(self: Span, byte: U8) -> Result<U64, U64>` | Where `byte` first appears. |
@@ -98,9 +96,12 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `contains_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Bool` | Whether a map keyed by String has a key with these bytes, without copying them into a String. |
 | `get_by_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<&V, U64>` | The value of the key with these bytes. |
 | `get_mut_by_span` | `<V: Any>(map: &mut HashMap<String, V>, key: Span) -> Result<&mut V, U64>` | The value of the key with these bytes, to change in place. |
-| `Words.next` | `(self: &Words, cursor: &mut U64) -> Result<Span, U64>` | The next word from byte `cursor` on; the cursor moves past it. |
-| `Lines.next` | `(self: &Lines, cursor: &mut U64) -> Result<Span, U64>` | The next line from byte `cursor` on; the cursor moves past its newline. |
+| `Span.word_from` | `(self: Span, cursor: &mut U64) -> Result<Span, U64>` | The next word from byte `cursor` on; the cursor moves past it. |
+| `Words.next` | `(self: &mut Words) -> Option<Span>` | The next word, and past it. |
+| `Span.line_from` | `(self: Span, cursor: &mut U64) -> Result<Span, U64>` | The next line from byte `cursor` on, without its `\n` (or `\r\n`); the cursor moves past the newline. |
+| `Lines.next` | `(self: &mut Lines) -> Option<Span>` | The next line, and past its newline. |
 | `Span.parse_i64` | `(self: Span) -> Result<I64, U64>` | As `String.parse_i64` (library/wasm-int.wy), over a view. |
+| `Span.at` | `(self: &Span, index: U64) -> Result<&U8, U64>` | The byte at `index`. |
 
 ## `import console` (library/wasm-console.wy)
 
@@ -123,10 +124,12 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Console<Read>.continuation` | `(input: &Console<Read>) -> U64` | The low six bits of the next byte, or 256 if it does not continue a scalar's encoding. |
 | `Console<Read>.read_line` | `(input: &Console<Read>, allocator: &Allocator, line: &mut String) -> .[Line \| End \| NotText \| NoRoom]` | Append the next line of input to `line`, without its newline. |
 | `push_u64` | `(text: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>` | Appends the decimal digits of `number`. |
-| `Console<Write>.show` | `<T: Show>(console: &Console<Write>, value: T) -> ()` | One value, by its `Show`. |
-| `Console<Write>.print` | `<F: Format>(console: &Console<Write>, message: F) -> ()` | A format and the end of the line: `console.print("total ${t}")`. |
-| `Console<Write>.write_format` | `<F: Format>(console: &Console<Write>, message: F) -> ()` | A format with no end of line: `console.write_format("${word}:")`. |
-| `String.push_format` | `<F: Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>` | Appends a format's text. |
+| `Console<Write>.show` | `<T: Borrowed + Show>(console: &Console<Write>, value: T) -> ()` | One value, by its `Show`. |
+| `Console<Write>.print` | `<F: Borrowed + Format>(console: &Console<Write>, message: F) -> ()` | A format and the end of the line: `console.print("total ${t}")`. |
+| `Console<Write>.write_format` | `<F: Borrowed + Format>(console: &Console<Write>, message: F) -> ()` | A format with no end of line: `console.write_format("${word}:")`. |
+| `Console<Write>.display` | `<T: Any + Display>(console: &Console<Write>, value: &T) -> ()` | One value, lent, by its `Display`: `console.display(&user)`. |
+| `Console<Write>.println` | `<T: Any + Display>(console: &Console<Write>, value: &T) -> ()` | The same and the end of the line: `console.println(&user)`. |
+| `String.push_format` | `<F: Borrowed + Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>` | Appends a format's text. |
 
 ## `import int` (library/wasm-int.wy)
 

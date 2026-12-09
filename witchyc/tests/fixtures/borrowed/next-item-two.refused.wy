@@ -42,13 +42,13 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-trait Walk:
+trait Steps:
     type Item: Borrowed
     fn next(self: &mut Self) -> Option<Self.Item>
 type Cells:
     v: &Vec<U64>
     at: U64
-impl Walk for Cells:
+impl Steps for Cells:
     type Item = &U64
     fn next(self: &mut Cells) -> Option<&U64>:
         let v = self.v
@@ -58,7 +58,7 @@ impl Walk for Cells:
                 return Some(n)
             Err(e):
                 return None
-fn two<W: Borrowed + Walk>(w: W) -> U64:
+fn two<W: Borrowed + Steps>(w: W) -> U64:
     let mut held = w
     let a = held.next()
     let b = held.next()

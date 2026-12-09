@@ -89,7 +89,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                 break
     console.write_u64(groups.len())
     console.line(" groups")
-    for entry in &groups:
+    for entry in groups.entries():
         if entry.value.len() > 1:
             for index, word in &entry.value:
                 if index > 0:

@@ -7,10 +7,6 @@ type Pair:
     a: U64
     b: U64
 
-type Option<T>:
-    Some(T)
-    None
-
 fn first(pair: &mut Pair) -> &mut U64:
     return &mut (*pair).a
 

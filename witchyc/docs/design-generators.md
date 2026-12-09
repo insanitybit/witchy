@@ -1,7 +1,8 @@
 # Design: generators
 
-Status: first version implemented (2026-11-16), docs/wasm-generators.md. The method is
-`next_mut(&mut self, cursor: &mut U64)`, as `for`'s cursor form expects. Book: introduction.md (`gen fn squares() -> Iter(Int)`),
+Status: implemented (2026-11-16), docs/wasm-generators.md. Since 2026-12-09 a generator
+implements `Iterator`: its method is `next(self: &mut Self) -> Option<T>`, and the cursor
+form this design was first built on is gone (the text below is as first written). Book: introduction.md (`gen fn squares() -> Iter(Int)`),
 appendix-operators.md (`gen` / `yield`).
 
 ## What a program writes

@@ -75,18 +75,13 @@ fn run(text: &String, allocator: &Allocator, console: &Console<Write>) -> Result
                         k.close()
         console.print("categories: ${totals.len()}")
         using mut order: Vec<Total> = Vec.with_capacity(allocator, 0)?:
-            let mut cursor: U64 = 0
-            let mut going = true
-            while going:
-                match totals.next(&mut cursor):
-                    Ok(entry):
-                        match order.push_mut(allocator, Total(entry.value, cursor - 1)):
-                            Ok:
-                                ()
-                            Err(back):
-                                return Err(2)
-                    Err(end):
-                        going = false
+            for slot in 0..totals.capacity():
+                if let Ok(entry) = totals.entry(slot):
+                    match order.push_mut(allocator, Total(entry.value, slot)):
+                        Ok:
+                            ()
+                        Err(back):
+                            return Err(2)
             sort(&mut order)
             for total in &order:
                 if let Ok(entry) = totals.entry(total.slot):

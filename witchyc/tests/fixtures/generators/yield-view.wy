@@ -1,0 +1,59 @@
+// A `gen fn` yields references and values that hold one: into what a `&` parameter points at,
+// or into an owner the generator holds. In a `for` the container stays lent while the loop
+// runs; stepped by hand, an item keeps the generator lent until its last use.
+import console
+import span
+import string
+import vec
+
+gen fn halves(text: &String) -> Span:
+    yield text.span()
+    yield text.span().part(0, 1)
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+// The generator owns the Vec its items point into.
+gen fn kept(items: Vec<U64>) -> &U64:
+    for i in 0..items.len():
+        yield &items[i]
+
+fn sum<I: Borrowed + Iterator<Item = &U64>>(source: I) -> U64:
+    let mut total: U64 = 0
+    for n in source:
+        total += *n
+    return total
+
+// An item of a generator over a borrowed container borrows from the container.
+fn first(items: &Vec<U64>) -> Result<&U64, U64>:
+    for item in each(items):
+        return Ok(item)
+    return Err(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut t = made
+    let ok = t.push_text(&allocator, "ab")
+    for s in halves(&t):
+        console.print_int(s.len())
+    let mut by_hand = halves(&t)
+    if let Some(s) = by_hand.next():
+        console.print_int(s.len() + 10)
+    t.close()
+    let Ok(filled): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    let mut numbers = filled
+    for n in each(&numbers):
+        console.print_int(*n)
+    console.print_int(sum(each(&numbers)))
+    if let Ok(n) = first(&numbers):
+        console.print_int(*n + 100)
+    let _ = numbers.push_mut(&allocator, 1)
+    let mut keeper = kept(numbers)
+    while let Some(n) = keeper.next():
+        console.print_int(*n)
+    let back = keeper.finish()
+    console.print_int(back.len())
+    back.close()

@@ -1,0 +1,19 @@
+// Refused: a method named `at` is not `Walk`. The refusal names the trait to implement.
+import console
+
+type Triple:
+    first: U64
+    second: U64
+
+impl Triple:
+    fn at(self: &Triple, index: U64) -> Result<&U64, U64>:
+        if index == 0:
+            return Ok(&self.first)
+        if index == 1:
+            return Ok(&self.second)
+        return Err(index)
+
+fn main(console: Console<Write>):
+    let triple = Triple(7, 8)
+    for item in &triple:
+        console.print_int(*item)

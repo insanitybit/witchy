@@ -1,7 +1,7 @@
 //! `gen fn` (docs/design-generators.md): before anything is checked, a generator becomes a
 //! sealed record holding its arguments, its locals and where it stopped; a function that
-//! builds one; and the record's `next_mut`, which runs the body to the next `yield`. The
-//! checker sees only ordinary code, so nothing here is trusted.
+//! builds one; and the record's `impl Iterator`, whose `next` runs the body to the next `yield`.
+//! The checker sees only ordinary code, so nothing here is trusted.
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use std::ops::Range;
@@ -12,6 +12,9 @@ pub(super) const YIELD: &str = "gen#";
 const DONE: u64 = u64::MAX;
 const STATE: &str = "gen#state";
 const VALUE: &str = "gen#value";
+/// `container.#walked_at(index)`: `container.at(index)` once the checker has found the
+/// container's `Walk` (compiler/iteration.rs `WALKED_AT`). No source spells the name.
+const WALKED_AT: &str = "#walked_at";
 
 /// `count_up` makes type `CountUp`.
 pub(super) fn type_name(function: &str) -> String {
@@ -29,7 +32,7 @@ fn refuse(at: &Range<usize>, message: &str) -> Diagnostic { Diagnostic::new("W01
 pub(super) fn built_in(name: &str) -> bool {
     matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Allocation" | "Allocator"
         | "Clock" | "Console" | "Read" | "Write" | "Env" | "Args" | "Exec" | "File" | "Dir" | "Group" | "Listener" | "Socket" | "Net" | "Rand"
-        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Borrowed" | "Brand" | "Fresh")
+        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Borrowed" | "Brand" | "Fresh" | "Iterator" | "Walk" | "WalkMut")
 }
 /// What a local of a generator may be: a value the record can hold and copy.
 pub(super) fn scalar(ty: &Type) -> bool {
@@ -129,8 +132,7 @@ impl Flattener {
         }
     }
     fn finish(&self) -> Vec<Statement> {
-        let error = self.expr(Expression::Call(Box::new(self.name("Err")), vec![self.expr(Expression::Unit)]));
-        vec![self.set(self.field("state"), self.expr(Expression::Integer(DONE))), Statement::Return(Some(error))]
+        vec![self.set(self.field("state"), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")))]
     }
     fn save(&self) -> Vec<Statement> {
         self.locals.iter().map(|(name, _)| self.set(self.field(name), self.name(name))).collect()
@@ -208,7 +210,7 @@ impl Flattener {
         let mut body = vec![Statement::Bind { mutable: false, name: VALUE.into(), ty: Some(self.element.clone()), value, proof: None }];
         body.extend(self.save());
         body.push(self.set(self.field("state"), self.expr(Expression::Integer(next))));
-        body.push(Statement::Return(Some(self.expr(Expression::Call(Box::new(self.name("Ok")), vec![self.name(VALUE)])))));
+        body.push(Statement::Return(Some(self.expr(Expression::Call(Box::new(self.name("Some")), vec![self.name(VALUE)])))));
         body
     }
     /// A `match` arm whose body yields: its statements before the first cut, and a leading
@@ -475,9 +477,9 @@ fn fields_names(parameters: &[(String, Type)], locals: &[(String, Type)]) -> Vec
 /// between steps: an index local, `match container.at(index)`, `item` as the arm's binding
 /// (so copied into a typed local before a `yield` that it must outlive), and `break` on
 /// `Err`. The index moves on before the body, so `continue` takes the next element. The
-/// container is a name, read again at each step.
+/// container is a name, read again at each step; the checker asks it for `Walk` (`WALKED_AT`).
 /// `generators`: the locals that hold a generator of numbers (`let mut numbers = fibonacci(n)`),
-/// stepped by their `next_mut` rather than walked by position.
+/// stepped by their `next` rather than walked by position.
 fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std::collections::BTreeSet<String>) -> Result<Vec<Statement>, Diagnostic> {
     let mut out = Vec::with_capacity(statements.len());
     for statement in statements {
@@ -490,22 +492,25 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
                 let at = format!("gen#at{}", start.span.start);
                 let e = |kind: Expression| Expr { kind, span: start.span.clone() };
                 let u64 = Type::Named("U64".into(), Vec::new());
-                // A generator held in a local is stepped: `name.next_mut(&mut at)`, `at` its cursor.
+                // A generator held in a local is stepped where it is: `name.next()`.
                 let stepped = matches!(&start.kind, Expression::Name(n) if generators.contains(n));
                 if stepped && index.is_some() { return Err(refuse(&start.span, "`for index, item in` walks a container; a generator gives items only")); }
                 let call = if stepped {
-                    e(Expression::Call(Box::new(e(Expression::Field(Box::new(start.clone()), "next_mut".into()))), vec![e(Expression::Unary("&mut", Box::new(e(Expression::Name(at.clone())))))]))
-                } else { e(Expression::Call(Box::new(e(Expression::Field(Box::new(start.clone()), "at".into()))), vec![e(Expression::Name(at.clone()))])) };
+                    e(Expression::Call(Box::new(e(Expression::Field(Box::new(start.clone()), "next".into()))), Vec::new()))
+                } else { e(Expression::Call(Box::new(e(Expression::Field(Box::new(start.clone()), WALKED_AT.into()))), vec![e(Expression::Name(at.clone()))])) };
                 // `for index, item in`: the index is a local the generator keeps, the position
                 // before it moves on.
                 let mut found = index.map(|index| Statement::Bind { mutable: false, name: index, ty: Some(u64.clone()), value: e(Expression::Name(at.clone())), proof: None }).into_iter().collect::<Vec<_>>();
                 if !stepped { found.push(Statement::Assign { target: e(Expression::Name(at.clone())), operation: "+=", value: e(Expression::Integer(1)) }); }
                 found.extend(containers(body, span, generators)?);
-                let arms = vec![
+                let arms = if stepped { vec![
+                    MatchArm { variant: "Some".into(), binding: Some(binding), body: found, nested: None, open: Vec::new() },
+                    MatchArm { variant: "None".into(), binding: None, body: vec![Statement::Break], nested: None, open: Vec::new() },
+                ] } else { vec![
                     MatchArm { variant: "Ok".into(), binding: Some(binding), body: found, nested: None, open: Vec::new() },
                     MatchArm { variant: "Err".into(), binding: Some(format!("gen#code{}", start.span.start)), body: vec![Statement::Break], nested: None, open: Vec::new() },
-                ];
-                out.push(Statement::Bind { mutable: true, name: at, ty: Some(u64), value: e(Expression::Integer(0)), proof: None });
+                ] };
+                if !stepped { out.push(Statement::Bind { mutable: true, name: at, ty: Some(u64), value: e(Expression::Integer(0)), proof: None }); }
                 Statement::While { condition: e(Expression::Bool(true)), invariants: Vec::new(), body: vec![Statement::Match { value: call, arms }] }
             }
             Statement::If { condition, yes, no } => Statement::If { condition, yes: containers(yes, span, generators)?, no: containers(no, span, generators)? },
@@ -520,14 +525,14 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
 }
 
 /// The declarations a `gen fn` becomes: its record, the function that builds one, and the
-/// record's `next_mut` (as an `impl` block, so it is a method like any other).
-pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, results: &std::collections::BTreeMap<String, Option<Type>>) -> Result<(Declaration, Function, Declaration), Diagnostic> {
+/// record's impls: `Iterator`, whose `next` is the body, and `finish` when it holds an owner.
+pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, results: &std::collections::BTreeMap<String, Option<Type>>) -> Result<(Declaration, Function, Vec<Declaration>), Diagnostic> {
     if !f.requires.is_empty() || !f.ensures.is_empty() { return Err(refuse(&span, "a `gen fn` states no contract yet")); }
     // A generator is stepped many times; the brand of an opening is given once, to one call.
     if f.bounds.iter().flatten().any(|b| b == "Fresh") { return Err(refuse(&span, "a `gen fn` makes no new numbering: a `Fresh` type parameter belongs to a function opened once by `with`")); }
     // The record keeps the arguments between steps: numbers, Bools, and shared references or
     // slices. With one, the record is a view that keeps the loan while the generator is in use;
-    // `next_mut` reads its parameters and never writes them, as a `&mut` to a view requires
+    // `next` reads its parameters and never writes them, as a `&mut` to a view requires
     // (docs/design-references-to-views.md, step 2). No capability or owner.
     if f.parameters.iter().any(|(_, ty)| matches!(ty, Type::Borrow { mutable: true, .. })) { return Err(refuse(&span, "a parameter of a `gen fn` is a number, a Bool, a shared reference (`&T`, `&[T]`) or an owner")); }
     // Owners may be handed in (`gen fn serve(socket: Socket, buffer: Vec<U8>)`): the generator
@@ -536,10 +541,9 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let owned: Vec<(String, Type)> = f.parameters.iter().filter(|(_, ty)| !scalar(ty) && !matches!(ty, Type::Borrow { .. })).cloned().collect();
     // `-> Iter<U64>` (the book's spelling) is `-> U64`: what each step yields.
     if let Type::Named(name, arguments) = &f.result && name == "Iter" && arguments.len() == 1 { f.result = arguments[0].clone(); }
-    // What it yields: a number, a Bool, or a record or other value without a reference; the
-    // generated `next_mut` is checked like any code, so a record holding an owner is moved out.
-    // A reference would point into the generator's own record, which the next step changes.
-    if matches!(f.result, Type::Borrow { .. } | Type::Slice(_)) { return Err(refuse(&span, "a `gen fn` yields values, not references: a reference would point into the generator, which the next step changes")); }
+    // What it yields: any value. The generated `next` is checked like any code, so a record
+    // holding an owner is moved out, and a reference is one the body may hand out: into what a
+    // `&` parameter points at, or (below) into an owner the generator holds, never to a local.
     let element = f.result.clone();
     let mut f = f;
     // Locals that hold a generator of numbers: bound from a call of its function, or typed so.
@@ -574,7 +578,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let done = flat.block(finished);
     flat.collect(&f.body)?;
     let start = flat.sequence(f.body, done, None)?;
-    // next_mut: load, then go round the states.
+    // next: load, then go round the states.
     let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field("state"), proof: None }];
     for (name, ty) in &f.parameters {
         // An owner stays in the record; a step borrows it.
@@ -597,11 +601,15 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let named = |n: &str| Type::Named(n.to_owned(), Vec::new());
     // A generic `gen fn` makes a generic record: `Neighbors<G>` for `gen fn neighbors<G: Brand>`.
     let this = Type::Named(record.clone(), f.generics.iter().map(|g| named(g)).collect());
+    // A reference yielded by a generator that holds an owner may point into that owner, which
+    // is in the record `self` points at: `borrows Some from self`, as a sequence that owns its
+    // items writes it (docs/wasm-references.md). The checker holds the body and callers to it.
+    let borrows = if !owned.is_empty() && matches!(element, Type::Borrow { .. } | Type::Slice(_)) { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], span: span.clone() }] } else { Vec::new() };
     let next = Function {
-        name: "next_mut".into(), generics: Vec::new(), any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
-        suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None, None],
-        parameters: vec![("self".into(), Type::Borrow { mutable: true, inner: Box::new(this.clone()) }), ("cursor".into(), Type::Borrow { mutable: true, inner: Box::new(named("U64")) })],
-        result: Type::Named("Result".into(), vec![element, Type::Unit]), body, requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(), projections: Vec::new(),
+        name: "next".into(), generics: Vec::new(), any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
+        suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
+        parameters: vec![("self".into(), Type::Borrow { mutable: true, inner: Box::new(this.clone()) })],
+        result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), borrows, projections: Vec::new(),
     };
     // The record: arguments, locals, and where it stopped.
     let mut fields: Vec<(String, Type)> = f.parameters.clone();
@@ -616,7 +624,8 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let constructor = Function { body: vec![Statement::Return(Some(build))], result: this.clone(), ..f };
     let declaration = Declaration::Record { name: record.clone(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: 0..0 };
     // `finish(self)`: the generator, done with or not, hands back the owner it was given.
-    let mut methods = vec![(next.clone(), span.clone())];
+    let mut impls = vec![Declaration::Impl { generics: generics.clone(), any: any.clone(), bounds: bounds.clone(), implements: Some("Iterator".into()), trait_arguments: Vec::new(), target: this.clone(),
+        outputs: vec![("Item".into(), element, span.clone())], methods: vec![(next.clone(), span.clone())], span: span.clone() }];
     if !owned.is_empty() {
         let names: Vec<String> = field_names.into_iter().map(|n| if owned.iter().any(|(o, _)| *o == n) { n } else { format!("gen#{n}") }).collect();
         let moved = |name: &str| flat.expr(Expression::Unary("move", Box::new(flat.name(name))));
@@ -630,12 +639,12 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
                 Statement::Open { record: record.clone(), names, value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) },
                 Statement::Return(Some(value)),
             ],
+            defaults: vec![None], borrows: Vec::new(),
             ..next
         };
-        methods.push((finish, span.clone()));
+        impls.push(Declaration::Impl { generics, any, bounds, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span });
     }
-    let methods = Declaration::Impl { generics, any, bounds, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods, span };
-    Ok((declaration, constructor, methods))
+    Ok((declaration, constructor, impls))
 }
 
 #[cfg(test)]

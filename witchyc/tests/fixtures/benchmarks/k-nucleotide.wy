@@ -78,7 +78,7 @@ fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U
         return
     let mut counts = made
     let mut total: U64 = 0
-    for entry in &map:
+    for entry in map.entries():
         total += entry.value
         match counts.push_mut(allocator, Count(entry.key, entry.value)):
             Ok:

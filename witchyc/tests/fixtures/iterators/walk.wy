@@ -1,0 +1,80 @@
+// `for item in &c` walks a type that implements `Walk`, and `for item in &mut c` one that
+// implements `WalkMut`: by index, with the position form and loop invariants, as a Vec is.
+// Generic code bounds by the traits.
+import console
+import vec
+
+type Shelf:
+    items: [U64; 4]
+    used: U64
+
+impl Walk for Shelf:
+    type Item = U64
+    fn at(self: &Shelf, index: U64) -> Result<&U64, U64>:
+        if index < self.used && index < 4:
+            return Ok(&self.items[index])
+        return Err(1)
+
+impl WalkMut for Shelf:
+    type Item = U64
+    fn at_mut(self: &mut Shelf, index: U64) -> Result<&mut U64, U64>:
+        if index < self.used && index < 4:
+            return Ok(&mut self.items[index])
+        return Err(1)
+
+fn total<C: Walk<Item = U64>>(c: &C) -> U64:
+    let mut sum: U64 = 0
+    for item in c:
+        sum += *item
+    return sum
+
+// An owner is lent to the same code under `Any`.
+fn total_any<C: Any + Walk<Item = U64>>(c: &C) -> U64:
+    let mut sum: U64 = 0
+    for index, item in c:
+        sum += *item + index
+    return sum
+
+fn double<C: Any + WalkMut<Item = U64>>(c: &mut C):
+    for item in &mut c:
+        *item = *item * 2
+
+// A walk in a function with a contract states invariants over its other locals.
+fn below(shelf: &Shelf, limit: U64) -> U64:
+    ensures result <= 4
+    proof:
+        auto
+    let mut count: U64 = 0
+    let mut seen: U64 = 0
+    for item in shelf:
+        invariant count <= seen
+        invariant seen <= 4
+        if seen == 4:
+            break
+        seen += 1
+        if *item < limit:
+            count += 1
+    return count
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut shelf = Shelf([3, 5, 7, 9], 3)
+    for item in &shelf:
+        console.print_int(*item)
+    for index, item in &shelf:
+        console.print("${index}: ${*item}")
+    for item in &mut shelf:
+        *item += 1
+    for index, item in &mut shelf:
+        *item += index
+    console.print_int(total(&shelf))
+    console.print_int(total_any(&shelf))
+    double(&mut shelf)
+    console.print_int(total(&shelf))
+    console.print_int(below(&shelf, 10))
+    let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    let mut numbers = made
+    console.print_int(total_any(&numbers))
+    double(&mut numbers)
+    console.print_int(total_any(&numbers))
+    numbers.close()

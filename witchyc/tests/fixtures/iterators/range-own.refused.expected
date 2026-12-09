@@ -1,0 +1,1 @@
+a range written as a value is the language's `Range`, and this program declares a `Range` of its own: rename that type, or count with `for i in a..b`

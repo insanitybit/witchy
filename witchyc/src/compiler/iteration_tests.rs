@@ -1,6 +1,6 @@
 //! `for`: what it walks and what it refuses.
 use crate::diagnostic::Diagnostic;
-const TYPES:&str="type Shelf:\n    items: Box<U64>\n    count: U64\n\nimpl Shelf:\n    fn at(self: &Shelf, index: U64) -> Result<&U64, U64>:\n        if index < (*self).count:\n            return Ok(memory.box_ref(&(*self).items))\n        return Err(1)\n\n    fn bump(self: &mut Shelf):\n        (*self).count += 1\n        return\n\ntype Plain:\n    value: U64\n\n";
+const TYPES:&str="type Shelf:\n    items: Box<U64>\n    count: U64\n\nimpl Walk for Shelf:\n    type Item = U64\n    fn at(self: &Shelf, index: U64) -> Result<&U64, U64>:\n        if index < (*self).count:\n            return Ok(memory.box_ref(&(*self).items))\n        return Err(1)\n\nimpl Shelf:\n    fn bump(self: &mut Shelf):\n        (*self).count += 1\n        return\n\ntype Plain:\n    value: U64\n\n";
 fn checked(rest:&str)->Result<(),Diagnostic>{
     let source=format!("{TYPES}{rest}\nfn main():\n    return\n");
     let logical=super::check::program(&super::parse(&source)?)?;super::instances::prepare(logical)?;Ok(())
@@ -21,8 +21,11 @@ fn the_container_stays_lent_while_an_element_is_in_use(){
     checked("fn run(shelf: &mut Shelf) -> U64:\n    let mut total: U64 = 0\n    for item in shelf:\n        total += *item\n        if total > 100:\n            shelf.bump()\n    return total\n").unwrap();
 }
 #[test]
-fn for_needs_a_range_of_u64_or_a_type_with_at(){
-    assert!(refused("fn run(plain: Plain) -> U64:\n    for item in &plain:\n        return 1\n    return 0\n").contains("no method of this name"));
+fn for_needs_a_range_of_u64_or_a_type_that_is_walked(){
+    assert!(refused("fn run(plain: Plain) -> U64:\n    for item in &plain:\n        return 1\n    return 0\n").contains("`Plain` is not walked by `for`"));
+    // A method named `at` or `next` is not the trait: the refusal names the one to implement.
+    assert!(refused("impl Plain:\n    fn at(self: &Plain, index: U64) -> Result<&U64, U64>:\n        return Err(1)\n\nfn run(plain: Plain) -> U64:\n    for item in &plain:\n        return 1\n    return 0\n").contains("does not implement `Walk`"));
+    assert!(refused("impl Plain:\n    fn next(self: &Plain, cursor: &mut U64) -> Result<U64, U64>:\n        return Err(1)\n\nfn run(plain: Plain) -> U64:\n    for item in plain:\n        return 1\n    return 0\n").contains("does not implement `Iterator`"));
     assert!(checked("fn run(flag: Bool) -> U64:\n    for value in flag..3:\n        return value\n    return 0\n").is_err());
     // The loop variable is a plain `let`: it cannot be assigned.
     assert!(checked("fn run() -> U64:\n    for value in 0..3:\n        value = 7\n    return 0\n").is_err());
