@@ -1,0 +1,32 @@
+// An associated type declared `: Any` may be an owner: what `take` gives is moved and discarded
+// like any owned value.
+import console
+import vec
+
+trait Source:
+    type Out: Any
+    fn take(self: &Self) -> Self.Out
+
+type Maker:
+    size: U64
+
+impl Source for Maker:
+    type Out = Vec<U64>
+    fn take(self: &Maker) -> Vec<U64>:
+        return Vec.new()
+
+fn length<S: Source<Out = Vec<U64>>>(source: &S) -> U64:
+    let made = source.take()
+    let n = made.len() + 1
+    made.discard()
+    return n
+
+fn made<S: Source>(source: &S) -> S.Out:
+    return source.take()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let maker = Maker(4)
+    console.print_int(length(&maker))
+    let out = made(&maker)
+    console.print_int(out.capacity())
+    out.discard()

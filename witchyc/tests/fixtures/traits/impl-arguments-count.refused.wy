@@ -1,0 +1,12 @@
+// Refused, naming the method by its impl.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type P:
+    base: U64
+impl Holds<U64> for P:
+    fn hold(self: &P, value: U64) -> U64:
+        return 1
+fn main(console: Console<Write>):
+    let p = P(10)
+    console.print_int(p.hold(1, 2))

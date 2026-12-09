@@ -326,7 +326,7 @@ impl Checker<'_> {
         if let a::Expression::Name(local) = &callee.kind && self.scope.contains_key(local) {
             // A closure that took over an owner has `call_once` alone: called once, consumed.
             let record = self.layouts.record_name(self.scope[local].ty).map(str::to_string);
-            let once = record.as_ref().is_some_and(|r| self.signatures.contains_key(&format!("{r}.call_once")) && !self.signatures.contains_key(&format!("{r}.call")));
+            let once = record.as_ref().is_some_and(|r| self.method_named(r, "call_once").is_some() && crate::compiler::methods::implementations(self.signatures, r, "call").next().is_none());
             let callee = a::Expr { kind: a::Expression::Field(callee.clone(), if once { "call_once" } else { "call" }.into()), span: callee.span.clone() };
             let call = a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() };
             return Ok(Some(self.method_call(&call)?.unwrap_or(call)));
@@ -357,9 +357,16 @@ impl Checker<'_> {
             if !self.scope.contains_key(owner) {
                 if !std::mem::take(&mut self.operator) { self.visible(owner, &receiver.span)?; }
                 let function = crate::compiler::methods::name(owner, method);
-                // `AppError.from(code)`: the type's `impl From<E>` that takes the value's type.
-                if method == "from" && args.len() == 1 && !self.signatures.contains_key(&function)
-                    && let Some(conversion) = self.written_conversion(owner, &args[0], &callee.span)? { return Ok(Some(call(conversion, None))); }
+                // `AppError.from(code)`: a method of a trait with type parameters. With several
+                // impls it is the trait's own, `From.from(code)` with `Self` given as the type,
+                // and the value's type says which impl.
+                if !self.signatures.contains_key(&function) && let Some(found) = self.trait_method(owner, method, false, &callee.span)? {
+                    if self.signatures.get(&found).is_some_and(|sig| sig.generics.first().is_some_and(|g| g == "Self"))
+                        && let Ok(this) = self.layouts.ty(&a::Type::Named(owner.clone(), Vec::new())) {
+                        self.static_selves.insert((expr.span.start, expr.span.end), (found.clone(), this));
+                    }
+                    return Ok(Some(call(found, None)));
+                }
                 return Ok(self.signatures.contains_key(&function).then(|| call(function, None)));
             }
         }
@@ -372,6 +379,12 @@ impl Checker<'_> {
             Ty::Param { owner: declared, index } if declared == self.definition => {
                 let mut found = self.bounds[index as usize].iter().map(|bound| crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)).filter(|f| self.signatures.contains_key(f));
                 let Some(first) = found.next() else {
+                    // `I.Item`: an associated type is opaque here.
+                    if let Some(written) = self.generics.get(index as usize).filter(|g| g.contains('.')) {
+                        let written = written.split('#').next().unwrap_or(written);
+                        let output = written.split_once('.').map_or("", |(_, output)| output);
+                        return Err(Diagnostic::new("W0401", callee.span.clone(), format!("this is a `{written}`, an associated type, which has no methods here: bind it in the bound to a type that has, `Trait<{output} = T>` with `T` bound by the method's trait")));
+                    }
                     return Err(Diagnostic::new("W0401", callee.span.clone(), "no trait this type parameter is bound by has a method of this name"));
                 };
                 if found.next().is_some() {
@@ -391,13 +404,18 @@ impl Checker<'_> {
                 if let Ty::Host(host) = owner && !self.signatures.contains_key(&own) {
                     if let Some(view) = host.views().iter().map(|view| crate::compiler::methods::name(view, method)).find(|f| self.signatures.contains_key(f)) { own = view; }
                 }
-                // A method of a trait the type has from an impl for every type.
-                let blanket = (!self.signatures.contains_key(&own)).then(|| self.blankets.iter().map(|(t, _, _, _)| crate::compiler::methods::name(&format!("#{t}"), method))
-                    .find(|f| self.signatures.contains_key(f))).flatten();
-                blanket.unwrap_or(own)
+                // A method of a trait with type parameters, or of a trait the type has from an
+                // impl for every type. `f(x)` of a closure that took over an owner: it has
+                // `call_once` alone, and is consumed.
+                let found = if self.signatures.contains_key(&own) { None } else {
+                    match self.trait_method(nominal, method, true, &callee.span)? {
+                        None if method == "call" => self.trait_method(nominal, "call_once", true, &callee.span)?,
+                        found => found,
+                    }
+                };
+                found.unwrap_or(own)
             }
         };
-        // `f(x)` of a closure that took over an owner: it has `call_once` alone, and is consumed.
         // A Text has borrowed UTF-8's methods: `label.byte_at(0)` is `label.as_str().byte_at(0)`.
         if self.layouts.nominal(owner) == Some("Text") && !self.signatures.contains_key(&function)
             && (self.signatures.contains_key(&crate::compiler::methods::name("str", method)) || self.signatures.contains_key(&crate::compiler::methods::name("&str", method)))
@@ -409,8 +427,6 @@ impl Checker<'_> {
         }
         // Borrowed UTF-8 has the methods of `impl str` and of traits for `&str` (`show_on`).
         let function = if matches!(owner, Ty::Slice(_)) && !self.signatures.contains_key(&function) && self.signatures.contains_key(&crate::compiler::methods::name("&str", method)) && self.layouts.nominal(owner) == Some("str") { crate::compiler::methods::name("&str", method) } else { function };
-        let function = if method == "call" && !self.signatures.contains_key(&function)
-            && let Some(owner) = function.strip_suffix(".call") && self.signatures.contains_key(&format!("{owner}.call_once")) { format!("{owner}.call_once") } else { function };
         let Some(signature) = self.signatures.get(&function) else {
             // A console's built-in operations are read below.
             // So are a slice's and borrowed UTF-8's (`len`, `part`, `as_bytes`: check/calls.rs).

@@ -165,6 +165,23 @@ impl Checker<'_> {
             _ => None,
         }
     }
+    /// The associated types of the type parameters a call has settled so far: each is the type
+    /// the impl for that parameter's type gives, and is what its place in the signature is
+    /// (a parameter of its own, `I.Item`, or what a bound binds it to, which must agree).
+    fn project_into(&mut self,sig:&Signature,solved:&mut Vec<Option<Ty>>)->Result<()> {
+        for projection in &sig.projections {
+            let Some(of)=solved[projection.parameter as usize] else { continue };
+            let mut arguments=Vec::with_capacity(projection.arguments.len());
+            for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
+            if arguments.len()!=projection.arguments.len() { continue; }
+            let actual=self.project(of,&projection.trait_name,&arguments,&projection.name)?;
+            if self.layouts.unify(projection.ty,actual,sig.definition,solved).is_err() {
+                let asked=self.layouts.partial(projection.ty,sig.definition,solved)?.unwrap_or(projection.ty);
+                return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
+            }
+        }
+        Ok(())
+    }
     /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
     pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
         // An opening's brand is offered to its own call only: taken before the arguments are
@@ -210,6 +227,9 @@ impl Checker<'_> {
                             None => e })?;
                     }
                 }
+                // What is settled gives its associated types (`I` gives `I.Item`), never the
+                // other way round.
+                self.project_into(sig,&mut solved)?;
                 if solved==before{return Ok(());}
             }})();
             self.open_numbers=saved;
@@ -256,9 +276,11 @@ impl Checker<'_> {
                 let mut tried = solved.clone();
                 if self.layouts.unify(*pattern, literal, sig.definition, &mut tried).is_ok() { solved = tried; }
             }
+            self.project_into(sig, &mut solved)?;
         }
         // A type parameter fixed only by another's bound (`U` in `F: WitchyFn1<T, U>`): the
-        // impl of that trait for the type given for `F` says what its arguments are.
+        // one impl of that trait the type given for `F` has says what its arguments are. A
+        // type with several is never asked which would fit: the arguments come from the call.
         if solved.iter().any(Option::is_none) {
             for (at, bounds) in sig.bounds.iter().enumerate() {
                 let Some(Some(given)) = solved.get(at).copied() else { continue };
@@ -282,7 +304,7 @@ impl Checker<'_> {
                 if self.layouts.nominal(given).is_none() { continue; }
                 for bound in bounds {
                     let Some((trait_name, _)) = bound.split_once('<') else { continue };
-                    let Some(arguments) = self.impl_trait_arguments(trait_name, given)? else { continue };
+                    let Some(arguments) = self.only_trait_arguments(trait_name, given)? else { continue };
                     let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
                     if written.len() != arguments.len() { continue; }
                     let mut tried = solved.clone();
@@ -307,6 +329,7 @@ impl Checker<'_> {
                 }
             }
         }
+        self.project_into(sig, &mut solved)?;
         if solved.iter().any(Option::is_none) && let Some(name) = args.iter().find_map(|arg| match &arg.kind { a::Expression::Name(name) if !self.scope.contains_key(name) && self.signatures.contains_key(name) => Some(name), _ => None }) {
             let shown = name.split('@').next().unwrap_or(name);
             return Err(error(format!("`{shown}` is a function, not a value: pass a closure that calls it, as in `fn(n: U64) -> U64: {shown}(n)`")));
@@ -345,6 +368,8 @@ impl Checker<'_> {
             // Its result `R` (the last) is no reference: through the trait an argument and the
             // result are different parameters, so a reference result could outlive its loan.
             let callable=sig.generics[i].starts_with("#F")||(call_trait&&i+1<sig.generics.len());
+            // An associated type (`I.Item`), whatever the impl gave it for this type.
+            if !callable&&sig.generics[i].contains('.'){self.layouts.associated_argument(*t,*any)?;continue;}
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
             // authority included, and the bound says so; `wasm-caps` follows it.
             if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any)?;continue;}

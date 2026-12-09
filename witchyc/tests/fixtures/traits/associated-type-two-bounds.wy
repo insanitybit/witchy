@@ -1,0 +1,24 @@
+// Two bounds each with an `Item`: binding it in the bound meant names it, where `I.Item` alone
+// would be either.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+trait Bag:
+    type Item
+    fn any(self: &Self) -> Self.Item
+type Both:
+    n: U64
+impl Seq for Both:
+    type Item = U64
+    fn first(self: &Both) -> U64:
+        return self.n
+impl Bag for Both:
+    type Item = Bool
+    fn any(self: &Both) -> Bool:
+        return self.n > 0
+fn head<T, I: Seq<Item = T> + Bag>(seq: &I) -> T:
+    return seq.first()
+fn main(console: Console<Write>):
+    let both = Both(3)
+    console.print_int(head(&both))

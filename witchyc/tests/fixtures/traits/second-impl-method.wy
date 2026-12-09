@@ -1,4 +1,5 @@
-// Refused, naming both types: a Text lent where the method takes a reference to a String.
+// Text has `Equivalent<String>` of its own and `Equivalent<Text>` from the impl for every type:
+// the argument's type says which `equivalent` a method call is.
 import console
 import string
 import hash

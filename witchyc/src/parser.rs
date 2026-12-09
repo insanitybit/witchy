@@ -29,7 +29,8 @@ pub fn configure_debug_build(enabled: bool) {
 pub fn parse(source: &str) -> Result<Program, Diagnostic> { parse_modules(source, &[]) }
 
 /// A type written as text, as a bound with a trait argument is kept (`Equivalent<K>`).
-pub fn parse_type(text: &str) -> Result<Type, Diagnostic> {
+pub fn parse_type(text: &str) -> Result<Type, Diagnostic> { written_type(text)?.ty() }
+fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     // The text is the compiler's own (a bound it wrote): its names may carry the characters no
     // source can spell, `Name@file` (private_types.rs) and `#...` (generated). They are read
     // as part of the name here, and only here (found by an adversarial review).
@@ -37,8 +38,24 @@ pub fn parse_type(text: &str) -> Result<Type, Diagnostic> {
     for token in &mut tokens {
         if let Kind::Name(name) = &mut token.kind && name.contains("__witchy_") { *name = name.replace("__witchy_at__", "@").replace("__witchy_hash__", "#"); }
     }
-    let mut parser = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
-    parser.ty()
+    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
+}
+
+/// A bound written as text: its trait, the trait's arguments, and the associated types it binds
+/// (`Seq<Item = U64>`), by name.
+pub fn parse_bound(text: &str) -> Result<(String, Vec<Type>, Vec<(String, Type)>), Diagnostic> {
+    let mut parser = written_type(text)?;
+    let name = parser.name()?;
+    let written = if parser.symbol("<") { parser.parameters(">", Parser::bound_argument)? } else { Vec::new() };
+    let (mut arguments, mut bindings) = (Vec::new(), Vec::new());
+    for argument in written {
+        match argument {
+            Type::Named(bound, mut given) if bound.starts_with('=') && given.len() == 1 => bindings.push((bound[1..].to_string(), given.remove(0))),
+            _ if !bindings.is_empty() => return Err(Diagnostic::new("W0401", 0..0, "a bound gives its trait's type arguments first, then its associated types by name: `Trait<Argument, Name = Type>`")),
+            other => arguments.push(other),
+        }
+    }
+    Ok((name, arguments, bindings))
 }
 
 /// Source the compiler wrote, lexed: its names may carry `@` (a private type, `Name@file`) and
@@ -726,7 +743,8 @@ impl Parser {
                     // A call trait named in a bound is declared for the program: `W: WitchyOnce1<&T, R>`
                     // (a scope's `spawn`), `F: WitchyFn1<&mut T, R> nosuspend` (`Shared.update`).
                     if let Some(arity) = closure::arity_named(&bound) { parser.call_arities.insert(arity); }
-                    let bound = if parser.symbol("<") { Type::Named(bound, parser.parameters(">", Self::ty)?).render() } else { bound };
+                    // `Seq<Item = U64>`: after the trait's arguments, its associated types by name.
+                    let bound = if parser.symbol("<") { Type::Named(bound, parser.parameters(">", Self::bound_argument)?).render() } else { bound };
                     if bound == "Any" { any = true; } else if !traits.contains(&bound) { traits.push(bound); }
                     if !parser.symbol("+") { break; }
                 }
@@ -738,6 +756,16 @@ impl Parser {
         let mut out: (Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>) = Default::default();
         for (name, any, traits, quiet) in parsed { self.generic_bounds.push((name.clone(), any, traits.clone())); out.0.push(name); out.1.push(any); out.2.push(traits); out.3.push(quiet); }
         Ok(out)
+    }
+    /// One argument of a bound's trait: a type, or `Name = Type`, an associated type bound to
+    /// one (kept as the argument `=Name<Type>`, which no source spells; methods.rs takes it out).
+    fn bound_argument(&mut self) -> Result<Type, Diagnostic> {
+        if matches!(&self.token().kind, Kind::Name(_)) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("="))) {
+            let name = self.name()?;
+            self.take();
+            return Ok(Type::Named(format!("={name}"), vec![self.ty()?]));
+        }
+        self.ty()
     }
     fn typed_name(&mut self) -> Result<(String, Type), Diagnostic> {
         let name = self.name()?;
@@ -837,6 +865,13 @@ impl Parser {
             self.offered(&module, file, &name, at.clone())?;
         }
         self.type_use(&name, at);
+        // `T.Item`, `Self.Item`: the associated type a trait's impl for that type gives.
+        if matches!(self.token().kind, Kind::Symbol(".")) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
+            self.take();
+            let associated = self.name()?;
+            if matches!(self.token().kind, Kind::Symbol("<")) { return Err(self.error("an associated type has no type parameters of its own")); }
+            return Ok(Type::Named(format!("{name}.{associated}"), Vec::new()));
+        }
         let recorded = self.uses.len();
         let args = if self.symbol("<") {
             self.parameters(">", Self::ty)?
@@ -1005,8 +1040,25 @@ impl Parser {
             let generics = self.generics()?;
             self.open_block()?;
             let mut methods = Vec::new();
+            let mut outputs = Vec::new();
             while !self.at(&Kind::Dedent) {
                 let method_span = self.token().span.clone();
+                // `type Item`, `type Item: Any`: a type each impl gives, written `Self.Item`.
+                if self.keyword("type") {
+                    let name = self.name()?;
+                    if matches!(self.token().kind, Kind::Symbol("<")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no type parameters of its own")); }
+                    let any = if self.symbol(":") {
+                        if !self.keyword("Any") { return Err(Diagnostic::new("W0100", method_span, "an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for an owner too")); }
+                        true
+                    } else { false };
+                    if matches!(self.token().kind, Kind::Symbol("=")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no default: each impl gives it, `type Name = Type`")); }
+                    self.expect(Kind::Newline)?;
+                    outputs.push(AssociatedType { name, any, span: method_span });
+                    continue;
+                }
+                if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {
+                    return Err(Diagnostic::new("W0100", method_span, "a trait has no associated constants: write a method without a receiver, `fn name() -> Type`"));
+                }
                 // `pure fn len(self: &Self) -> U64`: every implementation is pure, so a contract
                 // may read it (`requires index < self.len()`).
                 let pure = self.keyword("pure");
@@ -1020,7 +1072,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { name, generics, methods, span });
+            return Ok(Declaration::Trait { name, generics, outputs, methods, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
@@ -1039,8 +1091,20 @@ impl Parser {
             self.open_block()?;
             self.self_is(head_at..head_end);
             let mut methods = Vec::new();
+            let mut outputs = Vec::new();
             while !self.at(&Kind::Dedent) {
                 let method_span = self.token().span.clone();
+                // `type Item = U64`: what the trait's associated type is for this type.
+                if matches!(&self.token().kind, Kind::Name(n) if n == "type") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
+                    self.take();
+                    let name = self.name()?;
+                    if matches!(self.token().kind, Kind::Symbol("<")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no type parameters of its own")); }
+                    if !self.symbol("=") { return Err(Diagnostic::new("W0100", method_span, "an impl gives each associated type of its trait: `type Name = Type`")); }
+                    let given = self.ty()?;
+                    self.expect(Kind::Newline)?;
+                    outputs.push((name, given, method_span));
+                    continue;
+                }
                 let public = self.keyword("pub");
                 let pure = self.keyword("pure");
                 let at = self.token().span.clone();
@@ -1103,7 +1167,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Impl { generics, any, bounds, implements, trait_arguments, target, methods, span });
+            return Ok(Declaration::Impl { generics, any, bounds, implements, trait_arguments, target, outputs, methods, span });
         }
         let module = self.module();
         // `capability Table:` and its fields: a sealed type that holds authority and the
@@ -1556,7 +1620,7 @@ impl Parser {
         nosuspend.resize(generics.len(), false);
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { name, generics, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new() });
+            return Ok(Function { name, generics, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(), projections: Vec::new() });
         }
         let (requires, ensures, borrows, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -1601,7 +1665,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { name, generics, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, borrows })
+        Ok(Function { name, generics, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, borrows, projections: Vec::new() })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;

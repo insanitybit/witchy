@@ -1,0 +1,46 @@
+// An associated type declared `: Any` given a type built from an `Any` parameter of the impl:
+// `Wrap<Bag>` gives a `Pair<Bag>`, an owner, which generic code moves and discards.
+import console
+import vec
+
+trait Source:
+    type Out: Any
+    fn make(self: &Self) -> Self.Out
+
+type Pair<T> derive(Discard):
+    left: T
+    right: T
+
+type Wrap<T>:
+    n: U64
+
+trait Blank:
+    fn blank() -> Self
+
+impl Blank for U64:
+    fn blank() -> U64:
+        return 4
+
+type Bag derive(Discard):
+    items: Vec<U64>
+
+impl Blank for Bag:
+    fn blank() -> Bag:
+        return Bag(Vec.new())
+
+impl<T: Any + Blank> Source for Wrap<T>:
+    type Out = Pair<T>
+    fn make(self: &Wrap<T>) -> Pair<T>:
+        return Pair(left: T.blank(), right: T.blank())
+
+fn made<S: Source>(source: &S) -> S.Out:
+    return source.make()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let owners: Wrap<Bag> = Wrap(1)
+    let pair = made(&owners)
+    console.print_int(pair.left.items.len() + pair.right.items.len())
+    pair.discard()
+    let numbers: Wrap<U64> = Wrap(2)
+    let copied = made(&numbers)
+    console.print_int(copied.left + copied.right)

@@ -1,0 +1,13 @@
+// Refused: two impls for every type, and any type would have `Mark<U64>` from the first and,
+// when it is `U64`, from the second.
+import console
+trait Mark<T>:
+    fn mark(self: &Self, value: T) -> U64
+impl<X> Mark<U64> for X:
+    fn mark(self: &X, value: U64) -> U64:
+        return 1
+impl<X> Mark<X> for X:
+    fn mark(self: &X, value: X) -> U64:
+        return 2
+fn main(console: Console<Write>):
+    console.print_int(1)

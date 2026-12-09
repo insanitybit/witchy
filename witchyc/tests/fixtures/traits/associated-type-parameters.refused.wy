@@ -1,0 +1,6 @@
+// Refused: an associated type takes no type parameters.
+import console
+trait Seq:
+    type Item<T>
+fn main(console: Console<Write>):
+    console.print_int(1)

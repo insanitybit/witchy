@@ -601,7 +601,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         name: "next_mut".into(), generics: Vec::new(), any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None, None],
         parameters: vec![("self".into(), Type::Borrow { mutable: true, inner: Box::new(this.clone()) }), ("cursor".into(), Type::Borrow { mutable: true, inner: Box::new(named("U64")) })],
-        result: Type::Named("Result".into(), vec![element, Type::Unit]), body, requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(),
+        result: Type::Named("Result".into(), vec![element, Type::Unit]), body, requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(), projections: Vec::new(),
     };
     // The record: arguments, locals, and where it stopped.
     let mut fields: Vec<(String, Type)> = f.parameters.clone();
@@ -634,7 +634,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         };
         methods.push((finish, span.clone()));
     }
-    let methods = Declaration::Impl { generics, any, bounds, implements: None, trait_arguments: Vec::new(), target: this, methods, span };
+    let methods = Declaration::Impl { generics, any, bounds, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods, span };
     Ok((declaration, constructor, methods))
 }
 

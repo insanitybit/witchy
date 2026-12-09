@@ -1,0 +1,9 @@
+// Refused: `Seq` declares no `Other`.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+fn head<I: Seq>(seq: &I) -> I.Other:
+    return seq.first()
+fn main(console: Console<Write>):
+    console.print_int(1)

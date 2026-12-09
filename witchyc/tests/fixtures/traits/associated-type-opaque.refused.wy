@@ -1,0 +1,19 @@
+// Refused: `I.Item` is whatever the impl gives, so generic code calls no method on it.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+type Count:
+    from: U64
+impl Count:
+    fn double(self: &Count) -> U64:
+        return self.from % 100 * 2
+impl Seq for Count:
+    type Item = Count
+    fn first(self: &Count) -> Count:
+        return Count(self.from)
+fn head<I: Seq>(seq: &I) -> U64:
+    let item = seq.first()
+    return item.double()
+fn main(console: Console<Write>):
+    console.print_int(1)

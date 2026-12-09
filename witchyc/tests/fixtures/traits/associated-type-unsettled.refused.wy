@@ -1,0 +1,15 @@
+// Refused: an item's type never says whose item it is.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+type Count:
+    from: U64
+impl Seq for Count:
+    type Item = U64
+    fn first(self: &Count) -> U64:
+        return self.from
+fn pick<I: Seq>(item: I.Item) -> U64:
+    return 1
+fn main(console: Console<Write>):
+    console.print_int(pick(3))

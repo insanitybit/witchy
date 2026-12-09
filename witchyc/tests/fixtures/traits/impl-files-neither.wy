@@ -1,0 +1,8 @@
+// A file that imports neither impl calls a function of a file that imports both.
+import console
+import "parts/held.wy"
+import "parts/held-user.wy"
+
+fn main(console: Console<Write>):
+    let held = Held(10)
+    console.print_int(flagged(&held))

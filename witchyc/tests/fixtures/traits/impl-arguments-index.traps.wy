@@ -1,0 +1,16 @@
+// Stops in a method of one of a type's two impls of a trait: the report names it by its impl.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type P:
+    base: U64
+impl Holds<U64> for P:
+    fn hold(self: &P, value: U64) -> U64:
+        let items: [U64; 2] = [1, 2]
+        return items[value]
+impl Holds<Bool> for P:
+    fn hold(self: &P, value: Bool) -> U64:
+        return 0
+fn main(console: Console<Write>):
+    let p = P(10)
+    console.print_int(p.hold(p.base))

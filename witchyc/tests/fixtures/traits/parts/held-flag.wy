@@ -1,0 +1,7 @@
+import "held.wy"
+
+impl Holds<Bool> for Held:
+    fn hold(self: &Held, value: Bool) -> U64:
+        if value:
+            return self.base
+        return 0

@@ -1,0 +1,23 @@
+// Refused: each impl proves the trait method's contract, and the `Bool` one does not.
+import console
+
+trait Clamp<T>:
+    fn clamp(self: &Self, value: T, cap: U64) -> U64:
+        ensures result <= cap
+
+type Limit:
+    floor: U64
+
+impl Clamp<U64> for Limit:
+    fn clamp(self: &Limit, value: U64, cap: U64) -> U64:
+        if value < cap:
+            return value
+        return cap
+
+impl Clamp<Bool> for Limit:
+    fn clamp(self: &Limit, value: Bool, cap: U64) -> U64:
+        return 1000
+
+fn main(console: Console<Write>):
+    let limit = Limit(1)
+    console.print_int(limit.clamp(true, 3))

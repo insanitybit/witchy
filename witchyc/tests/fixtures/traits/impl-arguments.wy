@@ -1,0 +1,35 @@
+// One type, two impls of a trait with a type parameter: the trait's argument says which. A
+// method call and a qualified call find it by the argument's type, a generic function by its
+// bound.
+import console
+
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+
+type P:
+    base: U64
+
+impl Holds<U64> for P:
+    fn hold(self: &P, value: U64) -> U64:
+        return self.base + value
+
+impl Holds<Bool> for P:
+    fn hold(self: &P, value: Bool) -> U64:
+        if value:
+            return self.base
+        return 0
+
+fn through<T: Holds<U64>>(holder: &T) -> U64:
+    return holder.hold(5)
+
+fn flagged<T: Holds<Bool>>(holder: &T) -> U64:
+    return holder.hold(true)
+
+fn main(console: Console<Write>):
+    let p = P(10)
+    console.print_int(p.hold(1))
+    console.print_int(p.hold(true))
+    console.print_int(Holds.hold(&p, 2))
+    console.print_int(Holds.hold(&p, false))
+    console.print_int(through(&p))
+    console.print_int(flagged(&p))

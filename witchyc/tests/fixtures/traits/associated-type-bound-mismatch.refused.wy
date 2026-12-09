@@ -1,0 +1,16 @@
+// Refused: the bound asks for an `Item` of `U64`, and `Flags` gives `Bool`.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+type Flags:
+    on: Bool
+impl Seq for Flags:
+    type Item = Bool
+    fn first(self: &Flags) -> Bool:
+        return self.on
+fn sum<I: Seq<Item = U64>>(a: &I) -> U64:
+    return a.first()
+fn main(console: Console<Write>):
+    let flags = Flags(true)
+    console.print_int(sum(&flags))

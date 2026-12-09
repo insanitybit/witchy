@@ -1,0 +1,18 @@
+// Two impls for one generic type whose trait arguments no type makes the same: `Pair<A>` is
+// never an `A`.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type Pair<A>:
+    left: A
+impl<A> Holds<Pair<A>> for Pair<A>:
+    fn hold(self: &Pair<A>, value: Pair<A>) -> U64:
+        return 1
+impl<A> Holds<A> for Pair<A>:
+    fn hold(self: &Pair<A>, value: A) -> U64:
+        return 2
+fn main(console: Console<Write>):
+    let p: Pair<U64> = Pair(3)
+    console.print_int(p.hold(4))
+    let q: Pair<U64> = Pair(5)
+    console.print_int(p.hold(q))

@@ -1,5 +1,4 @@
-// Refused: whether the library's impl for every type covers an instance of this one is not
-// compared yet, so an impl with parameters of its own is refused beside it.
+// Refused: `Pair<T>` has `Equivalent<Pair<T>>` from the library's impl for every type.
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-hash.wy"
 

@@ -1,5 +1,5 @@
-// Refused: Text implements Equivalent<String>, and a method is found by type and name, so a call
-// through a bound Equivalent<Text> would reach that impl with a Text (docs/decisions.md, 2026-11-19).
+// A call through a bound `Equivalent<Text>` reaches Text's impl with that argument, beside its own
+// `Equivalent<String>`.
 import console
 import string
 import hash

@@ -1,0 +1,12 @@
+// Refused: `I.Item` is `Seq`'s or `Bag`'s.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+trait Bag:
+    type Item
+    fn any(self: &Self) -> Self.Item
+fn head<I: Seq + Bag>(seq: &I) -> I.Item:
+    return seq.first()
+fn main(console: Console<Write>):
+    console.print_int(1)

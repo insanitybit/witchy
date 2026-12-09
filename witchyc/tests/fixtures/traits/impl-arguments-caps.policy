@@ -1,0 +1,3 @@
+# What impl-arguments-caps.wy may use (`witchyc wasm-caps --policy`).
+<standard>/: *
+impl-arguments-caps.wy: Console<Write> ; no unchecked

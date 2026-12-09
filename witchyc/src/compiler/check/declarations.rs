@@ -222,6 +222,14 @@ pub(super) fn declarations(
         // A `&` result that could point into what a `&mut` parameter borrows would be a shared
         // reference holding a unique loan. A `&mut` parameter the result cannot point into, such
         // as a cursor, is free again when the call returns.
+        let mut projections = Vec::with_capacity(f.projections.len());
+        for projection in &f.projections {
+            projections.push(Associated {
+                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, definition, &f.generics)).collect::<Result<_>>()?,
+                ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
+            });
+        }
         let open = |t: Ty| open_parameter(t, definition, &f.generics, &f.bounds);
         let borrows = variant_sources(f, &params, result, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
@@ -273,6 +281,7 @@ pub(super) fn declarations(
                     keeps,
                     pure: f.pure,
                     shape: super::Shape::of(f),
+                    projections,
                 },
             )
             .is_some()

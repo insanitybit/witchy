@@ -1,0 +1,2 @@
+proof failed: function `Limit.clamp (impl Clamp<Bool> for Limit)`
+this function's proof did not go through

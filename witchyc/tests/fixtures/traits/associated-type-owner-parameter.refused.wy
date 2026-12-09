@@ -1,0 +1,23 @@
+// Refused: `Pair<T>` with `T: Any` may be an owner, and `type Item` is a copied value.
+import console
+import string
+import vec
+trait Seq:
+    type Item
+    fn first(self: &Self) -> U64
+trait Source:
+    type Out: Any
+    fn count(self: &Self) -> U64
+type Pair<T> derive(Discard):
+    left: T
+    right: T
+type View:
+    s: &String
+type Wrap<T>:
+    n: U64
+impl<T: Any> Seq for Wrap<T>:
+    type Item = Pair<T>
+    fn first(self: &Wrap<T>) -> U64:
+        return self.n
+fn main(console: Console<Write>):
+    console.print_int(1)

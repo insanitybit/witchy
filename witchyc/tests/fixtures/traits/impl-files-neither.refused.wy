@@ -1,0 +1,9 @@
+// Refused: neither of the type's impls is in a file this one imports.
+import console
+import "parts/held.wy"
+import "parts/held-user.wy"
+
+fn main(console: Console<Write>):
+    let held = Held(10)
+    console.print_int(flagged(&held))
+    console.print_int(held.hold(1))

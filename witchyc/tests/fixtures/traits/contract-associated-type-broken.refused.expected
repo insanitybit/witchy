@@ -1,0 +1,2 @@
+not proved: ensures result <= self.len()
+this function's proof did not go through

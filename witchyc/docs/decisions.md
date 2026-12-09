@@ -4613,3 +4613,57 @@ Fixtures: `closures/generic-*.wy`, `closures/callable-generic*.wy`,
 `closures/once-record.wy`, `closures/tuple-result.wy`,
 `borrowed-tasks/generic.wy`, `traits/impl-own-parameters-*.wy`,
 `traits/static-call*.wy`.
+
+## A type takes an impl for each list of trait arguments; associated types (2026-12-09)
+
+Stage 1 of the type-system design. Three rules went: "a type implements a trait once",
+"a trait has one impl for every type", and `From` as the one trait implemented more than
+once.
+
+- A trait with type parameters is implemented once for each list of arguments (`impl
+  Holds<U64> for P` beside `impl Holds<Bool> for P`). Each impl's methods are functions of
+  their own (`P.hold#0`, `P.hold#1`), which is what `From` had; a trait without type
+  parameters keeps `Type.method`. All impls are in one table by trait and type
+  (src/compiler/impls.rs), and an impl is found by that key and then by its arguments being
+  the ones asked for. Nothing chooses a type by trying impls: a method call on a type with
+  several impls of the trait is the trait's own method, whose type arguments the call's
+  arguments give as for any generic call, a bare number being a `U64`. `?`,
+  `Type.from(value)` and a `From<E>` bound go through the same table; the compiler names
+  `From` only to write `?`'s call and to refuse `impl<T> From<T> for T`.
+- Two impls overlap when some type and argument list fits both headers, and the second
+  declared is refused. Headers alone are compared (one unification, bounds unread), so an
+  impl for every type overlaps a type's own with the same arguments whether or not the type
+  meets its bounds, and there is no specialization. This reverses "a trait that has an impl
+  for every type still takes no impl with parameters of its own": it takes any that does
+  not overlap. `Text` now has `Equivalent<Text>` from the library's impl for every type
+  beside its own `Equivalent<String>`; four fixtures that refused a Text key looked up with
+  a Text run (`hashmap/text-key-both-impls.wy`, `traits/second-impl-*.wy`). The defect that
+  refusal guarded (2026-11-19, the String impl reached with a Text) cannot recur: the two
+  impls are two functions, found by the trait's argument.
+- Associated types: `type Item` or `type Item: Any` in a trait, `type Item = Type` once in
+  each impl, `Self.Item`, `I.Item` on a bounded parameter, and bindings in bounds (`I:
+  Seq<Item = U64>`, `<T, I: Seq<Item = T>>`). An associated type is a type parameter no
+  source spells, filled in at a call from the impl of the type its parameter was given, so
+  generic bodies, instances and lowering needed no new kind of type: in a body it is opaque
+  as any unbounded parameter is, and an instance has concrete types only. Knowing `I` gives
+  `I.Item`; the item never selects `I`. Not taken: associated constants, associated types
+  with parameters, defaults.
+- The suspension check carries the trait's arguments with each "pauses through this type
+  parameter's method", so a `nosuspend` bound or block refuses the impl that may pause and
+  takes the one that does not. `wasm-caps` reads no arguments: a trait call on a type
+  reaches each of its impls of that trait, as `From.from` did.
+- An associated type is admitted as a type parameter of its kind, less views: never a
+  capability, a reference, or a value that holds one. The impl is checked for every type it
+  could give (a type naming an `Any` parameter of the impl may be an owner), and each
+  instance's associated type is admitted again where the instance is made.
+- A method of one of several impls is `Type.method#n` inside the compiler. Messages, proof
+  failures, `wasm-caps` and trap reports name it with its impl, `Limit.clamp (impl
+  Clamp<Bool> for Limit)`; the machine-read check and measure reports keep the internal name.
+- A call on a type with several impls of a trait sees the trait's contract only; with one
+  impl it is that impl's method and contract.
+- A trait method's contract is proved by each impl, one obligation for each
+  (`traits/contract-impl-arguments.wy`).
+
+Fixtures: `traits/impl-arguments*.wy`, `traits/impl-overlap*.refused.wy`,
+`traits/associated-type*.wy`, `traits/contract-impl-arguments*.wy`. Docs:
+[wasm-traits.md](wasm-traits.md).

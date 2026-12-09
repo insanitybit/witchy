@@ -40,11 +40,14 @@ pub(super) struct Facts {
 struct Summary {
     /// Pauses whatever the type arguments.
     always: bool,
-    /// Pauses when this type parameter's method does: `(parameter index, trait method)`.
-    via: BTreeSet<(u32, u32)>,
+    /// Pauses when this type parameter's method does: `(parameter index, trait method)`, and
+    /// the trait's type arguments there, which say which impl of the type given runs.
+    via: Vec<(u32, u32, Vec<Ty>)>,
 }
 impl Summary {
-    fn join(&mut self, other: Summary) { self.always |= other.always; self.via.extend(other.via); }
+    fn join(&mut self, other: Summary) { self.always |= other.always; for way in other.via { if !self.via.contains(&way) { self.via.push(way); } } }
+    /// The same effect, in whatever order its ways were met.
+    fn same(&self, other: &Summary) -> bool { self.always == other.always && self.via.len() == other.via.len() && self.via.iter().all(|way| other.via.contains(way)) }
     fn pauses(&self) -> bool { self.always || !self.via.is_empty() }
 }
 
@@ -58,59 +61,79 @@ struct Analysis<'a> {
 }
 
 fn refuse(at: (usize, usize), message: String) -> Diagnostic { Diagnostic::new("W0401", at.0..at.1, message) }
-/// The owner name an impl's methods are filed under: the type's, or `#Trait` for a blanket
-/// impl (whose recorded target is `#T`, its parameter; adversarial review round 24).
-fn filed(trait_name: &str, target: &str) -> String { if target.starts_with('#') { format!("#{trait_name}") } else { target.to_owned() } }
-fn shown(name: &str) -> String { name.split('@').next().unwrap_or(name).replace('#', "") }
+/// A function's name for a refusal; which impl a method is of (`#n`) is left for the
+/// diagnostic to spell.
+fn shown(name: &str) -> String {
+    let (name, number) = match name.rsplit_once('#') { Some((head, n)) if head.contains('.') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (head, Some(n)), _ => (name, None) };
+    let bare = name.split('@').next().unwrap_or(name).replace('#', "");
+    match number { Some(n) => format!("{bare}#{n}"), None => bare }
+}
 
 impl Analysis<'_> {
-    /// What calling trait method `m` on a value of type `this` may do, from function `f`.
-    fn method(&mut self, f: u32, m: u32, this: Ty) -> Result<Summary> {
+    /// What calling trait method `m` of the trait with these type `arguments` on a value of
+    /// type `this` may do, from function `f`.
+    fn method(&mut self, f: u32, m: u32, this: Ty, arguments: &[Ty]) -> Result<Summary> {
         if let Ty::Param { owner, index } = this {
             // One of `f`'s own parameters: its bound decides, and the trait method's permission.
             if owner.0 != f || !self.program.effects[m as usize].suspends { return Ok(Summary::default()); }
             if self.filter && self.program.effects[f as usize].nosuspend.get(index as usize).copied().unwrap_or(false) { return Ok(Summary::default()); }
-            return Ok(Summary { always: false, via: BTreeSet::from([(index, m)]) });
+            return Ok(Summary { always: false, via: vec![(index, m, arguments.to_vec())] });
         }
-        // `From.from`: which of the type's conversions runs is the argument's to say, so what any
-        // of them may do is what the call may.
-        if self.program.functions[m as usize].name.split_once('.').is_some_and(|(trait_name, _)| trait_name == super::methods::FROM) {
-            let mut out = Summary::default();
-            let Some(prefix) = self.program.types.nominal(this).map(super::methods::conversions) else { return Ok(out) };
-            let substitutions = self.program.types.arguments(this);
-            let conversions: Vec<u32> = self.by_name.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded))
-                .take_while(|(name, _)| name.starts_with(&prefix)).map(|(_, g)| *g).collect();
-            for g in conversions { out.join(self.apply(f, g, &substitutions)?); }
-            return Ok(out);
-        }
-        let (implementation, substitutions) = self.implementation(m, this)?;
-        self.apply(f, implementation, &substitutions)
+        let mut out = Summary::default();
+        for (implementation, substitutions) in self.implementations(m, this, arguments)? { out.join(self.apply(f, implementation, &substitutions)?); }
+        Ok(out)
     }
-    /// The method a type provides for trait method `m`, as `instances.rs` finds it.
-    fn implementation(&mut self, m: u32, this: Ty) -> Result<(u32, Vec<Ty>)> {
+    /// The methods of `this` that a call of trait method `m` may run, each with what the impl's
+    /// parameters are for that type. One: the impl the trait's arguments name
+    /// (`instances.rs` calls the same). Where an argument is still a type parameter of the
+    /// caller, each of the type's impls of the trait: what any may do is what the call may.
+    fn implementations(&mut self, m: u32, this: Ty, arguments: &[Ty]) -> Result<Vec<(u32, Vec<Ty>)>> {
         let name = self.program.functions[m as usize].name.clone();
         let (trait_name, method) = name.split_once('.').expect("a trait method name");
-        let own = self.program.types.impl_owner(this).and_then(|owner| self.by_name.get(&super::methods::name(&owner, method))).copied();
-        let blanket = self.by_name.get(&super::methods::name(&format!("#{trait_name}"), method)).copied();
-        match (own, blanket) {
-            (Some(own), _) => Ok((own, self.program.types.impl_arguments(this))),
-            (None, Some(blanket)) => Ok((blanket, vec![this])),
-            (None, None) => Err(Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation")),
+        let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
+        let program = &mut *self.program;
+        if program.impls.inputs(trait_name) == Some(arguments.len()) && arguments.iter().all(|t| program.types.concrete(*t)) {
+            let Some((found, given)) = program.impls.select(&mut program.types, trait_name, this, arguments, None, 0)? else { return Err(none()) };
+            let g = *self.by_name.get(&found.method(method)).ok_or_else(none)?;
+            return Ok(vec![(g, given)]);
         }
+        let owner = program.types.impl_owner(this).map(std::borrow::Cow::into_owned).unwrap_or_default();
+        let (own, blankets) = (program.impls.own(trait_name, &owner), program.impls.blankets(trait_name));
+        let mut out = Vec::new();
+        let of_type = program.types.impl_arguments(this);
+        for (found, of) in own.iter().map(|i| (i, of_type.clone())).chain(blankets.iter().map(|i| (i, vec![this]))) {
+            let Some(&g) = self.by_name.get(&found.method(method)) else { continue };
+            let mut given = of;
+            // The impl's associated types, where its bounds are met; one whose are not is never called.
+            if given.len() < found.parameters.len() && program.impls.complete(&mut program.types, &found.projections, super::impls::IMPL, &mut given, None, 0).is_err() { continue; }
+            out.push((g, given));
+        }
+        if out.is_empty() { return Err(none()); }
+        Ok(out)
     }
     /// Function `g` called from `f` with these type arguments, in terms of `f`'s parameters.
     fn apply(&mut self, f: u32, g: u32, substitutions: &[Ty]) -> Result<Summary> {
         let summary = self.summaries[g as usize].clone();
-        let mut out = Summary { always: summary.always, via: BTreeSet::new() };
-        for (index, m) in summary.via {
+        let mut out = Summary { always: summary.always, via: Vec::new() };
+        for (index, m, arguments) in summary.via {
             let this = substitutions.get(index as usize).copied().ok_or_else(|| Diagnostic::new("W0401", 0..0, "a call gives a generic function too few type arguments"))?;
-            out.join(self.method(f, m, this)?);
+            let arguments = self.given(g, &arguments, substitutions)?;
+            out.join(self.method(f, m, this, &arguments)?);
         }
         Ok(out)
     }
+    /// Trait arguments written over `g`'s type parameters, with these types for them.
+    fn given(&mut self, g: u32, arguments: &[Ty], substitutions: &[Ty]) -> Result<Vec<Ty>> {
+        arguments.iter().map(|t| self.program.types.substitute(*t, FunctionId(g), substitutions)).collect()
+    }
     fn call(&mut self, f: u32, edge: &CallEdge) -> Result<Summary> {
         let g = edge.definition.0;
-        if self.program.functions[g as usize].required { return self.method(f, g, edge.substitutions[0]); }
+        if self.program.functions[g as usize].required {
+            // A trait method's type arguments: `Self`, the trait's, then its associated types.
+            let inputs = self.program.functions[g as usize].name.split_once('.').and_then(|(trait_name, _)| self.program.impls.inputs(trait_name)).unwrap_or(0);
+            let arguments = edge.substitutions.get(1..1 + inputs).unwrap_or(&[]).to_vec();
+            return self.method(f, g, edge.substitutions[0], &arguments);
+        }
         self.apply(f, g, &edge.substitutions)
     }
     /// Every function's summary, from "pauses nowhere" up to the least fixed point.
@@ -121,10 +144,10 @@ impl Analysis<'_> {
             let mut changed = false;
             for f in 0..n {
                 if self.program.functions[f].required { continue; }
-                let mut summary = Summary { always: self.program.effects[f].suspends, via: BTreeSet::new() };
+                let mut summary = Summary { always: self.program.effects[f].suspends, via: Vec::new() };
                 let sites = self.program.effects[f].sites.clone();
                 for (edge, _) in &sites { summary.join(self.call(f as u32, edge)?); }
-                if summary != self.summaries[f] { self.summaries[f] = summary; changed = true; }
+                if !summary.same(&self.summaries[f]) { self.summaries[f] = summary; changed = true; }
             }
             if !changed { return Ok(()); }
         }
@@ -156,15 +179,17 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
     let methods_of = |trait_name: &str| required.get(trait_name).map(Vec::as_slice).unwrap_or(&[]);
     // The implementations of trait methods: their trait's permission governs them, below.
     let mut implementing = BTreeSet::new();
-    for (trait_name, target) in analysis.program.implements.clone() {
-        for (_, method) in methods_of(&trait_name) {
-            if let Some(&h) = analysis.by_name.get(&super::methods::name(&filed(&trait_name, &target), method)) { implementing.insert(h as usize); }
+    // Each impl's trait, the name its methods are filed under, and which impl it is.
+    let implements: Vec<super::impls::Impl> = analysis.program.impls.all().cloned().collect();
+    for found in &implements {
+        for (_, method) in methods_of(&found.trait_name) {
+            if let Some(&h) = analysis.by_name.get(&found.method(method)) { implementing.insert(h as usize); }
         }
     }
     // The disposers of scopes: `Drain.drain` (library/wasm-tasks.wy) and each implementation.
     let draining: BTreeSet<usize> = (0..n).filter(|&m| {
         let name = &analysis.program.functions[m].name;
-        name.split('@').next().is_some_and(|bare| bare.ends_with(".drain")) && (name.starts_with("Drain.") || analysis.program.implements.iter().any(|(trait_name, target)| trait_name.split('@').next() == Some("Drain") && name.starts_with(&format!("{}.", target.split('<').next().unwrap_or(target)))))
+        name.split('@').next().is_some_and(|bare| bare.ends_with(".drain")) && (name.starts_with("Drain.") || implements.iter().any(|i| i.trait_name.split('@').next() == Some("Drain") && name.starts_with(&format!("{}.", i.owner.split('<').next().unwrap_or(&i.owner)))))
     }).collect();
     for f in 0..n {
         if analysis.program.functions[f].required { continue; }
@@ -194,9 +219,9 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
             for (index, is_quiet) in quiet.iter().enumerate() {
                 if !is_quiet { continue; }
                 let Some(&given) = edge.substitutions.get(index) else { continue };
-                for (parameter, m) in raw[g].via.iter().filter(|(p, _)| *p as usize == index) {
-                    let _ = parameter;
-                    if analysis.method(f as u32, *m, given)?.pauses() {
+                for (_, m, arguments) in raw[g].via.iter().filter(|(p, _, _)| *p as usize == index) {
+                    let arguments = analysis.given(g as u32, arguments, &edge.substitutions)?;
+                    if analysis.method(f as u32, *m, given, &arguments)?.pauses() {
                         let method = shown(&analysis.program.functions[*m as usize].name);
                         return Err(refuse(*at, format!("`{}` needs a type whose methods never pause (`nosuspend`), and this one's `{method}` may", callee(analysis.program))));
                     }
@@ -205,13 +230,13 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
         }
     }
     // An implementation pauses only where its trait allows.
-    let implements = analysis.program.implements.clone();
-    for (trait_name, target) in &implements {
+    for found in &implements {
+        let (trait_name, target) = (&found.trait_name, &found.owner);
         for (m, method) in methods_of(trait_name) {
             let (m, method) = (*m, method.as_str());
             let method_name = format!("{trait_name}.{method}");
             if analysis.program.effects[m].suspends { continue; }
-            let Some(&h) = analysis.by_name.get(&super::methods::name(&filed(trait_name, target), method)) else { continue };
+            let Some(&h) = analysis.by_name.get(&found.method(method)) else { continue };
             if analysis.summaries[h as usize].pauses() {
                 let at = analysis.program.effects[h as usize].sites.iter().map(|(_, at)| *at).next().unwrap_or((0, 0));
                 return Err(refuse(at, format!("`{}` may pause, but `{}` does not allow its implementations to: declare it `suspends` in the trait", shown(&format!("{target}.{method}")), shown(&method_name))));

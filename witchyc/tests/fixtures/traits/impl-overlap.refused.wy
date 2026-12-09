@@ -1,0 +1,14 @@
+// Refused: two impls of `Holds<U64>` for one type.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type P:
+    base: U64
+impl Holds<U64> for P:
+    fn hold(self: &P, value: U64) -> U64:
+        return 1
+impl Holds<U64> for P:
+    fn hold(self: &P, value: U64) -> U64:
+        return 2
+fn main(console: Console<Write>):
+    console.print_int(1)

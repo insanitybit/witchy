@@ -22,6 +22,8 @@ impl Type {
             Type::Unit => "()".into(),
             Type::Named(name, arguments) if matches!(name.as_str(), "*const" | "*mut") && arguments.len() == 1 =>
                 format!("{name} {}", arguments[0].render()),
+            // An associated type a bound binds: `Seq<Item = U64>`.
+            Type::Named(name, arguments) if name.starts_with('=') && arguments.len() == 1 => format!("{} = {}", &name[1..], arguments[0].render()),
             Type::Named(name, arguments) if arguments.is_empty() => name.clone(),
             Type::Named(name, arguments) => format!("{name}<{}>", list(arguments)),
             Type::Borrow { mutable, inner } => format!("&{}{}", if *mutable { "mut " } else { "" }, inner.render()),
@@ -287,6 +289,31 @@ pub struct Function {
     /// `borrows Ok from left`: the references a result of that variant holds borrow only from
     /// these parameters (docs/wasm-references.md, "Where a variant borrows from").
     pub borrows: Vec<Borrows>,
+    /// The associated types of its type parameters' bounds (methods.rs writes them).
+    pub projections: Vec<Projection>,
+}
+
+/// `I.Item` for a type parameter `I: Seq`: the type `Seq`'s impl for `I` gives as `Item`. It is
+/// a type parameter no source names (`I.Item`), or the type the bound binds it to
+/// (`I: Seq<Item = U64>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Projection {
+    /// Which type parameter, by position.
+    pub parameter: u32,
+    pub trait_name: String,
+    /// The trait's type arguments in that bound.
+    pub arguments: Vec<Type>,
+    pub name: String,
+    pub ty: Type,
+}
+
+/// `type Item` or `type Item: Any` in a trait: a type each impl gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssociatedType {
+    pub name: String,
+    /// Declared `: Any`, so an impl may give an owner.
+    pub any: bool,
+    pub span: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,11 +339,13 @@ pub enum Declaration {
         /// `impl Equivalent<String> for Text`: the trait's type arguments.
         trait_arguments: Vec<Type>,
         target: Type,
+        /// `type Item = U64`: the trait's associated types, as this impl gives them.
+        outputs: Vec<(String, Type, Range<usize>)>,
         methods: Vec<(Function, Range<usize>)>,
         span: Range<usize>,
     },
     /// `trait Name:` followed by method signatures. `Self` is the implementing type.
-    Trait { name: String, generics: Vec<String>, methods: Vec<(Function, Range<usize>)>, span: Range<usize> },
+    Trait { name: String, generics: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, span: Range<usize> },
     /// `type Name<T> = Type`: another spelling of a type, not a new one.
     Alias { name: String, generics: Vec<String>, ty: Type },
     /// `type Name<T>:` followed by variants: a value is exactly one of them.
@@ -462,7 +491,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, body, name, generics, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, borrows),
+                    equal_fields_except!(left, right, Function, body, name, generics, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, borrows, projections),
                 _ => false,
             }
         })
@@ -478,18 +507,35 @@ pub fn shape_name<'a>(labels: impl Iterator<Item = &'a str>) -> String {
 /// `impl Trait for Type`, after its methods became functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Implements {
+    /// The impl's header as a message shows it: `impl Clamp<U64> for Limit`.
+    pub header: String,
     pub trait_name: String,
     /// The trait's type arguments, for a trait that has type parameters.
     pub arguments: Vec<Type>,
+    /// The name its methods are filed under: the type's, or `#T` for an impl for every type
+    /// `T` that meets its bounds.
     pub target: String,
+    /// The implementing type as the impl writes it.
+    pub self_type: Type,
+    /// For a trait with type parameters: which of the type's impls of it this is. Its methods
+    /// are the functions `Type.method#n` (methods.rs).
+    pub number: Option<u32>,
+    /// The trait's associated types as this impl gives them, and whether each is declared
+    /// `: Any` in the trait.
+    pub outputs: Vec<(String, Type, bool)>,
+    /// The associated types of its own type parameters' bounds.
+    pub projections: Vec<Projection>,
     /// The traits each of the type's own parameters must implement for this to hold.
     pub bounds: Vec<Vec<String>>,
     /// The file the impl is written in, and where.
     pub module: u32,
     pub at: usize,
     /// Its own type parameters (`impl<T> Walk<T> for Vec<T>`), none for most: its trait arguments
-    /// may name them, so they are not types the checker can read on their own.
+    /// may name them, so they are not types the checker can read on their own. After them, the
+    /// associated types its bounds leave unbound (`I.Item`), each a parameter no source names.
     pub parameters: Vec<String>,
+    /// Per parameter: declared `Any`.
+    pub any: Vec<bool>,
 }
 
 impl Expr {

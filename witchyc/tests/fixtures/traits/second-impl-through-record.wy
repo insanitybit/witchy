@@ -1,4 +1,4 @@
-// Refused, as through a generic function: the bound is met by no impl of Text's, through a record too.
+// As through a generic function: the bound's arguments name the impl, through a record too.
 import console
 import string
 import hash

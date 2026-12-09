@@ -1,0 +1,168 @@
+//! Which impl a type has of a trait.
+//!
+//! An impl is found by its trait, the implementing type and the trait's type arguments: the
+//! impls of one trait for one type are listed together, and the one whose arguments are the
+//! ones asked for is it. No two impls fit one type and argument list (check/bodies.rs refuses
+//! an overlap where the second is declared), so nothing here chooses between impls or tries one
+//! to see whether a program checks. The type and the arguments are known before the lookup.
+//!
+//! An associated type is read the same way: the impl found gives it. Knowing the type gives
+//! its associated type, never the other way round.
+use super::{logical_body::{FunctionId, Ty}, semantic_types::Types};
+use crate::diagnostic::Diagnostic;
+use std::collections::BTreeMap;
+
+type Result<T> = std::result::Result<T, Diagnostic>;
+fn error(message: String) -> Diagnostic { Diagnostic::new("W0401", 0..0, message) }
+
+/// Whose type parameters an impl's own are, where its trait arguments and bounds are read.
+pub(super) const IMPL: FunctionId = FunctionId(u32::MAX);
+
+/// The associated type `name` of the bound `trait_name<arguments>` on a type parameter: the type
+/// it is, a type parameter of its own (`I.Item`) or what the bound binds it to.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Associated { pub parameter: u32, pub trait_name: String, pub arguments: Vec<Ty>, pub name: String, pub ty: Ty }
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Impl {
+    pub trait_name: String,
+    /// The name its methods are filed under: the type's, or `#Trait` for an impl for every type.
+    pub owner: String,
+    /// `impl<T: Bounds> Trait for T`: its one parameter is the implementing type.
+    pub blanket: bool,
+    /// For a trait with type parameters: which of the type's impls of it this is.
+    pub number: Option<u32>,
+    /// Its own type parameters, then the associated types its bounds leave unbound.
+    pub parameters: Vec<String>,
+    pub any: Vec<bool>,
+    pub bounds: Vec<Vec<String>>,
+    /// The implementing type and the trait's arguments, over the impl's parameters ([`IMPL`]).
+    pub this: Ty,
+    pub arguments: Vec<Ty>,
+    /// The trait's associated types as this impl gives them.
+    pub outputs: Vec<(String, Ty)>,
+    pub projections: Vec<Associated>,
+    /// The file it is written in, and where.
+    pub home: u32,
+    pub at: usize,
+    /// Its header as a message shows it: `impl Clamp<U64> for Limit`.
+    pub header: String,
+}
+impl Impl {
+    /// The function this impl's `method` is.
+    pub fn method(&self, method: &str) -> String { super::methods::lifted(&self.owner, method, self.number) }
+}
+
+/// The function whose body is being checked: its own type parameters' associated types are its
+/// own to name.
+pub(super) struct Own<'a> { pub definition: FunctionId, pub projections: &'a [Associated] }
+
+/// Every impl, by trait and then by the name its type's impls are filed under (`#` for the
+/// impls for every type).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Impls {
+    by_trait: BTreeMap<String, BTreeMap<String, Vec<Impl>>>,
+    /// Per type, the traits with type parameters it implements: its methods of those are each
+    /// impl's own function. Under `#`, every trait with an impl for every type.
+    found_by_trait: BTreeMap<String, Vec<String>>,
+}
+impl Impls {
+    pub fn add(&mut self, entry: Impl) {
+        let filed = if entry.blanket { "#".to_string() } else { entry.owner.clone() };
+        if entry.blanket || entry.number.is_some() {
+            let traits = self.found_by_trait.entry(filed.clone()).or_default();
+            if !traits.contains(&entry.trait_name) { traits.push(entry.trait_name.clone()); }
+        }
+        self.by_trait.entry(entry.trait_name.clone()).or_default().entry(filed).or_default().push(entry);
+    }
+    pub fn all(&self) -> impl Iterator<Item = &Impl> { self.by_trait.values().flat_map(|types| types.values().flatten()) }
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Impl> { self.by_trait.values_mut().flat_map(|types| types.values_mut().flatten()) }
+    /// The impls of a trait, each list one type's (or, under `#`, those for every type).
+    pub fn of_trait(&self, trait_name: &str) -> impl Iterator<Item = &[Impl]> { self.by_trait.get(trait_name).into_iter().flat_map(|types| types.values().map(Vec::as_slice)) }
+    /// The traits with type parameters that the type filed under `owner` implements; under `#`,
+    /// the traits with an impl for every type.
+    pub fn found_by_trait(&self, owner: &str) -> &[String] { self.found_by_trait.get(owner).map_or(&[], Vec::as_slice) }
+    /// How many type parameters a trait has, read from an impl of it.
+    pub fn inputs(&self, trait_name: &str) -> Option<usize> { self.of_trait(trait_name).find_map(|impls| impls.first()).map(|i| i.arguments.len()) }
+    /// A type's own impls of a trait, whatever their arguments.
+    pub fn own(&self, trait_name: &str, owner: &str) -> &[Impl] { self.by_trait.get(trait_name).and_then(|types| types.get(owner)).map_or(&[], Vec::as_slice) }
+    /// A trait's impls for every type.
+    pub fn blankets(&self, trait_name: &str) -> &[Impl] { self.own(trait_name, "#") }
+    /// The impl of `trait_name<arguments>` for `ty`, with what its parameters are for that type.
+    /// None: the type has none. A refusal: the impl that is for this type and these arguments
+    /// asks, in a bound, for an associated type the type's arguments do not have.
+    pub fn select(&self, types: &mut Types, trait_name: &str, ty: Ty, arguments: &[Ty], own: Option<&Own>, depth: u32) -> Result<Option<(&Impl, Vec<Ty>)>> {
+        let Some(of_trait) = self.by_trait.get(trait_name) else { return Ok(None) };
+        if let Some(owner) = types.impl_owner(ty).map(std::borrow::Cow::into_owned) && let Some(candidates) = of_trait.get(owner.as_str()) {
+            let given = types.impl_arguments(ty);
+            for candidate in candidates {
+                if let Some(given) = self.fits(types, candidate, given.clone(), arguments, own, depth)? { return Ok(Some((candidate, given))); }
+            }
+        }
+        if let Some(candidates) = of_trait.get("#") {
+            for candidate in candidates {
+                if let Some(given) = self.fits(types, candidate, vec![ty], arguments, own, depth)? { return Ok(Some((candidate, given))); }
+            }
+        }
+        Ok(None)
+    }
+    /// Whether `candidate`, with `given` for its own parameters, is the impl with these
+    /// arguments: then every parameter of it, its associated types included.
+    fn fits(&self, types: &mut Types, candidate: &Impl, mut given: Vec<Ty>, arguments: &[Ty], own: Option<&Own>, depth: u32) -> Result<Option<Vec<Ty>>> {
+        if candidate.arguments.len() != arguments.len() || given.len() > candidate.parameters.len() { return Ok(None); }
+        // First by the arguments that name no associated type: an impl with other arguments is
+        // not this one, whatever its bounds ask.
+        if given.len() < candidate.parameters.len() {
+            let known: Vec<Option<Ty>> = given.iter().copied().map(Some).chain(std::iter::repeat(None)).take(candidate.parameters.len()).collect();
+            for (written, wanted) in candidate.arguments.iter().zip(arguments) {
+                if types.partial(*written, IMPL, &known)?.is_some_and(|read| read != *wanted) { return Ok(None); }
+            }
+            self.complete(types, &candidate.projections, IMPL, &mut given, own, depth)?;
+        }
+        for (written, wanted) in candidate.arguments.iter().zip(arguments) {
+            if types.substitute(*written, IMPL, &given)? != *wanted { return Ok(None); }
+        }
+        Ok(Some(given))
+    }
+    /// `given`, the types of `owner`'s own type parameters, followed by its associated types:
+    /// each from the impl of the type given for the parameter it is of. One a bound binds is
+    /// checked to be the type bound.
+    pub fn complete(&self, types: &mut Types, projections: &[Associated], owner: FunctionId, given: &mut Vec<Ty>, own: Option<&Own>, depth: u32) -> Result<()> {
+        for projection in projections {
+            let Some(&of) = given.get(projection.parameter as usize) else { return Err(error("an associated type of a type parameter that is not given".into())) };
+            let mut arguments = Vec::with_capacity(projection.arguments.len());
+            for argument in &projection.arguments { arguments.push(types.substitute(*argument, owner, given)?); }
+            let actual = self.project(types, of, &projection.trait_name, &arguments, &projection.name, own, depth + 1)?;
+            match projection.ty {
+                Ty::Param { owner: whose, index } if whose == owner && index as usize == given.len() => given.push(actual),
+                written => {
+                    let bound = types.substitute(written, owner, given)?;
+                    if bound != actual { return Err(error(bound_mismatch(types, of, &projection.name, actual, bound))); }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// `ty`'s associated type `name` of `trait_name<arguments>`.
+    pub fn project(&self, types: &mut Types, ty: Ty, trait_name: &str, arguments: &[Ty], name: &str, own: Option<&Own>, depth: u32) -> Result<Ty> {
+        let shown = trait_name.split('@').next().unwrap_or(trait_name);
+        if depth > 32 { return Err(error(format!("the associated type `{name}` of `{shown}` is nested too deep to read here"))); }
+        if let Ty::Param { owner, index } = ty {
+            let found = own.filter(|own| own.definition == owner).and_then(|own| own.projections.iter()
+                .find(|p| p.parameter == index && p.trait_name == trait_name && p.name == name && p.arguments == arguments));
+            return found.map(|p| p.ty).ok_or_else(|| error(format!("this type parameter is not bound by `{shown}`, so it has no `{name}`: bound it, `T: {shown}`")));
+        }
+        let Some((found, given)) = self.select(types, trait_name, ty, arguments, own, depth)? else {
+            let written = types.type_name(ty).unwrap_or_else(|_| "this type".into());
+            return Err(error(format!("`{written}` does not implement `{shown}`")));
+        };
+        let Some((_, written)) = found.outputs.iter().find(|(output, _)| output == name) else { return Err(error(format!("`{shown}` has no associated type `{name}`"))) };
+        types.substitute(*written, IMPL, &given)
+    }
+}
+
+/// Why a type does not meet a bound that binds an associated type.
+pub(super) fn bound_mismatch(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty) -> String {
+    let shown = |t: Ty| types.type_name(t).unwrap_or_else(|_| "a type parameter".into());
+    format!("`{}` gives `{}` as its `{name}`, and a `{}` is asked for here", shown(of), shown(actual), shown(bound))
+}

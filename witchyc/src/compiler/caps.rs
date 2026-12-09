@@ -241,7 +241,7 @@ pub(super) fn check_policy(uses: &[FileUse], policy: &str) -> Result<Vec<String>
             let extra = used.authority.iter().filter(|c| !allowed.iter().any(|a| covers(a, c))).cloned().collect::<Vec<_>>();
             if !extra.is_empty() { violations.push(format!("{} can use {}, which the policy does not allow", used.file, extra.join(", "))); }
         }
-        if rule.no_unchecked && !used.unchecked.is_empty() { violations.push(format!("{} performs unchecked memory operations (in {}), which the policy forbids there", used.file, used.unchecked.join(", "))); }
+        if rule.no_unchecked && !used.unchecked.is_empty() { violations.push(format!("{} performs unchecked memory operations (in {}), which the policy forbids there", used.file, crate::diagnostic::source_spelling(&used.unchecked.join(", ")))); }
     }
     Ok(violations)
 }
@@ -401,7 +401,9 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
             if let Some((_, method)) = f.name.split_once('.') && let Some(selves) = given.get(&(at, 0)) {
                 for t in selves.clone() {
                     let Some(owner) = types.nominal(t) else { continue };
-                    if let Some(&target) = by_name.get(format!("{owner}.{method}").as_str()) { changed |= reached.insert(target); }
+                    // Each of the type's impls of the trait: which one runs is the trait arguments' to say.
+                    let (exact, numbered) = (super::methods::name(owner, method), super::methods::numbered(owner, method));
+                    for (_, &target) in by_name.range(exact.as_str()..).take_while(|(name, _)| **name == exact || name.starts_with(&numbered)) { changed |= reached.insert(target); }
                 }
             }
         }
@@ -429,7 +431,8 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
             // A closure's own `call`, which holds what the closure took over.
             else if let Some(rest) = f.name.strip_prefix("Closure#") { let (at, method) = rest.rsplit_once('.').unwrap_or((rest, "call")); format!("a closure (at {at}).{method}") }
             else { f.name.split_once('@').map_or(f.name.clone(), |(name, file)| format!("{name} (file {file})")) };
-        lines.insert(shown, found);
+        // A method of one of a type's impls of a trait is named with its impl.
+        lines.insert(crate::diagnostic::source_spelling(&shown).into_owned(), found);
     }
     Footprint { functions: lines, pure, reached, by_index }
 }

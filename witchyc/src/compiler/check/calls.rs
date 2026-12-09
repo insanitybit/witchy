@@ -410,7 +410,7 @@ impl Checker<'_> {
                     // The work gives nothing back: a closure's own `call_once` returns `()`, or a
                     // type parameter's bound is `WitchyOnce0<()>`.
                     let gives_nothing = match self.layouts.nominal(given.ty) {
-                        Some(record) if record.starts_with("Closure#") => self.signatures.get(&format!("{record}.call_once")).is_some_and(|sig| sig.result == Ty::Unit),
+                        Some(record) if record.starts_with("Closure#") => self.method_named(record, "call_once").is_some_and(|(_, sig)| sig.result == Ty::Unit),
                         _ => match given.ty {
                             Ty::Param { index, .. } => self.signatures.values().find(|sig| sig.definition == self.definition)
                                 .and_then(|sig| sig.bounds.get(index as usize)).is_some_and(|bounds| bounds.iter().any(|b| b == "WitchyOnce0<()>")),

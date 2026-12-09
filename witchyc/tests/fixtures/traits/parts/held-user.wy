@@ -1,0 +1,6 @@
+import "held.wy"
+import "held-number.wy"
+import "held-flag.wy"
+
+pub fn flagged(held: &Held) -> U64:
+    return held.hold(true) + held.hold(1)

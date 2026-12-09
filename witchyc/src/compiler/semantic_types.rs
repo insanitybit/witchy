@@ -242,6 +242,10 @@ impl Types {
     /// A type name nothing declares: the nearest declared record or sum names.
     fn unknown_type(&self, name: &str) -> Diagnostic {
         let shown = name.split('@').next().unwrap_or(name);
+        // `I.Other`: an associated type no bound of `I` declares.
+        if let Some((of, output)) = shown.split_once('.') {
+            return Diagnostic::new("W0403", 0..0, format!("`{of}.{output}` names no associated type: write `T.{output}` of a type parameter `T` bound by a trait that declares `type {output}`, or `Self.{output}` in that trait and its impls"));
+        }
         let mut near: Vec<(usize, String)> = self.names.keys().chain(self.sum_names.keys())
             .map(|n| n.split('@').next().unwrap_or(n).to_string())
             .filter(|n| !n.contains('#') && !n.is_empty() && n != shown)
@@ -943,6 +947,16 @@ impl Types {
     /// A type argument of a generic function. `()` is one too: a function stores nothing by
     /// itself, and a record or allocation it builds from the argument is checked where it is made.
     pub fn function_argument(&self, ty: Ty, any: bool) -> Result<()> { self.argument(ty, any, false) }
+    /// What an associated type is given (`type Item = T`, and `I.Item` in each instance): as a
+    /// type argument of its kind, and never a reference or a value that holds one, which a
+    /// plain type parameter may be where it is only lent.
+    pub fn associated_argument(&self, ty: Ty, any: bool) -> Result<()> {
+        if matches!(ty, Ty::Borrow { .. } | Ty::Slice(_)) || self.lends(ty) {
+            return Err(error("an associated type is a stored value, never a reference or a value that holds one (a view such as `Span`): give an owner or a copied value"));
+        }
+        if self.authority_in(ty, 0) { return Err(error("a capability, or a value that holds one, is not an associated type: generic code would hold authority its signature does not show")); }
+        self.argument(ty, any, false)
+    }
     /// Whether a function's type parameter `index` appears only as the whole type of parameters
     /// `&T`, and nowhere in its result. Generic code that holds a `T` only behind a shared
     /// reference cannot copy, store or return one, so a view may be that `T` (`map.get(&span)`).
@@ -1537,6 +1551,47 @@ impl Types {
                 }
             }
         }Ok(())
+    }
+    /// Whether some types for `owner`'s first `count` type parameters make each of `left` the
+    /// same type as its pair in `right`: two impl headers, compared where the second is
+    /// declared. A parameter of `any` stands for any type, each time it is met. Where the
+    /// work runs out the answer is the careful one, that they may.
+    pub fn unifiable(&self,left:&[Ty],right:&[Ty],owner:FunctionId,count:usize,any:FunctionId)->bool {
+        let mut bound:Vec<Option<Ty>>=vec![None;count];
+        let walk=|mut t:Ty,bound:&[Option<Ty>]|{ let mut steps=0; while let Ty::Param{owner:o,index}=t && o==owner && let Some(Some(next))=bound.get(index as usize) && steps<64 { t=*next; steps+=1; } t };
+        let mut pending:Vec<(Ty,Ty)>=left.iter().copied().zip(right.iter().copied()).collect();
+        let mut steps=0;
+        while let Some((a,b))=pending.pop(){
+            steps+=1;if steps>4096{return true;}
+            let (a,b)=(walk(a,&bound),walk(b,&bound));
+            if a==b||matches!(a,Ty::Param{owner:o,..} if o==any)||matches!(b,Ty::Param{owner:o,..} if o==any){continue;}
+            let free=|t:Ty| match t { Ty::Param{owner:o,index} if o==owner&&(index as usize)<count=>Some(index as usize), _=>None };
+            if let Some((index,other))=free(a).map(|i|(i,b)).or_else(||free(b).map(|i|(i,a))) {
+                // A type is never a part of itself: `T` and `Vec<T>` are no one type.
+                let mut inside=self.parameters_of(other);let mut seen=0;
+                while seen<inside.len()&&seen<256 { let t=walk(inside[seen],&bound);seen+=1; if t==(Ty::Param{owner,index:index as u32}){return false;} if !matches!(t,Ty::Param{..}){inside.extend(self.parameters_of(t));} }
+                bound[index]=Some(other);continue;
+            }
+            match(a,b){
+                (Ty::Pointer(left,a),Ty::Pointer(right,b)) if left==right=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
+                (Ty::OwnedBox(a),Ty::OwnedBox(b))=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
+                (Ty::Allocation(a),Ty::Allocation(b)) if self.element_layouts[a as usize].direct==self.element_layouts[b as usize].direct=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
+                (Ty::Slice(a),Ty::Slice(b)) if !self.is_str(a)&&!self.is_str(b)=>pending.push((self.slice_element(a),self.slice_element(b))),
+                (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
+                    (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
+                    (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m{pending.push((*a,*b));}else{return false;}}
+                        else if matches!((&a.kind,&b.kind),(Kind::Record(_),Kind::Record(_)))&&a.fields.len()==b.fields.len()&&a.fields.iter().zip(&b.fields).all(|(x,y)|x.name==y.name){pending.extend(a.fields.iter().zip(&b.fields).map(|(x,y)|(x.ty,y.ty)));}
+                        else{return false;},
+                    _=>return false,}},
+                (Ty::Sum(a),Ty::Sum(b))=>{let a=&self.sums[a as usize];let b=&self.sums[b as usize];match(&a.origin,&b.origin){
+                    (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
+                    (None,None) if a.anonymous==b.anonymous&&a.names==b.names=>pending.extend(a.arms.iter().copied().zip(b.arms.iter().copied())),
+                    _=>return false,}},
+                (Ty::Borrow{mutable:a,pointee:p},Ty::Borrow{mutable:b,pointee:q}) if a==b=>pending.push((p.ty(),q.ty())),
+                _=>return false,
+            }
+        }
+        true
     }
     pub fn generic_records(&self) -> impl Iterator<Item = (&str, &[String], bool)> {
         self.definitions.iter().filter(|definition| !definition.parameters.is_empty()).map(|definition| {

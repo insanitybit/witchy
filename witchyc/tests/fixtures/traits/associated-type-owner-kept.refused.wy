@@ -1,0 +1,19 @@
+// Refused: an associated type declared `: Any` may be an owner, so generic code that takes one
+// disposes of it.
+import console
+import vec
+trait Source:
+    type Out: Any
+    fn take(self: &Self) -> Self.Out
+type Maker:
+    size: U64
+impl Source for Maker:
+    type Out = Vec<U64>
+    fn take(self: &Maker) -> Vec<U64>:
+        return Vec.new()
+fn lose<S: Source>(source: &S) -> U64:
+    let made = source.take()
+    return 1
+fn main(console: Console<Write>, allocator: Allocator):
+    let maker = Maker(4)
+    console.print_int(lose(&maker))

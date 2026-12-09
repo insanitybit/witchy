@@ -275,8 +275,8 @@ pub(super) struct Program {
     pub types: super::semantic_types::Types,
     /// Per function, what the suspension check reads (effects.rs).
     pub effects: Vec<super::effects::Facts>,
-    /// `(trait, type)` for each `impl Trait for Type` (`#Trait` for a blanket impl).
-    pub implements: Vec<(String, String)>,
+    /// Every `impl Trait for Type`, by its trait and type (impls.rs).
+    pub impls: super::impls::Impls,
     /// `main`'s `Secret<Seal>` and `Secret<Reveal>` parameters in order: each one's name and
     /// right, the module's `witchy.secret-slots` section (`host::secret_slot`).
     pub secret_slots: Vec<(String, crate::compiler::host::SlotKind)>,

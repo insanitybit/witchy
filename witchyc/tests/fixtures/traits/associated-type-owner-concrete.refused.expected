@@ -1,0 +1,1 @@
+`String` is not copied, and `Seq` declares `type Item`, a copied value

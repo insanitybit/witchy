@@ -1,0 +1,39 @@
+// Two impls of one trait for one type, one of which may pause: the trait's arguments say which
+// a call runs, so the `U64` one is given to a `nosuspend` bound and called in `nosuspend:`,
+// directly and through a generic function.
+import console
+
+trait Read<T>:
+    fn byte(self: &mut Self, hint: T) -> U64 suspends
+
+type Memory:
+    at: U64
+
+fn wait_for_data(at: U64) -> U64 suspends:
+    return at + 100
+
+impl Read<U64> for Memory:
+    fn byte(self: &mut Memory, hint: U64) -> U64:
+        (*self).at += 1
+        return (*self).at + hint % 2
+
+impl Read<Bool> for Memory:
+    fn byte(self: &mut Memory, hint: Bool) -> U64:
+        (*self).at += 1
+        return wait_for_data((*self).at)
+
+fn quiet_number<R: Read<U64> nosuspend>(reader: &mut R) -> U64:
+    return reader.byte(1)
+
+fn quiet_flag<R: Read<Bool> nosuspend>(reader: &mut R) -> U64:
+    return reader.byte(true)
+
+fn either<T, R: Read<T>>(reader: &mut R, hint: T) -> U64:
+    return reader.byte(hint)
+fn main(console: Console<Write>):
+    let mut memory = Memory(0)
+    nosuspend:
+        console.print_int(either(&mut memory, 3))
+    console.print_int(quiet_number(&mut memory))
+    nosuspend:
+        console.print_int(memory.byte(4))

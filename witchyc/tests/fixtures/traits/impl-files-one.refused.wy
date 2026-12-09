@@ -1,0 +1,9 @@
+// Refused: the impl the argument names is in a file this one does not import.
+import console
+import "parts/held.wy"
+import "parts/held-number.wy"
+import "parts/held-user.wy"
+
+fn main(console: Console<Write>):
+    let held = Held(10)
+    console.print_int(held.hold(true))

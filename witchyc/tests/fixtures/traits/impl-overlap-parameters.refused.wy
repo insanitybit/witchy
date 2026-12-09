@@ -1,0 +1,14 @@
+// Refused: `Pair<U64>` would have `Holds<U64>` from both impls.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type Pair<A>:
+    left: A
+impl<A> Holds<A> for Pair<A>:
+    fn hold(self: &Pair<A>, value: A) -> U64:
+        return 1
+impl<A> Holds<U64> for Pair<A>:
+    fn hold(self: &Pair<A>, value: U64) -> U64:
+        return 2
+fn main(console: Console<Write>):
+    console.print_int(1)

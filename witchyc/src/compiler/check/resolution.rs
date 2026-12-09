@@ -124,7 +124,7 @@ impl Checker<'_> {
             None => true,
             _ if self.reach.language.contains(owner) => true,
             // A method of an impl of a trait for the type, written in the trait's own file.
-            Some(_) => self.reach.impls.iter().any(|((trait_name, target), (at, _))| *at == home && target == owner
+            Some(_) => self.reach.impls.iter().any(|((trait_name, target), places)| target == owner && places.iter().any(|(at, _)| *at == home)
                 && self.reach.homes.get(trait_name).is_some_and(|(declared, _)| *declared == home)),
         }
     }

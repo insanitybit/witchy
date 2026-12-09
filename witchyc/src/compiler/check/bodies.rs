@@ -10,9 +10,7 @@ struct CheckpointEnvironment {
     layouts: Types,
     signatures: BTreeMap<String, Signature>,
     reach: Reach,
-    implemented: Implemented,
-    blankets: Blankets,
-    trait_arguments: TraitArguments,
+    impls: Impls,
 }
 
 #[derive(Clone)]
@@ -57,8 +55,6 @@ fn check_bodies(
 ) -> Result<Program> {
     let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
     let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
-    let blankets: Blankets = program.implements.iter().filter_map(|i| i.target.strip_prefix('#').map(|parameter|
-        (i.trait_name.clone(), i.arguments.clone(), parameter.to_string(), i.bounds.first().cloned().unwrap_or_default()))).collect();
     let reach = Reach::of(program);
     // A type or trait named where only one can be: declared in the naming file, or offered by a
     // file it imports itself. Code a derive recipe wrote carries its recipe's spans: it names
@@ -72,65 +68,97 @@ fn check_bodies(
         return Err(Diagnostic::new("W0401", span.clone(), format!(
             "`{bare}` is declared in a file this one does not import (⟪at {at}⟫): a file names its own types and those the files it imports itself offer with `pub`; import that file here{}", standard_import(&reach, home, crate::compiler::files::module_declaring_type(bare)))));
     }
-    // One conversion for each pair of types, whatever names the impls write the types by (an
-    // alias of a type is that type).
-    let mut converted: Vec<(Ty, Ty)> = Vec::new();
-    for (name, sig) in &signatures {
-        if !name.contains(".from#") || !sig.generics.is_empty() { continue; }
-        let [from] = sig.params.as_slice() else { continue };
-        if converted.contains(&(*from, sig.result)) {
-            let shown = |t: Ty| layouts.type_name(t).unwrap_or_else(|_| "?".into());
-            return Err(Diagnostic::new("W0401", sig.at..sig.at, format!("`{}` already has a conversion from `{}`: a type takes one `impl From<E>` for each `E`", shown(sig.result), shown(*from))));
-        }
-        converted.push((*from, sig.result));
-    }
-    let direct = || program.implements.iter().filter(|i| !i.target.starts_with('#'));
-    // One impl per type and trait: a direct impl the blanket impl also covers is refused.
-    for i in direct() {
-        for (trait_name, arguments, parameter, bounds) in &blankets {
-            if *trait_name != i.trait_name { continue; }
-            // An impl with parameters of its own names them in its arguments, so whether the
-            // blanket impl covers some instance of it is not compared: refused whenever one exists.
-            if !i.parameters.is_empty() && !i.arguments.is_empty() {
-                return Err(error("an impl with type parameters of its own is not supported for a trait that has an impl for every type"));
-            }
-            let named = a::Type::Named(i.target.clone(), Vec::new());
-            let covered = arguments.iter().map(|t| if matches!(t, a::Type::Named(n, inner) if n == parameter && inner.is_empty()) { named.clone() } else { t.clone() }).collect::<Vec<_>>() == i.arguments
-                && bounds.iter().all(|bound| program.implements.iter().any(|j| j.trait_name == *bound && j.target == i.target));
-            if covered { return Err(error("this type already has the trait from an impl for every type that meets its bounds")); }
-        }
-    }
-    // A trait call is sent to `Type.method` when that exists, so a type with a method of a blanket
-    // trait's name must have it from implementing that trait directly; otherwise refuse.
-    for (trait_name, _, _, _) in &blankets {
-        let names = program.declarations.iter().filter_map(|d| match d { a::Declaration::Function(f) if f.required => f.name.strip_prefix(&format!("{trait_name}.")).map(str::to_string), _ => None }).collect::<Vec<_>>();
-        for d in &program.declarations {
-            let a::Declaration::Function(f) = d else { continue };
-            if f.required { continue; }
-            let Some((owner, method)) = f.name.split_once('.') else { continue };
-            if owner.starts_with('#') || !names.iter().any(|n| n == method) { continue; }
-            if !direct().any(|i| i.trait_name == *trait_name && i.target == owner) {
-                return Err(error("a type has a method named like one of a trait that has an impl for every type; rename it or implement the trait"));
-            }
-        }
-    }
-    let implemented: Implemented = direct().map(|i| ((i.trait_name.clone(), i.target.clone()), (i.parameters.clone(), i.bounds.clone()))).collect();
-    let mut trait_arguments = TraitArguments::new();
-    for i in direct() {
-        // An impl with type parameters of its own may name them in its arguments (`impl<T> Walk<T>
-        // for Vec<T>`, a closure made in a generic function): read as parameters of `IMPL`, which
-        // the arguments of the type a bound is asked of take the place of (`satisfies`).
+    // Every impl, its header read over its own type parameters (`impl<T> Walk<T> for Vec<T>`, a
+    // closure made in a generic function): each is a parameter of `IMPL`, which the arguments
+    // of the type a bound is asked of take the place of (`satisfies`).
+    let mut impls = Impls::default();
+    for i in &program.implements {
+        let blanket = i.target.starts_with('#');
         let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>()?;
         // A callable takes values or references (a `&mut` is lent for the call, as to any
         // function: `Shared.update`) and gives a result that
         // holds no reference: any other is never usable (calls through the trait refuse it), so
         // it is refused where it is written.
         let call_trait = i.trait_name.strip_prefix("WitchyFn").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if call_trait && let Some((result, _)) = arguments.split_last()
+        if !blanket && call_trait && let Some((result, _)) = arguments.split_last()
             && (layouts.lends(*result) || matches!(result, Ty::Borrow { .. })) {
             return Err(error("a callable takes values or references, and its result holds no reference"));
         }
-        trait_arguments.insert((i.trait_name.clone(), i.target.clone()), arguments);
+        let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
+        // `impl Hash for str`: a type with no size of its own is read behind a reference.
+        let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
+            Ok(this) => this,
+            Err(refusal) => match layouts.ty_in(&a::Type::Borrow { mutable: false, inner: Box::new(i.self_type.clone()) }, IMPL, &i.parameters) {
+                Ok(Ty::Borrow { pointee, .. }) => pointee.ty(),
+                _ => return Err(placed(refusal)),
+            },
+        };
+        let mut outputs = Vec::with_capacity(i.outputs.len());
+        for (name, given, any) in &i.outputs {
+            let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
+            // An associated type admits what a type parameter of its kind does, less views:
+            // `type Item` a copied value, `type Item: Any` an owner too; never a capability or
+            // a value that holds a reference. Read here for every type the impl could give:
+            // one that names an `Any` parameter of the impl may be an owner, and the rest of
+            // it is read with a number for each parameter. What a parameter is given is
+            // admitted again where each instance is made (`associated_argument`).
+            let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
+            let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
+            let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
+            if may_own && !any { return Err(copied()); }
+            let numbers = vec![Ty::U64; i.parameters.len().max(1)];
+            let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
+            if let Err(refusal) = layouts.associated_argument(read, *any) {
+                return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
+                    else { placed(error(format!("`{}` as `{name}`: {}", given.render(), refusal.message))) });
+            }
+            outputs.push((name.clone(), ty));
+        }
+        let mut projections = Vec::with_capacity(i.projections.len());
+        for projection in &i.projections {
+            projections.push(Associated {
+                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<_>>().map_err(placed)?,
+                ty: layouts.ty_in(&projection.ty, IMPL, &i.parameters).map_err(placed)?,
+            });
+        }
+        let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
+        impls.add(Impl {
+            trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
+            parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
+        });
+    }
+    // No two impls of one trait fit one type and argument list: the second declared is refused.
+    // Their headers are compared, never their bounds, so an impl for every type overlaps a
+    // type's own with the same arguments whether or not the type meets its bounds.
+    for trait_name in program.implements.iter().map(|i| i.trait_name.as_str()).collect::<BTreeSet<_>>() {
+        let blankets = impls.blankets(trait_name);
+        for of_type in impls.of_trait(trait_name) {
+            let direct = !of_type.first().is_some_and(|i| i.blanket);
+            for (index, later) in of_type.iter().enumerate() {
+                let earlier = of_type[..index].iter().chain(blankets.iter().filter(|_| direct));
+                for earlier in earlier {
+                    if !overlap(&mut layouts, earlier, later)? { continue; }
+                    let (first, second) = if earlier.at <= later.at { (earlier, later) } else { (later, earlier) };
+                    return Err(Diagnostic::new("W0401", second.at..second.at + 4, crate::compiler::methods::overlaps(trait_name, first.at)));
+                }
+            }
+        }
+    }
+    // A trait call on a value is sent to `Type.method` when that exists, so a type with a method of
+    // a blanket trait's name must have it from implementing that trait directly; otherwise refuse.
+    for blanket in impls.all().filter(|i| i.blanket) {
+        let trait_name = &blanket.trait_name;
+        let names = program.declarations.iter().filter_map(|d| match d { a::Declaration::Function(f) if f.required => f.name.strip_prefix(&format!("{trait_name}.")).map(str::to_string), _ => None }).collect::<Vec<_>>();
+        for d in &program.declarations {
+            let a::Declaration::Function(f) = d else { continue };
+            if f.required { continue; }
+            let Some((owner, method)) = crate::compiler::methods::shown_method(&f.name) else { continue };
+            if owner.starts_with('#') || !names.iter().any(|n| n == method) { continue; }
+            if impls.own(trait_name, owner).is_empty() {
+                return Err(error("a type has a method named like one of a trait that has an impl for every type; rename it or implement the trait"));
+            }
+        }
     }
     let traits = program.declarations.iter().filter_map(|d| match d {
         a::Declaration::Function(f) if f.required => f.name.split_once('.').map(|(t, _)| t),
@@ -185,13 +213,12 @@ fn check_bodies(
         for (name, (_, at)) in &mut reach.homes {
             if name.starts_with("Format#") { *at = 0; }
         }
-        for ((_, name), (_, at)) in &mut reach.impls {
-            if name.starts_with("Format#") { *at = 0; }
+        for ((_, name), places) in &mut reach.impls {
+            if name.starts_with("Format#") { for (_, at) in places { *at = 0; } }
         }
-        CheckpointEnvironment {
-            layouts: layouts.clone(), signatures, reach, implemented: implemented.clone(),
-            blankets: blankets.clone(), trait_arguments: trait_arguments.clone(),
-        }
+        let mut impls = impls.clone();
+        for entry in impls.all_mut() { if entry.owner.starts_with("Format#") { entry.at = 0; } }
+        CheckpointEnvironment { layouts: layouts.clone(), signatures, reach, impls }
     });
     let mut start = 0;
     if let Some(index) = checkpoint {
@@ -319,9 +346,8 @@ fn check_bodies(
                 opened_views: Vec::new(),
                 bound: None,
                 bounds: sig.bounds.clone(),
-                implemented: &implemented,
-                blankets: &blankets,
-                trait_arguments: &trait_arguments,
+                projections: sig.projections.clone(),
+                impls: &impls,
                 opening: None,
                 fresh_for: None,
                 static_selves: BTreeMap::new(),
@@ -576,14 +602,36 @@ fn check_bodies(
     if required.is_empty() && let Some(pending) = pending {
         BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
     }
-    let implements = program.implements.iter().map(|i| (i.trait_name.clone(), i.target.clone())).collect();
     Ok(Program { assertion_sites,
         functions,
         main,
         types: layouts,
         effects,
-        implements,
+        impls,
         secret_slots,
         main_parameters: crate::compiler::caps::main_grant(program),
     })
+}
+
+/// Whose type parameters stand for any type where two impl headers are compared: the
+/// associated types an impl's own bounds give, which its header may name.
+const ANY: FunctionId = FunctionId(u32::MAX - 1);
+
+/// Whether some type and trait argument list fits both impls' headers. An impl is for a type
+/// applied to its own parameters, so two for one type name share them by position; an impl for
+/// every type has the other's type as its one parameter.
+fn overlap(layouts: &mut Types, earlier: &Impl, later: &Impl) -> Result<bool> {
+    let real = |i: &Impl| i.parameters.iter().take_while(|p| !p.contains('.')).count();
+    // The type both are for, over the parameters the comparison shares.
+    let (count, shared) = match (earlier.blanket, later.blanket) {
+        (true, false) => (real(later), later),
+        _ => (real(earlier), earlier),
+    };
+    let read = |layouts: &mut Types, i: &Impl| -> Result<Vec<Ty>> {
+        let own = if i.blanket && !shared.blanket { vec![shared.this] } else { (0..real(i)).map(|index| Ty::Param { owner: IMPL, index: index as u32 }).collect::<Vec<_>>() };
+        let given: Vec<Ty> = own.into_iter().chain((0..i.parameters.len()).map(|index| Ty::Param { owner: ANY, index: index as u32 })).take(i.parameters.len().max(1)).collect();
+        i.arguments.iter().map(|t| layouts.substitute(*t, IMPL, &given)).collect()
+    };
+    let (first, second) = (read(layouts, earlier)?, read(layouts, later)?);
+    Ok(first.len() == second.len() && layouts.unifiable(&first, &second, IMPL, count, ANY))
 }

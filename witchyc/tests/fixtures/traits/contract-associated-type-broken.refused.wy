@@ -1,0 +1,53 @@
+// Refused: `Count.rank` does not keep the trait's `ensures result <= self.len()`.
+import console
+
+trait Seq:
+    type Item
+    pure fn len(self: &Self) -> U64
+    fn get(self: &Self, index: U64) -> Self.Item:
+        requires index < self.len()
+    fn rank(self: &Self, item: Self.Item) -> U64:
+        ensures result <= self.len()
+
+type Count:
+    size: U64
+
+type Flags:
+    on: Bool
+    size: U64
+
+impl Seq for Count:
+    type Item = U64
+    pure fn len(self: &Count) -> U64:
+        return self.size
+    fn get(self: &Count, index: U64) -> U64:
+        return index
+    fn rank(self: &Count, item: U64) -> U64:
+        return item
+
+impl Seq for Flags:
+    type Item = Bool
+    pure fn len(self: &Flags) -> U64:
+        return self.size
+    fn get(self: &Flags, index: U64) -> Bool:
+        return self.on
+    fn rank(self: &Flags, item: Bool) -> U64:
+        if item:
+            return self.size
+        return 0
+
+fn first_rank<I: Seq>(seq: &I) -> U64:
+    ensures result <= seq.len()
+    proof:
+        auto
+    if seq.len() == 0:
+        return 0
+    let item: I.Item = seq.get(0)
+    return seq.rank(item)
+
+fn main(console: Console<Write>):
+    let count = Count(5)
+    let flags = Flags(on: true, size: 3)
+    console.print_int(first_rank(&count))
+    console.print_int(first_rank(&flags))
+    console.print("${flags.get(1)}")

@@ -1,0 +1,15 @@
+// Refused: a bare number is a `U64`, never whichever type some impl takes.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type P:
+    base: U64
+impl Holds<U8> for P:
+    fn hold(self: &P, value: U8) -> U64:
+        return 1
+impl Holds<Bool> for P:
+    fn hold(self: &P, value: Bool) -> U64:
+        return 2
+fn main(console: Console<Write>):
+    let p = P(10)
+    console.print_int(p.hold(1))

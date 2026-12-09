@@ -1,0 +1,22 @@
+// Two impls of one trait for one type, one given the console: `wasm-caps` names each by its
+// impl, and the policy holds the file to the console alone.
+import console
+
+trait Tell<T>:
+    fn tell(self: &Self, value: T, console: &Console<Write>) -> U64
+
+type P:
+    base: U64
+
+impl Tell<U64> for P:
+    fn tell(self: &P, value: U64, console: &Console<Write>) -> U64:
+        console.print_int(value)
+        return 1
+
+impl Tell<Bool> for P:
+    fn tell(self: &P, value: Bool, console: &Console<Write>) -> U64:
+        return 2
+
+fn main(console: Console<Write>):
+    let p = P(10)
+    console.print_int(p.tell(7, &console) + p.tell(true, &console))

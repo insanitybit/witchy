@@ -1,0 +1,15 @@
+// Two impls of one trait for one type, each in a file of its own: a file that imports both
+// uses both.
+import console
+import "parts/held.wy"
+import "parts/held-number.wy"
+import "parts/held-flag.wy"
+
+fn through<T: Holds<Bool>>(holder: &T) -> U64:
+    return holder.hold(true)
+
+fn main(console: Console<Write>):
+    let held = Held(10)
+    console.print_int(held.hold(1))
+    console.print_int(held.hold(true))
+    console.print_int(through(&held))

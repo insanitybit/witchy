@@ -1,6 +1,5 @@
-// Refused: a HashMap with Text keys looks a key up through `Equivalent<Text>`, and Text's own impl
-// is `Equivalent<String>`. A method is found by type and name, so accepting this reached the
-// String impl with a Text key (2026-11-19: the lookup missed a key it held).
+// A HashMap with Text keys looks a key up through `Equivalent<Text>`, which Text has from the impl
+// for every type; its own impl is `Equivalent<String>`. The trait's argument says which runs.
 import console
 import string
 import hash

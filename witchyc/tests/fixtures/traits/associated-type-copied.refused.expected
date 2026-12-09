@@ -1,0 +1,1 @@
+declare it `type Out: Any` in the trait to give an owner

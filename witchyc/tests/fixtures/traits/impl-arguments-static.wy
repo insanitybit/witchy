@@ -1,0 +1,20 @@
+// A method without a receiver, of a trait a type implements twice: the argument's type says
+// which impl `P.make` is, and a bound's arguments say which `T.make` is.
+import console
+trait Make<T>:
+    fn make(seed: T) -> Self
+type P:
+    base: U64
+impl Make<U64> for P:
+    fn make(seed: U64) -> P:
+        return P(seed)
+impl Make<Bool> for P:
+    fn make(seed: Bool) -> P:
+        return P(0)
+fn build<T: Make<Bool>>() -> T:
+    return T.make(true)
+fn main(console: Console<Write>):
+    let a = P.make(3)
+    let b = P.make(true)
+    let c: P = build()
+    console.print_int(a.base + b.base + c.base)

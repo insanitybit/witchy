@@ -1,0 +1,33 @@
+// An adapter written by hand: `Skip<I>` is a `Seq` whose `Item` is `I`'s, here nested two deep.
+import console
+
+trait Seq:
+    type Item
+    fn at(self: &Self, index: U64) -> Self.Item
+
+type Evens:
+    scale: U64
+
+impl Seq for Evens:
+    type Item = U64
+    fn at(self: &Evens, index: U64) -> U64:
+        return (index % 1000) * self.scale
+
+type Skip<I>:
+    inner: I
+    by: U64
+
+impl<I: Seq> Seq for Skip<I>:
+    type Item = I.Item
+    fn at(self: &Skip<I>, index: U64) -> I.Item:
+        return self.inner.at(index % 1000 + self.by % 1000)
+
+fn third<I: Seq>(seq: &I) -> I.Item:
+    return seq.at(3)
+
+fn main(console: Console<Write>):
+    let twice: Skip<Skip<Evens>> = Skip(inner: Skip(inner: Evens(2), by: 1), by: 10)
+    console.print_int(twice.at(0))
+    console.print_int(third(&twice))
+    let n: U64 = third(&twice) + 1
+    console.print_int(n)

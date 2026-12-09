@@ -97,6 +97,8 @@ pub(super) struct Signature {
     /// What its source says, read structurally, for `for i in a..v.len(): ... v[i]`
     /// (`counted_container`).
     pub(super) shape: Shape,
+    /// The associated types of its type parameters' bounds.
+    pub(super) projections: Vec<Associated>,
 }
 /// Facts of a function as written, by structure: its body is one `return` of a field path of
 /// its parameter (`projection`), or of an element of a slice a method of its first parameter
@@ -208,8 +210,8 @@ pub(super) struct Reach {
     packages: Vec<(u32, bool)>,
     /// What the compiler declares for every file.
     language: BTreeSet<String>,
-    /// (trait, type) -> the file of the impl; a blanket impl is under `#`.
-    impls: BTreeMap<(String, String), (u32, usize)>,
+    /// (trait, type) -> the file of each impl, and where; an impl for every type is under `#`.
+    impls: BTreeMap<(String, String), Vec<(u32, usize)>>,
 }
 impl Reach {
     fn of(program: &a::Program) -> Reach {
@@ -219,7 +221,10 @@ impl Reach {
             if (from as usize) < files && to < 64 { direct[from as usize] |= 1 << to; }
         }
         let home = |start: usize, module: u32, target: &str| program.derived.iter().find(|d| d.recipe.contains(&start) && d.recipe_module == module && d.target == target).map_or(module, |d| d.module);
-        let impls = program.implements.iter().map(|i| ((i.trait_name.clone(), if i.target.starts_with('#') { "#".to_string() } else { i.target.clone() }), (home(i.at, i.module, &i.target), i.at))).collect();
+        let mut impls: BTreeMap<(String, String), Vec<(u32, usize)>> = BTreeMap::new();
+        for i in &program.implements {
+            impls.entry((i.trait_name.clone(), if i.target.starts_with('#') { "#".to_string() } else { i.target.clone() })).or_default().push((home(i.at, i.module, &i.target), i.at));
+        }
         Reach { direct, homes: program.type_homes.clone(), packages: program.packages.clone(), language: program.language.clone(), impls }
     }
     /// Whether `file` declares or itself imports `home`.
@@ -241,17 +246,7 @@ impl Reach {
 fn standard_import(reach: &Reach, home: u32, module: Option<String>) -> String {
     match module.filter(|_| reach.standard(home)) { Some(module) => format!(" (`import {module}`)"), None => String::new() }
 }
-/// (trait, type) -> the impl's own type parameters, and the traits each must implement.
-type Implemented = BTreeMap<(String, String), (Vec<String>, Vec<Vec<String>>)>;
-/// (trait, type) -> the trait's type arguments in that impl (`impl Equivalent<String> for Text`).
-/// An impl with type parameters of its own may name them there (`impl<T> Walk<T> for Vec<T>`):
-/// each is then a parameter of [`IMPL`], which the type's own arguments take the place of
-/// (`Checker::impl_trait_arguments`).
-type TraitArguments = BTreeMap<(String, String), Vec<Ty>>;
-/// Whose type parameters an impl's own are, where its trait arguments and bounds are read.
-const IMPL: FunctionId = FunctionId(u32::MAX);
-/// `impl<T: Bounds> Trait<Args> for T`: the trait, its arguments as written, the parameter and its bounds.
-type Blankets = Vec<(String, Vec<a::Type>, String, Vec<String>)>;
+use crate::compiler::impls::{Associated, Impl, Impls, Own, IMPL};
 type Local = LogicalLocal;
 struct Checker<'a> {
     test_edges: &'a BTreeSet<(u32, u32)>,
@@ -431,8 +426,9 @@ struct Checker<'a> {
     opened_views: Vec<(String, u32)>,
     /// The traits each of this function's type parameters is declared to implement.
     bounds: Vec<Vec<String>>,
-    implemented: &'a Implemented,
-    trait_arguments: &'a TraitArguments,
+    /// The associated types of this function's own type parameters' bounds.
+    projections: Vec<Associated>,
+    impls: &'a Impls,
     /// The opening being checked (`brand value as name:`): the value's own call, and the brand new
     /// there. `fresh_for` offers the brand to that call alone; `opened` says it took it.
     opening: Option<(*const a::Expr, Ty)>,
@@ -442,7 +438,6 @@ struct Checker<'a> {
     /// trait's function with `Self` given, not inferred.
     static_selves: BTreeMap<(usize, usize), (String, Ty)>,
     opened: bool,
-    blankets: &'a Blankets,
 }
 
 /// `borrows Variant from a, b`: per variant of the result, the parameters the references it

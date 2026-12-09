@@ -36,7 +36,7 @@ fn an_impl_matches_its_trait(){
     assert!(refused("impl Same for Plain:\n    fn other(self: &Plain) -> U64:\n        return 1\n").contains("not one of the trait's"));
     assert!(refused("trait Two:\n    fn one(self: &Self) -> U64\n    fn two(self: &Self) -> U64\n\nimpl Two for Plain:\n    fn one(self: &Plain) -> U64:\n        return 1\n").contains("provides every method"));
     assert!(refused("impl Missing for Plain:\n    fn area(self: &Plain) -> U64:\n        return 1\n").contains("names a declared trait"));
-    assert!(refused("impl Area for Square:\n    fn area(self: &Square) -> U64:\n        return 2\n").contains("implements a trait once"));
+    assert!(refused("impl Area for Square:\n    fn area(self: &Square) -> U64:\n        return 2\n").contains("this impl of `Area` overlaps another"));
     assert!(refused("impl Area for Plain:\n    fn area(self: &Plain) -> U64:\n        requires self.value > 0\n        ensures result == 1\n        proof:\n            auto\n        return 1\n").contains("cannot add `requires`"));
 }
 #[test]
@@ -57,7 +57,7 @@ fn the_unit_type_takes_a_trait(){
     assert!(refused("fn outer<T: Area>(shape: T) -> U64:\n    return 0\n\nfn run() -> U64:\n    return outer(())\n").contains("`()` does not implement `Area`"));
     // Only a trait is implemented for it, once, and no other function takes a unit parameter.
     assert!(refused("impl ():\n    fn zero(self: ()) -> U64:\n        return 0\n").contains("names a declared type"));
-    assert!(refused("impl Discard for ():\n    fn discard(self: ()):\n        return\n\nfn run<R: Discard>(value: R):\n    value.discard()\n").contains("implements a trait once"));
+    assert!(refused("impl Discard for ():\n    fn discard(self: ()):\n        return\n\nfn run<R: Discard>(value: R):\n    value.discard()\n").contains("this impl of `Discard` overlaps another"));
     assert!(refused("fn take(value: ()) -> U64:\n    return 0\n").contains("unit parameters are unsupported"));
 }
 #[test]
@@ -78,7 +78,7 @@ fn question_mark_converts_through_the_from_of_the_error_it_met(){
     // Written out, the value's type chooses.
     with("fn run() -> High:\n    let low = Low(1)\n    return High.from(low)\n").unwrap();
     with("fn run() -> High:\n    return High.from(7)\n").unwrap();
-    assert!(refused("fn run() -> High:\n    return High.from(true)\n").contains("`High` has no `impl From<Bool>`"));
+    assert!(refused("fn run() -> High:\n    return High.from(true)\n").contains("`High` does not implement `From<Bool>`; it implements `From<U64>` and `From<Low>`"));
     // A bound is met by the conversion from that type, and `From.from` calls it.
     with("fn run() -> High:\n    return lift(3)\n").unwrap();
     assert!(refused("fn run() -> Low:\n    return lift(3)\n").contains("`Low` does not implement `From<U64>`"));
@@ -87,8 +87,8 @@ fn question_mark_converts_through_the_from_of_the_error_it_met(){
     // A method named `from` is not one.
     assert!(refused("impl Low:\n    pub fn from(flag: Bool) -> Low:\n        return Low(0)\n\nfn run() -> Result<U64, Low>:\n    let a = flag()?\n    return Ok(a)\n").contains("`impl From<Bool> for Low`"));
     // One impl for each pair of types, an alias being the type it names.
-    assert!(refused("impl From<U64> for High:\n    fn from(code: U64) -> High:\n        return Number(code + 1)\n").contains("`High` already has a conversion from `U64`"));
-    assert!(refused("type Code = U64\n\nimpl From<Code> for High:\n    fn from(code: Code) -> High:\n        return Number(code + 1)\n").contains("`High` already has a conversion from `U64`"));
+    assert!(refused("impl From<U64> for High:\n    fn from(code: U64) -> High:\n        return Number(code + 1)\n").contains("this impl of `From` overlaps another"));
+    assert!(refused("type Code = U64\n\nimpl From<Code> for High:\n    fn from(code: Code) -> High:\n        return Number(code + 1)\n").contains("this impl of `From` overlaps another"));
     assert!(refused("impl<T> From<T> for T:\n    fn from(value: T) -> T:\n        return value\n").contains("made of itself already"));
     assert!(refused("impl From<Bool> for High:\n    fn from(flag: Bool) -> U64:\n        return 1\n").contains("must match the trait's"));
 }
@@ -153,4 +153,84 @@ fn a_method_without_a_receiver_is_called_on_a_type_parameter(){
     checked(&format!("{START}fn later<T: Start>(like: &T, n: U64) -> U64:\n    let add = fn(more: U64) -> U64: T.zero().value() + more\n    return add(n)\n\nfn run(square: Square) -> U64:\n    return later(&square, 2)\n")).unwrap();
     assert!(refused(&format!("{START}fn read<T: Start>(like: &T) -> U64:\n    return T.value(like)\n")).contains("`value` takes a receiver"));
     assert!(refused(&format!("{START}fn read<T: Same>(like: &T) -> T:\n    return T.zero()\n")).contains("no trait `T` is bound by has a method `zero`"));
+}
+
+const KEEPS:&str="trait Keeps<T>:\n    fn hold(self: &Self, value: T) -> U64\n\nimpl Keeps<U64> for Plain:\n    fn hold(self: &Plain, value: U64) -> U64:\n        return value\n\nimpl Keeps<Bool> for Plain:\n    fn hold(self: &Plain, value: Bool) -> U64:\n        return 0\n\n";
+#[test]
+fn a_type_takes_an_impl_for_each_list_of_trait_arguments(){
+    let with=|rest:&str|checked(&format!("{KEEPS}{rest}"));
+    let refused=|rest:&str|with(rest).expect_err(rest).message.to_string();
+    // The argument's type says which impl: by a method call, the trait's name, or a bound.
+    with("fn run(plain: Plain) -> U64:\n    return plain.hold(1) + plain.hold(true) + Keeps.hold(&plain, false)\n").unwrap();
+    with("fn through<T: Keeps<Bool>>(holder: &T) -> U64:\n    return holder.hold(true)\n\nfn run(plain: Plain) -> U64:\n    return through(&plain)\n").unwrap();
+    // A bare number is a `U64`; no impl is tried for another type.
+    assert!(refused("impl Keeps<U8> for Square:\n    fn hold(self: &Square, value: U8) -> U64:\n        return 1\n\nimpl Keeps<Bool> for Square:\n    fn hold(self: &Square, value: Bool) -> U64:\n        return 1\n\nfn run(square: Square) -> U64:\n    return square.hold(1)\n").contains("`Square` does not implement `Keeps<U64>`; it implements `Keeps<U8>` and `Keeps<Bool>`"));
+    assert!(refused("fn through<T: Keeps<Bool>>(holder: &T) -> U64:\n    return holder.hold(true)\n\nfn run(square: Square) -> U64:\n    return through(&square)\n").contains("`Square` does not implement `Keeps<Bool>`"));
+}
+#[test]
+fn no_two_impls_fit_one_type_and_argument_list(){
+    let with=|rest:&str|checked(&format!("{KEEPS}{rest}"));
+    let refused=|rest:&str|with(rest).expect_err(rest).message.to_string();
+    assert!(refused("impl Keeps<U64> for Plain:\n    fn hold(self: &Plain, value: U64) -> U64:\n        return 2\n").contains("this impl of `Keeps` overlaps another"));
+    // An alias is the type it names.
+    assert!(refused("type Flag = Bool\n\nimpl Keeps<Flag> for Plain:\n    fn hold(self: &Plain, value: Flag) -> U64:\n        return 2\n").contains("this impl of `Keeps` overlaps another"));
+    // An impl for every type beside a type's own: the headers are compared, never the bounds.
+    assert!(refused("impl<X: Area> Keeps<U64> for X:\n    fn hold(self: &X, value: U64) -> U64:\n        return 2\n").contains("this impl of `Keeps` overlaps another"));
+    with("impl<X: Area> Keeps<Square> for X:\n    fn hold(self: &X, value: Square) -> U64:\n        return 2\n").unwrap();
+    // Over a generic type: `Pair<U64>` would have both of the first two; no type makes `Pair<T>` a `T`.
+    assert!(refused("impl<T> Keeps<T> for Pair<T>:\n    fn hold(self: &Pair<T>, value: T) -> U64:\n        return 1\n\nimpl<T> Keeps<U64> for Pair<T>:\n    fn hold(self: &Pair<T>, value: U64) -> U64:\n        return 2\n").contains("this impl of `Keeps` overlaps another"));
+    with("impl<T> Keeps<T> for Pair<T>:\n    fn hold(self: &Pair<T>, value: T) -> U64:\n        return 1\n\nimpl<T> Keeps<Pair<T>> for Pair<T>:\n    fn hold(self: &Pair<T>, value: Pair<T>) -> U64:\n        return 2\n").unwrap();
+    // Two impls for every type.
+    assert!(refused("trait Mark<T>:\n    fn mark(self: &Self, value: T) -> U64\n\nimpl<X> Mark<U64> for X:\n    fn mark(self: &X, value: U64) -> U64:\n        return 1\n\nimpl<X> Mark<X> for X:\n    fn mark(self: &X, value: X) -> U64:\n        return 2\n").contains("this impl of `Mark` overlaps another"));
+}
+const SEQ:&str="trait Seq:\n    type Item\n    fn first(self: &Self) -> Self.Item\n\nimpl Seq for Square:\n    type Item = U64\n    fn first(self: &Square) -> U64:\n        return self.side\n\nimpl Seq for Plain:\n    type Item = Bool\n    fn first(self: &Plain) -> Self.Item:\n        return self.value > 0\n\nfn head<I: Seq>(seq: &I) -> I.Item:\n    return seq.first()\n\n";
+#[test]
+fn an_impl_gives_each_associated_type_of_its_trait_once(){
+    let with=|rest:&str|checked(&format!("{SEQ}{rest}"));
+    let refused=|rest:&str|with(rest).expect_err(rest).message.to_string();
+    assert!(refused("impl Seq for Holder:\n    fn first(self: &Holder) -> U64:\n        return 1\n").contains("gives its associated type `Item`"));
+    assert!(refused("impl Seq for Holder:\n    type Item = U64\n    type Other = U64\n    fn first(self: &Holder) -> U64:\n        return 1\n").contains("`Seq` has no associated type `Other`"));
+    assert!(refused("impl Seq for Holder:\n    type Item = U64\n    type Item = U64\n    fn first(self: &Holder) -> U64:\n        return 1\n").contains("`Item` is given twice"));
+    assert!(refused("impl Seq for Holder:\n    type Item = Bool\n    fn first(self: &Holder) -> U64:\n        return 1\n").contains("must match the trait's"));
+    // `type Item` is a copied value; `type Item: Any` may be an owner.
+    assert!(refused("impl Seq for Holder:\n    type Item = Holder\n    fn first(self: &Holder) -> Holder:\n        return Holder(Box.new(1))\n").contains("declare it `type Item: Any`"));
+    // For every type the impl could give: one that names an `Any` parameter may be an owner.
+    assert!(refused("impl<T: Any> Seq for Pair<T>:\n    type Item = Pair<T>\n    fn first(self: &Pair<T>) -> Pair<T>:\n        return Pair(self.first, self.second)\n").contains("`Pair<T>` is not copied"));
+    with("type Wrap<T>:\n    n: U64\n\nimpl<T> Seq for Wrap<T>:\n    type Item = Pair<T>\n    fn first(self: &Wrap<T>) -> Pair<T>:\n        return self.first()\n").unwrap();
+    // Never a reference or a view, whatever it is declared; at the impl, and where an instance gives one.
+    let view="type View:\n    s: &Square\n\ntype Wrap<T>:\n    n: U64\n\n";
+    assert!(refused(&format!("{view}impl Seq for Holder:\n    type Item = View\n    fn first(self: &Holder) -> View:\n        return self.first()\n")).contains("an associated type is a stored value"));
+    assert!(refused("impl Seq for Holder:\n    type Item = &U64\n    fn first(self: &Holder) -> &U64:\n        return self.first()\n").contains("an associated type is a stored value"));
+    assert!(refused(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).contains("an associated type is a stored value"));
+    assert!(refused("trait Bad:\n    type Item<T>\n").contains("no type parameters of its own"));
+    assert!(refused("trait Bad:\n    type Item = U64\n").contains("an associated type has no default"));
+    assert!(refused("trait Bad:\n    const SIZE: U64\n").contains("a trait has no associated constants"));
+}
+#[test]
+fn generic_code_names_an_associated_type_and_a_bound_binds_it(){
+    let with=|rest:&str|checked(&format!("{SEQ}{rest}"));
+    let refused=|rest:&str|with(rest).expect_err(rest).message.to_string();
+    // The parameter's type gives the item's.
+    with("fn run(square: Square, plain: Plain) -> U64:\n    let n: U64 = head(&square)\n    let b: Bool = head(&plain)\n    return n\n").unwrap();
+    assert!(refused("fn run(plain: Plain) -> U64:\n    return head(&plain)\n").contains("Bool"));
+    // Handed on, it is the same type; it is no other.
+    with("fn outer<I: Seq>(seq: &I) -> I.Item:\n    let item: I.Item = head(seq)\n    return item\n").unwrap();
+    assert!(with("fn outer<I: Seq>(seq: &I) -> U64:\n    return head(seq)\n").is_err());
+    assert!(with("fn outer<I: Seq, J: Seq>(seq: &I, other: &J) -> I.Item:\n    return head(other)\n").is_err());
+    // Bound to a type, or to another parameter.
+    with("fn sum<I: Seq<Item = U64>>(seq: &I) -> U64:\n    return seq.first() + head(seq)\n\nfn run(square: Square) -> U64:\n    return sum(&square)\n").unwrap();
+    assert!(refused("fn sum<I: Seq<Item = U64>>(seq: &I) -> U64:\n    return seq.first()\n\nfn run(plain: Plain) -> U64:\n    return sum(&plain)\n").contains("`Plain` gives `Bool` as its `Item`, and a `U64` is asked for here"));
+    with("fn item<T, I: Seq<Item = T>>(seq: &I) -> T:\n    return seq.first()\n\nfn run(square: Square) -> U64:\n    return item(&square)\n").unwrap();
+    with("fn pair<A: Seq, B: Seq<Item = A.Item>>(a: &A, b: &B) -> A.Item:\n    return b.first()\n\nfn run(square: Square) -> U64:\n    return pair(&square, &square)\n").unwrap();
+    assert!(refused("fn pair<A: Seq, B: Seq<Item = A.Item>>(a: &A, b: &B) -> A.Item:\n    return b.first()\n\nfn run(square: Square, plain: Plain) -> U64:\n    return pair(&square, &plain)\n").contains("as its `Item`"));
+    // Opaque: no methods, and the item's type never says whose it is.
+    assert!(refused("fn outer<I: Seq>(seq: &I) -> U64:\n    return seq.first().area()\n").contains("an associated type, which has no methods here"));
+    assert!(refused("fn pick<I: Seq>(item: I.Item) -> U64:\n    return 1\n\nfn run() -> U64:\n    return pick(3)\n").contains("nothing given here fixes `I`"));
+    // Of two bounds, it is bound in the one meant.
+    let bag="trait Bag:\n    type Item\n    fn any(self: &Self) -> Self.Item\n\n";
+    assert!(refused(&format!("{bag}fn outer<I: Seq + Bag>(seq: &I) -> I.Item:\n    return seq.first()\n")).contains("is the associated type of two of `I`'s bounds"));
+    with(&format!("{bag}fn outer<T, I: Seq<Item = T> + Bag>(seq: &I) -> T:\n    return seq.first()\n")).unwrap();
+    assert!(refused("fn outer<I: Seq>(seq: &I) -> I.Other:\n    return seq.first()\n").contains("`I.Other` names no associated type"));
+    // An adapter gives its inner type's item.
+    with("type Skip<I>:\n    inner: I\n\nimpl<I: Seq> Seq for Skip<I>:\n    type Item = I.Item\n    fn first(self: &Skip<I>) -> I.Item:\n        return self.inner.first()\n\nfn run(square: Square) -> U64:\n    let twice: Skip<Skip<Square>> = Skip(Skip(square))\n    return head(&twice)\n").unwrap();
 }

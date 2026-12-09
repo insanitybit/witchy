@@ -1,0 +1,44 @@
+// An associated type: each impl of `Seq` says what its `Item` is, and generic code names it
+// `I.Item`. A bound may bind it, `Seq<Item = U64>`, to a type or to another parameter.
+import console
+import hash
+import vec
+
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+
+type Count:
+    from: U64
+
+type Flags:
+    on: Bool
+
+impl Seq for Count:
+    type Item = U64
+    fn first(self: &Count) -> U64:
+        return self.from
+
+impl Seq for Flags:
+    type Item = Bool
+    fn first(self: &Flags) -> Self.Item:
+        return self.on
+
+fn head<I: Seq>(seq: &I) -> I.Item:
+    let item: I.Item = seq.first()
+    return item
+
+fn sum<I: Seq<Item = U64>>(a: &I, b: &I) -> U64:
+    return a.first() + b.first()
+
+fn same<T: Eq, I: Seq<Item = T>>(seq: &I, value: T) -> Bool:
+    return seq.first() == value
+
+fn main(console: Console<Write>):
+    let count = Count(7)
+    let flags = Flags(true)
+    console.print_int(head(&count))
+    console.print("${head(&flags)}")
+    console.print_int(sum(&count, &count))
+    console.print("${same(&count, 7)}")
+    console.print("${same(&flags, false)}")

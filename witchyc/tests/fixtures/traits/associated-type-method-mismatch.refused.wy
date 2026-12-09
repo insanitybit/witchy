@@ -1,0 +1,13 @@
+// Refused: `first` gives `Self.Item`, which this impl says is `Bool`.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+type Count:
+    from: U64
+impl Seq for Count:
+    type Item = Bool
+    fn first(self: &Count) -> U64:
+        return self.from
+fn main(console: Console<Write>):
+    console.print_int(1)

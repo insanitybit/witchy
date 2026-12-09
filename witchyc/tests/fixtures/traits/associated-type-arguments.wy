@@ -1,0 +1,60 @@
+// Associated types through generic calls: a projection handed on, one bound to another's
+// (`B: Seq<Item = A.Item>`), a trait with a type parameter whose impls each give their own
+// `Out`, and an impl for every type that gives `X.Item`.
+import console
+import hash
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+    fn make(seed: U64) -> Self
+type Count:
+    from: U64
+impl Seq for Count:
+    type Item = U64
+    fn first(self: &Count) -> U64:
+        return self.from
+    fn make(seed: U64) -> Count:
+        return Count(seed)
+fn head<I: Seq>(seq: &I) -> I.Item:
+    return seq.first()
+fn outer<I: Seq>(seq: &I) -> I.Item:
+    let got = head(seq)
+    return got
+fn pair<A: Seq, B: Seq<Item = A.Item>>(a: &A, b: &B, first: Bool) -> A.Item:
+    if first:
+        return a.first()
+    return b.first()
+fn fresh<I: Seq>(seed: U64, also: &I) -> I.Item:
+    let made: I = I.make(seed)
+    return made.first()
+trait Conv<T>:
+    type Out
+    fn conv(self: &Self, value: T) -> Self.Out
+impl Conv<U64> for Count:
+    type Out = Bool
+    fn conv(self: &Count, value: U64) -> Bool:
+        return value > self.from
+impl Conv<Bool> for Count:
+    type Out = U64
+    fn conv(self: &Count, value: Bool) -> Self.Out:
+        return self.from
+fn through<T, C: Conv<T>>(c: &C, value: T) -> C.Out:
+    return c.conv(value)
+trait Twice:
+    type Item
+    fn twice(self: &Self) -> Self.Item
+impl<X: Seq> Twice for X:
+    type Item = X.Item
+    fn twice(self: &X) -> X.Item:
+        return self.first()
+fn main(console: Console<Write>):
+    let c = Count(4)
+    console.print_int(outer(&c))
+    console.print_int(pair(&c, &c, false))
+    console.print("${c.conv(9)}")
+    console.print_int(c.conv(true))
+    console.print("${through(&c, 1)}")
+    console.print_int(through(&c, false))
+    console.print_int(c.twice())
+    let n: U64 = fresh(8, &c)
+    console.print_int(n)

@@ -1,0 +1,12 @@
+// A file that imports one of a type's two impls of a trait uses that one; the other is in the
+// program for the file that imports it.
+import console
+import "parts/held.wy"
+import "parts/held-number.wy"
+import "parts/held-user.wy"
+
+fn main(console: Console<Write>):
+    let held = Held(10)
+    console.print_int(held.hold(1))
+    console.print_int(Holds.hold(&held, 2))
+    console.print_int(flagged(&held))

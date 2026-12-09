@@ -40,12 +40,14 @@ including `Pair<Pair<U64>>`.
 There is no dictionary and no dynamic dispatch. A trait method is a function
 `Trait.method<Self>` with no body. Generic functions are checked once against
 it, like any generic call. When the compiler makes the concrete instance of a
-generic function, `Self` is known, and the call becomes a call of
-`Type.method`. The emitted Wasm has only direct calls.
+generic function, `Self` and the trait's arguments are known, and the call
+becomes a call of that impl's method. The emitted Wasm has only direct calls.
 
 `src/compiler/methods.rs` checks an impl against its trait (same parameters and
 result with `Self` replaced, every method present, none extra).
-`check.rs` checks bounds at calls. `instances.rs` replaces the calls.
+`src/compiler/impls.rs` holds every impl by its trait and type and finds the
+one for a type and argument list; `check/traits.rs` asks it at calls and
+`instances.rs` when it replaces them.
 
 ## Refusals
 
@@ -54,30 +56,159 @@ result with `Self` replaced, every method present, none extra).
 - "this method's parameters and result must match the trait's, with `Self` as
   the implementing type".
 - "an impl of a trait provides every method of the trait"; "this method is
-  not one of the trait's"; "a type implements a trait once".
+  not one of the trait's".
+- "this impl of `Area` overlaps another": "One impl for each type and argument
+  list" below.
 - "an implementation of a trait method cannot add `requires`": a generic
   caller sees only the trait's signature and could not be asked to establish
   more.
 
-## `From<E>`: one impl for each type converted from
+## One impl for each type and argument list
+
+```
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+
+impl Holds<U64> for P:
+    ...
+impl Holds<Bool> for P:
+    ...
+```
+
+A type implements a trait with type parameters once for each list of arguments. Which impl
+a call means is read from the trait's arguments, never found by trying impls:
+
+- `p.hold(true)` and `Holds.hold(&p, true)`: the argument's type is the trait's argument. A
+  bare number is a `U64` where nothing else says, so `p.hold(1)` is `Holds<U64>`; with no
+  such impl it is refused, naming the impls the type has
+  ("`P` does not implement `Holds<U64>`; it implements `Holds<U8>` and `Holds<Bool>`").
+- `P.make(3)`, a method without a receiver: the same, with `Self` given as `P`.
+- Through a bound `T: Holds<U64>`: the bound's arguments.
+
+A type with one impl of the trait is called as before: the call is to that impl's method,
+and the caller relies on its contract, any `ensures` the impl adds included. With several
+impls of the trait (an impl for every type counts), the call is the trait's own method: the
+caller shows the trait's `requires` and relies on the trait's `ensures` only, as generic code
+does, and an `ensures` one impl adds is not seen. Adding a second impl can therefore take a
+fact from callers of the first; state what callers need in the trait. A trait without
+type parameters is implemented once, and its methods are `Type.method`. Two traits with a
+method of one name are still not both implemented by one type.
+
+Two impls of one trait overlap when some type and argument list fits both headers, and the
+one declared second is refused: "this impl of `Holds` overlaps another". Only the headers
+are compared (the type, with its own parameters standing for any type, and the trait's
+arguments), never the bounds, and no impl is chosen over another as more specific. So
+`impl<T> Holds<T> for Pair<T>` and `impl<T> Holds<U64> for Pair<T>` overlap at `Pair<U64>`,
+and an impl for every type overlaps a type's own impl with arguments both can have. An alias
+is the type it names.
+
+Each impl's methods are functions of their own, `Type.method#n`, a name no source spells
+(`src/compiler/methods.rs`); the impl is found by its trait and type, and then by its
+arguments being the ones asked for (`Impls::select`). A message, a proof failure, `wasm-caps`
+and a trap's report name such a method with its impl, `Limit.clamp (impl Clamp<Bool> for
+Limit)` (`diagnostic::source_spelling`, `Plan::instance_name`); the machine-read check and
+measure reports keep the compiler's own names, as they do for closures and private types.
+
+The suspension check reads the trait's arguments too (`src/compiler/effects.rs`): of two
+impls where one may pause, a `nosuspend` bound or block refuses the call whose arguments
+name that one and takes the other (`effects/impl-arguments*.wy`). Where an argument is
+still a type parameter of the function the call is in, the call may do what any of the
+type's impls of the trait may. `wasm-caps` reads no arguments: a trait call on a type
+reaches every impl of that trait the type has (`traits/impl-arguments-caps.wy`).
+
+An impl is used where its file is in reach, each impl by its own file: a file that imports
+one of a type's two impls calls that one and is refused the other
+(`traits/impl-files-*.wy`).
 
 `From` is the language's trait, `pub trait From<E>: fn from(value: E) -> Self`, in every
-program that names it. It is the one trait a type implements more than once: once for each
-`E`, each impl a function of its own found by the two types. `?` calls the impl that makes
-the function's error type of the error it met ([wasm-results.md](wasm-results.md)),
-`Type.from(value)` calls the one that takes the value's type, a bound `F: From<E>` is met
-by it, and generic code calls it as `F.from(value)` ("Methods without a receiver" below),
-or as `From.from(value)` where the result's type is `F`.
+program that names it, and is implemented this way: once for each `E`. `?` calls the impl
+that makes the function's error type of the error it met ([wasm-results.md](wasm-results.md)),
+`Type.from(value)` the one that takes the value's type, and generic code `F.from(value)`
+under `F: From<E>`, or `From.from(value)` where the result's type is `F`. The compiler
+knows `From` for `?` alone, and refuses `impl<T> From<T> for T`: "every type is made of
+itself already".
 
-- "`F` already has a conversion from `E`: a type takes one `impl From<E>` for each `E`": two
-  impls for the same two types, an alias being the type it names.
-- "every type is made of itself already": `impl<T> From<T> for T`.
-- "`F` has no `impl From<E>`": `F.from(value)` with a value none of `F`'s impls takes.
-- "two impls say how a `F` is made of a `E`": an impl with type parameters of its own and
-  another both fit the two types.
+Fixtures: `traits/impl-arguments*.wy`, `traits/impl-files-*.wy`, `traits/second-impl-*.wy`,
+`traits/contract-impl-arguments.wy`, `hashmap/text-key-both-impls.wy`, `try/from-two.wy`;
+refused: `traits/impl-overlap*.refused.wy`, `traits/blanket-overlap.refused.wy`,
+`traits/impl-own-parameters-blanket.refused.wy`, `traits/impl-arguments-literal.refused.wy`,
+`traits/impl-arguments-two-traits.refused.wy`, `try/from-duplicate.refused.wy`,
+`try/from-missing.refused.wy`.
 
-(`tests/fixtures/try/from-two.wy`, `try/from-duplicate.refused.wy`,
-`try/from-missing.refused.wy`.)
+## Associated types
+
+```
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+
+impl Seq for Count:
+    type Item = U64
+    fn first(self: &Count) -> U64:
+        return self.from
+
+fn head<I: Seq>(seq: &I) -> I.Item:
+    return seq.first()
+
+fn sum<I: Seq<Item = U64>>(a: &I, b: &I) -> U64:
+    return a.first() + b.first()
+```
+
+A trait declares a type each impl gives: `type Item` for a copied value, `type Item: Any`
+for one that may be an owner. It is admitted as a type parameter of that kind is, and never
+a capability, a reference, or a value that holds a reference (a view). The impl is checked
+for every type it could give: under `type Item`, a type that names an `Any` parameter of the
+impl is refused (`type Item = Pair<T>` with `T: Any`), as a concrete owner is. What an
+impl's parameter is given is admitted again where each instance is made, so `type Item = T`
+with a view for `T` is refused at the call that needs the `Item`. An impl gives each exactly once, `type Item = Type`, and may
+name its own parameters and their associated types (`impl<I: Seq> Seq for Skip<I>: type
+Item = I.Item`). The type is `Self.Item` in the trait and its impls, and `I.Item` on a type
+parameter bound by the trait.
+
+- In generic code `I.Item` is opaque: it is itself and nothing else, and has no methods.
+- A bound may bind it, after the trait's arguments: `I: Seq<Item = U64>`, or `<T: Eq, I:
+  Seq<Item = T>>` to give it a name with bounds of its own, or `B: Seq<Item = A.Item>`.
+  Then it is that type, and a call must give an `I` whose impl says so.
+- Knowing `I` gives `I.Item`, at a call and in each instance. The item's type never says
+  what `I` is: `fn pick<I: Seq>(item: I.Item)` called with a number leaves `I` open.
+- With two bounds that each declare an `Item`, `I.Item` is refused; bind it in the bound
+  meant and use that name.
+
+An associated type is a type parameter no source spells, after the written ones:
+`head<I, I.Item>`, and `Seq.first<Self, Self.Item>`. A bound that binds it puts the bound
+type in its place instead. Each function and impl lists what its parameters' bounds give
+(`projections`); a call fills them in from the impl of the type the parameter was given
+(`project_into` in `src/compiler/check/inference.rs`, `Impls::project`), and an instance has
+only concrete types, as for any type parameter.
+
+Refusals:
+
+- "an impl of `Seq` gives its associated type `Item`: write `type Item = Type` in the
+  impl"; "`Seq` has no associated type `Other`"; "an impl gives each associated type once".
+- "`Vec<U64>` is not copied, and `Source` declares `type Out`, a copied value: declare it
+  `type Out: Any` in the trait to give an owner".
+- "a capability, or a value that holds one, is not an associated type"; "an associated type
+  is a stored value, never a reference or a value that holds one".
+- "`Flags` gives `Bool` as its `Item`, and a `U64` is asked for here": a bound's binding.
+- "this is a `I.Item`, an associated type, which has no methods here".
+- "`I.Item` is the associated type of two of `I`'s bounds".
+- "`I.Other` names no associated type".
+- "an associated type has no type parameters of its own"; "an associated type has no
+  default"; "a trait has no associated constants".
+
+Not taken: associated constants, associated types with parameters, defaults, and a bound on
+an associated type other than `Any`. A declared type's parameters take no bounds, so a
+record field is not an `I.Item`; it is a parameter of the record (`Skip<I>` above holds an
+`I`).
+
+A trait method's contract may be stated beside an associated type, in the vocabulary
+contracts have (numbers, the result, argument-free pure methods of `self`): `fn rank(self:
+&Self, item: Self.Item) -> U64: ensures result <= self.len()` is proved by each impl with
+its own `Item` (`traits/contract-associated-type.wy`). A clause does not yet read a value
+of `Self.Item` itself, since a pure method in a clause takes only its receiver.
+
+Fixtures: `traits/associated-type*.wy`, `traits/associated-constant.refused.wy`,
+`traits/contract-associated-type*.wy`.
 
 ## Methods without a receiver: `T.zero()`
 
@@ -115,7 +246,7 @@ A local variable or an imported file of the name `T` comes first, as elsewhere.
 
 A method name belongs to its type, so two traits with a method of the same
 name cannot both be implemented by one type. No default methods, no
-associated types, no trait objects. `==` and `!=` on values that are not numbers or Bools go through `Eq.eq`; no
+trait objects. `==` and `!=` on values that are not numbers or Bools go through `Eq.eq`; no
 other operator goes through a trait. A trait
 method's contract speaks of its numbers, its result and pure methods of `self` ("Contracts on
 trait methods" below).
@@ -180,8 +311,8 @@ made (`tests/fixtures/hashmap/text-key.wy`). `U64`, `I64` and `String` are
 of the same bytes. A program's own key type needs `impl Equivalent<Key> for Key`
 beside its `Eq`, since there are no blanket impls.
 
-Limits: a type implements a given trait once, whatever the arguments. Nothing checks that
-an `Equivalent` hashes as the key, or that `eq` is an equivalence.
+Limits: nothing checks that an `Equivalent` hashes as the key, or that `eq` is an
+equivalence.
 
 ### An impl with type parameters of its own
 
@@ -207,9 +338,9 @@ Fixtures: `traits/impl-own-parameters.wy`, `traits/impl-own-parameters-bound.wy`
 `closures/callable-generic.wy`; refused: `traits/impl-own-parameters-other.refused.wy`,
 `traits/impl-own-parameters-unmet.refused.wy`, `closures/callable-generic-shape.refused.wy`,
 `closures/callable-generic-bound.refused.wy`,
-`closures/callable-generic-lent-result.refused.wy`. A trait that has an impl for every type
-still takes no impl with type parameters of its own
-(`traits/impl-own-parameters-blanket.refused.wy`).
+`closures/callable-generic-lent-result.refused.wy`. Beside an impl for every type, an impl
+with type parameters of its own is taken where the two do not overlap
+(`traits/impl-own-parameters-blanket.refused.wy` overlaps).
 
 Trusted, as the rest of the trait rules: the checker's bound check, which is
 tested on both sides, not proved. The bound's text is read back as a type
@@ -228,9 +359,9 @@ meets the parameter's bounds. The library uses it so that any `Eq` key is
 equivalent to keys of its own type, as hashbrown does; a program's key type now
 needs only `Hash` and `Eq`.
 
-- A trait has at most one such impl.
-- A type that would have the trait from it cannot also implement it directly
-  with the same arguments: one impl per type and trait.
+- A type's own impl beside it, or a second impl for every type, is refused
+  where the two overlap ("One impl for each type and argument list" above):
+  `Text` has `Equivalent<Text>` from it and `Equivalent<String>` of its own.
 - Its methods are generic functions under a name no source can spell. A call on
   a value of a concrete type, or through a bound naming the trait, reaches them
   when the type has no impl of its own.

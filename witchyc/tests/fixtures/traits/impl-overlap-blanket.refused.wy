@@ -1,0 +1,14 @@
+// Refused: `P` has `Holds<U64>` from the impl for every type, whose header alone is compared.
+import console
+trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+type P:
+    base: U64
+impl<X> Holds<U64> for X:
+    fn hold(self: &X, value: U64) -> U64:
+        return 1
+impl Holds<U64> for P:
+    fn hold(self: &P, value: U64) -> U64:
+        return 2
+fn main(console: Console<Write>):
+    console.print_int(1)

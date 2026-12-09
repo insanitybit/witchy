@@ -1,1 +1,1 @@
-`AppError` already has a conversion from `U64`
+this impl of `From` overlaps another

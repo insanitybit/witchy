@@ -1,0 +1,6 @@
+// A trait with a type parameter and a type, for impls written in other files.
+pub trait Holds<T>:
+    fn hold(self: &Self, value: T) -> U64
+
+pub type Held:
+    base: U64

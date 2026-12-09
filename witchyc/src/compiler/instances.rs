@@ -8,14 +8,21 @@ pub(super) struct Definition {pub name:String,pub checked_nodes:usize,pub checks
 #[derive(Clone, Debug)]
 pub(super) struct Instance {pub definition:FunctionId,pub arguments:Vec<Ty>,pub function:Function}
 pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instance>,pub types:Types,pub main:u32,pub constant_limits:Vec<Ty>,
+    /// Per method of an impl of a trait with type parameters (`Limit.clamp#1`): the impl's header.
+    pub headers:std::collections::BTreeMap<String,String>,
     /// Bodies nothing reaches: not emitted, but held to the limits their types decide (concrete.rs).
     pub unreached:Vec<Instance>}
 impl Plan {
     pub(super) fn instance_name(&self, instance: &Instance) -> String {
-        let name = self.definitions[instance.definition.0 as usize].name.split('@').next().unwrap_or("").replace('#', "");
+        // A method of one of a type's impls of a trait: named with the impl, not its number.
+        let written = &self.definitions[instance.definition.0 as usize].name;
+        let (written, header) = match self.headers.get(written) { Some(header) => (written.rsplit_once('#').map_or(written.as_str(), |(method, _)| method), format!(" ({header})")), 
+            // A closure's, which is one impl: its method as written.
+            None => (match written.rsplit_once('#') { Some((method, number)) if method.contains('.') && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => method, _ => written.as_str() }, String::new()) };
+        let name = written.split('@').next().unwrap_or("").replace('#', "");
         let args: Vec<_> = instance.arguments.iter().filter_map(|t| self.types.type_name(*t).ok())
             .map(|name| name.split('@').next().unwrap_or("").to_string()).collect();
-        if args.is_empty() { name } else { format!("{name}<{}>", args.join(", ")) }
+        if args.is_empty() { format!("{name}{header}") } else { format!("{name}<{}>{header}", args.join(", ")) }
     }
 }
 
@@ -61,7 +68,7 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
     }
 }
 struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
-struct Builder {functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>}
+struct Builder {functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls}
 impl Builder {
     fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
         debug_assert_eq!(self.functions[definition.0 as usize].definition,definition);
@@ -84,6 +91,8 @@ impl Builder {
             // As in check.rs: never the result `R`, the last.
             if parameter.work{self.types.work_argument(*t,any)?;continue;}
             let callable=parameter.name.starts_with("#F")||(call_trait&&at+1<count);
+            // As in check.rs: an associated type.
+            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any)?;continue;}
             let (params,result)=(self.functions[definition.0 as usize].params.clone(),self.functions[definition.0 as usize].result);
             if !callable&&any&&self.types.shared_view(*t)&&!self.types.authority_in(*t,0)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
             if !callable&&any&&self.types.unsized_str(*t)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
@@ -157,21 +166,16 @@ impl Builder {
                 call.args=call.args.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?;
                 call.substitutions=call.substitutions.into_iter().map(|t|self.types.substitute(t,owner,args)).collect::<Result<_>>()?;
                 if self.functions[call.definition.0 as usize].required {
-                    // A trait method: `Self` is known now, so the call is to that type's own method.
+                    // A trait method: `Self` and the trait's arguments are known now, so the call is
+                    // to the method of the impl they name, with that impl's own parameters: the
+                    // type's arguments, and the associated types its bounds give.
+                    let (trait_name,method)=self.functions[call.definition.0 as usize].name.split_once('.').map(|(t,m)|(t.to_string(),m.to_string())).expect("a trait method name");
                     let this=call.substitutions[0];
-                    let method=self.functions[call.definition.0 as usize].name.split_once('.').map(|(_,m)|m.to_string()).expect("a trait method name");
-                    let trait_name=self.functions[call.definition.0 as usize].name.split_once('.').map(|(t,_)|t.to_string()).expect("a trait method name");
-                    // A conversion is the type's `impl From<E>` for this `E`: one function for each.
-                    let own=if trait_name==super::methods::FROM { self.conversion(this,call.substitutions.get(1).copied())? }
-                        else { self.types.impl_owner(this).and_then(|owner|self.by_name.get(&super::methods::name(&owner,&method))).copied() };
-                    // Otherwise the impl for every type that meets its bounds, whose one parameter is `Self`.
-                    let blanket=self.by_name.get(&super::methods::name(&format!("#{trait_name}"),&method)).copied();
-                    let (implementation,substitutions)=match (own,blanket) {
-                        (Some(own),_)=>(own,self.types.impl_arguments(this)),
-                        (None,Some(blanket))=>(blanket,vec![this]),
-                        (None,None)=>return Err(error("a trait method was called on a type with no implementation")),
-                    };
-                    call.substitutions=substitutions;call.definition=implementation;call.contract_site=None;
+                    let inputs=self.impls.inputs(&trait_name).unwrap_or(0);
+                    let arguments=call.substitutions.get(1..1+inputs).ok_or_else(||error("a trait method was called with too few type arguments"))?;
+                    let Some((found,given))=self.impls.select(&mut self.types,&trait_name,this,arguments,None,0)? else { return Err(error("a trait method was called on a type with no implementation")) };
+                    let implementation=*self.by_name.get(&found.method(&method)).ok_or_else(||error("a trait method was called on a type with no implementation"))?;
+                    call.substitutions=given;call.definition=implementation;call.contract_site=None;
                 }
                 let instance=self.register(call.definition,call.substitutions.clone())?;call.instance=Some(instance);self.expand(instance)?;Value::Call(call)
             },
@@ -182,17 +186,6 @@ impl Builder {
             // must say how its types are made concrete (a catch-all once skipped slices).
             leaf @ (Value::StaticStr(_)|Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_))=>leaf,
         };Ok(e)
-    }
-    /// The function of `this`'s `impl From<E>` that takes a `from`.
-    fn conversion(&mut self,this:Ty,from:Option<Ty>)->Result<Option<FunctionId>>{
-        let (Some(prefix),Some(from))=(self.types.nominal(this).map(super::methods::conversions),from) else { return Ok(None) };
-        let arguments=self.types.arguments(this);
-        let candidates:Vec<FunctionId>=self.by_name.range::<str,_>((std::ops::Bound::Included(prefix.as_str()),std::ops::Bound::Unbounded)).take_while(|(name,_)|name.starts_with(&prefix)).map(|(_,d)|*d).collect();
-        for d in candidates {
-            let Some(&taken)=self.functions[d.0 as usize].params.first() else { continue };
-            if self.types.substitute(taken,d,&arguments)?==from { return Ok(Some(d)); }
-        }
-        Ok(None)
     }
     fn block(&mut self,body:Vec<Stmt>,owner:FunctionId,args:&[Ty])->Result<Vec<Stmt>>{body.into_iter().map(|s|Ok(match s{
         Stmt::Set(id,e)=>Stmt::Set(id,self.expr(e,owner,args)?),Stmt::StorePlace(p,op,e)=>Stmt::StorePlace(self.place(p,owner,args)?,op,self.expr(e,owner,args)?),
@@ -211,10 +204,11 @@ pub(super) fn prepare(mut p:Program)->Result<Plan>{
 }
 pub(super) fn plan(mut p:Program)->Result<Plan>{
     constraints(&mut p.functions,&mut p.types)?;
-    let definitions=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
+    let trait_methods:Vec<String>=p.functions.iter().filter(|f|f.required).map(|f|f.name.clone()).collect();
+    let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name};
+    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
@@ -232,5 +226,11 @@ pub(super) fn plan(mut p:Program)->Result<Plan>{
     }))?;
     let unreached=b.pending.split_off(reached).into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
     let instances=b.pending.into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
-    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached})
+    // Closures are named by where they are written, as before.
+    let mut headers=std::collections::BTreeMap::new();
+    for found in b.impls.all().filter(|i|i.number.is_some()&&!i.owner.starts_with("Closure#")) {
+        let required=format!("{}.",found.trait_name);
+        for name in &trait_methods { if let Some(method)=name.strip_prefix(&required) { headers.insert(found.method(method),found.header.clone()); } }
+    }
+    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers})
 }

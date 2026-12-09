@@ -1,0 +1,14 @@
+// Refused: the impl gives a type the trait does not declare.
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+type Count:
+    from: U64
+impl Seq for Count:
+    type Item = U64
+    type Other = Bool
+    fn first(self: &Count) -> U64:
+        return self.from
+fn main(console: Console<Write>):
+    console.print_int(1)

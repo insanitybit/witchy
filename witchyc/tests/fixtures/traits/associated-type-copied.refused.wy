@@ -1,0 +1,14 @@
+// Refused: `type Out` is a copied value, and a `Vec` is an owner.
+import console
+import vec
+trait Source:
+    type Out
+    fn take(self: &Self) -> Self.Out
+type Maker:
+    size: U64
+impl Source for Maker:
+    type Out = Vec<U64>
+    fn take(self: &Maker) -> Vec<U64>:
+        return Vec.new()
+fn main(console: Console<Write>):
+    console.print_int(1)
