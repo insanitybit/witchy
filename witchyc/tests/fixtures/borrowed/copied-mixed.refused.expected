@@ -1,0 +1,1 @@
+a value that owns something as well as holding a reference is moved, not copied: it is a type argument for a type parameter declared `Any + Borrowed`

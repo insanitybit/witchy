@@ -1,0 +1,30 @@
+// Refused: a value of a `Borrowed` type parameter is bound once. Assigning it another could
+// give it a borrow the checker counted for the first.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn swap_in<T: Borrowed>(a: T, b: T) -> T:
+    let mut held = a
+    held = b
+    return held
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let p = swap_in(Peek(&numbers, 0), Peek(&numbers, 1))
+    console.print_int(p.at)
+    numbers.close()

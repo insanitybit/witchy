@@ -1,0 +1,54 @@
+// Generic code lends a value of its `Borrowed` type parameter with `&mut` and hands the
+// reference on; the caller's view is changed in its fields that hold no reference.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn bump<T: Borrowed + Step>(x: &mut T) -> U64:
+    match x.step():
+        Ok(v):
+            return v
+        Err(e):
+            return 0
+
+fn twice<T: Borrowed + Step>(x: &mut T) -> U64:
+    return bump(x) + bump(x)
+
+fn read<T: Borrowed>(x: &T) -> T:
+    return *x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut p = Peek(&numbers, 0)
+    console.print_int(twice(&mut p))
+    console.print_int(p.at)
+    let q = read(&p)
+    console.print_int(q.at)
+    numbers.close()

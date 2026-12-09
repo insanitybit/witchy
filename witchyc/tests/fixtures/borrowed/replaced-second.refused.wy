@@ -1,0 +1,34 @@
+// Refused: a second generic function, not declared `Borrowed`, could replace the value, so
+// the first cannot hand its `&mut T` to it.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn set<U>(slot: &mut U, value: U):
+    *slot = value
+
+fn put<T: Borrowed>(slot: &mut T, value: T):
+    set(slot, value)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut other = filled(&allocator, 5)
+    let mut p = Peek(&numbers, 0)
+    put(&mut p, Peek(&other, 0))
+    other.close()
+    console.print_int(p.at)
+    numbers.close()

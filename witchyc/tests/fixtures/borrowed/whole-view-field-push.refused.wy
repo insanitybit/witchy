@@ -1,0 +1,39 @@
+// Refused: a view lent whole (`&both`) is not changed through a field while that loan lives.
+import console
+import vec
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+// Owns `own`, borrows `seen` (deviation 3: may be behind `&`).
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+fn filled(allocator: &Allocator, n: U64, value: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, value)
+    return items
+
+fn inner(b: &Both) -> Peek:
+    return Peek(&b.own, 0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 3, 1)
+    let mut both = Both(&numbers, filled(&allocator, 3, 40))
+    let p = inner(&both)
+    let items = p.items
+    match items.at(0):
+        Ok(n):
+            for i in 0..64:
+                let _ = both.own.push_mut(&allocator, 4)
+            let other = filled(&allocator, 3, 7777)
+            console.print_int(*n)
+            other.close()
+        Err(e):
+            console.print_int(0)
+    let Both(seen, own) = both
+    own.close()
+    numbers.close()

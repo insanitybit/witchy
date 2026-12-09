@@ -1,4 +1,5 @@
-// Refused: generic code given a view behind `&mut` could replace it whole.
+// Refused at the call: generic code given a view behind `&mut` could replace it whole, and
+// `T` is not declared `Borrowed`.
 type Point:
     x: U64
 type Seen:

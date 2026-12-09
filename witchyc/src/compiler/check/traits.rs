@@ -97,6 +97,10 @@ impl Checker<'_> {
             let own = (!arguments.is_empty() && !own.is_empty()).then(|| format!("; it implements {}", own.iter().map(|own|
                 format!("`{name}<{}>`", own.iter().map(|t| shown(*t)).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(" and ")));
             let hint = own.unwrap_or(hint);
+            // A closure that moves a value it captured (an owner, a view, a value of a type
+            // parameter) is work to run once.
+            let once = name.starts_with("WitchyFn") && this.layouts.nominal(ty).is_some_and(|n| n.starts_with("Closure#") && this.method_named(n, "call_once").is_some());
+            let hint = if once { ": it takes over a value it names, so it is run once; pass it where `once fn` is asked for (`F: Borrowed + Any + once fn(...) -> R` when it holds a reference)".to_string() } else { hint };
             error(format!("`{written}` does not implement `{wanted}`{whose}{hint}"))
         };
         // A brand is one an opening made, or this function's own parameter bounded `Brand` or
@@ -111,6 +115,8 @@ impl Checker<'_> {
             let text = if matches!(ty, Ty::Param { .. }) { format!("`{shown}` is not a brand: a type parameter is one when it is declared `{shown}: Brand`") } else { format!("`{shown}` is not a brand: a brand is made by an opening, `brand value as name:`") };
             return Err(error(text));
         }
+        // A kind, not a trait: a type argument is held to it where the call is checked.
+        if name == "Borrowed" { return Ok(()); }
         if let Ty::Param { owner, index } = ty {
             if owner != self.definition { return Err(refuse(self)); }
             let (definition, generics) = (self.definition, self.generics.clone());
@@ -126,7 +132,14 @@ impl Checker<'_> {
         // The impl's own bounds, each asked of the type's argument for that parameter; a bound's
         // arguments may name the impl's parameters (`X: Extract<C>`), which are those arguments.
         // An impl for every type asks its bounds of the type itself.
-        for (argument, bounds) in given.clone().into_iter().zip(&found.bounds) {
+        for (index, (argument, bounds)) in given.clone().into_iter().zip(&found.bounds).enumerate() {
+            // A reference, or a value that holds one, is given to the impl's type parameter as
+            // to a function's: its methods were checked for the kinds it declares.
+            if matches!(argument, Ty::Borrow { .. }) || self.layouts.lends(argument) {
+                let (any, borrowed) = (found.any.get(index).copied().unwrap_or(false), borrowed_bound(bounds));
+                let admitted = if found.parameters.get(index).is_some_and(|name| name.contains('.')) { self.layouts.associated_argument(argument, any, borrowed) } else { self.layouts.function_argument(argument, any, borrowed) };
+                admitted.map_err(|refusal| error(format!("{} (a type parameter of `{}`)", refusal.message, found.header)))?;
+            }
             for bound in bounds {
                 let wanted = self.bound_arguments(bound, IMPL, &found.parameters, Some(&given))?;
                 self.satisfies(argument, crate::compiler::methods::bound_name(bound), &wanted)?;

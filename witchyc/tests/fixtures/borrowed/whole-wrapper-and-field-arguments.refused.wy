@@ -1,0 +1,56 @@
+// Refused: one call is not given a record that holds a view (`&w`) and a field of it `&mut`.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+fn seen(x: &Wrap<Peek>, y: &mut U64) -> U64:
+    requires x.tag < 100
+    ensures result == 0
+    let before = x.tag
+    *y = before + 1
+    return x.tag - before
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = filled(&allocator, 5)
+    let mut w = Wrap(Peek(&numbers, 0), 3)
+    console.print_int(seen(&w, &mut w.tag))
+    numbers.close()

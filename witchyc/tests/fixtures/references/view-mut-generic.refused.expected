@@ -1,1 +1,1 @@
-a value that holds a reference is not given to generic code behind `&mut`
+is a type argument only for a type parameter declared `Borrowed`

@@ -1,0 +1,24 @@
+// Refused: a reference to a parameter of a `Borrowed` type points into this call's frame.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn bad<T: Borrowed>(x: T) -> &T:
+    return &x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

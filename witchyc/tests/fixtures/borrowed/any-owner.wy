@@ -1,0 +1,101 @@
+// `Any + Borrowed`: the same generic code takes a view, an owner, and a record that owns one
+// thing and borrows another. The value is moved, as an owner is, and ended once.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Count:
+    left: Vec<U64>
+    at: U64
+
+impl Step for Count:
+    fn step(self: &mut Count) -> Result<U64, ()>:
+        match self.left.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+// Owns `own`, borrows `seen`.
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    at: U64
+
+impl Step for Both:
+    fn step(self: &mut Both) -> Result<U64, ()>:
+        let seen = self.seen
+        match seen.at(self.at):
+            Ok(n):
+                match self.own.at(self.at):
+                    Ok(m):
+                        self.at += 1
+                        return Ok(*n + *m)
+                    Err(e):
+                        return Err(())
+            Err(e):
+                return Err(())
+
+trait Finish:
+    fn finish(self: Self)
+
+impl Finish for Peek:
+    fn finish(self: Peek):
+        return
+
+impl Finish for Count:
+    fn finish(self: Count):
+        let Count(left, at) = self
+        left.close()
+
+impl Finish for Both:
+    fn finish(self: Both):
+        let Both(seen, own, at) = self
+        own.close()
+
+fn total<I: Any + Borrowed + Step + Finish>(source: I) -> U64:
+    let mut held = source
+    let mut sum: U64 = 0
+    while true:
+        match held.step():
+            Ok(n):
+                sum += n
+            Err(done):
+                break
+    held.finish()
+    return sum
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(total(Peek(&numbers, 0)))
+    console.print_int(total(Count(filled(&allocator, 3), 0)))
+    console.print_int(total(Both(&numbers, filled(&allocator, 3), 0)))
+    numbers.close()

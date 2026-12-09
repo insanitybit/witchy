@@ -89,14 +89,13 @@ impl Builder {
             let any=matches!(parameter.family,ParameterFamily::AnyStorage);
             // As in check.rs: a function type's parameter, or `Self` of a call trait's `call`.
             // As in check.rs: never the result `R`, the last.
-            if parameter.work{self.types.work_argument(*t,any)?;continue;}
+            if parameter.work{self.types.work_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
             let callable=parameter.name.starts_with("#F")||(call_trait&&at+1<count);
             // As in check.rs: an associated type.
-            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any)?;continue;}
+            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
             let (params,result)=(self.functions[definition.0 as usize].params.clone(),self.functions[definition.0 as usize].result);
-            if !callable&&any&&self.types.shared_view(*t)&&!self.types.authority_in(*t,0)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
             if !callable&&any&&self.types.unsized_str(*t)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
-            if callable{self.types.callable_argument(*t,any)?}else{self.types.function_argument(*t,any)?}
+            if callable{self.types.callable_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}else{self.types.function_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}
         }
         let i=self.pending.len() as u32;self.pending.push(Pending{definition,arguments,body:None,active:false});Ok(i)
     }
@@ -164,6 +163,8 @@ impl Builder {
             Value::Call(mut call)=>{
                 call.result=self.types.substitute(call.result,owner,args)?;
                 call.args=call.args.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?;
+                // A reference given as a type argument here, or a call written in code that is not generic.
+                let gave=args.is_empty()||call.substitutions.iter().any(|t|matches!(t,Ty::Borrow{..}));
                 call.substitutions=call.substitutions.into_iter().map(|t|self.types.substitute(t,owner,args)).collect::<Result<_>>()?;
                 if self.functions[call.definition.0 as usize].required {
                     // A trait method: `Self` and the trait's arguments are known now, so the call is
@@ -177,7 +178,10 @@ impl Builder {
                     let implementation=*self.by_name.get(&found.method(&method)).ok_or_else(||error("a trait method was called on a type with no implementation"))?;
                     call.substitutions=given;call.definition=implementation;call.contract_site=None;
                 }
-                let instance=self.register(call.definition,call.substitutions.clone())?;call.instance=Some(instance);self.expand(instance)?;Value::Call(call)
+                let instance=self.register(call.definition,call.substitutions.clone())?;call.instance=Some(instance);
+                // A body that cannot be made for these type arguments is refused at the call that gave them.
+                self.expand(instance).map_err(|mut refusal|{if gave&&refusal.span==(0..0)&&refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE{refusal.code="W0401";refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal})?;
+                Value::Call(call)
             },
             Value::TryAlloc{allocator,capacity,type_id}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1},
             Value::EmptyAlloc{type_id}=>Value::EmptyAlloc{type_id:self.buffer(type_id-1,owner,args)?+1},

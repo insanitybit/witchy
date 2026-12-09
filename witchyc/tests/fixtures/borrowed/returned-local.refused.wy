@@ -1,0 +1,35 @@
+// Refused: generic code returns no value of a `Borrowed` type parameter that borrows a
+// local of its own.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Make:
+    fn make(v: &Vec<U64>) -> Self
+
+impl Make for Peek:
+    fn make(v: &Vec<U64>) -> Peek:
+        return Peek(v, 0)
+
+fn fresh<T: Borrowed + Make>(allocator: &Allocator) -> T:
+    let mut own = filled(allocator, 2)
+    let made: T = T.make(&own)
+    return made
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let p: Peek = fresh(&allocator)
+    console.print_int(p.at)

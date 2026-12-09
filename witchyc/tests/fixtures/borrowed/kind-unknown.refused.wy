@@ -1,0 +1,10 @@
+// Refused: an associated type's kinds are `Any` and `Borrowed`, each written once.
+import console
+import vec
+
+trait Seq:
+    type Item: Any + Any
+    fn first(self: &Self) -> Self.Item
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

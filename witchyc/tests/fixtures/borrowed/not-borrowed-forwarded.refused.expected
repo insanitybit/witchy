@@ -1,0 +1,1 @@
+`T` may hold a reference, and `Plain` declares `type Out`, a stored value: declare it `type Out: Borrowed` in the trait

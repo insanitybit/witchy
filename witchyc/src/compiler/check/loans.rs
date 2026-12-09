@@ -69,9 +69,12 @@ impl Checker<'_> {
         if id >= FIELD_LOAN && let Some((local, path)) = self.paths.get((id - FIELD_LOAN) as usize) { (*local, path.as_slice()) } else { (id, &[]) }
     }
     /// Whether two loans may reach the same memory: one local, and one path begins the other.
+    /// A loan on a whole view's storage (`&v`, `VIEW_ITSELF`) reaches every part of it: a
+    /// field lent `&mut` beside it would change what the reference reads, and a view may own
+    /// a container whose storage a `&mut` to it moves.
     pub(super) fn overlaps(&self, a: u32, b: u32) -> bool {
         let ((la, pa), (lb, pb)) = (self.decode(a), self.decode(b));
-        la == lb && (pa.starts_with(pb) || pb.starts_with(pa))
+        la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF))
     }
     /// What borrowing `place` lends: the field path through an owned local, or through a
     /// parameter that is a reference, when there is one (`&p.left` beside `&mut p.right`),

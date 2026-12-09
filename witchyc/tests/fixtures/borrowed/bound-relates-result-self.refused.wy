@@ -1,0 +1,36 @@
+// Refused: a trait `Conv<B, A>` on `Self` can make an `&A` of a `&B`: the argument stays lent.
+import console
+import vec
+
+type Own:
+    v: Vec<U64>
+    zero: U64
+
+type K:
+    k: U64
+
+trait Conv<B, A>:
+    fn conv(self: Self, from: &B) -> &A
+
+impl Conv<Own, U64> for K:
+    fn conv(self: K, from: &Own) -> &U64:
+        match from.v.at(0):
+            Ok(n):
+                return n
+            Err(e):
+                return &from.zero
+
+fn filled(allocator: &Allocator, n: U64, value: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, value)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let o = Own(filled(&allocator, 3, 40), 0)
+    let r: &U64 = Conv.conv(K(1), &o)
+    let Own(v, z) = o
+    v.close()
+    let other = filled(&allocator, 3, 7777)
+    console.print_int(*r)
+    other.close()

@@ -266,7 +266,8 @@ cells[0].count += 10
 ```
 
 A returned view keeps its backing storage lent. A function can specify the
-origin of a loan for a particular result variant with `borrows Ok from left`.
+origin of a loan for a particular result variant with `borrows Ok from left`,
+or for the whole result with `borrows from left`.
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
@@ -485,7 +486,7 @@ and the [Wasmtime host](wasm-production-build.md).
 |---|---|
 | Numeric widths, checked conversions, bitwise operations, signed numbers, and F64 | [Numbers](#values), [bits](wasm-bits.md), [signed](wasm-signed.md), [F64](wasm-f64.md) |
 | Constants, literal defaults, argument labels, and caller-site defaults | [Constants](wasm-constants.md), [functions](wasm-functions.md), [package tests](#package-tests) |
-| Generic functions and records, `Any`, trait bounds, `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md) |
+| Generic functions and records, the kinds `Any` and `Borrowed`, trait bounds, `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md) |
 | Methods, equality, ordering, and operator dispatch | [Methods](wasm-methods.md), [traits and operators](wasm-traits.md#operators) |
 | Nominal records, aliases, tuples, structural records, sums, and anonymous unions | [Data types](#records-sums-and-tuples), [sums](wasm-sums.md), [anonymous unions](wasm-unions.md) |
 | Target-dependent branches with `static if` | [Target selection](wasm-derive.md#target-selection-in-ordinary-code) |

@@ -1,0 +1,40 @@
+// Refused: an associated type declared `Borrowed` is given a view, and a type parameter
+// bound to it (`Seq<Item = T>`) that is not declared `Borrowed` takes none.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Seq:
+    type Item: Borrowed
+    fn first(self: &Self) -> Self.Item
+
+type Holder:
+    v: &Vec<U64>
+
+impl Seq for Holder:
+    type Item = Peek
+    fn first(self: &Holder) -> Peek:
+        return Peek(self.v, 2)
+
+fn head<T, S: Borrowed + Seq<Item = T>>(s: S) -> U64:
+    let all: [T; 2] = [s.first(), s.first()]
+    return 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(head(Holder(&numbers)))
+    numbers.close()

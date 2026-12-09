@@ -1,0 +1,1 @@
+a record field is no `Option` or `Result` (a sum) that holds a reference

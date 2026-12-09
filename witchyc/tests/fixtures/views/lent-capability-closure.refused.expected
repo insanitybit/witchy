@@ -1,1 +1,1 @@
-is passed by value, not lent through
+a capability, or a value that holds one, is not a type argument

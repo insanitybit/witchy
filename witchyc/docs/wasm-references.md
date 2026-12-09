@@ -144,8 +144,9 @@ The rules, beyond those for `&T`:
 - A function with a contract holds no `&mut` reference as a value, except in
   what a function proved about a Buffer returns. Its proof reads the body in
   order and would not know which value a later write changes.
-- Type parameters are not instantiated with references, so generic code that
-  copies a `T` cannot copy one.
+- A type parameter takes a `&` reference only where it is declared `Borrowed`
+  ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed)), and a
+  `&mut` reference never, so generic code that copies a `T` cannot copy one.
 
 `memory.mut(&mut buffer, index)` is the checked source: `Result<&mut T, U64>`,
 `Err` when the index is out of range or the cell is empty. It is the same
@@ -349,39 +350,82 @@ match groups.get(&name):                // HashMap<String, U64>
 for entry in &map:                      // `next(&map, &mut cursor)` returns `&Entry`
 ```
 
-After a call whose result holds a reference, a reference argument stays lent
-only if the result could point into it. That is decided from the function's
-signature as it is written, with two facts:
+A call whose result holds a reference keeps every argument lent while the
+result is in use. A reference argument is free when the call returns only
+where it is certain that no reference in the result points into it
+(`src/compiler/check/calls/named.rs`). There are three ways to be certain:
+
+1. **A clause leaves it out.** The function has `borrows` clauses for every
+   variant of its result that holds a reference (or one `borrows from`), and
+   none names the parameter (the next section). The body is held to its clauses.
+2. **By the types given at the call**, when they name no type parameter. A
+   reference to an `A` points only into a value that holds an `A`, whatever
+   the function does: `through(&holder, &n)` with a `&Vec<U64>` result leaves
+   `n: U64` free (`borrowed/release-as-given.wy`,
+   `release-as-given-held.refused.wy`).
+3. **By the signature as it is written**, its type parameters taken as types
+   unlike every other, when the function has no way into a value of one and
+   no type parameter in its result holds a reference. `fn get(map:
+   &HashMap<K, V>, key: &K) -> Result<&V, U64>` cannot make a `&V` of a `&K`,
+   so the key is free even in a `HashMap<U64, U64>`.
+
+In 2 and 3 the two types are compared by shape, with two facts:
 
 - a `&mut` in the result comes only from a `&mut` parameter (the section "What
-  a `&mut` result keeps lent" above);
+  a `&mut` result keeps lent" above); a `&mut X` in the result also reaches
+  whatever `X` borrows, so a `&mut Peek` keeps what the `Peek` borrows
+  (`borrowed/mut-to-view-result*.refused.wy`);
 - a reference to an `A` points only into a parameter whose type can hold an
-  `A`: the type itself, or a field, a variant's value, or an array or buffer
-  element of it, at any depth (`can_hold` in `src/compiler/semantic_types.rs`).
+  `A`: the type itself, or a field, a variant's value, an array or buffer
+  element, or a type argument of it, at any depth (`can_hold` in
+  `src/compiler/semantic_types.rs`). A type argument counts whether or not a
+  field shows it (`borrowed/release-type-argument-held.refused.wy`).
 
-The signature's own type parameters are judged as the function sees them:
-opaque. `fn get(map: &HashMap<K, V>, key: &K) -> Result<&V, U64>` cannot turn
-a `&K` into a `&V`, because inside `get` they are different types whatever
-they stand for at a call, so the key is free even in a `HashMap<U64, U64>`.
-The one way a function reaches inside a value of a type parameter is a trait
-method. A trait's signature names `Self`, fixed types and the trait's own type
-arguments, so a parameter of type `&T` is taken to be able to yield a reference
-to any type that mentions no type parameter other than `T` and those `T`'s
-bounds give as type arguments, and theirs in turn: with `B: Leak<A>`, a `&B`
-can yield an `&A`, and with `B: Wrap<C>` and `C: Leak<A>` it can too, in two
-calls (`points-trait.refused.wy`, `trait-argument-loan.refused.wy`,
-`trait-argument-chain.refused.wy`). Until
-2026-11-16 the rule forgot the bounds' arguments, which traits had gained the
-day before; an adversarial review found a program that freed a `Vec<String>`
-while a reference from `sneak(&bag)` still pointed into it. `HashMap.get` keeps
-its precision: `Q: Equivalent<K>` can yield a `&K`, never a `&V`, so the key is
-free while the value is used (`hashmap/key-released.wy`).
+**A way in.** Way 3 is for a function to which its type parameters are only
+names. It is not used when the function is a trait's method as the trait
+declares it (its `Self` is whatever implements the trait), nor when any bound
+in the signature, on any type parameter, is of a trait one of whose methods
+gives back a reference or a value of a type the trait does not fix: `Self`, a
+type argument of the trait, an associated type. Such a method takes and gives
+whatever its impl says, so with `C: Conv<B, A>` a `&B` may become an `&A`, and
+with `S: Seq` a `&S` may become an `&S.Item`. A call trait (`F: fn(&K) -> &V`)
+is a way in. A trait all of whose methods give back a value of a fixed type
+that holds no reference (`Hash`, `Eq`, `Discard`) is not, and neither are the
+kinds `Any`, `Borrowed`, `Brand` and `Fresh`. This is why `HashMap.get` still
+frees its key (`hashmap/key-released.wy`).
 
-The same test decides which signatures are allowed. A function that returns a
-`&` could not take any `&mut`; now it may take a `&mut` the result cannot
-point into, which is what lets `next` take its cursor
-(`points-cursor.wy`; `points-cursor-same.refused.wy` is the signature that is
-still refused).
+Way 3 is also not used when a type parameter in the result is declared
+`Borrowed`, or is given a type that holds a reference at this call: such a
+value may hold a reference to anything the function was lent.
+
+The body of a function is held to way 3: a `return` whose value borrows from a
+parameter that a caller has free is refused
+(`borrowed/release-body-held.refused.wy`). So way 3 does not rest on an
+argument about what generic code can do; each body is checked against it.
+
+Until 2026-12-09 the rule tried to be exact about bounds: it followed the type
+arguments of the lent parameter's own bounds, and no others. It was wrong three
+times. A bound on another parameter related the two
+(`borrowed/bound-relates-result-*.refused.wy`), an associated type was not
+counted as reachable from the parameter it belongs to
+(`borrowed/associated-result-*.refused.wy`), and `T.make(r)` made a view from a
+reference it was given (`borrowed/release-made-held.refused.wy`). Each ran to a
+use after free. The rule above replaces it: any bound that could relate two
+types turns way 3 off for the whole function. The fixtures of the old rule
+still hold (`points-trait.refused.wy`, `trait-argument-loan.refused.wy`,
+`trait-argument-chain.refused.wy`).
+
+A function that returns a `&` may take a `&mut` parameter. Where the result
+could point into it, by the ways above, the caller keeps that argument lent,
+uniquely, while the result is in use (`points-cursor-same.refused.wy`,
+`borrowed/mut-beside-result.wy`); a cursor the result cannot point into is free
+when the call returns (`points-cursor.wy`). The body may return a `&` into what
+a `&mut` parameter points at only under a clause that names the parameter
+(`borrowed/mut-reborrowed-shared.refused.wy`). A trait's `fn next(self: &mut
+Self) -> Option<Self.Item>` with `type Item: Borrowed` follows from this: the
+receiver is lent uniquely while an item is in use and is free after the item's
+last use (`borrowed/next-item.wy`, `next-item-held.refused.wy`,
+`next-item-two.refused.wy`, `next-item-source.refused.wy`).
 
 ## Where a variant borrows from
 
@@ -426,6 +470,20 @@ A result bound with `let` and matched later is split the same way, when the matc
 name's last use (`borrows-let.wy`); a name used again after the match keeps every loan until
 then (`borrows-let-later.refused.wy`, `borrows-mut-source-let.refused.wy`).
 
+`borrows from p, q` with no variant speaks of the whole result, whatever its type: every
+reference it holds borrows only from those parameters (`borrowed/borrows-whole.wy`,
+`borrows-whole-held.refused.wy`, `borrows-whole-lie.refused.wy`). It is the function's one
+clause. A sequence that owns its items says `borrows Some from self` on `next(self: &mut
+Self)` (`borrowed/next-item-own.wy`, `next-item-own-held.refused.wy`).
+
+A clause may speak of a variant, or a whole result, that holds a value of a type
+parameter declared `Borrowed`: such a value is followed in the body as a view is, so the
+function is held to the clause (`borrowed/borrows-whole-generic.wy`,
+`borrows-variant-generic.wy`, and the `-lie` and `-held` fixtures beside them). A
+parameter a clause leaves out is free when the call returns, a view given by value too;
+with no clause every view given by value stays lent (`borrowed/by-value-kept.refused.wy`).
+A type parameter without that kind holds no reference, so its variant borrows from nothing.
+
 A function may forward another's result, `return choose(left, right, flag)`: each variant's
 loans are judged against its own clause for that variant (`borrows-forward.wy`,
 `borrows-forward-swapped.refused.wy`). A result bound to a local and returned is still held
@@ -446,8 +504,8 @@ change to any of them is seen to matter:
   buffer elements. A new kind of container type has to be added to
   `can_hold`, `references` and `lends` together.
 
-Arguments that are not references (a view passed by value) are not judged and
-stay lent as before. Fixtures: `tests/fixtures/references/points-*.wy` and
+Arguments that are not references (a view passed by value) are not judged by
+type: they stay lent unless a clause leaves them out. Fixtures: `tests/fixtures/references/points-*.wy` and
 `tests/fixtures/hashmap/walk*.wy`. Tested, not proved.
 
 ## Loans on alternative paths

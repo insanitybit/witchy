@@ -72,7 +72,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                 return Ok(GroupedHashMap(input, controls, indexed))
 
 impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
-    pub fn get<Q: Any + Hash + Equivalent<K>>(map: &GroupedHashMap<K, V>, key: &Q) -> Result<&V, U64>:
+    pub fn get<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &GroupedHashMap<K, V>, key: &Q) -> Result<&V, U64>:
         if !(*map).indexed:
             return (*map).table.get(key)
         let capacity = (*map).table.capacity()

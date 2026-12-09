@@ -1,0 +1,54 @@
+// Refused: what the named argument borrows stays lent.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+fn pick<T: Borrowed>(a: T, b: T) -> T:
+    borrows from a
+    return a
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut other = filled(&allocator, 5)
+    let p = pick(Peek(&numbers, 1), Peek(&other, 2))
+    numbers.close()
+    console.print_int(look(p))
+    other.close()

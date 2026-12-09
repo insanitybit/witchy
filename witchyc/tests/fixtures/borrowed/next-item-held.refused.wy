@@ -1,0 +1,71 @@
+// Refused: the receiver of `next` is not touched while the item it gave is in use.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+trait Walk:
+    type Item: Borrowed
+    fn next(self: &mut Self) -> Option<Self.Item>
+type Cells:
+    v: &Vec<U64>
+    at: U64
+impl Walk for Cells:
+    type Item = &U64
+    fn next(self: &mut Cells) -> Option<&U64>:
+        let v = self.v
+        match v.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Some(n)
+            Err(e):
+                return None
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut c = Cells(&numbers, 3)
+    let first = c.next()
+    c.at = 0
+    match first:
+        Some(n):
+            console.print_int(*n)
+        None:
+            console.print_int(0)
+    numbers.close()

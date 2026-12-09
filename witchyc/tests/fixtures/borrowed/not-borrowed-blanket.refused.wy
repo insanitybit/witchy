@@ -1,0 +1,39 @@
+// Refused: an impl for every type, whose parameter is not declared `Borrowed`, is no impl
+// for a view: called as a method, and asked for by a bound.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Twice:
+    fn twice(self: Self) -> U64
+
+impl<T> Twice for T:
+    fn twice(self: T) -> U64:
+        let all: [T; 2] = [self, self]
+        return 2
+
+fn use_it<X: Borrowed + Twice>(x: X) -> U64:
+    return x.twice()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(use_it(Peek(&numbers, 0)))
+    numbers.close()

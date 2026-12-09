@@ -1054,13 +1054,19 @@ impl Parser {
                 if self.keyword("type") {
                     let name = self.name()?;
                     if matches!(self.token().kind, Kind::Symbol("<")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no type parameters of its own")); }
-                    let any = if self.symbol(":") {
-                        if !self.keyword("Any") { return Err(Diagnostic::new("W0100", method_span, "an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for an owner too")); }
-                        true
-                    } else { false };
+                    // Its kinds, as a type parameter's: `Any`, `Borrowed`, or both.
+                    let (mut any, mut borrowed) = (false, false);
+                    if self.symbol(":") {
+                        loop {
+                            let kind = if self.keyword("Any") { &mut any } else if self.keyword("Borrowed") { &mut borrowed }
+                                else { return Err(Diagnostic::new("W0100", method_span, "an associated type is declared `type Name`, for a copied value, `type Name: Any`, for an owner too, or `type Name: Borrowed`, for a reference or a value that holds one (`Any + Borrowed` for all of them)")); };
+                            if std::mem::replace(kind, true) { return Err(Diagnostic::new("W0100", method_span, "an associated type names each of its kinds once")); }
+                            if !self.symbol("+") { break; }
+                        }
+                    }
                     if matches!(self.token().kind, Kind::Symbol("=")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no default: each impl gives it, `type Name = Type`")); }
                     self.expect(Kind::Newline)?;
-                    outputs.push(AssociatedType { name, any, span: method_span });
+                    outputs.push(AssociatedType { name, any, borrowed, span: method_span });
                     continue;
                 }
                 if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {
@@ -1639,8 +1645,9 @@ impl Parser {
             loop {
                 if parser.keyword("borrows") {
                     let span = parser.token().span.clone();
-                    let variant = parser.name()?;
-                    if !parser.keyword("from") { return Err(parser.error("`borrows Variant from parameter`")); }
+                    // `borrows from x`: the whole result, whatever its type.
+                    let variant = if matches!(&parser.token().kind, Kind::Name(name) if name == "from") && !matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(name) if name == "from") { WHOLE.to_string() } else { parser.name()? };
+                    if !parser.keyword("from") { return Err(parser.error("`borrows Variant from parameter`, or `borrows from parameter` for the whole result")); }
                     let mut from = vec![parser.name()?];
                     while parser.eat(&Kind::Symbol(",")) { from.push(parser.name()?); }
                     parser.expect(Kind::Newline)?;
@@ -2335,6 +2342,8 @@ impl Parser {
 
 /// The variant name under which a `keeps` clause is carried among a function's `borrows`.
 pub(crate) const KEEPS: &str = "#keeps";
+/// The variant of a `borrows from x` clause, which speaks of the whole result.
+pub(crate) const WHOLE: &str = "#whole";
 fn a_borrows(variant: String, from: Vec<String>, span: std::ops::Range<usize>) -> Borrows { Borrows { variant, from, span } }
 
 /// A match whose arms have guards, as matches without: a guarded arm runs its body when the guard

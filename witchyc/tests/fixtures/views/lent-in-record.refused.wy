@@ -1,4 +1,4 @@
-// Refused: inside a record the view is not held only behind `&`.
+// Refused: a record that holds a view is a view, and `T` is not declared `Borrowed`.
 import console
 import span
 import string

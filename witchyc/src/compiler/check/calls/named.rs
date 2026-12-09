@@ -127,16 +127,36 @@ impl Checker<'_> {
             self.carried.extend(unique);
             self.release(&shared);
         }
-        // The same for each reference argument the result's references cannot point
-        // into, by type: `map.get(&key)` keeps the map and not the key when no part of
-        // a key can be the value, and a `&mut` cursor is free once `next` has returned.
+        // A result that holds a reference keeps every argument lent. A reference argument
+        // is free again only where it is certain the result cannot point into it: a
+        // `borrows` clause leaves its parameter out, or no reference in the result can
+        // point into it by type (`map.get(&key)` keeps the map and not the key; a `&mut`
+        // cursor is free once `next` has returned). By type is judged twice, and either
+        // answer frees the argument:
+        // - on the types given at this call, when they name no type parameter: whatever
+        //   the function is, a reference to an `A` points only into a value that holds one;
+        // - on the signature as written, its type parameters unlike every other type, when
+        //   the function has no way into a value of one (`Signature::way_in`) and no type
+        //   parameter in its result holds a reference here.
         if self.layouts.lends(result) {
-            // Judged on the signature as it is written: the function's own type
-            // parameters are opaque to it, whatever they stand for at this call.
-            for (taken, parameter) in borrowed.iter().zip(&sig.params) {
-                let open = |t: Ty| open_parameter(t, sig.definition, &sig.generics, &sig.bounds);
-                let index = borrowed.iter().position(|other| std::ptr::eq(other, taken)).expect("an argument");
-                if !matches!(parameter, Ty::Borrow { .. }) || (self.layouts.may_lend_to(*parameter, sig.result, &open) && named_by_borrows(&sig.borrows, index)) { continue; }
+            // A type parameter given a type that holds a reference at this call (a
+            // `Borrowed` one) may hold one into any argument.
+            let held = self.layouts.parameters_of(sig.result).into_iter().any(|t| self.layouts.borrowed_parameter(t)
+                || matches!(t, Ty::Param { owner, index } if owner == sig.definition && substitutions.get(index as usize).is_some_and(|given| self.layouts.lends(*given))));
+            // A clause is the function's word about type parameters declared `Borrowed`. One
+            // given a type that holds a reference without that kind is no part of it.
+            let unsaid = self.layouts.parameters_of(sig.result).into_iter().any(|t| !self.layouts.borrowed_parameter(t)
+                && matches!(t, Ty::Param { owner, index } if owner == sig.definition && substitutions.get(index as usize).is_some_and(|given| self.layouts.lends(*given))));
+            let as_written = !sig.way_in && !held;
+            let as_given = self.layouts.concrete(result);
+            for (index, (taken, parameter)) in borrowed.iter().zip(&sig.params).enumerate() {
+                // What a clause leaves out is free, a view given by value too: the function
+                // is held to its clauses. Otherwise only a reference is judged by type.
+                let reference = matches!(parameter, Ty::Borrow { .. });
+                let free = (!unsaid && !named_by_borrows(&sig.borrows, index))
+                    || (reference && as_written && !self.layouts.may_lend_to(*parameter, sig.result))
+                    || (reference && as_given && self.layouts.concrete(params[index]) && !self.layouts.may_lend_to(params[index], result));
+                if !free { continue; }
                 for root in taken {
                     if let Some(at) = self.carried[mark..].iter().position(|kept| kept == root) {
                         self.carried.remove(mark + at);
@@ -150,7 +170,8 @@ impl Checker<'_> {
         // points only past the references `v` holds, whose loans it keeps: so `v`'s
         // storage is free again. A `Span` from `Words.next(&words, ...)` is part of the
         // String `words` points into, never of `words`, and may be returned.
-        if self.layouts.lends(result) {
+        // A value of a `Borrowed` type parameter may be a reference to that storage itself.
+        if self.layouts.lends(result) && !self.layouts.holds_borrowed_parameter(result) {
             let pointees = self.layouts.references(result);
             for arg in &args {
                 let (Ty::Borrow { mutable: false, pointee }, Value::Address(place)) = (arg.ty, &arg.kind) else { continue };
@@ -168,7 +189,7 @@ impl Checker<'_> {
         // What each variant of the result may carry: the loans taken by the arguments its
         // clause names. A loan no argument took (none should be) stays with every variant.
         self.split = None;
-        if !sig.borrows.is_empty() {
+        if !sig.borrows.is_empty() && self.layouts.sum(result).is_some() {
             let kept = self.carried[mark..].to_vec();
             let parts = sig.borrows.iter().map(|from| kept.iter().copied().filter(|root| match from {
                 None => true,
@@ -177,6 +198,6 @@ impl Checker<'_> {
             self.split = Some((call_span.clone(), sig.definition, kept, parts));
         }
         let contract_site=if sig.contracted {let site=self.contract_sites;self.contract_sites+=1;self.call_spans.push((call_span.start,call_span.end));Some(site)}else{None};
-        Ok((result, Value::Call(InstanceCall { definition:sig.definition, instance:None, contract_site, substitutions, args, result })))
+        Ok((result, Value::Call(InstanceCall { definition:sig.definition, instance:None, contract_site, substitutions, args, result, at: (call_span.start as u32, call_span.end as u32) })))
     }
 }

@@ -94,21 +94,27 @@ fn check_bodies(
             },
         };
         let mut outputs = Vec::with_capacity(i.outputs.len());
-        for (name, given, any) in &i.outputs {
+        for (name, given, any, borrowed) in &i.outputs {
             let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
-            // An associated type admits what a type parameter of its kind does, less views:
-            // `type Item` a copied value, `type Item: Any` an owner too; never a capability or
-            // a value that holds a reference. Read here for every type the impl could give:
-            // one that names an `Any` parameter of the impl may be an owner, and the rest of
-            // it is read with a number for each parameter. What a parameter is given is
-            // admitted again where each instance is made (`associated_argument`).
+            // An associated type admits what a type parameter of its kinds does: `type Item`
+            // a copied value, `type Item: Any` an owner too, `type Item: Borrowed` a reference
+            // or a value that holds one; never a capability. Read here for every type the
+            // impl could give: one that names an `Any` parameter of the impl may be an owner,
+            // one that names a `Borrowed` parameter may hold a reference, and the rest of it
+            // is read with a number for each parameter (a `&str` for a `Borrowed` one). What a
+            // parameter is given is admitted again where each instance is made
+            // (`associated_argument`).
             let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
             let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
             let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
             if may_own && !any { return Err(copied()); }
-            let numbers = vec![Ty::U64; i.parameters.len().max(1)];
+            let lent = |index: usize| i.bounds.get(index).is_some_and(|bounds| super::borrowed_bound(bounds));
+            let may_borrow = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if lent(index as usize)));
+            if may_borrow && !borrowed { return Err(placed(error(format!("`{}` may hold a reference, and `{}` declares `type {name}`, a stored value: declare it `type {name}: Borrowed` in the trait to give a reference or a value that holds one", given.render(), shown(&i.trait_name))))); }
+            let text = layouts.str_borrow();
+            let numbers = (0..i.parameters.len().max(1)).map(|index| if lent(index) { text } else { Ty::U64 }).collect::<Vec<_>>();
             let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
-            if let Err(refusal) = layouts.associated_argument(read, *any) {
+            if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
                 return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
                     else { placed(error(format!("`{}` as `{name}`: {}", given.render(), refusal.message))) });
             }
@@ -167,7 +173,7 @@ fn check_bodies(
     for declaration in &program.declarations {
         let a::Declaration::Function(f) = declaration else { continue; };
         // Placed at the function, naming the bound (it had no place: a library's was found nowhere).
-        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh")) {
+        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "Borrowed")) {
             let shown = crate::compiler::methods::bound_name(bound).split('@').next().unwrap_or(bound);
             return Err(Diagnostic::new("W0401", f.span.clone(), format!("a type parameter bound names a declared trait or `Any`: `{shown}` in `{}` is not a trait this program has", f.name.split('@').next().unwrap_or(&f.name))));
         }
@@ -261,6 +267,7 @@ fn check_bodies(
         let mut one = || -> Result<()> {
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
+            let own_freed = sig.freed(&layouts);
             let mut checker = Checker {
                 test_edges: &program.test_edges, assertion_result,
                 signatures: &signatures,
@@ -333,6 +340,7 @@ fn check_bodies(
                 returned_payload_at: None,
                 local_parts: BTreeMap::new(),
                 own_borrows: sig.borrows.clone(),
+                own_freed,
                 own_keeps: sig.keeps.clone(),
                 scope_kept: Vec::new(),
                 kept_sink: false,

@@ -1,0 +1,27 @@
+// Refused: inside a closure the type parameter is `Borrowed` as it is outside.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn outer<T: Borrowed>(x: T) -> U64:
+    let f = fn(n: U64) -> U64:
+        let all: Vec<T> = Vec.new()
+        return n
+    return f(1)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

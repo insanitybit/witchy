@@ -1,0 +1,69 @@
+// Refused: what such work borrows stays lent while the work is held.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+fn keep<F: Borrowed + Any + once fn(U64) -> U64>(f: F) -> F:
+    return f
+trait Mk:
+    fn mk(v: &Vec<U64>) -> Self
+impl Mk for Peek:
+    fn mk(v: &Vec<U64>) -> Peek:
+        return Peek(v, 0)
+fn bad<T: Borrowed + Mk + Step>(allocator: &Allocator, w: T) -> U64:
+    let local: Vec<U64> = filled(allocator, 3)
+    let x: T = T.mk(&local)
+    let f = fn(n: U64) -> U64:
+        let mut y = x
+        match y.step():
+            Ok(v):
+                return v + n
+            Err(e):
+                return n
+    let g = keep(f)
+    local.close()
+    let n = g(1)
+    return n
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = filled(&allocator, 5)
+    console.print_int(bad(&allocator, Peek(&numbers, 0)))
+    numbers.close()

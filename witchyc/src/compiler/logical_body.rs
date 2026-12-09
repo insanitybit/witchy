@@ -195,7 +195,7 @@ pub(super) fn traps_covered(body: &[Stmt], sites: &BTreeSet<usize>) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct FunctionId(pub u32);
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct InstanceCall {
     pub definition: FunctionId,
     pub instance: Option<u32>,
@@ -203,6 +203,15 @@ pub(super) struct InstanceCall {
     pub substitutions: Vec<Ty>,
     pub args: Vec<Expr>,
     pub result: Ty,
+    /// Where the call is written: for a refusal's line only (instances.rs).
+    pub at: (u32, u32),
+}
+/// Without `at`: two calls that are one call written twice show alike.
+impl std::fmt::Debug for InstanceCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstanceCall").field("definition", &self.definition).field("instance", &self.instance).field("contract_site", &self.contract_site)
+            .field("substitutions", &self.substitutions).field("args", &self.args).field("result", &self.result).finish()
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LogicalLocal {

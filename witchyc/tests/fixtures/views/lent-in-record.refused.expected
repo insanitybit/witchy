@@ -1,1 +1,1 @@
-is passed by value, not lent through
+is a type argument only for a type parameter declared `Borrowed`

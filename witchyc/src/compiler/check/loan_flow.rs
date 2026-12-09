@@ -77,7 +77,11 @@ impl Checker<'_> {
             let id = self.decode(*root).0;
             if id < self.parameters && !allowed.contains(&(id as usize)) {
                 let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
+                // One list for every variant that holds a reference: `borrows from x`, or the same said of each.
+                let mut lists = self.own_borrows.iter().flatten().filter(|from| !from.is_empty());
+                let uniform = lists.next().is_some_and(|first| lists.all(|other| other == first)) && self.own_borrows.iter().all(Option::is_some);
                 let message = if built { format!("this returns a reference that borrows from `{name}`, which the function's `borrows` clause for this variant does not name") }
+                    else if uniform { format!("this returns a value that borrows from `{name}`, which the function's `borrows` clause does not name") }
                     else { format!("this returns a value that borrows from `{name}` and is not built here, so it could be any variant: write the variant at the `return` (`return Ok(...)`), or name `{name}` in every `borrows` clause") };
                 return Err(error(message));
             }

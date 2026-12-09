@@ -6,6 +6,11 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 /// What a record over the size limit is told: what a slot is and what to do instead.
 pub(super) const SLOTS: &str = "this type would hold more than 32 numbers, the most a record, or an array of records or arrays, may hold (aggregate exceeds 32 scalar slots: a slot is one number, so an array field counts once per element and a record field once per number inside it); keep a long array in a variable of its own (an array of numbers alone may have 256 elements) or in a `Vec`, beside the record and not in it";
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0403", 0..0, message) }
+/// What a reference, or a value that holds one, is told where the type parameter does not admit it.
+/// No type is `&&T`: said where a generic body is made for a type argument that is a reference,
+/// and shown at the call that gave it (instances.rs).
+pub(super) const REFERENCE_TO_REFERENCE: &str = "generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`; a `gen fn` lends each parameter it keeps to its steps), and the type given for that parameter is itself a reference, which nothing points at: give a record that holds the reference";
+pub(super) const NOT_BORROWED: &str = "a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), is a type argument only for a type parameter declared `Borrowed`: write `T: Borrowed`, or `T: Any + Borrowed` where it may own something too";
 /// `message`, saying which type: these refusals have no place in the source of their own.
 /// Edits from one name to another.
 fn edits(a: &str, b: &str) -> usize {
@@ -101,6 +106,9 @@ pub(super) struct Types {
     aliases: BTreeMap<String,(Vec<String>,a::Type)>,
     /// Function type parameters declared `T: Any`: not assumed Copy or droppable.
     any: BTreeSet<(u32,u32)>,
+    /// Function type parameters declared `T: Borrowed`: a value of one may hold references, and
+    /// is treated where the function is checked as a record that holds one is.
+    borrowed: BTreeSet<(u32,u32)>,
     /// Each brand an opening made (`brand roads.nodes() as nodes:`), with the name of what was
     /// opened, for messages (docs/design-brands.md).
     brands: Vec<(Ty, String)>,
@@ -506,12 +514,12 @@ impl Types {
             T::Shared(inner) => { let inner=self.materialize(inner,params)?;
                 // A shared reference to a shared view keeps the view's loans while in use
                 // (docs/design-references-to-views.md, step 1).
-                if self.lends(inner) && !self.shared_view(inner) { return Err(error("a reference points at a storable value, not at a value that holds a reference")); }
+                if self.lends(inner) && !self.view(inner) { return Err(error("a reference points at a storable value, not at a value that holds a reference")); }
                 Ok(Ty::Borrow{mutable:false,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference points at a storable value, not at another reference"))?}) },
             T::Unique(inner) => { let inner=self.materialize(inner,params)?;
                 // `&mut` to a shared view: its scalar fields may change, never its references
                 // (docs/design-references-to-views.md, step 2; check.rs refuses those writes).
-                if self.lends(inner) && !self.shared_view(inner) { return Err(error("a reference points at a storable value, not at a value that holds a reference")); }
+                if self.lends(inner) && !self.view(inner) { return Err(error("a reference points at a storable value, not at a value that holds a reference")); }
                 if matches!(inner,Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)) && inner!=Ty::Host(super::host::Host::Task) { return Err(error("mutable Console/Allocator/Dir/File references are unsupported")); }
                 Ok(Ty::Borrow{mutable:true,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference points at a storable value, not at another reference"))?}) }
             T::Union(variants) => { let variants=variants.iter().map(|(n,t)| Ok((n.clone(),self.materialize(t,params)?))).collect::<Result<Vec<_>>>()?; self.union(variants) },
@@ -528,7 +536,7 @@ impl Types {
         if fields.iter().any(|(_,t)| matches!(t, Ty::Borrow{pointee,..} if self.lends(pointee.ty()))) {
             return Err(error("a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view"));
         }
-        for (_,t) in &fields { if !(matches!(t,Ty::Borrow{mutable:false,..}) || (matches!(t,Ty::Aggregate(_)) && self.lends(*t) && !self.lends_unique(*t))) { self.storable(*t)?; } }
+        for (_,t) in &fields { if !(matches!(t,Ty::Borrow{mutable:false,..}) || self.view(*t)) { self.storable(*t)?; } }
         let same=|a:&Aggregate| a.origin.is_none() && matches!(a.kind,Kind::Record(_)) && a.fields.len()==fields.len() && a.fields.iter().zip(&fields).all(|(f,(n,t))| f.name==*n && f.ty==*t);
         if let Some(id)=self.aggregates.iter().position(same) { return Ok(Ty::Aggregate(id as u32)); }
         let properties=self.combine(fields.iter().map(|(_,t)|*t)); let concrete=fields.iter().all(|(_,t)|self.concrete(*t));
@@ -671,16 +679,11 @@ impl Types {
         }
         out
     }
-    /// Whether, inside a function, a reference to a `part` can point into a value of type
-    /// `whole`, both as the function's signature writes them. It can when `whole` is a `part`
-    /// or has one as a field, a variant's value, or an array or buffer element, at any depth.
-    /// A part of `whole` whose type is a type parameter is opaque to the function, which can
-    /// reach inside it only through a trait method. A trait's signature names `Self`, fixed
-    /// types and the trait's own type arguments, so such a part may yield a reference to any
-    /// `part` that mentions no type parameter but that one and those its bounds give their
-    /// traits as type arguments (`open`): with `B: Leak<A>`, `leak` can hand out an `&A`.
-    pub fn can_hold(&self, whole: Ty, part: Ty, open: &dyn Fn(Ty) -> Vec<Ty>) -> bool {
-        let named = self.parameters_of(part);
+    /// Whether a reference to a `part` can point into a value of type `whole`. It can when
+    /// `whole` is a `part` or has one as a field, a variant's value, or an array or buffer
+    /// element, at any depth. A type parameter is itself and nothing else: asked only where
+    /// the function has no way into a value of one (check/calls/named.rs).
+    pub fn can_hold(&self, whole: Ty, part: Ty) -> bool {
         let mut pending = vec![whole];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -688,9 +691,10 @@ impl Types {
             seen.push(t);
             if self.same_inside(t, part, 0) { return true; }
             match t {
-                Ty::Param { .. } => { let reached = open(t); if named.iter().all(|parameter| *parameter == t || reached.contains(parameter)) { return true; } },
-                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                // A type argument too, whether or not a field shows it: a handle's `Shared<T>`
+                // holds its `T` where no field says so.
+                Ty::Sum(i) => { pending.extend(self.sums[i as usize].arms.iter().copied()); pending.extend(self.sums[i as usize].origin.iter().flat_map(|(_, given)| given.iter().copied())); },
+                Ty::Aggregate(i) => { pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)); pending.extend(self.aggregates[i as usize].origin.iter().flat_map(|(_, given)| given.iter().copied())); },
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 // A reference field reaches what it points at: a view lent by `&` lends what it
                 // borrows (docs/design-references-to-views.md).
@@ -760,25 +764,51 @@ impl Types {
     pub fn unreachable_scalar_fields(&self, pointee: Ty, result: Ty) -> Vec<usize> {
         let Some(record) = self.get(pointee) else { return Vec::new() };
         if !matches!(record.kind, Kind::Record(_)) { return Vec::new(); }
+        // A `Borrowed` type parameter in the result may point anywhere.
+        if self.holds_borrowed_parameter(result) { return Vec::new(); }
         let parts = self.references(result);
         if parts.iter().any(|(_, part)| self.same_inside(pointee, *part, 0)) { return Vec::new(); }
         record.fields.iter().enumerate()
             .filter(|(_, field)| matches!(field.ty, Ty::Unsigned(_) | Ty::I64 | Ty::Bool) && !parts.iter().any(|(_, part)| self.same_inside(field.ty, *part, 0)))
             .map(|(ordinal, _)| ordinal).collect()
     }
-    /// Whether a reference in a function's result can point into what one of its reference
-    /// parameters borrows, both types as the signature writes them. A `&mut` comes only from
-    /// a `&mut`; a reference to an `A` points only into a value that can hold an `A`. A
+    /// Whether a reference in `result` can point into what the reference `parameter` borrows,
+    /// by the shape of the two types alone. A `&mut` comes only from a `&mut`; a reference to
+    /// an `A` points only into a value that can hold an `A`. A type parameter is a type
+    /// unlike every other: the caller says when that is so (check/calls/named.rs). A
     /// parameter that is not a reference is not judged here.
-    /// `open`: for a type parameter, the type parameters its bounds name as type arguments.
-    pub fn may_lend_to(&self, parameter: Ty, result: Ty, open: &dyn Fn(Ty) -> Vec<Ty>) -> bool {
+    pub fn may_lend_to(&self, parameter: Ty, result: Ty) -> bool {
         let Ty::Borrow { mutable, pointee } = parameter else { return true };
-        self.references(result).into_iter().any(|(unique, part)| (mutable || !unique) && self.can_hold(pointee.ty(), part, open))
+        self.references(result).into_iter().any(|(unique, part)| (mutable || !unique) && self.can_hold(pointee.ty(), part))
     }
-    /// Whether a value of this type is, or holds, a `&` reference.
+    /// Whether `t` is a type parameter declared `Borrowed`.
+    pub fn borrowed_parameter(&self, t: Ty) -> bool { matches!(t, Ty::Param { owner, index } if self.borrowed.contains(&(owner.0, index))) }
+    /// Whether a value of this type is, or holds, a value of a `Borrowed` type parameter: what
+    /// it borrows is not known from the type, so it may point anywhere.
+    pub fn holds_borrowed_parameter(&self, t: Ty) -> bool {
+        if self.borrowed.is_empty() { return false; }
+        match t { Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::Borrow { .. } | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        let mut pending = vec![t];
+        let mut seen = Vec::new();
+        while let Some(t) = pending.pop() {
+            if seen.contains(&t) { continue; }
+            seen.push(t);
+            match t {
+                Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
+                Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
+                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                _ => {}
+            }
+        }
+        false
+    }
+    /// Whether a value of this type is, or holds, a `&` reference, or a `&mut` to a value
+    /// that holds one: a `&mut Peek` reaches what the `Peek` borrows.
     pub fn lends_shared(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { mutable, .. } => return !mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        match t { Ty::Borrow { mutable: false, .. } => return true, Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Borrow { .. } | Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -786,6 +816,9 @@ impl Types {
             seen.push(t);
             match t {
                 Ty::Borrow { mutable: false, .. } => return true,
+                Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
+                // A `Borrowed` type parameter holds `&` references, never `&mut`.
+                Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
@@ -829,14 +862,16 @@ impl Types {
         false
     }
     /// Whether a value of this type is, or holds, a record with a reference field.
+    /// A `Borrowed` type parameter may be such a record.
     pub fn views(&self, t: Ty) -> bool {
-        if !matches!(t, Ty::Sum(_) | Ty::Aggregate(_)) { return false; }
+        if !matches!(t, Ty::Sum(_) | Ty::Aggregate(_)) { return self.borrowed_parameter(t); }
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
             if seen.contains(&t) { continue; }
             seen.push(t);
             match t {
+                Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => { let fields = &self.aggregates[i as usize].fields;
                     if fields.iter().any(|f| matches!(f.ty, Ty::Borrow { .. })) { return true; }
@@ -846,10 +881,11 @@ impl Types {
         }
         false
     }
-    /// Whether a value of this type holds a reference, and so keeps its source lent.
+    /// Whether a value of this type holds a reference, and so keeps its source lent. A value
+    /// of a type parameter declared `Borrowed` may, so it does.
     pub fn lends(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { .. } => return true, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
         // Walk identities, not expanded type names. Recursive owners and shared
         // subgraphs must terminate, and a reference at any depth must be seen.
         let mut pending = vec![t];
@@ -859,6 +895,7 @@ impl Types {
             seen.push(t);
             match t {
                 Ty::Borrow { .. } => return true,
+                Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
@@ -931,6 +968,9 @@ impl Types {
             if self.record_name(ty).is_some_and(|n| n.starts_with("Closure#")) && !self.properties(ty).copy {
                 return Err(error("record/allocation type arguments require non-unit Copy storage without ownership: this closure took over what it captured, so it is called once, by itself (`f(x)`); it cannot be given where a `fn(...)` is expected, which may be called again"));
             }
+            if self.holds_borrowed_parameter(ty) {
+                return Err(error("a value of a `Borrowed` type parameter, or one that holds it, is kept in a local or a record field, not stored: it may hold a reference"));
+            }
             // Name the type, and say what to do instead (most often an element of a Vec of owners:
             // `keys.get(i)` copies one out).
             if !self.properties(ty).copy && !matches!(ty, Ty::Unit | Ty::Borrow { .. }) && let Ok(shown) = self.type_name(ty) {
@@ -944,22 +984,23 @@ impl Types {
     pub fn invariants(&self,t:Ty)->Option<(u32,&[a::Expr])> { let (id,_)=self.get(t)?.origin.as_ref()?;let d=&self.definitions[*id];
         if d.invariants.is_empty(){None}else{Some((d.sealed?,&d.invariants))} }
     pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner.0,index)); }
-    /// A type argument of a generic function. `()` is one too: a function stores nothing by
-    /// itself, and a record or allocation it builds from the argument is checked where it is made.
-    pub fn function_argument(&self, ty: Ty, any: bool) -> Result<()> { self.argument(ty, any, false) }
-    /// What an associated type is given (`type Item = T`, and `I.Item` in each instance): as a
-    /// type argument of its kind, and never a reference or a value that holds one, which a
-    /// plain type parameter may be where it is only lent.
-    pub fn associated_argument(&self, ty: Ty, any: bool) -> Result<()> {
-        if matches!(ty, Ty::Borrow { .. } | Ty::Slice(_)) || self.lends(ty) {
-            return Err(error("an associated type is a stored value, never a reference or a value that holds one (a view such as `Span`): give an owner or a copied value"));
+    pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { self.borrowed.insert((owner.0,index)); }
+    /// A type argument of a generic function, for a type parameter of these kinds. `()` is one
+    /// too: a function stores nothing by itself, and a record or allocation it builds from the
+    /// argument is checked where it is made.
+    pub fn function_argument(&self, ty: Ty, any: bool, borrowed: bool) -> Result<()> { self.argument(ty, any, borrowed, false) }
+    /// What an associated type is given (`type Item = T`, and `I.Item` in each instance): a type
+    /// argument of the kinds the trait declares it with.
+    pub fn associated_argument(&self, ty: Ty, any: bool, borrowed: bool) -> Result<()> {
+        if !borrowed && (matches!(ty, Ty::Borrow { .. } | Ty::Slice(_)) || self.lends(ty)) {
+            return Err(error("this associated type is a stored value, and what it is given is a reference or holds one (a view such as `Span`): give an owner or a copied value, or declare it `type Name: Borrowed` in the trait"));
         }
         if self.authority_in(ty, 0) { return Err(error("a capability, or a value that holds one, is not an associated type: generic code would hold authority its signature does not show")); }
-        self.argument(ty, any, false)
+        self.argument(ty, any, borrowed, false)
     }
     /// Whether a function's type parameter `index` appears only as the whole type of parameters
     /// `&T`, and nowhere in its result. Generic code that holds a `T` only behind a shared
-    /// reference cannot copy, store or return one, so a view may be that `T` (`map.get(&span)`).
+    /// reference cannot copy, store or return one, so `str` itself may be that `T`.
     pub fn only_lent(&self, params: &[Ty], result: Ty, owner: FunctionId, index: u32) -> bool {
         let this = Ty::Param { owner, index };
         // `parameters_in` marks every parameter of `owner` it meets: room for all of them.
@@ -973,34 +1014,64 @@ impl Types {
     /// A type argument for a parameter of a function type (`f: fn(U64) -> U64`, or `Self` of
     /// a call trait's `call`): it may hold authority, which `wasm-caps` follows through the
     /// call's type arguments (docs/design-closure-authority.md).
-    pub fn callable_argument(&self, ty: Ty, any: bool) -> Result<()> { self.argument(ty, any, true) }
+    pub fn callable_argument(&self, ty: Ty, any: bool, borrowed: bool) -> Result<()> { self.argument(ty, any, borrowed, true) }
     /// A type argument for work to run once (`W: WitchyOnce0<()>`): moved in and consumed, so it
-    /// may hold authority and owners; never a reference, which a task could outlive.
+    /// may hold authority and owners; never a reference, which a task could outlive, unless
+    /// the parameter is declared `Borrowed`: then the work is held as a view is, in a local
+    /// until it is run, and is given to no parameter without that kind (a task's).
     /// Without `Any` the parameter is copied like any other, so its argument must be Copy: a
     /// closure that took over an owner or a capability is not (review: `W: WitchyOnce0<()>` ran
     /// one twice).
-    pub fn work_argument(&self, ty: Ty, any: bool) -> Result<()> {
-        if self.shared_view(ty) || matches!(ty, Ty::Borrow { .. }) { return Err(error("work to run once takes over what it needs, so it holds no reference")); }
+    pub fn work_argument(&self, ty: Ty, any: bool, borrowed: bool) -> Result<()> {
+        if self.lends(ty) || matches!(ty, Ty::Borrow { .. }) {
+            if borrowed { return self.callable_argument(ty, any, true); }
+            return Err(error("work to run once takes over what it needs, so it holds no reference: only a parameter declared `Borrowed` (`W: Borrowed + Any + once fn() -> R`) takes work that holds one"));
+        }
         if !any { return self.copy_storage(ty).map_err(|_| error("work that takes over an owner or a capability is given to `W: Any + once fn() -> R`: without `Any` it could be copied and run twice")); }
         self.storable(ty)
     }
-    fn argument(&self, ty: Ty, any: bool, callable: bool) -> Result<()> {
+    fn argument(&self, ty: Ty, any: bool, borrowed: bool, callable: bool) -> Result<()> {
         if ty==Ty::Unit { return Ok(()); }
         // Generic code is given no authority its signature does not show: what `wasm-caps` and
         // `pure fn` read from signatures depends on it.
         // A closure holding a reference (a view) is passed by value only; lending it would need
         // loans two levels deep (adversarial review round 20: the old message pointed nowhere).
-        if callable && self.shared_view(ty) && self.authority_in(ty,0) { return Err(error("a closure that holds a reference to a capability is called where it is made, not passed on yet: capture the capability itself (it is moved in) and lend the closure as `&fn(...)`")); }
-        if any && self.shared_view(ty) { return Err(error("a value that holds a reference (a closure that captured one, a Span) is passed by value, not lent through `&` to a type parameter that may be anything (`T: Any`, `&fn(...)`)")); }
+        if callable && self.view(ty) && self.authority_in(ty,0) { return Err(error("a closure that holds a reference to a capability is called where it is made, not passed on yet: capture the capability itself (it is moved in) and lend the closure as `&fn(...)`")); }
+        if callable && !borrowed && self.lends(ty) && !matches!(ty, Ty::Borrow { .. }) { return Err(error("a value that holds a reference (a closure that captured one, a Span) is passed by value, not lent through `&` to a function parameter (`&fn(...)`)")); }
         if callable && !any && self.authority_in(ty,0) { return Err(error("a closure that holds a capability is lent, not handed over: take it as `&fn(...)` and pass `&closure`")); }
         // A closure's argument may be a shared reference (`fn(&String) -> Bool`): the call
         // gives a result that holds none (closure.rs), so nothing it points at escapes.
         if callable && matches!(ty, Ty::Borrow { .. }) { return Ok(()); }
         if !callable && self.authority_in(ty,0) { return Err(error("a capability, or a value that holds one, is not a type argument: generic code would hold authority its signature does not show")); }
-        if !any && self.shared_view(ty) { return Ok(()); }
-        // Borrowed UTF-8 is a view as a record holding it is: `console.show(text)`, `"${text}"`.
-        if !any && self.str_view(ty) { return Ok(()); }
+        // A reference, or a value that holds one, is a type argument only where the type
+        // parameter says so: the generic code was checked knowing it (docs/wasm-views.md).
+        if matches!(ty, Ty::Borrow { .. }) || self.lends(ty) {
+            // A bare reference where an owner may be: most often a method of `Result<&T, E>`.
+            if !borrowed && any && matches!(ty, Ty::Borrow { .. }) { return self.storable(ty); }
+            if !borrowed { return Err(error(NOT_BORROWED)); }
+            return self.borrowed_argument(ty, any);
+        }
         if any { self.storable(ty) } else { self.copy_storage(ty) }
+    }
+    /// A type argument that is a reference or holds one, for a `Borrowed` type parameter: a
+    /// `&` reference to a value that holds none, a record that holds `&` references (with
+    /// `Any`, one that owns something too), or the caller's own `Borrowed` type parameter.
+    /// Never a `&mut` reference or a value that holds one: generic code copies a value of a
+    /// parameter without `Any`, and a second holder would break the one loan.
+    fn borrowed_argument(&self, ty: Ty, any: bool) -> Result<()> {
+        if self.lends_unique(ty) { return Err(error("a `&mut` reference, or a value that holds one, is not a type argument: a `Borrowed` type parameter takes `&` references and values that hold them")); }
+        match ty {
+            Ty::Borrow { pointee, .. } if self.lends(pointee.ty()) => return Err(error("a reference to a value that holds a reference is not a type argument: pass the value itself")),
+            Ty::Borrow { .. } => return Ok(()),
+            Ty::Aggregate(_) | Ty::Param { .. } => {}
+            _ => return Err(error("a sum that holds a reference (`Option<&T>`, `Result<Span, E>`) is not a type argument: `match` on it and pass what it holds")),
+        }
+        // Without `Any` the generic code copies it, so it owns nothing.
+        if !any && !self.properties(ty).copy {
+            if self.record_name(ty).is_some_and(|n| n.starts_with("Closure#")) { return self.copy_storage(ty); }
+            return Err(error("a value that owns something as well as holding a reference is moved, not copied: it is a type argument for a type parameter declared `Any + Borrowed`"));
+        }
+        Ok(())
     }
     /// A value that can live in an allocation cell or a record field: Copy storage, or one owner.
     /// The element type of a slice type.
@@ -1041,25 +1112,25 @@ impl Types {
     pub fn storable(&self, ty: Ty) -> Result<()> {
         // A reference as `T` (`Result<&Json, U64>.is_err()`, whose `T: Any` is a stored value).
         if matches!(ty,Ty::Borrow{..}|Ty::Slice(_)) {
-            return Err(error("a type argument here is a stored value, and this one is a reference (as in `Result<&T, E>`): `match` on it instead of calling a generic method")); }
+            return Err(error("a type argument here is a stored value, and this one is a reference (as in `Result<&T, E>`): `match` on it instead of calling a generic method (a type parameter declared `Borrowed` takes a reference)")); }
         // A view that holds a reference (`Vec<Span>`).
         if self.lends(ty) {
             return Err(error("this type holds a reference (a view such as `Span`), and a Vec or record stores values: store an owner (a `String`) or the positions instead")); }
         if matches!(ty,Ty::Unit) || !(self.properties(ty).copy || self.supported_linear(ty)) {
             return Err(error("record/allocation type arguments require non-unit storage: Copy values or one owner")); } Ok(())
     }
-    /// A record that holds shared references and no unique one (`Span`): a view, copied
-    /// freely, whose loans the checker follows. It may be a field (`anonymous`), a generic
-    /// record's type argument, and a function's copied type argument; never an allocation element.
-    /// It is copied, so it holds no owner beside its references (found by an automated
-    /// security review: a view beside an allocation would be duplicated by generic code).
-    /// `&str`: borrowed UTF-8, which generic code takes by value as it takes a `Span`.
-    pub fn str_view(&self, t: Ty) -> bool { matches!(t, Ty::Borrow { mutable: false, pointee: super::logical_body::Pointee::Slice(id) } if self.is_str(id)) }
     /// `str` itself, which generic code holds only behind `&` (`map.get(text)` with `Q = str`).
     pub fn unsized_str(&self, t: Ty) -> bool { matches!(t, Ty::Slice(id) if self.is_str(id)) }
-    pub fn shared_view(&self, t: Ty) -> bool { matches!(t, Ty::Aggregate(_)) && self.lends(t) && !self.lends_unique(t) && self.properties(t).copy }
+    /// A record that holds `&` references and no `&mut` one, or a value of a `Borrowed` type
+    /// parameter, which may be such a record: a view. It lives in locals, the checker follows
+    /// its loans, and `&` and `&mut` may point at it; it is never an allocation element.
+    /// One whose other fields are all copied is copied (`Span`); one that owns something
+    /// beside its references is moved as an owner is.
+    pub fn view(&self, t: Ty) -> bool { (matches!(t, Ty::Aggregate(_)) && self.lends(t) && !self.lends_unique(t)) || self.borrowed_parameter(t) }
     fn record(&mut self, id: usize, args: &[Ty]) -> Result<Ty> {
-        for t in args { if !self.shared_view(*t) && !self.str_view(*t) { self.storable(*t)?; } }
+        // A view, or a `&` reference to a stored value, may be a type argument: a field of that
+        // type makes the record a view, and anything with a stored form refuses it below.
+        for t in args { if !self.view(*t) && !matches!(t, Ty::Borrow { mutable: false, pointee } if !self.lends(pointee.ty())) { self.storable(*t)?; } }
         const ITSELF:&str="a record type can contain itself only through indirection: its values have a fixed size";
         if let Some((_,_,ty))=self.instances.iter().find(|(d,a,_)| *d==id && a==args) {
             let Ty::Aggregate(found)=*ty else { unreachable!() };
@@ -1081,6 +1152,11 @@ impl Types {
         // (docs/design-references-to-views.md).
         if fields.iter().any(|f| matches!(f.ty, Ty::Borrow{pointee,..} if self.lends(pointee.ty()))) {
             return Err(error("a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view"));
+        }
+        // A sum that holds a reference lives in a local, where matching it keeps its loans:
+        // said here, where the type is written, for a type parameter declared `Borrowed` too.
+        if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends(f.ty)) {
+            return Err(error("a record field is no `Option` or `Result` (a sum) that holds a reference: stored values cannot contain references, including inside nested sums"));
         }
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
@@ -1458,17 +1534,10 @@ impl Types {
                 if let Some((id,params))=origin {let params=params.into_iter().map(|t|self.sub_inner(t,owner,args,depth+1,visits)).collect::<Result<Vec<_>>>()?;self.declared_sum(id,&params)?}
                 else{let a=self.sub_inner(arms[0],owner,args,depth+1,visits)?;let b=self.sub_inner(arms[1],owner,args,depth+1,visits)?;self.result([a,b])?}},
             Ty::Borrow{mutable,pointee}=>{let t=self.sub_inner(pointee.ty(),owner,args,depth+1,visits)?;
-                // Generic code may assign a whole `T` through `&mut T`; with `T` a view that would
-                // replace its references, so a view is never `T` behind `&mut` (step 2).
-                // Anywhere under it, too: `&mut Box<T>` lets generic code store a new `T` in the
-                // box (adversarial review round 21).
-                if mutable && !self.concrete(pointee.ty()) {
-                    let mut used=vec![false;args.len()]; self.parameters_in(pointee.ty(),owner,&mut used);
-                    if used.iter().zip(args).any(|(u,a)| *u && self.lends(*a)) { return Err(error("a value that holds a reference is not given to generic code behind `&mut`: the code could replace what it points at")); }
-                }
                 // A reference to `()` refers to nothing, and is nothing.
                 if t==Ty::Unit{return Ok(Ty::Unit);}
-                Ty::Borrow{mutable,pointee:super::logical_body::Pointee::from_ty(t).ok_or_else(||error("unsupported substituted pointee"))?}},
+                // Nothing points at a reference: no type is `&&T`.
+                Ty::Borrow{mutable,pointee:super::logical_body::Pointee::from_ty(t).ok_or_else(||error(REFERENCE_TO_REFERENCE))?}},
             _=>t })
     }
     pub fn partial(&mut self,t:Ty,owner:FunctionId,args:&[Option<Ty>])->Result<Option<Ty>> {

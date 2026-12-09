@@ -1,1 +1,1 @@
-borrows only with `&`, not `&mut`, what the reference could point into
+this value is lent: a reference into it is still in use

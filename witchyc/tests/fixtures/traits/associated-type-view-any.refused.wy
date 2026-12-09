@@ -1,4 +1,5 @@
-// Refused: a record that holds a reference is no associated type, `: Any` or not.
+// Refused: a record that holds a reference is no associated type declared `: Any` alone; it
+// is one of an associated type declared `Borrowed`.
 import console
 import string
 import vec

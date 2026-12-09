@@ -1,0 +1,61 @@
+// Refused: the types given are concrete and the result could point into `n`.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+type Holder:
+    items: Vec<U64>
+trait Pick:
+    fn pick(self: &Self, n: &U64) -> &U64
+impl Pick for Holder:
+    fn pick(self: &Holder, n: &U64) -> &U64:
+        return n
+fn through<P: Any + Pick>(p: &P, n: &U64) -> &U64:
+    return p.pick(n)
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut n: U64 = 1
+    let h = Holder(filled(&allocator, 5))
+    let v = through(&h, &n)
+    n += 1
+    console.print_int(*v)
+    let Holder(items) = h
+    items.close()

@@ -1,0 +1,1 @@
+is a type argument only for a type parameter declared `Borrowed`: write `T: Borrowed`, or `T: Any + Borrowed` where it may own something too (here `U`)

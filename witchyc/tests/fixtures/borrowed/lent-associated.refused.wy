@@ -1,0 +1,40 @@
+// Refused: a result that is an associated type declared `Borrowed`, made from a reference
+// parameter, keeps that parameter's argument lent.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Mk:
+    type Out: Borrowed
+    fn mk(self: Self, v: &Vec<U64>) -> Self.Out
+
+type Maker:
+    n: U64
+
+impl Mk for Maker:
+    type Out = Peek
+    fn mk(self: Maker, v: &Vec<U64>) -> Peek:
+        return Peek(v, self.n)
+
+fn pick<M: Mk>(m: M, v: &Vec<U64>) -> M.Out:
+    return m.mk(v)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let p = pick(Maker(1), &numbers)
+    numbers.close()
+    console.print_int(p.at)

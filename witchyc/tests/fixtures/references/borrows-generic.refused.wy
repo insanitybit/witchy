@@ -6,7 +6,7 @@ import string
 type View:
     s: &String
 
-fn choose<T>(x: &String, y: T) -> Result<&String, T>:
+fn choose<T: Borrowed>(x: &String, y: T) -> Result<&String, T>:
     borrows Ok from x
     return Err(y)
 

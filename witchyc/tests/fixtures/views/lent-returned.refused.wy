@@ -1,4 +1,4 @@
-// Refused: generic code that returns its `&T` would hand back a reference to a view.
+// Refused: a view is given to generic code only where its type parameter is declared `Borrowed`.
 import console
 import span
 import string

@@ -220,11 +220,11 @@ fn an_impl_gives_each_associated_type_of_its_trait_once(){
     // For every type the impl could give: one that names an `Any` parameter may be an owner.
     assert!(refused("impl<T: Any> Seq for Pair<T>:\n    type Item = Pair<T>\n    fn first(self: &Pair<T>) -> Pair<T>:\n        return Pair(self.first, self.second)\n").contains("`Pair<T>` is not copied"));
     with("type Wrap<T>:\n    n: U64\n\nimpl<T> Seq for Wrap<T>:\n    type Item = Pair<T>\n    fn first(self: &Wrap<T>) -> Pair<T>:\n        return self.first()\n").unwrap();
-    // Never a reference or a view, whatever it is declared; at the impl, and where an instance gives one.
+    // Never a reference or a view, unless it is declared `Borrowed`; at the impl, and where an instance gives one.
     let view="type View:\n    s: &Square\n\ntype Wrap<T>:\n    n: U64\n\n";
-    assert!(refused(&format!("{view}impl Seq for Holder:\n    type Item = View\n    fn first(self: &Holder) -> View:\n        return self.first()\n")).contains("an associated type is a stored value"));
-    assert!(refused("impl Seq for Holder:\n    type Item = &U64\n    fn first(self: &Holder) -> &U64:\n        return self.first()\n").contains("an associated type is a stored value"));
-    assert!(refused(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).contains("an associated type is a stored value"));
+    assert!(refused(&format!("{view}impl Seq for Holder:\n    type Item = View\n    fn first(self: &Holder) -> View:\n        return self.first()\n")).contains("this associated type is a stored value"));
+    assert!(refused("impl Seq for Holder:\n    type Item = &U64\n    fn first(self: &Holder) -> &U64:\n        return self.first()\n").contains("this associated type is a stored value"));
+    assert!(refused(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).contains("this associated type is a stored value"));
     assert!(refused("trait Bad:\n    type Item<T>\n").contains("no type parameters of its own"));
     assert!(refused("trait Bad:\n    type Item = U64\n").contains("an associated type has no default"));
     assert!(refused("trait Bad:\n    const SIZE: U64\n").contains("a trait has no associated constants"));

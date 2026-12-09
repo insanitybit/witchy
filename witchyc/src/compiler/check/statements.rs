@@ -398,11 +398,27 @@ impl Checker<'_> {
                     let named_mut = match &value.kind {
                         Value::Sum { arm, .. } => self.own_borrows.get(*arm as usize).cloned().flatten().unwrap_or_default().into_iter()
                             .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })).collect::<Vec<_>>(),
+                        // Not built here, so any variant: the `&mut` parameters every clause
+                        // that speaks of a reference names (`borrows from cursor` names one for all).
+                        _ if !self.own_borrows.is_empty() => (0..self.parameters as usize)
+                            .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })
+                                && self.own_borrows.iter().all(|from| from.as_ref().is_some_and(|from| from.is_empty() || from.contains(index)))).collect(),
                         _ => Vec::new(),
                     };
-                    let through_named = |this: &Self, root: u32| { let (id, path) = this.decode(root); path.is_empty() && named_mut.contains(&(id as usize)) };
-                    if self.layouts.lends(self.result) && self.carried.iter().any(|root| !self.external_origin(*root) && !through_named(self, *root)) {
+                    let through_named = |this: &Self, root: u32| named_mut.contains(&(this.decode(root).0 as usize));
+                    if self.layouts.lends(self.result) && let Some(root) = self.carried.iter().copied().find(|root| !self.external_origin(*root) && !through_named(self, *root)) {
+                        // A `&` made from what a `&mut` parameter points at.
+                        let (id, _) = self.decode(root);
+                        if root & UNIQUE == 0 && id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: true, .. }) {
+                            let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
+                            return Err(error(format!("this returns a `&` reference into what the `&mut` parameter `{name}` points at: say so with a clause, `borrows from {name}` (or `borrows Variant from {name}`), and a caller keeps its argument lent while the result is in use")));
+                        }
                         return Err(error("a returned reference must borrow from a reference parameter or a reference carried by a value parameter, not from a value this function owns"));
+                    }
+                    // A caller has these parameters' arguments free when the call returns.
+                    if let Some(root) = self.carried.iter().copied().find(|root| self.own_freed.contains(&(self.decode(*root).0 as usize))) {
+                        let name = self.parameter_names.get(self.decode(root).0 as usize).cloned().unwrap_or_default();
+                        return Err(error(format!("this returns a value that borrows from `{name}`, which no reference in the result's type can point into: a caller has `{name}` free again when the call returns")));
                     }
                     self.returned_sources(&value)?;
                     returns = true;

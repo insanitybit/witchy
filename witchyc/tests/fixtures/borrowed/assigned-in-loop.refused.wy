@@ -1,0 +1,44 @@
+// Refused: a loop that gives a view a new borrow each time round.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Next:
+    fn next_of(self: Self, v: &Vec<U64>) -> Self
+
+impl Next for Peek:
+    fn next_of(self: Peek, v: &Vec<U64>) -> Peek:
+        return Peek(v, self.at + 1)
+
+fn walk<T: Borrowed + Next>(start: Wrap<T>) -> U64:
+    let mut held = start
+    let mut n: U64 = 0
+    while n < 3:
+        let own: Vec<U64> = Vec.new()
+        held = Wrap(held.inner.next_of(&own), n)
+        own.close()
+        n += 1
+    return held.tag
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(walk(Wrap(Peek(&numbers, 0), 0)))
+    numbers.close()

@@ -20,7 +20,10 @@ fn main():
 Type parameters are scoped by FunctionId and parameter index. The fixed initial
 family is Copy, non-unit/nonzero storage with alignment at most eight. A parameter
 has these semantic constraints, never a guessed U8/zero-width layout. Under `T: Any`
-owners are type arguments too, and `()` is one; a borrowed reference or a view is not. Record template parameter
+owners are type arguments too, and `()` is one; a borrowed reference or a view is not. Under
+`T: Borrowed` a `&` reference or a view is a type argument, and the body holds a `T` as a view
+is held; `T: Any + Borrowed` takes owners as well
+([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed)). Record template parameter
 scope remains separate. Duplicate/conflicting parameter names and generic main
 refuse. Existing source function contracts, invariants and unsafe features remain
 refused; generic ownership checking does not prove Vec functional contracts.

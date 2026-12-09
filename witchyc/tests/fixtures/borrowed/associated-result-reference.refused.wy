@@ -1,0 +1,72 @@
+// Refused: a `&S.Item` result keeps `s: &S` lent.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+trait Seq:
+    type Item
+    fn first(self: &Self) -> &Self.Item
+
+type Own:
+    v: Vec<U64>
+    zero: U64
+
+impl Seq for Own:
+    type Item = U64
+    fn first(self: &Own) -> &U64:
+        match self.v.at(0):
+            Ok(n):
+                return n
+            Err(e):
+                return &self.zero
+fn first_ref<S: Any + Seq>(s: &S) -> &S.Item:
+    return s.first()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let o = Own(filled(&allocator, 3), 0)
+    let r = first_ref(&o)
+    let Own(v, z) = o
+    v.close()
+    let mut other = filled(&allocator, 3)
+    let _ = other.set(0, 7777)
+    console.print_int(*r)
+    other.close()

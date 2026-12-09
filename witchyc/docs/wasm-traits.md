@@ -155,8 +155,11 @@ fn sum<I: Seq<Item = U64>>(a: &I, b: &I) -> U64:
 ```
 
 A trait declares a type each impl gives: `type Item` for a copied value, `type Item: Any`
-for one that may be an owner. It is admitted as a type parameter of that kind is, and never
-a capability, a reference, or a value that holds a reference (a view). The impl is checked
+for one that may be an owner, `type Item: Borrowed` for one that may be a `&` reference or a
+value that holds one (a view), and `type Item: Any + Borrowed` for any of these. It is
+admitted as a type parameter of that kind is, and never a capability. Generic code holds a
+value of an associated type declared `Borrowed` as it holds a view
+([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed)). The impl is checked
 for every type it could give: under `type Item`, a type that names an `Any` parameter of the
 impl is refused (`type Item = Pair<T>` with `T: Any`), as a concrete owner is. What an
 impl's parameter is given is admitted again where each instance is made, so `type Item = T`
@@ -187,8 +190,12 @@ Refusals:
   impl"; "`Seq` has no associated type `Other`"; "an impl gives each associated type once".
 - "`Vec<U64>` is not copied, and `Source` declares `type Out`, a copied value: declare it
   `type Out: Any` in the trait to give an owner".
-- "a capability, or a value that holds one, is not an associated type"; "an associated type
-  is a stored value, never a reference or a value that holds one".
+- "a capability, or a value that holds one, is not an associated type"; "this associated
+  type is a stored value, and what it is given is a reference or holds one (...): give an
+  owner or a copied value, or declare it `type Name: Borrowed` in the trait".
+- "an associated type names each of its kinds once"; "an associated type is declared
+  `type Name`, for a copied value, `type Name: Any`, for an owner too, or `type Name:
+  Borrowed`, for a reference or a value that holds one (`Any + Borrowed` for all of them)".
 - "`Flags` gives `Bool` as its `Item`, and a `U64` is asked for here": a bound's binding.
 - "this is a `I.Item`, an associated type, which has no methods here".
 - "`I.Item` is the associated type of two of `I`'s bounds".

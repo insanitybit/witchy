@@ -1,0 +1,55 @@
+// A `gen fn` and a closure in a function with a `Borrowed` type parameter: the generator's
+// record and the closure hold the value, so each is a view and keeps what it borrows lent.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+gen fn counted<T: Borrowed>(x: T, limit: U64) -> U64:
+    let mut n: U64 = 0
+    while n < limit:
+        yield n
+        n += 1
+
+fn stepped<T: Borrowed + Step>(x: T) -> U64:
+    let f = fn(n: U64) -> U64:
+        let mut y = x
+        match y.step():
+            Ok(v):
+                return v + n
+            Err(e):
+                return n
+    return f(1) + f(2)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    for n in counted(Peek(&numbers, 0), 2):
+        console.print_int(n)
+    console.print_int(stepped(Peek(&numbers, 0)))
+    numbers.close()

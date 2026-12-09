@@ -1,0 +1,32 @@
+// Refused: an `Option<T>` result keeps what the argument borrows lent.
+import console
+import vec
+import option
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn some<T: Borrowed>(x: T) -> Option<T>:
+    return Some(x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let p = some(Peek(&numbers, 0))
+    numbers.close()
+    match p:
+        Some(peek):
+            console.print_int(peek.at)
+        None:
+            console.print_int(0)

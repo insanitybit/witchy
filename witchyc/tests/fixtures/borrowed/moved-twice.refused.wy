@@ -1,0 +1,35 @@
+// Refused: a value of a type parameter declared `Any + Borrowed` is moved, as an owner is:
+// it is not used twice, so nothing it owns is ended twice.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Finish:
+    fn finish(self: Self)
+
+impl Finish for Peek:
+    fn finish(self: Peek):
+        return
+
+fn twice<T: Any + Borrowed + Finish>(x: T):
+    x.finish()
+    x.finish()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    twice(Peek(&numbers, 0))
+    numbers.close()

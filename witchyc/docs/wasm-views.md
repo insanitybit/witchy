@@ -24,11 +24,14 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
 - A named record, generic or not, sealed or not, with one or more `&T` fields;
   a record with a field that is a view; an anonymous record `.{...}` holding
   either. A sum may hold a view, as it may hold a reference.
-- A view is Copy. It is passed and returned by value and has methods that take
-  `self` by value.
+- A view whose other fields are copied is copied. It is passed and returned by
+  value and has methods that take `self` by value. One that owns something
+  beside its references is moved and ended as an owner is.
 - It lives in locals only. It has no stored form, so it is never a `Vec` or
-  `Buffer` element, an array element or a type argument, and nothing points at
-  it: no `&View`, no `&view.field`.
+  `Buffer` element or an array element. A whole view is lent with `&` and
+  `&mut` ([design-references-to-views.md](design-references-to-views.md)); a
+  part of it that holds a reference is not.
+- It is a type argument only for a type parameter declared `Borrowed` (below).
 - Its number and Bool fields are assigned like any record's.
 
 ## The rules
@@ -52,6 +55,127 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    several names would give each name a reference without its loans; read the
    fields instead.
 5. **`&` only.** A `&mut` field would need loans counted by field.
+
+## A view as a type argument: `Borrowed`
+
+```
+gen fn evens(items: &Vec<U64>) -> U64:
+    for item in items:
+        if *item % 2 == 0:
+            yield *item
+
+fn total<I: Borrowed + Step>(source: I) -> U64:
+    let mut held = source
+    let mut sum: U64 = 0
+    while true:
+        match held.step():
+            Ok(n):
+                sum += n
+            Err(done):
+                break
+    return sum
+
+console.print_int(total(evens(&numbers)))
+```
+
+`Borrowed` is a kind, written where `Any` is: `T: Borrowed`, `T: Any + Borrowed`,
+`I: Borrowed + Step`, and `type Item: Borrowed` or `type Item: Any + Borrowed` on
+an associated type. The name is reserved. A reference, or a value that holds
+one, is a type argument only for a type parameter or associated type declared
+`Borrowed`. Anything else refuses it at the call, on the call's line: "a
+reference, or a value that holds one (...), is a type argument only for a type
+parameter declared `Borrowed`".
+
+What each kind is given:
+
+- `T: Borrowed`: a value that is copied. A number, a copied record, a `&U`
+  whose `U` holds no reference, a `&str` or slice, a view whose other fields
+  are copied (`Span`), a generator over a borrowed container, a closure that
+  captured a reference.
+- `T: Any + Borrowed`: those, an owner, and a record that owns one thing and
+  borrows another. The value is moved and ended once, as under `Any`.
+- Never: a `&mut U` or a value that holds one; a sum that holds a reference
+  (`Option<&T>`: `match` on it and pass what it holds); a reference to a view
+  (pass the view); a capability.
+
+The kind is asked for wherever a type parameter is given a type: a function's,
+an impl's (when a bound asks for the impl and when its method is called), an
+`impl Trait` parameter (which is never `Borrowed`), a `gen fn`'s, and a type
+parameter bound to an associated type (`S: Seq<Item = T>`). A type parameter
+declared `Borrowed` is itself a type argument only for another declared
+`Borrowed`. A function value taken by value (`f: fn(U64) -> U64`) is `Borrowed`
+without saying so, since a closure may have captured a reference; a named
+`F: fn(..)` says it. A record's type parameters have no kinds: `Wrap<T>` given
+a view is a view, and a record that stores its parameter (`all: Vec<T>`)
+refuses one.
+
+The body is checked once, with a value of `T` held as a view is. So is any
+record, tuple, `Option` or `Result` that holds one, and an associated type
+declared `Borrowed`:
+
+- It is never a `Vec`, `Buffer`, `Box` or array element, and no field of a
+  record that is one. A record field is no `Option` or `Result` of it.
+- Rules 1, 2 and 4 hold as written. A variable of type `T` is bound once and
+  never assigned, as a reference is; a record that holds a `T` follows rule 3.
+- `&T` and `&mut T` are allowed. Through `&mut` the whole value is never
+  replaced: `*slot = value` is refused, a field of type `T` is not assigned,
+  `memory.exchange` takes none, and the reference is handed on only to code
+  whose type parameter is `Borrowed` too. A trait method that takes
+  `self: &mut Self`, implemented for a view, is held to the same rule, which is
+  what lets generic code step a view through `&mut`.
+- Without `Any` the value is copied; with it the value is moved, and must be
+  handed on or ended.
+- A task's work holds none, and a task scope is lent none. Work run once that
+  took over such a value (a closure that moves a view it captured) is given
+  only to a parameter that says so, `F: Borrowed + Any + once fn(U64) -> U64`,
+  where it is held as a view is until it is run (`once-work*.wy`). A closure
+  that moves what it captured is no `fn(..)`: it runs once.
+- A `Discard` impl whose type parameter is declared `Borrowed` (with `Any`
+  where the value owns) discards a value that owns and borrows. The library's
+  impl for `Option<T>` is so declared, so `Option<Wrap<Both>>.discard()` and a
+  scope's end both work; a `Result` and a record are disposed of by variant and
+  by field (`discard-*.wy`).
+- A function with a contract takes none.
+
+Callers write nothing new. What an argument borrows stays lent while the
+result is in use, whether the result is the type parameter, a record of it, an
+`Option` or `Result` of it, a tuple, or an associated type, and is free after
+its last use. A call whose result holds a `Borrowed` type parameter keeps
+every argument lent, a `&mut` one too (uniquely), unless the types given at the
+call show that the result cannot point into it or a `borrows` clause leaves it
+out ([wasm-references.md](wasm-references.md#what-a-result-can-point-into-by-type)).
+`fn count<T: Borrowed>(x: T, seen: &mut U64) -> T` is declared as written;
+`borrows from x` frees `seen` at every call (`mut-beside-result.wy`).
+
+A loan on a whole view (`&both`, or a value made from one) reaches every field
+of it: no field is lent `&mut`, assigned or given to a call that changes it
+while that loan lives, and one call is not given `&p` and `&mut p.at`
+(`whole-view-*.refused.wy`). Before 2026-12-09 the two loans were compared by
+path and never met, and a `Vec` a view owned could be grown under a reference
+into it.
+
+Limits:
+
+- Generic code that lends its value (`&x`, a method that takes `&self`), given
+  a bare `&U` or `&str`, would point a reference at a reference. That is
+  refused when the code is made concrete, on the line of the call that gave
+  the reference (or, when generic code gave it, the nearest call written in
+  code that is not generic); give a record that holds the reference. A `gen
+  fn` lends each parameter it keeps to its steps, so one generic over `T:
+  Borrowed` takes a view and no bare reference (`generator-view.wy`,
+  `generator-reference.refused.wy`).
+- A value read through a `&` to a view is not returned (`fn head<S: Borrowed +
+  Seq>(s: &S) -> S.Item` is refused), as in code with no type parameters.
+- A `gen fn` yields no reference and no value that holds one, a `Borrowed`
+  type parameter included: its `next_mut` takes `&mut self`, and the value
+  would keep the generator lent past the step.
+
+`fn next(self: &mut Self) -> Option<Self.Item>` with `type Item: Borrowed` is
+accepted: the receiver stays lent, uniquely, while the item is in use
+(`next-item*.wy`).
+
+Tests: `tests/fixtures/borrowed/` (21 programs run in Wasmtime, 106 refusals) and
+`a_borrowed_type_parameter_is_held_as_a_view` in `src/compiler/view_tests.rs`.
 
 ## Why the old refusal could go
 
@@ -80,7 +204,7 @@ construction in a sealed type's file and are not checked.
 
 The rules above are part of the [borrow checker](../src/compiler/check/), including
 its [loan flow analysis](../src/compiler/check/loan_flow.rs). They are
-tested, not proved: `src/compiler/view_tests.rs` (seven groups, 68 programs),
+tested, not proved: `src/compiler/view_tests.rs` (eight groups),
 `tests/fixtures/views/` (two programs run in Wasmtime, nine refusals). The
 escapes looked for and refused: changing, closing or moving the source while a
 view, a copy, a field read from it, a record or sum around it, or a view
@@ -127,8 +251,8 @@ is tested, not proved.
 
 - `view.reference.field` and `*view.reference`: bind the reference with `let`
   first. The place model reaches through one reference, held in a local.
-- A view as a type argument, so no generic function over views and no trait
-  bound satisfied by one.
+- A reference to a value of a `Borrowed` type parameter that is itself a bare
+  reference (the limits under `Borrowed` above).
 - `&mut` fields, which mutable cursors and iterators that change a container
   need.
 - `for item in view`.

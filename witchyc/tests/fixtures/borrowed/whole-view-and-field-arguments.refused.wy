@@ -1,0 +1,20 @@
+// Refused: one call is not given a view whole (`&p`) and a field of it `&mut`.
+import console
+import vec
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn seen(x: &Peek, y: &mut U64) -> U64:
+    requires x.at < 100
+    ensures result == 0
+    let before = x.at
+    *y = before + 1
+    return x.at - before
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers: Vec<U64> = Vec.new()
+    let mut p = Peek(&numbers, 3)
+    console.print_int(seen(&p, &mut p.at))
+    numbers.close()

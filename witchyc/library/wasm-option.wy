@@ -5,8 +5,9 @@ pub type Option<T>:
     Some(T)
     None
 
-// What is there is discarded; `None` owns nothing.
-impl<T: Any + Discard> Discard for Option<T>:
+// What is there is discarded; `None` owns nothing. The value may hold a reference (a view
+// that also owns): it is discarded here and kept nowhere.
+impl<T: Borrowed + Any + Discard> Discard for Option<T>:
     fn discard(self: Option<T>):
         match self:
             Some(item):

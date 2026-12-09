@@ -1,0 +1,35 @@
+// Refused: a trait method's `&Self.Item` result keeps its argument lent.
+import console
+import vec
+
+trait Seq:
+    type Item
+    fn first(self: &Self) -> &Self.Item
+
+type Own:
+    v: Vec<U64>
+    zero: U64
+
+impl Seq for Own:
+    type Item = U64
+    fn first(self: &Own) -> &U64:
+        match self.v.at(0):
+            Ok(n):
+                return n
+            Err(e):
+                return &self.zero
+
+fn filled(allocator: &Allocator, n: U64, value: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, value)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let o = Own(filled(&allocator, 3, 40), 0)
+    let r = Seq.first(&o)
+    let Own(v, z) = o
+    v.close()
+    let other = filled(&allocator, 3, 7777)
+    console.print_int(*r)
+    other.close()

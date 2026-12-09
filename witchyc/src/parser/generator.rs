@@ -29,7 +29,7 @@ fn refuse(at: &Range<usize>, message: &str) -> Diagnostic { Diagnostic::new("W01
 pub(super) fn built_in(name: &str) -> bool {
     matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Allocation" | "Allocator"
         | "Clock" | "Console" | "Read" | "Write" | "Env" | "Args" | "Exec" | "File" | "Dir" | "Group" | "Listener" | "Socket" | "Net" | "Rand"
-        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Brand" | "Fresh")
+        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Borrowed" | "Brand" | "Fresh")
 }
 /// What a local of a generator may be: a value the record can hold and copy.
 pub(super) fn scalar(ty: &Type) -> bool {

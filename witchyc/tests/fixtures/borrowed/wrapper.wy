@@ -1,0 +1,77 @@
+// A generic record around a value of a `Borrowed` type parameter is a view: it is built in
+// one generic function and given to a second, whose type parameter is `Borrowed` too. An
+// impl for the record declares its parameter `Borrowed` and steps the field through `&mut`.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+impl<T: Borrowed + Step> Step for Wrap<T>:
+    fn step(self: &mut Wrap<T>) -> Result<U64, ()>:
+        self.tag += 1
+        return self.inner.step()
+
+fn count<I: Borrowed + Step>(source: I) -> U64:
+    let mut held = source
+    let mut n: U64 = 0
+    while true:
+        match held.step():
+            Ok(v):
+                n += 1
+            Err(done):
+                break
+    return n
+
+fn inner_count<I: Borrowed + Step>(w: Wrap<I>) -> U64:
+    return count(w.inner) + w.tag
+
+fn outer<I: Borrowed + Step>(source: I) -> U64:
+    return inner_count(Wrap(source, 100))
+
+fn first_of<I: Borrowed + Step>(w: &mut Wrap<I>) -> U64:
+    match w.inner.step():
+        Ok(n):
+            return n
+        Err(e):
+            return 0
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(outer(Peek(&numbers, 0)))
+    let _ = numbers.push_mut(&allocator, 1)
+    console.print_int(outer(Peek(&numbers, 2)))
+    console.print_int(count(Wrap(Wrap(Peek(&numbers, 3), 3), 4)))
+    let mut w = Wrap(Peek(&numbers, 0), 1)
+    console.print_int(first_of(&mut w))
+    console.print_int(first_of(&mut w))
+    numbers.close()

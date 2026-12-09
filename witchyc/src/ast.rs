@@ -307,12 +307,14 @@ pub struct Projection {
     pub ty: Type,
 }
 
-/// `type Item` or `type Item: Any` in a trait: a type each impl gives.
+/// `type Item`, `type Item: Any` or `type Item: Borrowed` in a trait: a type each impl gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssociatedType {
     pub name: String,
     /// Declared `: Any`, so an impl may give an owner.
     pub any: bool,
+    /// Declared `: Borrowed`, so an impl may give a reference or a value that holds one.
+    pub borrowed: bool,
     pub span: Range<usize>,
 }
 
@@ -521,8 +523,8 @@ pub struct Implements {
     /// are the functions `Type.method#n` (methods.rs).
     pub number: Option<u32>,
     /// The trait's associated types as this impl gives them, and whether each is declared
-    /// `: Any` in the trait.
-    pub outputs: Vec<(String, Type, bool)>,
+    /// `: Any` and `: Borrowed` in the trait.
+    pub outputs: Vec<(String, Type, bool, bool)>,
     /// The associated types of its own type parameters' bounds.
     pub projections: Vec<Projection>,
     /// The traits each of the type's own parameters must implement for this to hold.

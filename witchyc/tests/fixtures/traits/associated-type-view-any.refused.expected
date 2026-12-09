@@ -1,1 +1,1 @@
-`View` as `Out`: an associated type is a stored value, never a reference or a value that holds one
+`View` as `Out`: this associated type is a stored value, and what it is given is a reference or holds one

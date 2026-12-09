@@ -130,6 +130,13 @@ pub(super) fn declarations(
         }
         let definition=FunctionId(index as u32);
         for (i,any) in f.any.iter().enumerate(){if *any{layouts.declare_any(definition,i as u32);}}
+        for (i,bounds) in f.bounds.iter().enumerate(){
+            // A function value taken by value (`f: fn(U64) -> U64`) may be a closure that
+            // captured a reference: its type is a `Borrowed` parameter no source names. Work to
+            // run once holds none.
+            let function=f.generics[i].starts_with("#F")&&!f.any[i]&&!bounds.iter().any(|b|crate::compiler::methods::once_bound(b));
+            if super::borrowed_bound(bounds)||function{layouts.declare_borrowed(definition,i as u32);}
+        }
         let result = layouts.ty_in(&f.result,definition,&f.generics)?;
         let params = if f.name == "main" {
             if result != Ty::Unit {
@@ -219,9 +226,11 @@ pub(super) fn declarations(
                 }
             }
         }
-        // A `&` result that could point into what a `&mut` parameter borrows would be a shared
-        // reference holding a unique loan. A `&mut` parameter the result cannot point into, such
-        // as a cursor, is free again when the call returns.
+        // What a generator yields holds no reference: its `next_mut` is `&mut self`, and the
+        // value would keep the generator lent past the step (docs/wasm-generators.md).
+        if let Some((record, "next_mut")) = f.name.split_once('.') && layouts.lends(result) && program.generators.iter().any(|(name, _)| name == record) {
+            return Err(error("a `gen fn` yields values, not references or values that hold one: yield a copy, or the position of what is wanted"));
+        }
         let mut projections = Vec::with_capacity(f.projections.len());
         for projection in &f.projections {
             projections.push(Associated {
@@ -230,15 +239,8 @@ pub(super) fn declarations(
                 ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
             });
         }
-        let open = |t: Ty| open_parameter(t, definition, &f.generics, &f.bounds);
         let borrows = variant_sources(f, &params, result, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
-        // A clause that names the `&mut` parameter says so outright: a caller keeps it lent, uniquely,
-        // while the variant's `&` is in use.
-        let named_outright = |index: usize| borrows.iter().any(|from| from.as_ref().is_some_and(|from| from.contains(&index)));
-        if layouts.lends(result) && !layouts.lends_unique(result) && params.iter().enumerate().any(|(index, t)| matches!(t, Ty::Borrow { mutable: true, .. }) && layouts.may_lend_to(*t, result, &open) && named_by_borrows(&borrows, index) && !named_outright(index)) {
-            return Err(error("a function that returns a `&` reference borrows only with `&`, not `&mut`, what the reference could point into"));
-        }
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
         // No proof model reads a record that holds a reference. A proof over numbers may be given
@@ -282,6 +284,8 @@ pub(super) fn declarations(
                     pure: f.pure,
                     shape: super::Shape::of(f),
                     projections,
+                    required: f.required,
+                    way_in: false,
                 },
             )
             .is_some()
@@ -291,5 +295,6 @@ pub(super) fn declarations(
     }
     *at = None;
     layouts.validate_reference_storage()?;
+    ways_in(&mut signatures, &layouts);
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

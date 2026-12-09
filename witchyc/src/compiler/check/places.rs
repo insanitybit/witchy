@@ -89,7 +89,7 @@ impl Checker<'_> {
         let brief = std::mem::take(&mut self.brief_lend);
         let Ty::Borrow { mutable, pointee } = expected else { return self.expect(expr, expected); };
         self.count()?;
-        if self.layouts.lends(pointee.ty()) && !self.layouts.shared_view(pointee.ty()) {
+        if self.layouts.lends(pointee.ty()) && !self.layouts.view(pointee.ty()) {
             return Err(error("a reference points at a storable value, not at a value that holds a reference"));
         }
         // A reference read out of a record that holds one is passed on as the value it is.
@@ -184,12 +184,13 @@ impl Checker<'_> {
             return Err(self.borrow_mismatch(place.ty, pointee.ty(), mutable, place.ty == pointee.ty() || narrowed));
         }
         // A record that holds a reference lives in locals; no part of it has an address.
-        // A whole shared view may be lent shared: the reference keeps the view's own loans
-        // (docs/design-references-to-views.md, step 1).
-        let whole_view = place.projections.is_empty() && self.layouts.shared_view(place.root_ty);
+        // A whole view may be lent: the reference keeps the view's own loans
+        // (docs/design-references-to-views.md, step 1). A value of a `Borrowed` type
+        // parameter is one.
+        let whole_view = place.projections.is_empty() && self.layouts.view(place.root_ty);
         // A part that holds no reference (`&mut w.pos`) is lent like any field: the view has a
         // place in the frame, and the loan covers that field's path (adversarial review round 23).
-        let plain_part = !place.projections.is_empty() && self.layouts.shared_view(place.root_ty) && !self.layouts.lends(place.ty);
+        let plain_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && !self.layouts.lends(place.ty);
         if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }

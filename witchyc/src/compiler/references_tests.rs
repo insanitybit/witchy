@@ -41,7 +41,7 @@ fn a_reference_does_not_outlive_what_it_borrows(){
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    return first(&shelf)\n").contains("must borrow from a reference parameter"));
     assert!(refused("fn run(shelf: Shelf) -> &U64:\n    let item = first(&shelf)\n    return item\n").contains("must borrow from a reference parameter"));
     assert!(refused("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    let mut item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").contains("bound once"));
-    assert!(refused("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n").contains("borrows only with `&`"));
+    assert!(refused("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n").contains("into what the `&mut` parameter `shelf` points at"));
     // A record may hold a `&` reference (`view_tests`); it is still never stored or pointed at.
     // A shared reference to a view is a type (docs/design-references-to-views.md); `&mut` is not yet.
     checked("type Keep:\n    item: &U64\n\nfn run(keep: &Keep) -> U64:\n    return 0\n").unwrap();

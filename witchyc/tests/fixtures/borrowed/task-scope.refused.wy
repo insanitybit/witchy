@@ -1,0 +1,53 @@
+// Refused: a task scope is lent no view. What `spawn` lends its work is a type argument of
+// a type parameter not declared `Borrowed`.
+import console
+import vec
+import tasks
+import scheduler
+import task_group
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+trait Weigh:
+    fn weigh(self: &Self) -> U64
+
+impl Weigh for Peek:
+    fn weigh(self: &Peek) -> U64:
+        return self.at
+
+fn weighed<T: Borrowed + Weigh>(value: &T, times: U64) -> U64 suspends:
+    pass()
+    return value.weigh() * times
+
+fn each<T: Borrowed + Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends:
+    let group: TaskGroup<U64> = TaskGroup.new(own, 3, 8192)?
+    let mut sum: U64 = 0
+    brand borrowing(group) as opened:
+        using mut scope = opened:
+            for k in 1..4:
+                let Ok(child) = scope.spawn(value, once fn(value: &T) -> U64: weighed(value, k)) else Err(refused):
+                    refused.work.discard()
+                    return Err(1)
+            while scope.len() > 0:
+                match scope.next():
+                    Ok(how):
+                        sum += 1
+                    Err(why):
+                        sum += 2
+    return Ok(sum)
+
+fn run(allocator: Allocator) -> Result<U64, U64> suspends:
+    let numbers: Vec<U64> = Vec.new()
+    let p = Peek(&numbers, 3)
+    let sum = each(&allocator, &p)?
+    numbers.close()
+    return Ok(sum)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let got = runtime.block_on(fn() -> Result<U64, U64>: run(allocator))??
+    console.print_int(got)
+    return Ok(())

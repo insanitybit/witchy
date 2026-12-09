@@ -78,16 +78,14 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     assert!(checked("type Loop:\n    next: &Loop\n    n: U64\n\nfn run() -> U64:\n    return 0\n").is_err());
     refused("type Outer:\n    inner: &Seen\n\nfn run() -> U64:\n    return 0\n", "not at a value that holds a reference");
     refused("fn run(point: &Point) -> U64:\n    let mut a = Seen(point, 1)\n    let mut b = Seen(point, 2)\n    memory.exchange(&mut a, &mut b)\n    return 0\n", "");
-    // A view may be a copied type argument (docs/design-format.md): what it borrows stays lent
-    // through the call, and generic code that would borrow it, or store it, is refused where it
-    // is made concrete.
-    checked("fn same<T>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    return sum(same(Seen(point, 1)))\n").unwrap();
-    refused("fn same<T>(value: T) -> T:\n    return value\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let seen = same(Seen(&point, 1))\n    bump(&mut point)\n    return seen.n\n", LENT);
-    // (Generic code that borrows a view is refused when its code is made:
-    // tests/fixtures/references/view-borrowed-generic.refused.wy.)
+    // A view is a type argument for a type parameter declared `Borrowed` (docs/wasm-views.md):
+    // what it borrows stays lent through the call.
+    checked("fn same<T: Borrowed>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    return sum(same(Seen(point, 1)))\n").unwrap();
+    refused("fn same<T: Borrowed>(value: T) -> T:\n    return value\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let seen = same(Seen(&point, 1))\n    bump(&mut point)\n    return seen.n\n", LENT);
     // A record holding a reference beside an owner is no copied view: generic code would
     // duplicate the owner.
     assert!(checked("type Mixed:\n    point: &Point\n    items: Box<U64>\n\nfn twice<T>(x: T) -> T:\n    return x\n\nfn run(point: &Point, items: Box<U64>) -> U64:\n    let m = twice(Mixed(point, items))\n    return 0\n").is_err());
+    refused("type Mixed:\n    point: &Point\n    items: Box<U64>\n\nfn twice<T: Borrowed>(x: T) -> T:\n    return x\n\nfn run(point: &Point, items: Box<U64>) -> U64:\n    let m = twice(Mixed(point, items))\n    return 0\n", "declared `Any + Borrowed`");
     assert!(checked("fn keep<T>(x: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let b = keep(Seen(point, 1))\n    return 0\n").is_err());
 }
 #[test]
@@ -164,4 +162,78 @@ fn views_through_try_and_over_values_with_no_name() {
     // Where a call makes the place, the view still cannot leave or be kept past it.
     refused("fn run() -> Seen:\n    return make(&Point(1, 2))\n", "must borrow from a reference parameter");
     refused("fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 3)\n    for round in 0..3:\n        seen = make(&Point(round, 2))\n    return sum(seen)\n", "borrows from what it already borrows");
+}
+/// A type parameter declared `Borrowed` (docs/wasm-views.md): its value is held as a view is,
+/// in the generic body, which is checked once.
+#[test]
+fn a_borrowed_type_parameter_is_held_as_a_view() {
+    const NOT: &str = "only for a type parameter declared `Borrowed`";
+    const ONCE: &str = "only its fields that hold none are changed";
+    const STORED: &str = "a Vec or record stores values";
+    // Admission is at the call, with the place of the call.
+    let source = "fn same<T>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    return sum(same(Seen(point, 1)))\n";
+    let refusal = checked(source).unwrap_err();
+    assert!(refusal.message.contains(NOT) && refusal.message.contains("(here `T`)"), "{}", refusal.message);
+    let whole = format!("{PRELUDE}{source}");
+    assert_eq!(&whole[refusal.span.clone()], "same(Seen(point, 1))");
+    refused("fn same<T: Any>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    return sum(same(Seen(point, 1)))\n", NOT);
+    refused("fn same<T>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    let again = same(point)\n    return again.x\n", NOT);
+    // One `Borrowed` type parameter is a type argument only for another.
+    refused("fn inner<U>(value: U) -> U:\n    return value\n\nfn outer<T: Borrowed>(value: T) -> T:\n    return inner(value)\n", NOT);
+    checked("fn inner<U: Borrowed>(value: U) -> U:\n    return value\n\nfn outer<T: Borrowed>(value: T) -> T:\n    return inner(value)\n\nfn run(point: &Point) -> U64:\n    return sum(outer(Seen(point, 1)))\n").unwrap();
+    // A `&` reference to a stored value is one; `&mut`, and a reference to a view, are not.
+    checked("fn same<T: Borrowed>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    let again = same(point)\n    return again.x\n").unwrap();
+    refused("fn same<T: Borrowed>(value: T) -> U64:\n    return 0\n\nfn run(point: &mut Point) -> U64:\n    return same(point)\n", "a `&mut` reference, or a value that holds one, is not a type argument");
+    refused("fn same<T: Borrowed>(value: T) -> U64:\n    return 0\n\nfn run(seen: &Seen) -> U64:\n    return same(seen)\n", "pass the value itself");
+    // Not `Any`: copied, so no owner. With `Any`: moved, and ended once.
+    checked("fn twice<T: Borrowed>(value: T) -> U64:\n    let a = value\n    let b = value\n    return 0\n").unwrap();
+    assert!(checked("fn same<T: Borrowed>(value: T) -> U64:\n    return 0\n\nfn run(items: Box<U64>) -> U64:\n    return same(items)\n").is_err());
+    refused("fn twice<T: Any + Borrowed>(value: T) -> U64:\n    let a = value\n    let b = value\n    return 0\n", "moved");
+    refused("fn drop_it<T: Any + Borrowed>(value: T) -> U64:\n    return 0\n", "still holds an owner");
+    // Never stored.
+    refused("fn keep<T: Borrowed>(value: T, all: Box<T>) -> U64:\n    return 0\n", STORED);
+    refused("fn keep<T: Any + Borrowed>(value: T) -> Box<T>:\n    unreachable\n", STORED);
+    refused("type Pair<T>:\n    left: T\n    right: T\n\nfn keep<T: Borrowed>(value: T, all: Box<Pair<T>>) -> U64:\n    return 0\n", STORED);
+    refused("fn keep<T: Borrowed>(value: T) -> U64:\n    let pair: [T; 2] = [value, value]\n    return 0\n", "is kept in a local or a record field, not stored");
+    refused("type Maybe<T>:\n    inner: Result<T, U64>\n\nfn keep<T: Borrowed>(value: T) -> U64:\n    let m: Maybe<T> = Maybe(Ok(value))\n    return 0\n", "a record field is no `Option` or `Result`");
+    // Bound once; a record of it is assigned only what borrows from what it borrows.
+    refused("fn pick<T: Borrowed>(a: T, b: T) -> T:\n    let mut held = a\n    held = b\n    return held\n", "bound once with `let`");
+    refused("type Pair<T>:\n    left: T\n    n: U64\n\nfn pick<T: Borrowed>(a: T, b: T) -> U64:\n    let mut held = Pair(a, 1)\n    held.left = b\n    return held.n\n", "bound once with `let`");
+    refused("type Pair<T>:\n    left: T\n    n: U64\n\nfn pick<T: Borrowed>(a: T, b: T) -> U64:\n    let mut held = Pair(a, 1)\n    held = Pair(b, 2)\n    return held.n\n", "borrows from what it already borrows");
+    // Lent with `&` and `&mut`; never replaced whole through `&mut`.
+    checked("fn look<T: Borrowed>(value: &T) -> U64:\n    return 0\n\nfn change<T: Borrowed>(value: &mut T) -> U64:\n    return look(&*value)\n\nfn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 1)\n    return change(&mut seen) + look(&seen)\n").unwrap();
+    refused("fn put<T: Borrowed>(slot: &mut T, value: T):\n    *slot = value\n", ONCE);
+    refused("type Pair<T>:\n    left: T\n    n: U64\n\nfn put<T: Borrowed>(slot: &mut Pair<T>, value: T):\n    (*slot).left = value\n", ONCE);
+    refused("type Pair<T>:\n    left: T\n    n: U64\n\nfn put<T: Borrowed>(slot: &mut Pair<T>, value: Pair<T>):\n    *slot = value\n", ONCE);
+    checked("type Pair<T>:\n    left: T\n    n: U64\n\nfn put<T: Borrowed>(slot: &mut Pair<T>):\n    (*slot).n = 2\n").unwrap();
+    assert!(checked("fn put<T: Borrowed>(slot: &mut T, value: T):\n    let mut mine = value\n    memory.exchange(slot, &mut mine)\n").is_err());
+    refused("fn set<U>(slot: &mut U, value: U):\n    *slot = value\n\nfn put<T: Borrowed>(slot: &mut T, value: T):\n    set(slot, value)\n", NOT);
+    // Returned only when it borrows from what the caller lent.
+    refused("fn bad<T: Borrowed>(value: T) -> &T:\n    return &value\n", "must borrow from a reference parameter");
+    refused("trait Made:\n    fn made(point: &Point) -> Self\n\nfn fresh<T: Borrowed + Made>() -> T:\n    let point = Point(1, 2)\n    let made: T = T.made(&point)\n    return made\n", "must borrow from a reference parameter");
+    // The caller: what the arguments borrow is lent while the result is in use, whatever holds the type parameter.
+    const MADE: &str = "trait Made:\n    fn made(point: &Point) -> Self\n\nimpl Made for Seen:\n    fn made(point: &Point) -> Seen:\n        return Seen(point, 0)\n\nfn pick<T: Borrowed + Made>(point: &Point) -> T:\n    return T.made(point)\n\n";
+    refused(&format!("{MADE}fn run() -> U64:\n    let mut point = Point(1, 2)\n    let seen: Seen = pick(&point)\n    bump(&mut point)\n    return seen.n\n"), LENT);
+    checked(&format!("{MADE}fn run() -> U64:\n    let mut point = Point(1, 2)\n    let seen: Seen = pick(&point)\n    let n = seen.n\n    bump(&mut point)\n    return n\n")).unwrap();
+    for (result, made, read) in [("Result<T, U64>", "Ok(value)", "0"), ("(T, U64)", "(value, 1)", "kept.1"), ("Pair<T>", "Pair(value, 1)", "kept.n")] {
+        let body = format!("type Pair<T>:\n    left: T\n    n: U64\n\nfn wrap<T: Borrowed>(value: T) -> {result}:\n    return {made}\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let kept = wrap(Seen(&point, 1))\n    bump(&mut point)\n    let again = kept\n    return {read}\n");
+        refused(&body, LENT);
+    }
+    // An impl's type parameter has kinds too: asked for by a bound, and called as a method.
+    const SIZE: &str = "type Pair<T>:\n    left: T\n    n: U64\n\ntrait Size:\n    fn size(self: &Self) -> U64\n\n";
+    refused(&format!("{SIZE}impl<T> Size for Pair<T>:\n    fn size(self: &Pair<T>) -> U64:\n        return self.n\n\nfn size_of<X: Borrowed + Size>(value: X) -> U64:\n    return value.size()\n\nfn run(point: &Point) -> U64:\n    return size_of(Pair(Seen(point, 1), 2))\n"), NOT);
+    refused(&format!("{SIZE}impl<T> Size for Pair<T>:\n    fn size(self: &Pair<T>) -> U64:\n        return self.n\n\nfn run(point: &Point) -> U64:\n    let pair = Pair(Seen(point, 1), 2)\n    return pair.size()\n"), NOT);
+    checked(&format!("{SIZE}impl<T: Borrowed> Size for Pair<T>:\n    fn size(self: &Pair<T>) -> U64:\n        return self.n\n\nfn size_of<X: Borrowed + Size>(value: X) -> U64:\n    return value.size()\n\nfn run(point: &Point) -> U64:\n    let pair = Pair(Seen(point, 1), 2)\n    return size_of(pair) + pair.size()\n")).unwrap();
+    // An associated type is given a view only where the trait declares it `Borrowed`.
+    const SEQ: &str = "type Holder:\n    point: &Point\n\n";
+    refused(&format!("{SEQ}trait Seq:\n    type Item\n    fn first(self: &Self) -> Self.Item\n\nimpl Seq for Holder:\n    type Item = Seen\n    fn first(self: &Holder) -> Seen:\n        return Seen(self.point, 0)\n"), "declare it `type Name: Borrowed` in the trait");
+    refused(&format!("{SEQ}trait Seq:\n    type Item: Any\n    fn first(self: &Self) -> Self.Item\n\nimpl Seq for Holder:\n    type Item = Seen\n    fn first(self: &Holder) -> Seen:\n        return Seen(self.point, 0)\n"), "this associated type is a stored value");
+    let borrowed = format!("{SEQ}trait Seq:\n    type Item: Borrowed\n    fn first(self: &Self) -> Self.Item\n\nimpl Seq for Holder:\n    type Item = Seen\n    fn first(self: &Holder) -> Seen:\n        return Seen(self.point, 0)\n\n");
+    checked(&format!("{borrowed}fn run(point: &Point) -> U64:\n    let holder = Holder(point)\n    return sum(holder.first())\n")).unwrap();
+    refused(&format!("{borrowed}fn keep<S: Borrowed + Seq>(seq: S, all: Box<S.Item>) -> U64:\n    return 0\n"), STORED);
+    refused(&format!("{borrowed}fn keep<T, S: Borrowed + Seq<Item = T>>(seq: S) -> U64:\n    return 0\n\nfn run(point: &Point) -> U64:\n    return keep(Holder(point))\n"), NOT);
+    refused(&format!("{borrowed}fn same<S: Borrowed + Seq>(seq: S, item: S.Item) -> S.Item:\n    return item\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let other = Point(3, 4)\n    let seen = same(Holder(&other), Seen(&point, 1))\n    bump(&mut point)\n    return seen.n\n"), LENT);
+    refused("trait Seq:\n    type Item: Borrowed + Borrowed\n    fn first(self: &Self) -> Self.Item\n", "names each of its kinds once");
+    // No proof reads one.
+    refused("fn pick<T: Borrowed>(value: T, n: U64) -> U64:\n    requires n > 0\n    return n\n", "a function with a contract cannot use a record that holds a reference yet");
 }

@@ -1,5 +1,5 @@
-// Refused when the code is made concrete: generic code lending a view `&mut` could replace
-// its reference fields.
+// Refused at the call: a view is a type argument only for a type parameter declared
+// `Borrowed`, whose function is checked never to replace one through `&mut`.
 type Point:
     x: U64
 

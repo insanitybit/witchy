@@ -1,0 +1,65 @@
+// What a call's result borrows is lent while the result is in use and free after its last
+// use: the result is the type parameter, a record of it, an `Option` or `Result` of it, a tuple.
+import console
+import vec
+import option
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn same<T: Borrowed>(x: T) -> T:
+    return x
+
+fn wrap<T: Borrowed>(x: T) -> Wrap<T>:
+    return Wrap(x, 7)
+
+fn some<T: Borrowed>(x: T) -> Option<T>:
+    return Some(x)
+
+fn ok<T: Borrowed>(x: T) -> Result<T, U64>:
+    return Ok(x)
+
+fn pair<T: Borrowed>(x: T) -> (T, U64):
+    return (x, 9)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let p = same(Peek(&numbers, 3))
+    console.print_int(p.at)
+    let _ = numbers.push_mut(&allocator, 1)
+    let w = wrap(Peek(&numbers, 4))
+    console.print_int(w.inner.at + w.tag)
+    let _ = numbers.push_mut(&allocator, 1)
+    match some(Peek(&numbers, 5)):
+        Some(peek):
+            console.print_int(peek.at)
+        None:
+            console.print_int(0)
+    let _ = numbers.push_mut(&allocator, 1)
+    match ok(Peek(&numbers, 6)):
+        Ok(peek):
+            console.print_int(peek.at)
+        Err(code):
+            console.print_int(code)
+    let _ = numbers.push_mut(&allocator, 1)
+    let both = pair(Peek(&numbers, 8))
+    console.print_int(both.1)
+    let _ = numbers.push_mut(&allocator, 1)
+    console.print_int(numbers.len())
+    numbers.close()

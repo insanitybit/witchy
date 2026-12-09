@@ -1,0 +1,58 @@
+// An `Option` of a value that owns and borrows is discarded: the library's impl takes a `Borrowed` value.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    at: U64
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own, at) = self
+        own.close()
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let o: Option<Both> = Some(Both(&numbers, filled(&allocator, 3), 0))
+    o.discard()
+    numbers.close()
+    console.print_int(1)

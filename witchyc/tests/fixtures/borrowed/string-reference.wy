@@ -1,0 +1,22 @@
+// A `&String` is a type argument for a `Borrowed` type parameter. The String stays lent
+// while the result is in use and is free after its last use.
+import console
+import vec
+import string
+
+fn first<T: Borrowed>(a: T, b: T) -> T:
+    return a
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "alpha")
+    let r: &String = first(&text, &text)
+    console.write_string(r)
+    console.line("")
+    let _ = text.push_text(&allocator, "beta")
+    console.write_string(&text)
+    console.line("")
+    console.print(first("a text", "another"))
+    text.close()

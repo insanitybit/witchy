@@ -99,7 +99,48 @@ pub(super) struct Signature {
     pub(super) shape: Shape,
     /// The associated types of its type parameters' bounds.
     pub(super) projections: Vec<Associated>,
+    /// A trait's method as the trait declares it: a signature, whose `Self` is whatever
+    /// implements the trait.
+    required: bool,
+    /// Whether the function has a way into a value of one of its type parameters, or a way to
+    /// make one: it is a trait's method, or a bound in it is of a trait with a method that
+    /// gives back a reference or a value of a type the trait does not fix (`way_in`). Such a
+    /// method takes and gives whatever its impl says, so a reference in the result may come
+    /// from any reference the function was lent.
+    way_in: bool,
 }
+impl Signature {
+    /// The reference parameters no reference in the result can point into, by the signature
+    /// as written, its type parameters unlike every other type. So for a function with no way
+    /// into a value of one, none of whose result's type parameters is declared `Borrowed`. A
+    /// caller has their arguments free when the call returns (check/calls/named.rs), and the
+    /// body is held to it at each `return`.
+    pub(super) fn freed(&self, layouts: &Types) -> Vec<usize> {
+        if self.way_in || !layouts.lends(self.result) || layouts.holds_borrowed_parameter(self.result) { return Vec::new(); }
+        self.params.iter().enumerate().filter(|(_, parameter)| matches!(parameter, Ty::Borrow { .. }) && !layouts.may_lend_to(**parameter, self.result)).map(|(index, _)| index).collect()
+    }
+}
+/// Per signature, whether its type parameters are more than names to it (`Signature::way_in`).
+/// A trait is closed when each of its methods gives back a value of a fixed type that holds
+/// no reference (`Hash.hash`, `Eq.eq`, `Discard.discard`): calling one tells the function
+/// nothing it can return a reference to. A bound of any other trait, a call trait
+/// (`F: fn(&K) -> &V`) and a name that is no trait here are a way in. The kinds are not bounds.
+fn ways_in(signatures: &mut BTreeMap<String, Signature>, layouts: &Types) {
+    let mut closed: BTreeMap<String, bool> = BTreeMap::new();
+    for (name, sig) in signatures.iter() {
+        if !sig.required { continue; }
+        let Some((owner, _)) = name.split_once('.') else { continue };
+        let gives = !layouts.parameters_of(sig.result).is_empty() || layouts.lends(sig.result);
+        *closed.entry(owner.to_string()).or_insert(true) &= !gives;
+    }
+    for sig in signatures.values_mut() {
+        sig.way_in = sig.required || sig.bounds.iter().flatten().any(|bound| !matches!(bound.as_str(), "Any" | "Borrowed" | "Brand" | "Fresh")
+            && closed.get(crate::compiler::methods::bound_name(bound)).copied() != Some(true));
+    }
+}
+/// Whether a type parameter with these bounds is declared `Borrowed`: it may be given a
+/// reference or a value that holds one, and the function is checked knowing that.
+fn borrowed_bound(bounds: &[String]) -> bool { bounds.iter().any(|bound| bound == "Borrowed") }
 /// Facts of a function as written, by structure: its body is one `return` of a field path of
 /// its parameter (`projection`), or of an element of a slice a method of its first parameter
 /// returns, at its second (`slice_index`: that method's name); an `ensures` says its result is
@@ -394,6 +435,9 @@ struct Checker<'a> {
     local_parts: BTreeMap<u32, (Vec<u32>, Vec<Vec<u32>>)>,
     /// This function's own `borrows` clauses, per variant of its result.
     own_borrows: Vec<Option<Vec<usize>>>,
+    /// The reference parameters a caller has free again when a call of this function returns,
+    /// by its signature as written (`Signature::freed`): what is returned borrows from none.
+    own_freed: Vec<usize>,
     /// This function's own `keeps` clause.
     own_keeps: Vec<usize>,
     /// Loans a local owner keeps for work it was given (`keeps`): the owner's local and the
@@ -462,25 +506,37 @@ fn variant_sources(f: &a::Function, params: &[Ty], result: Ty, layouts: &Types) 
     let clauses = f.borrows.iter().filter(|clause| clause.variant != crate::parser::KEEPS).collect::<Vec<_>>();
     if clauses.is_empty() { return Ok(Vec::new()); }
     let refuse = |span: &std::ops::Range<usize>, message: String| Diagnostic::new("W0401", span.clone(), message);
-    let Some(sum) = layouts.sum(result) else { return Err(refuse(&clauses[0].span, "`borrows` names a variant of the result, which is not a sum type".into())); };
-    // A variant that holds no reference borrows from nothing. One that may hold a type parameter
-    // may hold a reference at a call, which nothing here can see into: it may borrow from any
-    // parameter, and no clause can say otherwise (review of `borrows`: `Err(T)` counted as
-    // borrowing nothing, and a caller closed what the `T` it passed pointed into).
-    let generic = |arm: Ty| !layouts.parameters_of(arm).is_empty();
-    let mut sources = sum.arms.iter().map(|arm| if layouts.lends(*arm) || generic(*arm) { None } else { Some(Vec::new()) }).collect::<Vec<_>>();
-    for clause in clauses.iter().copied() {
-        let Some(tag) = sum.names.iter().position(|name| *name == clause.variant) else { return Err(refuse(&clause.span, format!("the result has no variant `{}`", clause.variant))); };
-        if generic(sum.arms[tag]) { return Err(refuse(&clause.span, format!("`{}` holds a value of a type parameter, which may be a reference to anything it is given: a clause cannot narrow it", clause.variant))); }
-        if !layouts.lends(sum.arms[tag]) { return Err(refuse(&clause.span, format!("`{}` holds no reference: it borrows from nothing", clause.variant))); }
-        if clauses.iter().filter(|other| other.variant == clause.variant).count() > 1 { return Err(refuse(&clause.span, format!("`borrows {}` is said twice", clause.variant))); }
+    let named = |clause: &a::Borrows| -> Result<Vec<usize>> {
         let mut from = Vec::new();
         for name in &clause.from {
             let Some(index) = f.parameters.iter().position(|(parameter, _)| parameter == name) else { return Err(refuse(&clause.span, format!("`{name}` is not a parameter"))); };
             if !matches!(params[index], Ty::Borrow { .. }) && !layouts.lends(params[index]) { return Err(refuse(&clause.span, format!("`{name}` lends nothing: it is not a reference and holds none"))); }
             from.push(index);
         }
-        sources[tag] = Some(from);
+        Ok(from)
+    };
+    // `borrows from x`: every reference the result holds, whatever its type and variant.
+    if let Some(whole) = clauses.iter().copied().find(|clause| clause.variant == crate::parser::WHOLE) {
+        if clauses.len() > 1 { return Err(refuse(&whole.span, "`borrows from` speaks of the whole result: it is the function's one `borrows` clause".into())); }
+        if !layouts.lends(result) { return Err(refuse(&whole.span, "the result holds no reference: it borrows from nothing".into())); }
+        let from = named(whole)?;
+        return Ok(match layouts.sum(result) {
+            Some(sum) => sum.arms.iter().map(|arm| Some(if layouts.lends(*arm) { from.clone() } else { Vec::new() })).collect(),
+            None => vec![Some(from)],
+        });
+    }
+    let Some(sum) = layouts.sum(result) else { return Err(refuse(&clauses[0].span, "`borrows` names a variant of the result, which is not a sum type: `borrows from parameter` speaks of a whole result".into())); };
+    // A variant that holds no reference borrows from nothing. A value of a type parameter
+    // holds a reference only where the parameter is declared `Borrowed`, and then it is
+    // followed in this function as a view is: a clause may narrow it, and the function is
+    // held to the clause. (Before type parameters had that kind, any of them could be given
+    // a reference, and no clause could narrow such a variant.)
+    let mut sources = sum.arms.iter().map(|arm| if layouts.lends(*arm) { None } else { Some(Vec::new()) }).collect::<Vec<_>>();
+    for clause in clauses.iter().copied() {
+        let Some(tag) = sum.names.iter().position(|name| *name == clause.variant) else { return Err(refuse(&clause.span, format!("the result has no variant `{}`", clause.variant))); };
+        if !layouts.lends(sum.arms[tag]) { return Err(refuse(&clause.span, format!("`{}` holds no reference: it borrows from nothing", clause.variant))); }
+        if clauses.iter().filter(|other| other.variant == clause.variant).count() > 1 { return Err(refuse(&clause.span, format!("`borrows {}` is said twice", clause.variant))); }
+        sources[tag] = Some(named(clause)?);
     }
     Ok(sources)
 }
@@ -569,27 +625,6 @@ const HINT_WORK: u32 = 1 << 21;
 /// type, the steps it added to its counter and how far below its own `depth` it went.
 struct Hinted { expr: a::Expr, expected: Option<Ty>, result: Option<Ty>, steps: usize, reach: usize }
 const HINT_WORK_MESSAGE: &str = "type inference work limit: this function's expressions take too many steps to type; give the parts of a long chain of operators names with `let`";
-/// The type parameters of `definition` a value of type `t` may lead to through trait
-/// methods: those a bound on `t` names as its trait's type arguments (`B: Leak<A>` names
-/// `A`, whose `leak` can hand out an `&A`), and, since one method's result can be the next
-/// one's receiver, those their bounds name in turn (semantic_types `can_hold`).
-fn open_parameter(t: Ty, definition: FunctionId, generics: &[String], bounds: &[Vec<String>]) -> Vec<Ty> {
-    let Ty::Param { owner, .. } = t else { return Vec::new() };
-    if owner != definition { return Vec::new(); }
-    let (mut out, mut pending) = (Vec::new(), vec![t]);
-    while let Some(Ty::Param { index, .. }) = pending.pop() {
-        for bound in bounds.get(index as usize).into_iter().flatten() {
-            let Some((_, arguments)) = bound.split_once('<') else { continue };
-            for word in arguments.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-                let Some(at) = generics.iter().position(|g| g == word) else { continue };
-                let reached = Ty::Param { owner: definition, index: at as _ };
-                if reached != t && !out.contains(&reached) { out.push(reached); pending.push(reached); }
-            }
-        }
-    }
-    out
-}
-
 /// Whether `statement` could change `counter`: assigns it (or through it), lends it uniquely,
 /// calls a method on it (unless `methods` is false: a slice's `len` changes nothing), or binds
 /// the name, anywhere inside.

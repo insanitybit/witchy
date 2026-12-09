@@ -275,7 +275,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     // `find` for a key of any type that compares with keys and hashes as they do
     // (`Equivalent<K>`): a Text literal finds a String key without making a String.
-    pub fn find_by<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>:
+    pub fn find_by<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>:
         let capacity = (*map).controls.capacity()
         if capacity == 0:
             return Err(0)
@@ -307,7 +307,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         return Err(capacity)
 
     // Whether a value is stored under this key.
-    pub fn contains<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool:
+    pub fn contains<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool:
         match map.find_by(key):
             Ok(index):
                 return true
@@ -317,7 +317,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // A reference to the value stored under this key.
     // The same probe as `find`, handing back the cell it stops at rather than
     // looking it up a second time. Err: as `find`'s.
-    pub fn get<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<&V, U64>:
+    pub fn get<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<&V, U64>:
         let capacity = (*map).controls.capacity()
         if capacity == 0:
             return Err(0)
@@ -331,7 +331,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                 return Err(home)
         return map.get_after(key, hash, home, capacity)
 
-    fn get_after<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&V, U64>:
+    fn get_after<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&V, U64>:
         if !(*map).controls.active():
             return map.scalar_after(key, home, capacity)
         let mut index = home + 1
@@ -357,7 +357,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             index += 1
         return Err(capacity)
 
-    fn scalar_after<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, home: U64, capacity: U64) -> Result<&V, U64>:
+    fn scalar_after<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, home: U64, capacity: U64) -> Result<&V, U64>:
         let mut index = home + 1
         let mut remaining = capacity - 1
         while remaining > 0:
@@ -375,7 +375,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     // A reference to the value stored under this key, for changing it where it is.
     // The map and the key stay lent while the reference is used.
-    pub fn get_mut<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<&mut V, U64>:
+    pub fn get_mut<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<&mut V, U64>:
         // One probe that hands back the cell it stops at (it found the cell with `find_by`, then
         // looked it up a second time).
         let capacity = (*map).controls.capacity()
@@ -450,7 +450,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     // Take a key and its value out. Entries that probed past the emptied cell are put back
     // so that every remaining key is still found from its own starting cell.
-    pub fn remove<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>:
+    pub fn remove<Q: Any + Borrowed + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>:
         let found = map.find_by(key)?
         let taken = (*map).cells.take(found)?
         (*map).count -= 1
@@ -729,7 +729,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
     // again there; when no larger table can be had, the free cell the search found is used), so
     // it succeeds exactly when making the key and then `put` would (review: growing first lost
     // inserts on a tight heap). Err: what was given comes back, the map as it was.
-    pub fn get_or_insert<Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&mut V, Missed<K, V>>:
+    pub fn get_or_insert<Q: Any + Borrowed + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&mut V, Missed<K, V>>:
         // The probe as `get_mut`'s, stopping at the first empty cell.
         let mut capacity = (*map).controls.capacity()
         let mut index: U64 = 0

@@ -1,0 +1,27 @@
+// Refused: a tuple of the type parameter keeps what the argument borrows lent.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn pair<T: Borrowed>(x: T) -> (T, U64):
+    return (x, 1)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let got = pair(Peek(&numbers, 0))
+    numbers.close()
+    console.print_int(got.1)

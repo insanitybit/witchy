@@ -1,0 +1,32 @@
+// Refused: a trait method that takes `self: &mut Self`, implemented for a view, does not
+// assign `*self`; generic code that steps a view through `&mut` relies on it.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Absorb:
+    fn absorb(self: &mut Self, other: Self)
+
+impl Absorb for Peek:
+    fn absorb(self: &mut Peek, other: Peek):
+        *self = other
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut p = Peek(&numbers, 0)
+    console.print_int(p.at)
+    numbers.close()

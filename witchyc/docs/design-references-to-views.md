@@ -47,9 +47,10 @@ A reference to a view is allowed, with these meanings:
 2. Unique references with frozen reference fields; generators over containers. **Built**
    (the references; generators next): `&mut v` of a shared view takes a unique loan on it
    and keeps what it borrows; through such a reference only fields that hold no reference
-   are written (`*r = other` and `(*r).point = q` are refused); generic code never gets a
-   view behind `&mut T` (refused where it is made concrete, since it could assign a whole
-   `T`). Fixtures: `references/view-cursor.wy`, `view-mut-*.refused.wy`.
+   are written (`*r = other` and `(*r).point = q` are refused); generic code gets a
+   view behind `&mut T` only where `T` is declared `Borrowed`, and such code is checked never
+   to assign a whole `T` ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed);
+   until 2026-12-09 this was refused where the code was made concrete). Fixtures: `references/view-cursor.wy`, `view-mut-*.refused.wy`.
 3. Closures capturing shared references (`call(self: &Self)` then works as is). **Built**:
    a closure may capture a shared reference or slice declared with its type; it is copied in,
    the closure is a view keeping the loan, and it cannot outlive what it borrows
@@ -67,8 +68,8 @@ A reference to a view is allowed, with these meanings:
   found it is `references/view-reference-bad1.refused.wy`.
 - A view addressed this way is laid out in the frame; reference fields are 4-byte cells
   (layout.rs `cells`, emit.rs `memory`).
-- Still refused: `&mut` to a view (also when generic code is made concrete), a record field
-  that is a reference to a view, a view in a Buffer.
+- Still refused: a record field that is a reference to a view, a view in a Buffer. (`&mut`
+  to a view came with step 2.)
 
 - A loan on a view itself (`&v`, kept apart as path `VIEW_ITSELF` from the references it
   carries) points into this frame, so a

@@ -4714,3 +4714,88 @@ Fixtures: `traits/operator-*.wy`, `traits/impl-arguments-literal-one.wy`,
 `arithmetic/durations-*.wy`, `closures/once-*.wy`, `closures/call-*.wy`,
 `closures/spelling-*.wy`, `closures/fn-*-nosuspend.refused.wy`. Docs:
 [wasm-traits.md](wasm-traits.md#operators), [wasm-closures.md](wasm-closures.md).
+
+## `Borrowed`: a reference or a view as a type argument (2026-12-09)
+
+A view could be a type argument in two ways nobody declared: any type parameter not
+bound `Any` took a copied view, and generic code that lent a view `&mut` was refused only
+when the code was made concrete, by a check over the whole program with no source line.
+Both are deleted. A reference, or a value that holds one, is a type argument only for a
+type parameter or associated type declared `Borrowed`, and the refusal is at the call.
+
+- `Borrowed` is a kind, written where `Any` is and reserved as it is: `T: Borrowed`,
+  `T: Any + Borrowed`, `type Item: Borrowed`. Without `Any` the argument is copied; with
+  it owners are admitted, and so is a record that owns one thing and borrows another, and
+  the value is moved. A `&mut` reference, or a value that holds one, is never a type
+  argument; neither is a sum that holds a reference, or a reference to a view.
+- In a generic body a value of a `Borrowed` type parameter answers every question a view
+  answers (`lends` is true of the parameter), so the view rules apply with no rule of
+  their own: no stored form, loans carried, returned only when it borrows from the
+  caller, never opened, never replaced whole through `&mut`. A variable of the bare type
+  parameter is never assigned, which is stricter than a view's rule 3 and needs no
+  argument about what an unknown type borrows from.
+- A record that owns and borrows may be lent with `&` and `&mut` now, in code with no type
+  parameters too. `Any + Borrowed` needs it, and nothing about such a record's reference
+  fields differs from a copied view's: they are never assigned.
+- A generic record given a `&` reference (`Wrap<&String>`) is a view, as a record
+  declared with that field is. It was refused as "a reference is not a stored value".
+  `Wrap<T>` with `T: Borrowed` could not be made concrete for a reference otherwise.
+- A function value taken by value (`f: fn(U64) -> U64`) is `Borrowed` without saying so:
+  closures that captured a reference were passed this way already. A named `F: fn(..)`
+  says it. A trait's required method takes a view as `Self`: the impl is ordinary code
+  for that type.
+- An impl's type parameters have kinds, asked for when a bound selects the impl and when
+  its method is called. `impl<T> Size for Wrap<T>` is no impl for `Wrap<Span>`.
+- A hole this closed: `fn pick<T: Make>(r: &Vec<U64>) -> T`, with `T` a view made from
+  `r`, let go of the Vec at the call, because a result that is a type parameter was taken
+  to hold no reference. The Vec could be closed while the view was in use, and a program
+  that did so read freed memory. A type parameter given a type that holds a reference now
+  counts as holding one where a call decides which loans its result keeps.
+- The library says `Borrowed` where it takes a view or a reference by type argument:
+  `Console.print`, `show`, `write_format` and `push_format`; the `Q` of `HashMap`,
+  `KeyMap` and the grouped map (`get("text")` gives `Q = str`); `hash_key`; `Shared.update`.
+  A `${...}` text's impls bound each part `Borrowed + Show`. Policy digests were repinned.
+- Not taken: `&mut` references as type arguments; a `gen fn` that yields a reference or a
+  value that holds one.
+- One refusal is still made where code is made concrete: generic code that lends its value
+  (`&x`, a `&self` method, a `gen fn`'s kept parameter) given a bare `&U` or `&str`, which
+  would be a reference to a reference. It is shown on the line of the call that gave the
+  reference. Making `&x` of an `x: &U` a copy of `x` was considered and not taken: `*r`
+  and `&mut x` in the same body would each need a second meaning.
+
+An adversarial review of the above found five holes, four of them older than `Borrowed`,
+and each is closed at its cause (fixtures `borrowed/whole-view-*`, `mut-to-view-result*`,
+`associated-result-*`, `bound-relates-result-*`, all refused):
+
+- A loan on a whole view (`&v`) did not meet a loan on one of its fields: paths were
+  compared by prefix and the whole-view path is no prefix of a field's. It now overlaps
+  every path of its local. A view's own `Vec` could be grown under a reference into it,
+  and `seen(&p, &mut p.at)` proved a false `ensures`.
+- A `&mut X` result was taken to hold no `&`, so a call that returned `&mut Peek` let go
+  of what the `Peek` borrowed. `lends_shared` looks through `&mut`.
+- Which reference arguments a result keeps was decided by following the type arguments of
+  the lent parameter's bounds. An associated type, and a bound on another parameter, were
+  missed. The rule is now conservative by construction: every argument stays lent unless
+  a `borrows` clause leaves it out, or the types given at the call are concrete and cannot
+  hold what the result refers to, or the signature as written cannot and the function has
+  no bound that is a way into its type parameters (any trait a method of which gives back
+  a reference or a type it does not fix). Each body is held to the last of these at its
+  `return`s. No fixture and no library code needed changing for it.
+
+With it:
+
+- The refusal "a function that returns a `&` reference borrows only with `&`, not `&mut`"
+  is deleted. Such a function is declared, and a caller keeps the `&mut` argument lent,
+  uniquely, while the result is in use, where the result could point into it. So `fn
+  next(self: &mut Self) -> Option<Self.Item>` with `type Item: Borrowed` works. A body
+  returns a `&` into what a `&mut` parameter points at only under a clause that names it.
+- `borrows from p` speaks of a whole result of any type, and a clause may speak of a
+  variant that holds a `Borrowed` type parameter. The refusal of clauses on generic
+  variants is deleted: a type parameter without the kind holds no reference.
+- `F: Borrowed + Any + once fn(..)` takes work that holds a reference; no other `once fn`
+  parameter does, so no task is given one.
+- `impl<T: Borrowed + Any + Discard> Discard for Option<T>` in the library.
+
+Fixtures: `borrowed/` (21 run, 106 refused); `references/view-mut-generic*.refused.wy`,
+`views/lent-*.wy` and `traits/associated-type-*.refused.wy` say the new refusals. Docs:
+[wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed).

@@ -393,16 +393,16 @@ impl Format for &str:
 
 impl Console<Write>:
     // One value, by its `Show`.
-    pub fn show<T: Show>(console: &Console<Write>, value: T):
+    pub fn show<T: Borrowed + Show>(console: &Console<Write>, value: T):
         value.show_on(console)
 
     // A format and the end of the line: `console.print("total ${t}")`. Nothing is allocated.
-    pub fn print<F: Format>(console: &Console<Write>, message: F):
+    pub fn print<F: Borrowed + Format>(console: &Console<Write>, message: F):
         message.write_to(console)
         console.print_byte(10)
 
     // A format with no end of line: `console.write_format("${word}:")`.
-    pub fn write_format<F: Format>(console: &Console<Write>, message: F):
+    pub fn write_format<F: Borrowed + Format>(console: &Console<Write>, message: F):
         message.write_to(console)
 
 // A value that writes itself on a console through a reference: what a type that owns
@@ -436,5 +436,5 @@ impl Console<Write>:
 
 impl String:
     // Appends a format's text. Err(1): no room (part may have been added).
-    pub fn push_format<F: Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>:
+    pub fn push_format<F: Borrowed + Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>:
         return message.push_onto(self, allocator)

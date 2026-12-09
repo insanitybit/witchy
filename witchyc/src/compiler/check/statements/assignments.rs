@@ -80,6 +80,8 @@ impl Checker<'_> {
         let rebound = self.layouts.lends(place.ty);
         if rebound && !(matches!(place.ty, Ty::Aggregate(_)) && place.projections.is_empty() && !place.pointer
             && !self.layouts.lends_unique(place.ty) && operation == "=" && !self.modelled()) {
+            // A value of a `Borrowed` type parameter may be a reference itself.
+            if self.layouts.borrowed_parameter(place.ty) { return Err(error("a value of a `Borrowed` type parameter is bound once with `let`, as a reference is; it cannot be assigned")); }
             return Err(error("a reference is bound once with `let`; it cannot be assigned"));
         }
         self.unsealed_write(&place, false)?;

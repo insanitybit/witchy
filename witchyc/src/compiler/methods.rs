@@ -124,6 +124,10 @@ impl Written {
     }
 }
 
+/// The bounds of the type parameter an associated type becomes: `Borrowed`, where the trait
+/// declares it so. (`Any` is kept beside the bounds.)
+fn kinds(output: &a::AssociatedType) -> Vec<String> { if output.borrowed { vec!["Borrowed".to_string()] } else { Vec::new() } }
+
 /// Whether any bound here may give or bind an associated type.
 fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
     bounds.iter().flatten().any(|bound| bound.contains(" = ") || traits.get(bound_name(bound)).is_some_and(|t| !t.outputs.is_empty()))
@@ -166,7 +170,7 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                 let name = if shared { format!("{spelled}#{index}") } else { spelled.clone() };
                 generics.push(name.clone());
                 any.push(output.any);
-                bounds.push(Vec::new());
+                bounds.push(kinds(output));
                 a::Type::Named(name, Vec::new())
             }
         };
@@ -261,7 +265,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     for declaration in &program.declarations {
         let a::Declaration::Trait { name, generics, outputs, methods, span } = declaration else { continue; };
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
-        if matches!(name.as_str(), "Any" | "Self" | "Brand" | "Fresh") { return Err(refuse(span, "this trait name is reserved")); }
+        if matches!(name.as_str(), "Any" | "Borrowed" | "Self" | "Brand" | "Fresh") { return Err(refuse(span, "this trait name is reserved")); }
         let mut listed = Vec::new();
         for (method, at) in methods {
             if !method.generics.is_empty() { return Err(refuse(at, "a trait method has no type parameters of its own")); }
@@ -303,7 +307,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     method.generics = std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().map(associated)).collect();
                     // `Self` and the trait's parameters may be owners; an associated type as it is declared.
                     method.any = std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)).collect();
-                    method.bounds = std::iter::once(vec![bound.clone()]).chain(std::iter::repeat_n(Vec::new(), generics.len() + outputs.len())).collect();
+                    method.bounds = std::iter::once(vec![bound.clone()]).chain(std::iter::repeat_n(Vec::new(), generics.len())).chain(outputs.iter().map(kinds)).collect();
                     method.projections = outputs.iter().map(|output| a::Projection { parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }).collect();
                     out.push(a::Declaration::Function(method));
                 }
@@ -389,7 +393,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     program.implements.push(a::Implements {
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),
-                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any))).collect(), projections: projections.clone(),
+                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), declared.outputs.iter().any(|o| o.name == *output && o.borrowed))).collect(), projections: projections.clone(),
                         bounds: bounds.clone(), module: file(&methods, &span), at: span.start, parameters: generics.clone(), any: any.clone(),
                     });
                     for (method, _) in &mut methods { method.projections = projections.clone(); }

@@ -1,4 +1,5 @@
-// A `&mut U64` could be what a `&U64` result points into, so the signature is refused.
+// A `&mut U64` could be what a `&U64` result points into: the caller keeps the cursor lent,
+// uniquely, while the result is in use.
 type Pair:
     a: U64
     b: U64
@@ -8,6 +9,8 @@ fn step(pair: &Pair, cursor: &mut U64) -> &U64:
     return &(*pair).a
 
 fn main(console: Console<Write>):
-    let mut pair = Pair(1, 2)
-    let mut flag = false
-    console.print_int(1)
+    let pair = Pair(1, 2)
+    let mut cursor: U64 = 0
+    let first = step(&pair, &mut cursor)
+    cursor += 1
+    console.print_int(*first)

@@ -1,0 +1,35 @@
+// Refused: a result made from a reference parameter by a trait's function. The result type
+// is a type parameter given a view at this call, so it may hold the reference.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Make:
+    fn make(v: &Vec<U64>) -> Self
+
+impl Make for Peek:
+    fn make(v: &Vec<U64>) -> Peek:
+        return Peek(v, 0)
+
+fn pick<T: Borrowed + Make>(r: &Vec<U64>) -> T:
+    return T.make(r)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 3)
+    let p: Peek = pick(&numbers)
+    numbers.close()
+    console.print_int(p.at)

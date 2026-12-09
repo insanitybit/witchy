@@ -137,7 +137,7 @@ fn nested_sums_reject_local_origins_on_direct_bound_and_matched_returns() {
     }
     refused(
         &format!("{NESTED}fn escape(x: &mut U64) -> Deep:\n    return Ok(Ok(&*x))\n{MAIN}"),
-        "borrows only with `&`",
+        "into what the `&mut` parameter `x` points at",
     );
 }
 

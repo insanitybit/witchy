@@ -1,5 +1,6 @@
-// Refused (adversarial review round 21, and an automated security review): generic code given
-// `&mut Box<T>` with T a view could store a new view in the box, with a loan the caller never sees.
+// Refused at the call (adversarial review round 21, and an automated security review): generic
+// code given `&mut Box<T>` with T a view could store a new view in the box, with a loan the
+// caller never sees. `T` is not declared `Borrowed`, so no view is given to it.
 import console
 type Point:
     x: U64

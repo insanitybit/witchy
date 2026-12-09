@@ -463,7 +463,10 @@ fn borrow_escape_storage_wrong_permission_and_unused_bad_code_refuse() {
         "fn put(p: &mut U64):\n    return\nfn bad(x: U64):\n    put(&mut x)\nfn main():\n    return\n",
         // Returning a `&` parameter is allowed (2026-11-14); returning a local's address is not.
         "fn bad(p: &U64) -> &U64:\n    let x = *p\n    return &x\nfn main():\n    return\n",
-        "type Box<T>:\n    value: T\nfn bad(p: Box<&U8>):\n    return\nfn main():\n    return\n",
+        // A generic record given a `&` reference is a view (2026-12-09); one given `&mut` is refused,
+        // and so is a Vec of the view.
+        "type Box<T>:\n    value: T\nfn bad(p: Box<&mut U8>):\n    return\nfn main():\n    return\n",
+        "type Box<T>:\n    value: T\nfn bad(p: Vec<Box<&U8>>):\n    return\nfn main():\n    return\n",
         // Shared references are values since 2026-11-14; the referent stays frozen while used.
         "fn read(p: &U64):\n    return\nfn main():\n    let mut x = 1\n    let p = &x\n    x = 2\n    read(p)\n",
         "fn put(p: &mut U64):\n    return\nfn main():\n    let x = 1\n    put(&mut x)\n",
@@ -589,7 +592,7 @@ fn aggregate_borrows_reject_permission_identity_and_reference_storage_errors() {
         "type Box<T>:\n    value: T\nfn put(p: &mut Box<U8>):\n    return\nfn main():\n    let mut p: Box<U16> = Box(1)\n    put(&mut p)\n",
         "type R:\n    x: U8\ntype S:\n    x: U8\nfn put(p: &mut R):\n    return\nfn main():\n    let mut p = S(1)\n    put(&mut p)\n",
         "fn put(p: &mut [U8; 2]):\n    return\nfn main():\n    let mut xs: [U8; 3] = [1, 2, 3]\n    put(&mut xs)\n",
-        "type R:\n    x: U8\ntype Box<T>:\n    value: T\nfn bad(p: Box<&R>):\n    return\nfn main():\n    return\n",
+        "type R:\n    x: &U8\ntype Box<T>:\n    value: T\nfn bad(p: Box<&R>):\n    return\nfn main():\n    return\n",
     ] {
         assert!(witchy_two::parser::parse(source).is_ok());
         rejects(source);
@@ -1289,10 +1292,13 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
     ]{linear_w0401_refuses(source,reason);}
     let conflict="fn same<T>(a: T, b: T) -> T:\n    return a\nfn main():\n    let a: U8 = 1\n    let b: U64 = 2\n    let n = same(a,b)\n";
     let e=compile(conflict).unwrap_err();assert_eq!(e.code,"W0402");assert!(e.message.contains("generic type argument conflict"));
-    for value in ["b","&b"] {
-        let source=format!("fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id({value})\nfn main():\n    return\n");
-        let e=compile(&source).unwrap_err();assert_eq!(e.code,"W0403");assert!(e.message.contains("non-unit Copy storage without ownership"));
-    }
+    let source="fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
+    let e=compile(source).unwrap_err();assert_eq!(e.code,"W0403");assert!(e.message.contains("non-unit Copy storage without ownership"));
+    // A reference is a type argument only for a type parameter declared `Borrowed` (2026-12-09).
+    let source="fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id(&b)\nfn main():\n    return\n";
+    assert!(compile(source).unwrap_err().message.contains("only for a type parameter declared `Borrowed`"));
+    let source="fn id<T: Borrowed>(x: T) -> T:\n    return x\nfn good(b: &Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
+    compile(source).unwrap();
 }
 
 #[test]

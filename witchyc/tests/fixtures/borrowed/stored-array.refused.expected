@@ -1,0 +1,1 @@
+a value of a `Borrowed` type parameter, or one that holds it, is kept in a local or a record field, not stored

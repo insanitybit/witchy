@@ -1,0 +1,28 @@
+// Refused: a value of a type parameter declared `Borrowed` and not `Any` is copied, so an
+// owner is no type argument for it.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn twice<T: Borrowed>(x: T) -> U64:
+    let a = x
+    let b = x
+    return 2
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5)
+    console.print_int(twice(numbers))

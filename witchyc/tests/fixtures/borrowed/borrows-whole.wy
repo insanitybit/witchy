@@ -1,0 +1,60 @@
+// `borrows from v` speaks of a whole result that is no sum: here a `&U64` into what a `&mut` parameter
+// points at. The parameter left out is free when the call returns.
+import console
+import vec
+import option
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+trait Step:
+    fn step(self: &mut Self) -> Result<U64, ()>
+
+impl Step for Peek:
+    fn step(self: &mut Peek) -> Result<U64, ()>:
+        let items = self.items
+        match items.at(self.at):
+            Ok(n):
+                self.at += 1
+                return Ok(*n)
+            Err(e):
+                return Err(())
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+fn first(v: &mut Vec<U64>, d: &U64) -> &U64:
+    borrows from v
+    match v.at(0):
+        Ok(n):
+            return n
+        Err(e):
+            return v.cell(0)
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut d: U64 = 1
+    let r = first(&mut numbers, &d)
+    d = 2
+    console.print_int(*r)
+    let _ = numbers.push_mut(&allocator, 1)
+    numbers.close()
