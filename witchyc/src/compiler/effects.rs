@@ -72,6 +72,17 @@ impl Analysis<'_> {
             if self.filter && self.program.effects[f as usize].nosuspend.get(index as usize).copied().unwrap_or(false) { return Ok(Summary::default()); }
             return Ok(Summary { always: false, via: BTreeSet::from([(index, m)]) });
         }
+        // `From.from`: which of the type's conversions runs is the argument's to say, so what any
+        // of them may do is what the call may.
+        if self.program.functions[m as usize].name.split_once('.').is_some_and(|(trait_name, _)| trait_name == super::methods::FROM) {
+            let mut out = Summary::default();
+            let Some(prefix) = self.program.types.nominal(this).map(super::methods::conversions) else { return Ok(out) };
+            let substitutions = self.program.types.arguments(this);
+            let conversions: Vec<u32> = self.by_name.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded))
+                .take_while(|(name, _)| name.starts_with(&prefix)).map(|(_, g)| *g).collect();
+            for g in conversions { out.join(self.apply(f, g, &substitutions)?); }
+            return Ok(out);
+        }
         let (implementation, substitutions) = self.implementation(m, this)?;
         self.apply(f, implementation, &substitutions)
     }
@@ -79,10 +90,10 @@ impl Analysis<'_> {
     fn implementation(&mut self, m: u32, this: Ty) -> Result<(u32, Vec<Ty>)> {
         let name = self.program.functions[m as usize].name.clone();
         let (trait_name, method) = name.split_once('.').expect("a trait method name");
-        let own = self.program.types.nominal(this).and_then(|owner| self.by_name.get(&super::methods::name(owner, method))).copied();
+        let own = self.program.types.impl_owner(this).and_then(|owner| self.by_name.get(&super::methods::name(&owner, method))).copied();
         let blanket = self.by_name.get(&super::methods::name(&format!("#{trait_name}"), method)).copied();
         match (own, blanket) {
-            (Some(own), _) => Ok((own, self.program.types.arguments(this))),
+            (Some(own), _) => Ok((own, self.program.types.impl_arguments(this))),
             (None, Some(blanket)) => Ok((blanket, vec![this])),
             (None, None) => Err(Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation")),
         }

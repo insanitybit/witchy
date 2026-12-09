@@ -1203,6 +1203,19 @@ impl Types {
     pub fn rename_record(&mut self, old: &str, new: &str) {
         if let Some(id) = self.names.remove(old) { self.definitions[id].name = new.to_owned(); self.names.insert(new.to_owned(), id); }
     }
+    /// The name a type's impls are filed under: its own (`nominal`), or for an anonymous record
+    /// its shape's (`{0,1}`), which every record of those labels shares.
+    pub fn impl_owner(&self,t:Ty)->Option<std::borrow::Cow<'_,str>> {
+        if let Some(name)=self.nominal(t) { return Some(name.into()); }
+        if !self.is_anonymous(t) { return None; }
+        Some(crate::ast::shape_name(self.get(t)?.fields.iter().map(|f|f.name.as_str())).into())
+    }
+    /// The type arguments an impl for this type is applied to: the type's own, or for an
+    /// anonymous record its fields' types, in the order it keeps them.
+    pub fn impl_arguments(&self,t:Ty)->Vec<Ty> {
+        if self.is_anonymous(t) { return self.get(t).map(|a|a.fields.iter().map(|f|f.ty).collect()).unwrap_or_default(); }
+        self.arguments(t)
+    }
     pub fn nominal(&self,t:Ty)->Option<&str> { match t {
         Ty::Unsigned(s)=>Some(s.layout().name),Ty::I64=>Some("I64"),Ty::F64=>Some("F64"),Ty::Bool=>Some("Bool"),
         // Both consoles are instances of the one built-in type, whose methods a library may add to.

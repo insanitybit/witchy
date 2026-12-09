@@ -1,10 +1,14 @@
-// Refused, saying an anonymous record implements no trait and how to declare one that derives
-// it: it said only that it does not implement `Discard`.
-import vec
+// Refused, saying an anonymous record implements `Discard` alone and how to declare one that
+// derives the trait asked for: it said only that it does not implement `Eq`.
+import console
+import hash
 
 type Edge = .{to: U64, weight: U64}
 
-fn main(allocator: Allocator):
-    let Ok(made): Vec<Edge> = Vec.with_capacity(&allocator, 4) else Err(code):
-        return
-    made.discard()
+fn same<K: Eq>(left: &K, right: &K) -> Bool:
+    return left.eq(right)
+
+fn main(console: Console<Write>):
+    let edge: Edge = .{to: 1, weight: 2}
+    if same(&edge, &edge):
+        console.line("same")

@@ -34,6 +34,6 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:d41c6ff28139bc0be
 tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:03d7484618c03d3a5abf29062707c104ad49940b8f44c9bd6acf39d6573ee3720bad9b6e74935c57074b654c3675b058
 tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:7cba511d43339332a7db6b061db418b02e2a8137ade2ad49a1706168401ff5722a10eaaf393fb0b33857da4c09af175c
 <standard>/wasm-mldsa-signer.wy: Mldsa87Signer ; no unchecked ; digest sha384:3f91bfa47063437c0dba35879b7e294a0fd4ea277d56b6c70eb9da80519c0e745a4cc70f52e94df1d402270f62d12d3c
-<standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:56a06f04ef12ba5c1dfe8962aa09ffcdde412b3822d7c81dff3297324fcedf0af8e45fa5c2fd8dfa71ce53771be3b889
-<standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:9050da83ecc6459e8712905a761e4f521a0a06ccbfd5a6d9ec420c55995037f4d96683084f744cadbe087ca571235873
+<standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
+<standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:98a431aff8a85b5d907e32e4fcf21f2e2d954f111c67645d654af50c214a2ffaba40c6207de5ba7c4b1ee6b96bdb935f
 tuf_publisher_sign_native.wy: Allocator, Args, File<Read>, File<Write>, Mldsa87Signer, Stderr ; no unchecked

@@ -45,17 +45,45 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
             }
             // Opened, and each field discarded through its own impl: owners closed, numbers dropped.
             "Discard" => {
-                out += &format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n");
-                if fields.is_empty() { out += "        return\n\n"; continue; }
-                let names = fields.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ");
-                out += &format!("        let {name}({names}) = self\n");
-                for (f, _) in fields { out += &format!("        {f}.discard()\n"); }
-                out += "\n";
+                let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
+                out += &discard(&bounds, &head, &format!("{name}({})", names.join(", ")), &names);
             }
             _ => unreachable!("checked by the parser"),
         }
     }
     out
+}
+
+/// `impl Discard for {head}`: the value opened as `opening` writes, and each of the `names` it
+/// binds discarded through its own impl.
+fn discard(bounds: &str, head: &str, opening: &str, names: &[&str]) -> String {
+    let mut out = format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n");
+    if names.is_empty() { return out + "        return\n\n"; }
+    out += &format!("        let {opening} = self\n");
+    for name in names { out += &format!("        {name}.discard()\n"); }
+    out + "\n"
+}
+
+/// `Discard` for an anonymous record of this shape (its labels, in the order a type keeps them;
+/// a tuple's are its positions), as `derive(Discard)` writes it for a declared record: one impl
+/// for every such record whose fields each have the trait. None: a shape no source writes.
+pub(super) fn shape_discard(labels: &[String]) -> Option<String> {
+    // Each field's type is a parameter, numbered as the type keeps its fields.
+    let generics: Vec<String> = (0..labels.len()).map(|index| format!("Held{index}")).collect();
+    let binders: Vec<String> = (0..labels.len()).map(|index| format!("held{index}")).collect();
+    let names: Vec<&str> = binders.iter().map(String::as_str).collect();
+    let positional = labels.iter().all(|label| label.bytes().all(|b| b.is_ascii_digit()));
+    let (head, opening) = if positional {
+        // `(A, B)`: written by position, which is not the order kept past nine.
+        if labels.len() < 2 { return None; }
+        let kept = (0..labels.len()).map(|position| labels.iter().position(|label| *label == position.to_string())).collect::<Option<Vec<usize>>>()?;
+        (format!("({})", kept.iter().map(|k| generics[*k].as_str()).collect::<Vec<_>>().join(", ")), format!("({})", kept.iter().map(|k| names[*k]).collect::<Vec<_>>().join(", ")))
+    } else {
+        if labels.iter().any(|label| label.starts_with(|c: char| c.is_ascii_digit())) { return None; }
+        (format!(".{{{}}}", labels.iter().zip(&generics).map(|(label, g)| format!("{label}: {g}")).collect::<Vec<_>>().join(", ")),
+         format!(".{{{}}}", labels.iter().zip(&names).map(|(label, n)| format!("{label}: {n}")).collect::<Vec<_>>().join(", ")))
+    };
+    Some(discard(&bounded(&generics, "Discard"), &head, &opening, &names))
 }
 
 /// The same traits for a sum type: a `match` on the variant, then each value it holds through its

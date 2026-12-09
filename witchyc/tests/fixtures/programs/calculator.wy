@@ -11,8 +11,8 @@ type Problem:
     DivideByZero
     NoRoom
 
-impl Problem:
-    pub fn from(code: U64) -> Problem:
+impl From<U64> for Problem:
+    fn from(code: U64) -> Problem:
         return NoRoom
 
 type Node:

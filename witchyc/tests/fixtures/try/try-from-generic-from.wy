@@ -1,4 +1,4 @@
-// `?` converts through a generic `from` (`impl<E> Wrapped<E>`): its type parameter is solved from
+// `?` converts through a generic impl (`impl<E> From<E> for Wrapped<E>`): its type parameter is solved from
 // the error and the function's error type.
 import console
 
@@ -6,8 +6,8 @@ type Wrapped<E>:
     Inner(E)
     Other(U64)
 
-impl<E> Wrapped<E>:
-    pub fn from(error: E) -> Wrapped<E>:
+impl<E> From<E> for Wrapped<E>:
+    fn from(error: E) -> Wrapped<E>:
         return Inner(error)
 
 fn half(n: U64) -> Result<U64, U64>:

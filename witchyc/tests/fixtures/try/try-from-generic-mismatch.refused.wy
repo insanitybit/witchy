@@ -1,12 +1,12 @@
-// Refused: no solution of the generic `from` takes a U64 and makes a `Wrapped<Bool>`.
+// Refused: no solution of the generic `From` impl takes a U64 and makes a `Wrapped<Bool>`.
 import console
 
 type Wrapped<E>:
     Inner(E)
     Other(U64)
 
-impl<E> Wrapped<E>:
-    pub fn from(error: E) -> Wrapped<E>:
+impl<E> From<E> for Wrapped<E>:
+    fn from(error: E) -> Wrapped<E>:
         return Inner(error)
 
 fn half(n: U64) -> Result<U64, U64>:

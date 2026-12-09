@@ -29,9 +29,9 @@ pub type FsError:
     // No memory for the contents.
     OutOfMemory
 
-impl FsError:
+impl From<U64> for FsError:
     // An allocator's error code as an FsError, for `?` (docs/decisions.md).
-    pub fn from(code: U64) -> FsError:
+    fn from(code: U64) -> FsError:
         return NoRoom(code)
 
 fn fs_error(code: U64) -> FsError:

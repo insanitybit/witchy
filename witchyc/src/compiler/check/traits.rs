@@ -72,11 +72,12 @@ impl Checker<'_> {
             // A record of the program's own takes the traits `derive` writes by asking for them.
             let derivable = arguments.is_empty() && matches!(name, "Eq" | "Hash" | "Before" | "Discard")
                 && this.layouts.nominal(ty).is_some_and(|n| this.layouts.has_record(n));
-            // An anonymous record (`type Edge = .{to: U64, weight: U64}` included) has no impls:
-            // declared as a record of its own it can derive the trait.
-            let anonymous = arguments.is_empty() && matches!(name, "Eq" | "Hash" | "Before" | "Discard") && this.layouts.is_anonymous(ty);
+            // An anonymous record (`type Edge = .{to: U64, weight: U64}` included) has `Discard`
+            // when each field does, and no other impl: declared as a record of its own it can
+            // derive the trait.
+            let anonymous = arguments.is_empty() && matches!(name, "Eq" | "Hash" | "Before") && this.layouts.is_anonymous(ty);
             let hint = if derivable { format!("; a record takes it by deriving it: `type {} derive({name}):`", this.layouts.nominal(ty).unwrap_or_default()) }
-                else if anonymous { format!("; an anonymous record implements no trait: declare it as a record, `type Name derive({name}):` with its fields one to a line") }
+                else if anonymous { format!("; an anonymous record implements `Discard` alone: declare it as a record, `type Name derive({name}):` with its fields one to a line") }
                 else { String::new() };
             // The library module that gives a built-in type this trait, when the program has not imported it.
             let module = match (name, written.as_str()) {
@@ -118,7 +119,11 @@ impl Checker<'_> {
             }
             return Err(refuse(self));
         }
-        let Some(nominal) = self.layouts.nominal(ty).map(str::to_string) else { return Err(refuse(self)); };
+        // A type implements `From<E>` once for each `E`: by the conversion that takes one.
+        if name == crate::compiler::methods::FROM && let [from] = arguments {
+            return if self.conversion(*from, ty)?.is_some() { Ok(()) } else { Err(refuse(self)) };
+        }
+        let Some(nominal) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Err(refuse(self)); };
         let key = (name.to_string(), nominal);
         let Some(needed) = self.implemented.get(&key).cloned() else {
             // An impl for every type that meets its bounds.
@@ -144,7 +149,7 @@ impl Checker<'_> {
         }
         if self.trait_arguments.get(&key).map_or(&[][..], Vec::as_slice) != arguments { return Err(refuse(self)); }
         self.impl_in_reach(name, &key.1, Some(&key.1))?;
-        for (argument, bounds) in self.layouts.arguments(ty).into_iter().zip(needed) {
+        for (argument, bounds) in self.layouts.impl_arguments(ty).into_iter().zip(needed) {
             for bound in bounds {
                 // An impl's own bounds name traits without arguments: one with arguments has no parameters of its own.
                 if bound.contains('<') { return Err(error("a bound with type arguments on an impl's parameter is not supported yet")); }
@@ -152,6 +157,53 @@ impl Checker<'_> {
             }
         }
         Ok(())
+    }
+    /// The conversion that makes a `to` of a `from`, by its function's name: the one
+    /// `impl From<E> for F` that takes the one type and makes the other. None: no impl does.
+    pub(super) fn conversion(&self, from: Ty, to: Ty) -> Result<Option<String>> {
+        let Some(owner) = self.layouts.nominal(to) else { return Ok(None) };
+        let prefix = crate::compiler::methods::conversions(owner);
+        let mut found: Option<&String> = None;
+        for (key, sig) in self.signatures.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded)).take_while(|(key, _)| key.starts_with(&prefix)) {
+            let fits = if sig.generics.is_empty() { sig.params == [from] && sig.result == to } else {
+                // An impl with type parameters (`impl<E> From<E> for Wrapped<E>`): one solution
+                // of them makes it take this type and make that one.
+                let mut solved = vec![None; sig.generics.len()];
+                sig.params.len() == 1
+                    && self.layouts.unify(sig.params[0], from, sig.definition, &mut solved).is_ok()
+                    && self.layouts.unify(sig.result, to, sig.definition, &mut solved).is_ok()
+                    && solved.iter().all(Option::is_some)
+            };
+            if !fits { continue; }
+            if found.is_some() {
+                let name = |t: Ty| self.layouts.type_name(t).unwrap_or_else(|_| "?".into());
+                return Err(error(format!("two impls say how a `{}` is made of a `{}`: `From<{}>` is implemented for `{}` once", name(to), name(from), name(from), name(to))));
+            }
+            found = Some(key);
+        }
+        Ok(found.cloned())
+    }
+    /// `Owner.from(value)` as written: the conversion into `Owner` that takes the value's type.
+    /// A type with one conversion has that one; with several, the value's type chooses.
+    pub(super) fn written_conversion(&mut self, owner: &str, value: &a::Expr, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+        let prefix = crate::compiler::methods::conversions(owner);
+        let all: Vec<String> = self.signatures.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded))
+            .take_while(|(key, _)| key.starts_with(&prefix)).map(|(key, _)| key.clone()).collect();
+        if all.len() < 2 { return Ok(all.into_iter().next()); }
+        // A bare number is a U64, as it is everywhere a type is not asked for.
+        let literal = matches!(value.kind, a::Expression::Integer(_)).then_some(Ty::Unsigned(Scalar::U64));
+        let given = self.hint(value).or_else(|| self.infer_hint(value, None, 0, &mut 0).ok().flatten()).or(literal);
+        let fitting: Vec<String> = all.into_iter().filter(|key| {
+            let sig = &self.signatures[key];
+            let (Some(given), [wanted]) = (given, sig.params.as_slice()) else { return false };
+            if sig.generics.is_empty() { return *wanted == given; }
+            self.layouts.unify(*wanted, given, sig.definition, &mut vec![None; sig.generics.len()]).is_ok()
+        }).collect();
+        match fitting.as_slice() {
+            [only] => Ok(Some(only.clone())),
+            [] if given.is_some() => Err(Diagnostic::new("W0401", at.clone(), format!("`{}` has no `impl From<{}>`: none of its conversions takes a value of this type", owner.split('@').next().unwrap_or(owner), given.and_then(|t| self.layouts.type_name(t).ok()).unwrap_or_else(|| "?".into())))),
+            _ => Err(Diagnostic::new("W0401", at.clone(), format!("`{}` has several conversions, and the value's type chooses among them: give the value a type (`let value: Type = ...`) and pass that", owner.split('@').next().unwrap_or(owner)))),
+        }
     }
     /// An impl is used where its file is seen, or where it sits with the type or the trait it
     /// is for (`finds`): another file's impl for a type and a trait that are both someone

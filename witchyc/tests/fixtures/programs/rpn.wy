@@ -13,8 +13,8 @@ type Problem:
     Leftover(U64)
     NoRoom
 
-impl Problem:
-    pub fn from(code: U64) -> Problem:
+impl From<U64> for Problem:
+    fn from(code: U64) -> Problem:
         return NoRoom
 
 // A word as a signed number: an optional `-`, then digits.

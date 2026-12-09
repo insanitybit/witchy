@@ -112,6 +112,7 @@ impl Parser {
                         while self.symbol(",") { if self.at(&Kind::Symbol(")")) { break; } values.push(self.expression(0)?); }
                         self.expect(Kind::Symbol(")"))?;
                         if values.len() > 8 { return Err(Diagnostic::new("W0100", token.span.clone(), "a tuple holds at most 8 values: name them in a record")); }
+                        self.shape((0..values.len()).map(|index| index.to_string()));
                         Expression::Record(values.into_iter().enumerate().map(|(index, value)| (index.to_string(), value)).collect())
                     } else {
                         self.expect(Kind::Symbol(")"))?;
@@ -128,6 +129,7 @@ impl Parser {
                         let span = value.span.clone();
                         let mut values = vec![value];
                         while self.symbol(",") { values.push(self.expression(0)?); }
+                        self.shape((0..values.len()).map(|index| index.to_string()));
                         value = Expr { kind: Expression::Record(values.into_iter().enumerate().map(|(index, value)| (index.to_string(), value)).collect()), span };
                     }
                     self.expect(Kind::Symbol(")"))?;
@@ -137,13 +139,15 @@ impl Parser {
             }
             Kind::Symbol(".") => {
                 self.expect(Kind::Symbol("{"))?;
-                Expression::Record(self.parameters("}", |parser| {
+                let fields = self.parameters("}", |parser| {
                     let at = parser.token().span.clone();
                     let label = parser.name()?;
                     // `.{left, right}` is `.{left: left, right: right}`.
                     let value = if parser.symbol(":") { parser.expression(0)? } else { Expr { kind: Expression::Name(label.clone()), span: at } };
                     Ok((label, value))
-                })?)
+                })?;
+                self.shape(fields.iter().map(|(label, _)| label.clone()));
+                Expression::Record(fields)
             }
             Kind::Symbol("[") => {
                 if self.symbol("]") {

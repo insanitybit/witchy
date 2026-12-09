@@ -40,7 +40,7 @@ tuf/signatures.wy: Allocator ; no unchecked ; digest sha384:a1beda31807cdee17722
 tuf/root.wy: Allocator ; no unchecked ; digest sha384:e3af8c140b2ba90f122ee370e9adc1d2fd23515843bed778b24756e91166ee199adb1650f92be10a0e6e34812fdfc9f6
 tuf/delegations.wy: Allocator ; no unchecked ; digest sha384:ff6c2bd1a3031443b6f9ecb6797f4872dbbe157b769f74eaf7cb8df69ca958d7b99d070f201ad2318e64791f9901f65d
 tuf/generation.wy: Allocator ; no unchecked ; digest sha384:a93cf8e538ae7735b42a1b93b25537c061b3aaa3e4cc38f0801a5fdd09f751413d9830f4383422ffb93133eacce6fad8
-<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read>, File<Write> ; no unchecked ; digest sha384:9050da83ecc6459e8712905a761e4f521a0a06ccbfd5a6d9ec420c55995037f4d96683084f744cadbe087ca571235873
+<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read>, File<Write> ; no unchecked ; digest sha384:98a431aff8a85b5d907e32e4fcf21f2e2d954f111c67645d654af50c214a2ffaba40c6207de5ba7c4b1ee6b96bdb935f
 tuf/publication_files.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:177eb1f77286a9691de1bd5c592fe58228af457957317a2dc099a00f1473265c27ced5d3d36b8c0f682f10cd16115161
 tuf/publication_roots.wy: Allocator, Dir<Read>, Dir<Write> ; no unchecked ; digest sha384:69331437d508fe993d35e78ba8e487438b50593f1693e1ad1b7bbaf195129d4d917dd2300df74675da60bdba5d71511b
 tuf/target_path.wy: Allocator ; no unchecked ; digest sha384:1d13689424d73d6c2f2be581e6ee9d61ebbf84b9221a409533502d03dc775d7b927e1dca864f273210921bc1364f7c5d

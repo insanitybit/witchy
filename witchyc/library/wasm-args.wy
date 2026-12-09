@@ -13,9 +13,9 @@ pub type ArgError:
     // No memory for the word.
     OutOfMemory
 
-impl ArgError:
+impl From<U64> for ArgError:
     // An allocator's error as an ArgError, for `?` (docs/wasm-results.md).
-    pub fn from(code: U64) -> ArgError:
+    fn from(code: U64) -> ArgError:
         return OutOfMemory
 
 impl Args:

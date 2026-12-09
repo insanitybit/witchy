@@ -55,7 +55,9 @@ it is declared.
 
 A type need not say how it is discarded. A record with no `Discard` is taken
 apart and each field disposed of in turn, the last first; a sum (`Result`,
-`Option`, a type of variants) is disposed of by the variant it holds. That
+`Option`, a type of variants) is disposed of by the variant it holds. A tuple
+or other anonymous record is disposed of through its `Discard`, which it has
+when each of its fields does ([wasm-tuples.md](wasm-tuples.md)). That
 is not done for a type another file seals or one with an invariant, which
 says how itself. `let _ = value` disposes of what the value owns, and so
 does each field a `let Record(a, b) = value` names

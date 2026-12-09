@@ -111,24 +111,13 @@ impl Checker<'_> {
             // The error leaves as it is, so it must already be the function's own error type.
             let Some(outer) = self.layouts.result_sum(self.result) else { return Err(error("`?` hands the error back: the function must return a Result")); };
             if outer.arms[1] != payloads[1] && self.layouts.widening(payloads[1], outer.arms[1]).is_none() {
-                // The function's error type says how to make one of this error:
-                // `pub fn from(error: E) -> F`, which `?` calls (docs/decisions.md).
-                let target = self.layouts.nominal(outer.arms[1]).map(str::to_string);
-                let converts = target.as_ref().and_then(|owner| self.signatures.get(&crate::compiler::methods::name(owner, "from"))).cloned()
-                    .is_some_and(|sig| if sig.generics.is_empty() { sig.params == [payloads[1]] && sig.result == outer.arms[1] } else {
-                        // A generic `from` (`impl<E> Wrapped<E>`): one solution of its type
-                        // parameters makes it take this error and make the function's.
-                        let mut solved = vec![None; sig.generics.len()];
-                        sig.params.len() == 1
-                            && self.layouts.unify(sig.params[0], payloads[1], sig.definition, &mut solved).is_ok()
-                            && self.layouts.unify(sig.result, outer.arms[1], sig.definition, &mut solved).is_ok()
-                            && solved.iter().all(Option::is_some)
-                    });
-                if !converts {
+                // An `impl From<E> for F` says how the function's error is made of this one,
+                // and `?` calls it (docs/decisions.md).
+                let Some(conversion) = self.conversion(payloads[1], outer.arms[1])? else {
                     let name = |t: Ty| self.layouts.type_name(t).unwrap_or_else(|_| "?".into());
-                    return Err(error(format!("`?` hands the error back as it is: the function must return the same error type, and this fails with a `{}` where the function's errors are `{}`; handle this one where it happens (`match`, or `let Ok(x) = ... else Err(e):`), or give `{}` a `pub fn from(error: {}) -> {}` for `?` to call", name(payloads[1]), name(outer.arms[1]), name(outer.arms[1]), name(payloads[1]), name(outer.arms[1]))));
-                }
-                converting = target;
+                    return Err(error(format!("`?` hands the error back as it is: the function must return the same error type, and this fails with a `{}` where the function's errors are `{}`; handle this one where it happens (`match`, or `let Ok(x) = ... else Err(e):`), or say how one is made of the other for `?` to call: `impl From<{}> for {}`", name(payloads[1]), name(outer.arms[1]), name(payloads[1]), name(outer.arms[1]))));
+                };
+                converting = Some(conversion);
             }
             // A value that owns nothing may be left unused; an owner needs a name so it can be closed.
             if payloads[0] != Ty::Unit && matches!(arms[0].binding.as_deref(), None | Some("_")) && !self.layouts.properties(payloads[0]).copy && !self.droppable(payloads[0]) { return Err(error("`?` on a Result that holds an owner needs a `let` to hold it")); }
@@ -154,9 +143,9 @@ impl Checker<'_> {
                 names.iter().map(|n| format!("`{}`", n.split('@').next().unwrap_or(n))).collect::<Vec<_>>().join(", "))))?;
             if selected[tag].replace(arm).is_some() { return Err(error(format!("duplicate match arm: `{}` has two arms; one arm takes each variant", arm.variant.split('@').next().unwrap_or(&arm.variant)))); }
         }
-        // `?` with an error the function's own type makes from: the failure arm returns
+        // `?` with an error the function's own is made of: the failure arm returns
         // `Err(F.from(error))`, checked as if written so.
-        let converted = converting.as_ref().map(|owner| {
+        let converted = converting.as_ref().map(|conversion| {
             // Only the `return` changes: what runs before it (a `using` block's discards)
             // stays.
             let mut arm = selected[1].expect("the Err arm of a `?`").clone();
@@ -164,9 +153,9 @@ impl Checker<'_> {
                 let at = value.span.clone();
                 let expr = |kind| a::Expr { kind, span: at.clone() };
                 let error = expr(a::Expression::Unary("move", Box::new(expr(a::Expression::Name(crate::compiler::early_exit::ERROR.into())))));
-                // Called by the function's own key, `F.from`, which no local can be named
+                // Called by the conversion's own key, which no local can be named
                 // (review: a local named `AppError` took a written `AppError.from`).
-                let from = expr(a::Expression::Call(Box::new(expr(a::Expression::Name(crate::compiler::methods::name(owner, "from")))), vec![error]));
+                let from = expr(a::Expression::Call(Box::new(expr(a::Expression::Name(conversion.clone()))), vec![error]));
                 *value = expr(a::Expression::Call(Box::new(expr(a::Expression::Name("Err".into()))), vec![from]));
             }
             arm

@@ -37,7 +37,7 @@ pub fn parse_type(text: &str) -> Result<Type, Diagnostic> {
     for token in &mut tokens {
         if let Kind::Name(name) = &mut token.kind && name.contains("__witchy_") { *name = name.replace("__witchy_at__", "@").replace("__witchy_hash__", "#"); }
     }
-    let mut parser = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 };
+    let mut parser = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
     parser.ty()
 }
 
@@ -127,6 +127,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         results: Default::default(),
         recipes: Default::default(),
         formats: 0,
+        shapes: Default::default(),
         indent: 0,
         closure_shapes: Default::default(),
         view: Vec::new(),
@@ -304,7 +305,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -337,6 +338,23 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             // So is the unit value: `Result<(), E>` is then discarded as any other `Result` is.
             text.push_str("impl Discard for ():\n    fn discard(self: ()):\n        return\n\n");
             text.push_str("impl<T: Any + Discard, E: Any + Discard> Discard for Result<T, E>:\n    fn discard(self: Result<T, E>):\n        match self:\n            Ok(item):\n                item.discard()\n            Err(error):\n                error.discard()\n\n");
+        }
+        // An anonymous record is discarded as a declared one that derives it is: field by field.
+        if !declares && wanted {
+            for shape in &parser.shapes {
+                let Some(source) = derive::shape_discard(shape) else { continue };
+                text.push_str(&source);
+                language.insert(format!("{}.discard", crate::ast::shape_name(shape.iter().map(String::as_str))));
+            }
+        }
+        // `From<E>` is the language's too: `?` makes the function's error of the one it met
+        // through `impl From<E> for F`. Only a program that names it carries it.
+        let converts = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == "From"));
+        let from_declared = parser.declared.contains_key("From") || declarations.iter().any(|d| matches!(d, Declaration::Trait { name, .. } if name == "From"));
+        if converts && !from_declared {
+            text.push_str("pub trait From<E>:\n    fn from(value: E) -> Self\n\n");
+            language.insert("From".into());
+            language.insert("From.from".into());
         }
         if !text.is_empty() {
             let mut written = Parser::written(lex(&text)?, modules);
@@ -501,12 +519,21 @@ struct Parser {
     /// Interpolations written so far, so two at one span (a recipe's expansion carries its
     /// type's span on every token) get different record names.
     formats: usize,
+    /// The anonymous record shapes written (a tuple's positions, a `.{...}`'s labels, in the
+    /// order a type keeps them): each takes `Discard` from an impl the compiler writes.
+    shapes: std::collections::BTreeSet<Vec<String>>,
 }
 
 impl Parser {
+    /// Notes an anonymous record's shape: its labels, in the order a type keeps them.
+    fn shape(&mut self, labels: impl Iterator<Item = String>) {
+        let mut labels: Vec<String> = labels.collect();
+        labels.sort();
+        if !self.shapes.contains(&labels) { self.shapes.insert(labels); }
+    }
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0 }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
     }
 }
 
@@ -762,6 +789,7 @@ impl Parser {
             while self.symbol(",") { if self.at(&Kind::Symbol(")")) { break; } types.push(self.ty()?); }
             self.expect(Kind::Symbol(")"))?;
             if types.len() > 8 { return Err(Diagnostic::new("W0100", at, "a tuple holds at most 8 values: name them in a record")); }
+            self.shape((0..types.len()).map(|index| index.to_string()));
             return Ok(Type::Record(types.into_iter().enumerate().map(|(index, ty)| (index.to_string(), ty)).collect()));
         }
         if self.symbol("[") {
@@ -787,7 +815,9 @@ impl Parser {
                 return Ok(Type::Union(variants));
             }
             self.expect(Kind::Symbol("{"))?;
-            return Ok(Type::Record(self.parameters("}", Self::typed_name)?));
+            let fields = self.parameters("}", Self::typed_name)?;
+            self.shape(fields.iter().map(|(label, _)| label.clone()));
+            return Ok(Type::Record(fields));
         }
         let mut at = self.token().span.clone();
         let mut name = self.name()?;

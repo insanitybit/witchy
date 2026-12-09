@@ -1,1 +1,1 @@
-an anonymous record implements no trait: declare it as a record, `type Name derive(Discard):` with its fields one to a line
+an anonymous record implements `Discard` alone: declare it as a record, `type Name derive(Eq):` with its fields one to a line

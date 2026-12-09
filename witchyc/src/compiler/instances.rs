@@ -160,12 +160,14 @@ impl Builder {
                     // A trait method: `Self` is known now, so the call is to that type's own method.
                     let this=call.substitutions[0];
                     let method=self.functions[call.definition.0 as usize].name.split_once('.').map(|(_,m)|m.to_string()).expect("a trait method name");
-                    let own=self.types.nominal(this).and_then(|owner|self.by_name.get(&super::methods::name(owner,&method))).copied();
-                    // Otherwise the impl for every type that meets its bounds, whose one parameter is `Self`.
                     let trait_name=self.functions[call.definition.0 as usize].name.split_once('.').map(|(t,_)|t.to_string()).expect("a trait method name");
+                    // A conversion is the type's `impl From<E>` for this `E`: one function for each.
+                    let own=if trait_name==super::methods::FROM { self.conversion(this,call.substitutions.get(1).copied())? }
+                        else { self.types.impl_owner(this).and_then(|owner|self.by_name.get(&super::methods::name(&owner,&method))).copied() };
+                    // Otherwise the impl for every type that meets its bounds, whose one parameter is `Self`.
                     let blanket=self.by_name.get(&super::methods::name(&format!("#{trait_name}"),&method)).copied();
                     let (implementation,substitutions)=match (own,blanket) {
-                        (Some(own),_)=>(own,self.types.arguments(this)),
+                        (Some(own),_)=>(own,self.types.impl_arguments(this)),
                         (None,Some(blanket))=>(blanket,vec![this]),
                         (None,None)=>return Err(error("a trait method was called on a type with no implementation")),
                     };
@@ -180,6 +182,17 @@ impl Builder {
             // must say how its types are made concrete (a catch-all once skipped slices).
             leaf @ (Value::StaticStr(_)|Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_))=>leaf,
         };Ok(e)
+    }
+    /// The function of `this`'s `impl From<E>` that takes a `from`.
+    fn conversion(&mut self,this:Ty,from:Option<Ty>)->Result<Option<FunctionId>>{
+        let (Some(prefix),Some(from))=(self.types.nominal(this).map(super::methods::conversions),from) else { return Ok(None) };
+        let arguments=self.types.arguments(this);
+        let candidates:Vec<FunctionId>=self.by_name.range::<str,_>((std::ops::Bound::Included(prefix.as_str()),std::ops::Bound::Unbounded)).take_while(|(name,_)|name.starts_with(&prefix)).map(|(_,d)|*d).collect();
+        for d in candidates {
+            let Some(&taken)=self.functions[d.0 as usize].params.first() else { continue };
+            if self.types.substitute(taken,d,&arguments)?==from { return Ok(Some(d)); }
+        }
+        Ok(None)
     }
     fn block(&mut self,body:Vec<Stmt>,owner:FunctionId,args:&[Ty])->Result<Vec<Stmt>>{body.into_iter().map(|s|Ok(match s{
         Stmt::Set(id,e)=>Stmt::Set(id,self.expr(e,owner,args)?),Stmt::StorePlace(p,op,e)=>Stmt::StorePlace(self.place(p,owner,args)?,op,self.expr(e,owner,args)?),

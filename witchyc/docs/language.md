@@ -114,7 +114,8 @@ A type alias such as `type Counter = U64` gives its target a second spelling.
 Anonymous records use labelled fields, as in `.{x: U64, y: U64}` and
 `.{x: 1, y: 2}`. An anonymous sum such as `.[Done | Failed(U64)]` takes
 values such as `.Done` and `.Failed(7)`. A compatible wider anonymous sum can
-receive their values. [Anonymous records and tuples](wasm-tuples.md) ·
+receive their values. An anonymous record, a tuple included, has `Discard` when each
+of its fields does, and no other trait. [Anonymous records and tuples](wasm-tuples.md) ·
 [Anonymous sums](wasm-unions.md)
 
 ## Brands and scoped type identity
@@ -194,6 +195,30 @@ let text = dir.read_text(&allocator, "rows.csv")?
 ([wasm-sums.md](wasm-sums.md); `sum/guards.wy`, `arithmetic/match-binding.wy`,
 `sum/if-let*.wy`, `sum/while-let.wy`, `loops/inclusive.wy`, `loops/enumerate.wy`,
 `loops/tuple-pattern.wy`, `try/chain.wy`.)
+
+`?` hands an error of the function's own error type back as it is, and converts any other
+through the language's trait `From<E>`: in a function that returns `Result<T, AppError>`, a
+`?` that meets a `U64` calls `impl From<U64> for AppError`. A type takes one impl for each
+`E`, so one error type is made of several.
+
+```
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return NoRoom(code)
+
+impl From<ParseError> for AppError:
+    fn from(error: ParseError) -> AppError:
+        return Parse(error)
+
+fn load(allocator: &Allocator, line: Span) -> Result<U64, AppError>:
+    using mut text: String = String.new(allocator)?:    // a U64 leaves as NoRoom(code)
+        let value = parse(line)?                        // a ParseError leaves as Parse(error)
+        return Ok(value)
+```
+
+`AppError.from(value)` is the same call written out, and generic code bounded
+`F: From<E>` writes `From.from(value)`. ([wasm-results.md](wasm-results.md);
+`try/from-two.wy`, `try/try-from.wy`.)
 
 A refutable `let` evaluates the right-hand side once. It binds the payload
 for the rest of the block on success. The failure arm must leave with

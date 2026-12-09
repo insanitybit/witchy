@@ -357,6 +357,9 @@ impl Checker<'_> {
             if !self.scope.contains_key(owner) {
                 if !std::mem::take(&mut self.operator) { self.visible(owner, &receiver.span)?; }
                 let function = crate::compiler::methods::name(owner, method);
+                // `AppError.from(code)`: the type's `impl From<E>` that takes the value's type.
+                if method == "from" && args.len() == 1 && !self.signatures.contains_key(&function)
+                    && let Some(conversion) = self.written_conversion(owner, &args[0], &callee.span)? { return Ok(Some(call(conversion, None))); }
                 return Ok(self.signatures.contains_key(&function).then(|| call(function, None)));
             }
         }
@@ -377,7 +380,11 @@ impl Checker<'_> {
                 first
             }
             _ => {
-                let Some(nominal) = self.layouts.nominal(owner) else { return Ok(None) };
+                // An anonymous record has the methods of the impls for its shape (`pair.discard()`).
+                let shaped = self.layouts.is_anonymous(owner).then(|| self.layouts.impl_owner(owner)).flatten()
+                    .filter(|shape| self.signatures.contains_key(&crate::compiler::methods::name(shape, method)));
+                let Some(nominal) = self.layouts.nominal(owner).map(std::borrow::Cow::Borrowed).or(shaped) else { return Ok(None) };
+                let nominal = nominal.as_ref();
                 let mut own = crate::compiler::methods::name(nominal, method);
                 // A full `Dir` has its views' methods too: first `Dir<Read>`'s, then `Dir<Write>`'s.
                 // The receiver narrows to the view's type where it is passed.

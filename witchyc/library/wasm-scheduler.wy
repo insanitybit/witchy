@@ -657,8 +657,8 @@ pub type RunError:
 
 // A number for each, which `?` makes of one in a function whose errors are numbers: a `main`
 // that returns `Result<(), U64>` writes `Runtime.new(&allocator)?`.
-impl U64:
-    pub fn from(error: RunError) -> U64:
+impl From<RunError> for U64:
+    fn from(error: RunError) -> U64:
         match error:
             NoMemory:
                 return 1

@@ -1,0 +1,28 @@
+// Refused: a type takes one `impl From<E>` for each `E`, so `?` never has two to choose from.
+import console
+
+type AppError:
+    NoRoom(U64)
+    Other(U64)
+
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return NoRoom(code)
+
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return Other(code)
+
+fn fail(code: U64) -> Result<U64, U64>:
+    return Err(code)
+
+fn passes(code: U64) -> Result<U64, AppError>:
+    let n = fail(code)?
+    return Ok(n)
+
+fn main(console: Console<Write>):
+    match passes(42):
+        Ok(n):
+            console.print_int(n)
+        Err(e):
+            console.line("error")

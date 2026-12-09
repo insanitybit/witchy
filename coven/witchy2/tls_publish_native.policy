@@ -4,6 +4,6 @@
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: nothing ; no unchecked ; digest sha384:0fcd07d76a69b821a0075123eee297d88663f39d8d19792692ac5d702d6b9bcf8025ceca127cb00d74e1073efb43821b
-<standard>/wasm-fs.wy: File<Read>, File<Write> ; no unchecked ; digest sha384:9050da83ecc6459e8712905a761e4f521a0a06ccbfd5a6d9ec420c55995037f4d96683084f744cadbe087ca571235873
+<standard>/wasm-fs.wy: File<Read>, File<Write> ; no unchecked ; digest sha384:98a431aff8a85b5d907e32e4fcf21f2e2d954f111c67645d654af50c214a2ffaba40c6207de5ba7c4b1ee6b96bdb935f
 <standard>/wasm-tls-certificates.wy: Allocator ; no unchecked ; digest sha384:24451394e655587c020d6d188ef5aef1b04b0cd58d6bd8a2bf0d526f888840124671694ef7f8cbeadfed0245c2786355
 tls_publish_native.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:4b4cbc1f152344d701d6fd66d72b9e3cf1bcbd4adbbd082ce118f0752e11e835d933d759e5d44530052c65d9659252f5

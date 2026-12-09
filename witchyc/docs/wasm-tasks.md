@@ -30,9 +30,10 @@ table).
 
 `block_on` gives back what the work gave back, `Ok(value)`, or `Err(RunError)` when the
 runtime could not run it. The work is a closure `fn() -> R`, and `R` is any value that can
-be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner. In a function
-whose errors are numbers, `?` passes a `RunError` on as its number (`U64.from`), so `main`
-above ends with the runtime's failure or with the work's own. The runtime is borrowed: it
+be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner, a tuple of
+these. In a function
+whose errors are numbers, `?` passes a `RunError` on as its number
+(`impl From<RunError> for U64`), so `main` above ends with the runtime's failure or with the work's own. The runtime is borrowed: it
 runs the next piece of work handed to it, and its memory is given back when its scope ends
 (`net/run-typed.wy`).
 

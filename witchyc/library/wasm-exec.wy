@@ -37,9 +37,9 @@ pub type ExecError:
     // (two seconds), or a larger output limit than the run gives all programs.
     Wider
 
-impl ExecError:
+impl From<U64> for ExecError:
     // An allocator's error code as a ExecError, for `?` (docs/wasm-results.md).
-    pub fn from(code: U64) -> ExecError:
+    fn from(code: U64) -> ExecError:
         return NoRoom(code)
 
 fn exec_error(code: U64) -> ExecError:

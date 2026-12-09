@@ -1,0 +1,29 @@
+// Refused: `AppError` is made of a U64, not of a `ParseError`; the refusal names the impl to write.
+import console
+
+type ParseError:
+    Empty
+
+type AppError:
+    NoRoom(U64)
+    Parse(ParseError)
+
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return NoRoom(code)
+
+fn parse(n: U64) -> Result<U64, ParseError>:
+    if n == 0:
+        return Err(Empty)
+    return Ok(n)
+
+fn passes(n: U64) -> Result<U64, AppError>:
+    let value = parse(n)?
+    return Ok(value)
+
+fn main(console: Console<Write>):
+    match passes(0):
+        Ok(n):
+            console.print_int(n)
+        Err(e):
+            console.line("error")

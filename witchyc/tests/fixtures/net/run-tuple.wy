@@ -1,0 +1,31 @@
+// A task gives a tuple back through `block_on`: a tuple has `Discard` when each of its values
+// does, which is what the runtime asks of a result it may have to discard.
+import console
+import tasks
+import scheduler
+import string
+
+fn measure(clock: Clock, allocator: Allocator) -> Result<(String, U64), U64> suspends:
+    let slept = clock.sleep(5)
+    let text = String.from_str(&allocator, "hello")?
+    let length = text.byte_len()
+    return Ok((text, length))
+
+fn pair(clock: Clock) -> (U64, Bool) suspends:
+    let slept = clock.sleep(5)
+    return (42, true)
+
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let one = clock.share()
+    let (answer, sure): (U64, Bool) = runtime.block_on(fn() -> (U64, Bool): pair(one))?
+    console.print_int(answer)
+    if sure:
+        console.line("sure")
+    let two = clock.share()
+    let own = allocator.share()
+    let (text, length) = runtime.block_on(fn() -> Result<(String, U64), U64>: measure(two, own))??
+    console.print_int(length)
+    console.line(text.as_str())
+    text.discard()
+    return Ok(())

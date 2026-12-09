@@ -143,13 +143,29 @@ anonymous error set widens into the function's (`docs/wasm-unions.md`). `value?`
 alone is for a `Result<(), E>`. `let Ok(name) = value else Err(e):` runs the block for the
 other arm; that block must leave the function.
 
-An error of another type is converted when the function's error type says how: if the
-function returns `Result<T, F>`, the `?` meets an `E`, and `F` has a static
-`pub fn from(error: E) -> F`, the error leaves as `Err(F.from(error))`
-(`tests/fixtures/try/try-from.wy`). `FsError` has one for an allocator's code, so file code
+An error of another type is converted through the language's trait `From<E>`: if the
+function returns `Result<T, F>`, the `?` meets an `E`, and the program has an
+`impl From<E> for F`, the error leaves as `Err(F.from(error))`
+(`tests/fixtures/try/try-from.wy`).
+
+```
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return NoRoom(code)
+
+impl From<ParseError> for AppError:
+    fn from(error: ParseError) -> AppError:
+        return Parse(error)
+```
+
+A type takes one impl for each `E`, so a function whose errors are `AppError` uses `?` on an
+allocation and on a parse alike (`tests/fixtures/try/from-two.wy`); a second impl for the
+same two types is refused. `AppError.from(value)` written out calls the impl that takes the
+value's type, a bound `F: From<E>` is met by it, and generic code calls it as
+`From.from(value)`. `FsError` implements `From<U64>` for an allocator's code, so file code
 writes `using mut text: String = String.new(allocator)?:` beside `dir.read_text(...)?`
-(`tests/fixtures/fs/dir-walk.wy`). Without a `from`, the refusal names both error types and the
-`from` to add.
+(`tests/fixtures/fs/dir-walk.wy`). Without an impl, the refusal names both error types and
+the `impl From<E> for F` to write. A method named `from` is not a conversion.
 
 `?` also works where a value is wanted: `let mut word = String.new(allocator)?`,
 `current = half(current)?`, `add(half(a)?, half(b)?)`, `return Ok(half(v)?)`,
@@ -170,7 +186,7 @@ Limits:
 
 | Limit | Refusal |
 |---|---|
-| The function must return a `Result` whose error type is the `?`'s, or has a `from` for it | "the function must return a Result", "the same error type" |
+| The function must return a `Result` whose error type is the `?`'s, or implements `From` of it | "the function must return a Result", "the same error type" |
 | Inside a larger value, nothing but names, fields, borrows and moves runs before the `?` | "runs after an earlier call in the same statement" |
 | No `?` on the right of `&&` or `\|\|`, which may not run | "may not run: use `if`" |
 | No `?` in a binding with a proof | "no place in a binding with a proof" |

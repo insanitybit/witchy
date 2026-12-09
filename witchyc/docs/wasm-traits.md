@@ -59,6 +59,25 @@ result with `Self` replaced, every method present, none extra).
   caller sees only the trait's signature and could not be asked to establish
   more.
 
+## `From<E>`: one impl for each type converted from
+
+`From` is the language's trait, `pub trait From<E>: fn from(value: E) -> Self`, in every
+program that names it. It is the one trait a type implements more than once: once for each
+`E`, each impl a function of its own found by the two types. `?` calls the impl that makes
+the function's error type of the error it met ([wasm-results.md](wasm-results.md)),
+`Type.from(value)` calls the one that takes the value's type, a bound `F: From<E>` is met
+by it, and `From.from(value)` calls it where the result's type is `F`.
+
+- "`F` already has a conversion from `E`: a type takes one `impl From<E>` for each `E`": two
+  impls for the same two types, an alias being the type it names.
+- "every type is made of itself already": `impl<T> From<T> for T`.
+- "`F` has no `impl From<E>`": `F.from(value)` with a value none of `F`'s impls takes.
+- "two impls say how a `F` is made of a `E`": an impl with type parameters of its own and
+  another both fit the two types.
+
+(`tests/fixtures/try/from-two.wy`, `try/from-duplicate.refused.wy`,
+`try/from-missing.refused.wy`.)
+
 ## Not yet
 
 A method name belongs to its type, so two traits with a method of the same

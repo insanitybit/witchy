@@ -4407,16 +4407,48 @@ where the runtime owns the reactor and I/O objects register with it.
   `Result<(), E>` meet `R: Discard`. A generic function already took `()` as
   a type argument; what was missing was only a way to say the bound holds. A
   record's type argument is still never `()`, so the task's input carries the
-  result's box as a word. Tuples implement no trait.
+  result's box as a word.
+- An anonymous record, a tuple included, has `Discard` when each of its fields
+  does, so a task gives a tuple back through `block_on`. The compiler writes
+  one impl for each shape a program writes (a tuple's positions, a `.{...}`'s
+  labels), over one type parameter a field, as `derive(Discard)` writes a
+  declared record's: `impl<A: Any + Discard, B: Any + Discard> Discard for
+  (A, B)`, the value opened and each field discarded through its own impl
+  (src/parser/derive.rs, `shape_discard`). The impl is filed under the shape's
+  name, `{0,1}`, which no source spells and every record of those labels
+  shares; a trait call on an anonymous record is sent there
+  (`impl_owner`, src/compiler/semantic_types.rs). `Discard` is the only trait
+  an anonymous record has: `Eq`, `Hash` and `Before` are the library's, and
+  their derived bodies call library functions from the deriving file, which a
+  shape does not have. Fixtures: `tuples/discard-bound.wy`,
+  `tuples/discard-vec.wy`, `net/run-tuple.wy`. This reverses the note under
+  `programs/shortest-paths.wy` (2026-11-19) that an anonymous record implements
+  no trait.
 - A type parameter that is in no parameter of a callee and only in a bound
   (`R` in `W: WitchyOnce0<R>`) is fixed by the caller's own bound of the same
   trait when the caller hands on its own type parameter, as it already was by
   an impl when the caller hands on a concrete type.
-- `?` turns a `RunError` into a number through `U64.from(error: RunError)`,
-  the conversion `?` already calls on the function's error type, so a `main`
-  that returns `Result<(), U64>` writes `Runtime.new(&allocator)?`. A type has
-  one `from`, so this is the one conversion into `U64` a program that imports
-  the scheduler has.
+- `?` converts an error through the language's trait `From<E>`, as Rust's
+  does. The trait is `pub trait From<E>: fn from(value: E) -> Self`, written by
+  the compiler into every program that names it. When `?` meets an `E` in a
+  function whose errors are `F`, it calls the `impl From<E> for F`; an `F` is
+  handed back as it is, and no impl makes a type of itself. A type takes one
+  impl for each `E`, so one error type is made of an allocator's number, a
+  parse error and an I/O error, each by its own impl; a second impl for the
+  same pair of types is refused where it is written, an alias being the type
+  it names. Each impl is a function of its own (`F.from#n`, a name no source
+  spells), found by the two types: by `?`, by `F.from(value)` written out,
+  where the value's type chooses, by a bound `F: From<E>`, and by `From.from`
+  in code generic over `F`. A method named `from` is an ordinary method and
+  `?` does not call it. An impl is in reach where its file is imported, or
+  where it is written beside the type it makes. `impl From<RunError> for U64`
+  (library/wasm-scheduler.wy) gives a number for each `RunError`, so a `main`
+  that returns `Result<(), U64>` writes `Runtime.new(&allocator)?`. The
+  library's error types that hold an allocator's failure (`FsError`,
+  `NetError`, `ExecError`, `EnvError`, `ArgError`) each implement
+  `From<U64>`. Fixtures: `try/from-two.wy`, `try/from-duplicate.refused.wy`,
+  `try/from-missing.refused.wy`, `try/try-from*.wy`. This reverses "`?`
+  converts an error through the function's error type's `from`" (2026-11-18).
 - `block_on` borrows the runtime. A scheduler whose tasks have all finished is
   as it was made, apart from its counts, so the next `block_on` runs on it;
   the run ends when the count of finished tasks the scheduler owns moves, and

@@ -12,6 +12,13 @@ fn refuse(span: &std::ops::Range<usize>, message: &'static str) -> Diagnostic { 
 /// The function a method becomes.
 pub(super) fn name(owner: &str, method: &str) -> String { format!("{owner}.{method}") }
 
+/// The language's conversion trait: `impl From<E> for F` says how an `F` is made of an `E`, and
+/// `?` calls it. A type takes one such impl for each `E`, so each is a function of its own:
+/// `F.from#n`, a name no source spells, found by the type it takes ([`conversions`]).
+pub(super) const FROM: &str = "From";
+/// What the name of every conversion into `owner` starts with.
+pub(super) fn conversions(owner: &str) -> String { format!("{owner}.from#") }
+
 /// The trait a bound names: `Equivalent` for `Equivalent<K>`.
 pub(super) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bound, |(name, _)| name) }
 
@@ -82,6 +89,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     let mut out = Vec::new();
     // A type's methods share one namespace, its own and every trait's.
     let mut lifted = std::collections::BTreeSet::new();
+    // Each type's conversions, by the type converted from as it is written.
+    let mut converted: BTreeMap<String, Vec<a::Type>> = BTreeMap::new();
     for declaration in program.declarations.drain(..) {
         match declaration {
             a::Declaration::Trait { name: trait_name, generics, methods, .. } => {
@@ -103,6 +112,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 let blanket = implements.is_some() && generics.len() == 1 && matches!(&target, a::Type::Named(name, inner) if *name == generics[0] && inner.is_empty());
                 if blanket {
                     let trait_name = implements.clone().expect("a blanket impl names its trait");
+                    if trait_name == FROM { return Err(refuse(&span, "every type is made of itself already: `?` hands an error of the function's own type back as it is")); }
                     let (parameters, wanted) = traits.get(&trait_name).ok_or_else(|| refuse(&span, "`impl Trait for Type` names a declared trait"))?;
                     if parameters.len() != trait_arguments.len() { return Err(refuse(&span, "an impl gives the trait one type argument for each of its parameters")); }
                     let owner = format!("#{}", generics[0]);
@@ -137,7 +147,16 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 // Its methods are `&str.name`; `impl Hash for str` (`self: &Self`) gives `str.name`.
                 let no_arguments: Vec<a::Type> = Vec::new();
                 let str_borrow = implements.is_some() && matches!(&target, a::Type::Borrow { mutable: false, inner } if matches!(&**inner, a::Type::Named(n, inner) if n == "str" && inner.is_empty()));
+                // `impl<A: Discard, B: Discard> Discard for (A, B)`: the compiler's own, for every
+                // anonymous record of one shape; its methods are `{0,1}.name`.
+                let shape: Vec<a::Type>;
                 let (owner, arguments) = match &target {
+                    a::Type::Record(fields) if implements.as_deref() == Some("Discard") => {
+                        let mut kept: Vec<&(String, a::Type)> = fields.iter().collect();
+                        kept.sort_by(|a, b| a.0.cmp(&b.0));
+                        shape = kept.iter().map(|(_, ty)| ty.clone()).collect();
+                        (a::shape_name(kept.iter().map(|(label, _)| label.as_str())), &shape)
+                    }
                     a::Type::Named(owner, arguments) => (owner.clone(), arguments),
                     _ if str_borrow => ("&str".to_string(), &no_arguments),
                     // `impl Discard for ()`: a trait for the unit type, whose methods are `().name`.
@@ -156,6 +175,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 let one = generics.is_empty() && implements.is_none() && !arguments.is_empty();
                 if !own && !one { return Err(refuse(&span, "an impl block is for every instance of its type, `impl<T> Name<T>`, or for one, `impl Name<U64>`; a trait is implemented for every instance")); }
                 if implements.is_none() && !trait_arguments.is_empty() { return Err(refuse(&span, "an impl block names a declared type")); }
+                let converting = implements.as_deref() == Some(FROM) && trait_arguments.len() == 1;
                 if let Some(trait_name) = &implements {
                     let (parameters, wanted) = traits.get(trait_name).ok_or_else(|| refuse(&span, "`impl Trait for Type` names a declared trait"))?;
                     if parameters.len() != trait_arguments.len() { return Err(refuse(&span, "an impl gives the trait one type argument for each of its parameters")); }
@@ -163,7 +183,14 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // `impl<T> Walk<T> for Vec<T>`: the arguments may name the block's own parameters; the
                     // methods are compared with the trait's as written, the parameters as names.
                     let names = std::iter::once(("Self".to_string(), target.clone())).chain(parameters.iter().cloned().zip(trait_arguments.iter().cloned())).collect::<BTreeMap<_, _>>();
-                    if program.implements.iter().any(|i| i.trait_name == *trait_name && i.target == *owner) { return Err(refuse(&span, "a type implements a trait once")); }
+                    if converting {
+                        // One conversion for each pair of types: which one `?` calls is then never a choice.
+                        let from = converted.entry(owner.clone()).or_default();
+                        if from.contains(&trait_arguments[0]) {
+                            return Err(Diagnostic::new("W0401", span.clone(), format!("`{}` already has a conversion from `{}`: a type takes one `impl From<E>` for each `E`", target.render().split('@').next().unwrap_or_default(), trait_arguments[0].render())));
+                        }
+                        from.push(trait_arguments[0].clone());
+                    } else if program.implements.iter().any(|i| i.trait_name == *trait_name && i.target == *owner) { return Err(refuse(&span, "a type implements a trait once")); }
                     for (method, at) in &methods {
                         let Some(signature) = wanted.iter().find(|m| m.name == method.name) else { return Err(refuse(at, "this method is not one of the trait's")); };
                         if !method.generics.is_empty() { return Err(refuse(at, "a trait method has no type parameters of its own")); }
@@ -175,8 +202,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         if !same { return Err(refuse(at, "this method's parameters and result must match the trait's, with `Self` as the implementing type")); }
                     }
                     if wanted.iter().any(|m| !methods.iter().any(|(given, _)| given.name == m.name)) { return Err(refuse(&span, "an impl of a trait provides every method of the trait")); }
-                    program.implements.push(a::Implements { trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: owner.clone(), bounds: bounds.clone(), module: file(&methods, &span), at: span.start, parameters: generics.clone() });
+                    // A conversion is found by the two types (`conversions`), not as the type's one impl of a trait.
+                    if !converting {
+                        program.implements.push(a::Implements { trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: owner.clone(), bounds: bounds.clone(), module: file(&methods, &span), at: span.start, parameters: generics.clone() });
+                    }
                 }
+                let conversion = converting.then(|| converted.get(owner).map_or(0, |from| from.len() - 1));
                 let record_name = match &target { a::Type::Named(n, _) => n.clone(), _ => String::new() };
                 for (mut method, at) in methods {
                     if let Some(trait_name) = &implements && let Some((_, wanted)) = traits.get(trait_name) { inherit(&mut method, wanted, &at)?; }
@@ -226,7 +257,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // 6 of recipes: another file called `pt.Token.make()` of a private `Mk` and minted
                     // the sealed `Token`).
                     if let Some(trait_name) = &implements && private_traits.contains(trait_name.as_str()) { method.public = false; }
-                    method.name = name(owner, &method.name);
+                    method.name = match conversion { Some(n) => format!("{}{n}", conversions(owner)), None => name(owner, &method.name) };
                     if !lifted.insert(method.name.clone()) {
                         return Err(refuse(&at, "this type already has a method of this name: a type's own methods and those of the traits it implements share one namespace"));
                     }

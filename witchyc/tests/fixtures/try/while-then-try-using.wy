@@ -7,8 +7,8 @@ type AppError:
     NoRoom(U64)
     Empty
 
-impl AppError:
-    pub fn from(code: U64) -> AppError:
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
         return NoRoom(code + 1000)
 
 fn fail(code: U64) -> Result<U64, U64>:

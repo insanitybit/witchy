@@ -13,9 +13,9 @@ pub type EnvError:
     // No memory for the value.
     OutOfMemory
 
-impl EnvError:
+impl From<U64> for EnvError:
     // An allocator's error as an EnvError, for `?` (docs/wasm-results.md).
-    pub fn from(code: U64) -> EnvError:
+    fn from(code: U64) -> EnvError:
         return OutOfMemory
 
 impl Env:

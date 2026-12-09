@@ -72,7 +72,9 @@ impl Catalog {
                     // `Trait.method`: any function named `….method` may answer it.
                     let Some((_, method)) = target.name.split_once('.') else { return Unreached::default(); };
                     let suffix = format!(".{method}");
-                    pending.extend(self.functions.iter().enumerate().filter(|(_, f)| f.name.ends_with(&suffix)).map(|(index, _)| index));
+                    // `From.from` is answered by a type's conversions, `Type.from#n`.
+                    let numbered = format!(".{method}#");
+                    pending.extend(self.functions.iter().enumerate().filter(|(_, f)| f.name.ends_with(&suffix) || f.name.contains(&numbered)).map(|(index, _)| index));
                 }
             }
         }

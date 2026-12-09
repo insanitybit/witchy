@@ -27,6 +27,10 @@ impl Type {
             Type::Borrow { mutable, inner } => format!("&{}{}", if *mutable { "mut " } else { "" }, inner.render()),
             Type::Array { element, length } => format!("[{}; {length}]", element.render()),
             Type::Slice(inner) => format!("[{}]", inner.render()),
+            // A tuple as it is written, so the text reads back as the type (a closure's result
+            // is kept as text in its bound: `WitchyOnce0<(U64, Bool)>`).
+            Type::Record(fields) if fields.len() > 1 && fields.iter().enumerate().all(|(index, (label, _))| *label == index.to_string()) =>
+                format!("({})", fields.iter().map(|(_, t)| t.render()).collect::<Vec<_>>().join(", ")),
             Type::Record(fields) => format!(".{{{}}}", fields.iter().map(|(n, t)| format!("{n}: {}", t.render())).collect::<Vec<_>>().join(", ")),
             Type::Union(variants) => format!(".[{}]", variants.iter().map(|(n, t)| match t { Some(t) => format!("{n}({})", t.render()), None => n.clone() }).collect::<Vec<_>>().join(" | ")),
         }
@@ -457,6 +461,12 @@ impl Program {
             }
         })
     }
+}
+
+/// The name an anonymous record's impls are filed under: its labels, in the order a type keeps
+/// them (`{0,1}` for a pair). No source spells it, and every record of the shape has it.
+pub fn shape_name<'a>(labels: impl Iterator<Item = &'a str>) -> String {
+    format!("{{{}}}", labels.collect::<Vec<_>>().join(","))
 }
 
 /// `impl Trait for Type`, after its methods became functions.

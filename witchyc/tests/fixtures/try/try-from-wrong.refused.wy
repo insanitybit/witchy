@@ -1,4 +1,4 @@
-// Refused: a `from` that does not make the function's error type is not a conversion.
+// Refused: a method named `from` is not a conversion. `?` calls an `impl From<U64> for AppError`.
 import console
 import string
 
@@ -7,8 +7,8 @@ type AppError:
     Empty
 
 impl AppError:
-    pub fn from(code: U64) -> U64:
-        return code
+    pub fn from(code: U64) -> AppError:
+        return NoRoom(code)
 
 fn greet(allocator: &Allocator, name: Text) -> Result<U64, AppError>:
     using mut text: String = String.new(allocator)?:

@@ -68,3 +68,37 @@ fn a_bound_handed_on_fixes_the_callees_type_parameter(){
     // With no such bound of its own, nothing fixes it.
     assert!(refused(&format!("{makes}fn outer<W>(work: &W) -> U64:\n    return inner(work)\n")).contains("ambiguous type arguments"));
 }
+const ERRORS:&str="type Low:\n    code: U64\n\ntype High:\n    Number(U64)\n    Lower(Low)\n\nimpl From<U64> for High:\n    fn from(code: U64) -> High:\n        return Number(code)\n\nimpl From<Low> for High:\n    fn from(low: Low) -> High:\n        return Lower(low)\n\nfn number() -> Result<U64, U64>:\n    return Err(1)\n\nfn low() -> Result<U64, Low>:\n    return Err(Low(2))\n\nfn flag() -> Result<U64, Bool>:\n    return Err(true)\n\nfn lift<F: From<U64>>(code: U64) -> F:\n    return From.from(code)\n\n";
+#[test]
+fn question_mark_converts_through_the_from_of_the_error_it_met(){
+    let with=|rest:&str|checked(&format!("{ERRORS}{rest}"));
+    let refused=|rest:&str|with(rest).expect_err(rest).message.to_string();
+    // Two conversions into one type: each `?` calls the one that takes its error.
+    with("fn both() -> Result<U64, High>:\n    let a = number()?\n    let b = low()?\n    return Ok(a + b)\n").unwrap();
+    // Written out, the value's type chooses.
+    with("fn run() -> High:\n    let low = Low(1)\n    return High.from(low)\n").unwrap();
+    with("fn run() -> High:\n    return High.from(7)\n").unwrap();
+    assert!(refused("fn run() -> High:\n    return High.from(true)\n").contains("`High` has no `impl From<Bool>`"));
+    // A bound is met by the conversion from that type, and `From.from` calls it.
+    with("fn run() -> High:\n    return lift(3)\n").unwrap();
+    assert!(refused("fn run() -> Low:\n    return lift(3)\n").contains("`Low` does not implement `From<U64>`"));
+    // No conversion: the refusal names the impl to write.
+    assert!(refused("fn run() -> Result<U64, High>:\n    let a = flag()?\n    return Ok(a)\n").contains("`impl From<Bool> for High`"));
+    // A method named `from` is not one.
+    assert!(refused("impl Low:\n    pub fn from(flag: Bool) -> Low:\n        return Low(0)\n\nfn run() -> Result<U64, Low>:\n    let a = flag()?\n    return Ok(a)\n").contains("`impl From<Bool> for Low`"));
+    // One impl for each pair of types, an alias being the type it names.
+    assert!(refused("impl From<U64> for High:\n    fn from(code: U64) -> High:\n        return Number(code + 1)\n").contains("`High` already has a conversion from `U64`"));
+    assert!(refused("type Code = U64\n\nimpl From<Code> for High:\n    fn from(code: Code) -> High:\n        return Number(code + 1)\n").contains("`High` already has a conversion from `U64`"));
+    assert!(refused("impl<T> From<T> for T:\n    fn from(value: T) -> T:\n        return value\n").contains("made of itself already"));
+    assert!(refused("impl From<Bool> for High:\n    fn from(flag: Bool) -> U64:\n        return 1\n").contains("must match the trait's"));
+}
+#[test]
+fn an_anonymous_record_has_discard_when_each_field_does(){
+    const DROP:&str="fn drop_it<R: Any + Discard>(value: R):\n    value.discard()\n\n";
+    checked(&format!("{DROP}fn run():\n    let pair: (U64, Bool) = (1, true)\n    drop_it(pair)\n")).unwrap();
+    checked(&format!("{DROP}fn run():\n    let nested: ((U64, U64), Bool, U64) = ((1, 2), true, 3)\n    drop_it(nested)\n    let labelled = .{{left: 1, right: (2, 3)}}\n    labelled.discard()\n")).unwrap();
+    // A field without the trait: the tuple does not have it either.
+    assert!(refused(&format!("{DROP}fn run(holder: Holder):\n    drop_it((holder, 1))\n")).contains("`Holder` does not implement `Discard`"));
+    // `Discard` alone: it has no other trait.
+    assert!(refused("fn run() -> U64:\n    let pair: (U64, U64) = (1, 2)\n    return twice(&pair)\n").contains("does not implement `Area`"));
+}

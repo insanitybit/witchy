@@ -40,9 +40,9 @@ pub type NetError:
     // The task was cancelled while it waited (`task.cancel()`).
     Cancelled
 
-impl NetError:
+impl From<U64> for NetError:
     // An allocator's error code as a NetError, for `?` (docs/wasm-results.md).
-    pub fn from(code: U64) -> NetError:
+    fn from(code: U64) -> NetError:
         return NoRoom(code)
 
 // A transfer that stopped: why, and how many bytes went through before it did.

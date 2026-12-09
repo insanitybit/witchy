@@ -1,0 +1,36 @@
+// A tuple has `Discard` when each of its values does, so it meets a `Discard` bound: a pair
+// of numbers, a pair that holds an owner, a tuple inside a tuple, a labelled record, and a
+// tuple inside a `Result`. `pair.discard()` is the same call written out, and a tuple left
+// at the end of its scope is discarded there (`left`).
+import console
+import string
+
+fn drop_it<R: Any + Discard>(value: R):
+    value.discard()
+
+fn made(allocator: &Allocator, word: &str) -> Result<(String, U64), U64>:
+    let text = String.from_str(allocator, word)?
+    let length = text.byte_len()
+    return Ok((text, length))
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let pair: (U64, U64) = (1, 2)
+    drop_it(pair)
+    let owner = made(&allocator, "witchy")?
+    console.print_int(owner.1)
+    drop_it(owner)
+    let inner = made(&allocator, "nested")?
+    let nested: ((String, U64), Bool, U64) = (inner, true, 3)
+    drop_it(nested)
+    let text = String.from_str(&allocator, "labelled")?
+    let labelled = .{name: text, count: 8}
+    console.print_int(labelled.count)
+    drop_it(labelled)
+    drop_it(made(&allocator, "inside a result"))
+    let written = made(&allocator, "written out")?
+    console.print_int(written.1)
+    written.discard()
+    let left = made(&allocator, "left to the scope's end")?
+    console.print_int(left.1)
+    console.line("done")
+    return Ok(())

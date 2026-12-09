@@ -1,0 +1,64 @@
+// Two conversions into one error type: `?` calls the `From<E>` of the error it met. An
+// allocator's number and a parse failure both leave as an `AppError`; written out,
+// `AppError.from(value)` is the one that takes the value's type.
+import console
+import string
+
+type ParseError:
+    Empty
+    NotDigit(U64)
+
+type AppError:
+    NoRoom(U64)
+    Parse(ParseError)
+
+impl From<U64> for AppError:
+    fn from(code: U64) -> AppError:
+        return NoRoom(code)
+
+impl From<ParseError> for AppError:
+    fn from(error: ParseError) -> AppError:
+        return Parse(error)
+
+fn digit(byte: U64) -> Result<U64, ParseError>:
+    if byte < 48 || byte > 57:
+        return Err(NotDigit(byte))
+    return Ok(byte - 48)
+
+fn room(n: U64) -> Result<U64, U64>:
+    if n > 8:
+        return Err(n)
+    return Ok(n)
+
+fn both(byte: U64) -> Result<U64, AppError>:
+    let value = digit(byte)?
+    let fits = room(value)?
+    return Ok(fits)
+
+fn held(allocator: &Allocator, byte: U64) -> Result<U64, AppError>:
+    using mut text: String = String.new(allocator)?:
+        text.push(allocator, byte)?
+        let value = digit(byte)?
+        return Ok(value + text.byte_len())
+
+fn show(console: &Console<Write>, result: Result<U64, AppError>):
+    match result:
+        Ok(n):
+            console.print_int(n)
+        Err(NoRoom(code)):
+            console.print("no room ${code}")
+        Err(Parse(Empty)):
+            console.line("empty")
+        Err(Parse(NotDigit(byte))):
+            console.print("not a digit ${byte}")
+
+fn main(console: Console<Write>, allocator: Allocator):
+    show(&console, both(55))
+    show(&console, both(57))
+    show(&console, both(120))
+    show(&console, held(&allocator, 51))
+    show(&console, held(&allocator, 65))
+    let code: U64 = 7
+    show(&console, Err(AppError.from(code)))
+    let failed: ParseError = Empty
+    show(&console, Err(AppError.from(failed)))

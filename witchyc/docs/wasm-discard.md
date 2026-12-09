@@ -12,7 +12,9 @@ trait Discard:
 It is implemented for `U64`, `Bool` and `()` (which own nothing), `String`,
 `Vec<T>` and `HashMap<K, V>` whose parts are `Discard`, and for `Option<T>` and
 `Result<T, E>` whose values are (so a `Vec<Option<String>>` is discarded in one call;
-`tests/fixtures/discard/option.wy`). So `Vec<String>`,
+`tests/fixtures/discard/option.wy`), and for a tuple or any anonymous record whose fields
+are (`(String, U64)`, `.{name: String, count: U64}`; `tests/fixtures/tuples/discard-bound.wy`).
+So `Vec<String>`,
 `Vec<Vec<String>>` and `HashMap<String, Vec<String>>` are each discarded in
 one call. Each impl sits in the library of its own type; those for the
 numbers, `()`, `Text` and `Result` come with the trait, so `()` and a

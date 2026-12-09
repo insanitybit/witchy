@@ -72,6 +72,18 @@ fn check_bodies(
         return Err(Diagnostic::new("W0401", span.clone(), format!(
             "`{bare}` is declared in a file this one does not import (⟪at {at}⟫): a file names its own types and those the files it imports itself offer with `pub`; import that file here{}", standard_import(&reach, home, crate::compiler::files::module_declaring_type(bare)))));
     }
+    // One conversion for each pair of types, whatever names the impls write the types by (an
+    // alias of a type is that type).
+    let mut converted: Vec<(Ty, Ty)> = Vec::new();
+    for (name, sig) in &signatures {
+        if !name.contains(".from#") || !sig.generics.is_empty() { continue; }
+        let [from] = sig.params.as_slice() else { continue };
+        if converted.contains(&(*from, sig.result)) {
+            let shown = |t: Ty| layouts.type_name(t).unwrap_or_else(|_| "?".into());
+            return Err(Diagnostic::new("W0401", sig.at..sig.at, format!("`{}` already has a conversion from `{}`: a type takes one `impl From<E>` for each `E`", shown(sig.result), shown(*from))));
+        }
+        converted.push((*from, sig.result));
+    }
     let direct = || program.implements.iter().filter(|i| !i.target.starts_with('#'));
     // One impl per type and trait: a direct impl the blanket impl also covers is refused.
     for i in direct() {
