@@ -160,6 +160,27 @@ at 2,009 ms. Every verdict in the table above stands. The HTTPS client harness p
 native macOS with a compiler built with AWS-LC. T1 to T7, which compare against the
 existing compiler, were not rerun.
 
+### After the runtime took the wait
+
+`Runtime.block_on`, the poll that takes no capability, `From<E>` for `?`, and `serve` run
+under the program's runtime (`docs/decisions.md`, "The runtime owns the wait"). On macOS
+ARM64: the Rust suite (the one failure that also fails on `main`), the host's tests, 2,172
+Wasm fixtures, 285 Python tests, the HTTP server and socket harnesses on Wasmtime and
+native, the HTTPS client harness on Wasmtime, Coven's 162 tests and its HTTPS witness. On
+Linux ARM64, in a container: the build, the HTTP server harness natively, and the
+fixtures of `net`, `http-server`, `task-groups`, `task-exchange`, `borrowed-tasks`,
+`shared`, `try`, `tuples` and `discard`: 102 pass, one is unsupported without AWS-LC, and
+`net/greet-server.wy` fails at the launcher's deadline as before.
+
+`scripts/bench-http.py`, five repetitions. On Wasmtime at 32 connections: 50,838
+requests/s against echo's 107,868 (0.47), p99 711 us against 359 (1.98), fairness p99
+662 us, stop 11 ms, half a head closed at 2,002 ms. Native at 15 connections: 17,305
+against 26,502 (0.65), p99 1,074 us against 656 (1.64), fairness p99 1,009 us, 5.1 MiB
+idle, 42.7 KiB for each idle connection, stop 5 ms, half a head closed at 2,008 ms. T8 to
+T14 are met as before. Against the server before this change, measured in interleaved
+pairs on Wasmtime, the rate is within 1%, p99 is lower, and the median latency is about
+8% higher (576 to 622 us); that rise was not explained.
+
 ### Linux x86-64: the blocker
 
 The compiler builds a native program only for its own host (`W0401: linux-x86-64 requires
