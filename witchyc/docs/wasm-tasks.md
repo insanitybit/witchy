@@ -9,20 +9,14 @@ steps a program's tasks).
 ## Running a program's tasks
 
 ```
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator) -> Result<(), U64>:
-    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
-        return Err(why.code())
-    let own = allocator.share()
-    match runtime.block_on(fn() -> (): serve(listener, own)):
-        Ok(reported):
-            return Ok(())
-        Err(why):
-            return Err(why.code())
+fn main(listener: Listener, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    return runtime.block_on(fn() -> Result<(), U64>: serve(listener, allocator))?
 
-fn serve(listener: Listener, allocator: Allocator) suspends:
+fn serve(listener: Listener, allocator: Allocator) -> Result<(), U64> suspends:
     while true:
         let Ok(connection): Socket = listener.accept() else Err(error):
-            return
+            return Ok(())
         ...
 ```
 
@@ -33,6 +27,14 @@ block on a socket, a listener or a timer pauses with a wait entry for it, and th
 asks the host which entries are ready (`poll`). No capability is passed to the runtime; an
 entry names only what the program already holds ([Task groups](wasm-task-groups.md) has the
 table).
+
+`block_on` gives back what the work gave back, `Ok(value)`, or `Err(RunError)` when the
+runtime could not run it. The work is a closure `fn() -> R`, and `R` is any value that can
+be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner. In a function
+whose errors are numbers, `?` passes a `RunError` on as its number (`U64.from`), so `main`
+above ends with the runtime's failure or with the work's own. The runtime is borrowed: it
+runs the next piece of work handed to it, and its memory is given back when its scope ends
+(`net/run-typed.wy`).
 
 ## Making and stepping one
 
@@ -101,7 +103,7 @@ bad token cannot stop the others.
 - `examples/echo/tasks.wy`: an echo server, one sequential function per connection, under a
   runtime.
 - `tests/fixtures/tasks/`: stepping, `join`, `first`, cancellation, wake words.
-- `tests/fixtures/net/`: `run-task` (`block_on`), `accept-task`, `join`, `cancel`, `cancel-all`,
+- `tests/fixtures/net/`: `run-task` and `run-typed` (`block_on`), `accept-task`, `join`, `cancel`, `cancel-all`,
   `sleep`, `timer`, `timeout` (a read with a time limit from `first`), `client-tasks`, `fair`.
 
 ## Tasks a scope owns

@@ -45,13 +45,13 @@ fn serve(listener: Listener, net: Net, clock: Clock, allocator: Allocator) suspe
             report(6000)
 
 fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Allocator, clock: Clock):
-    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.new(&allocator) else Err(why):
         console.line("no memory")
         return
     let own = allocator.share()
     let timer = clock.share()
     match runtime.block_on(fn() -> (): serve(listener, net, timer, own)):
-        Ok(reported):
-            console.print_int(reported)
+        Ok:
+            console.print_int(runtime.reported())
         Err(why):
             console.line("failed")

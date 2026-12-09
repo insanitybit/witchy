@@ -18,25 +18,23 @@ import "@httpd"
 
 // Serves one accepted connection to its end: what it reported, summed.
 fn serve(allocator: &Allocator, clock: &Clock, dir: &Dir<Read>, socket: Socket) -> U64:
-    let Ok(runtime): Runtime = Runtime.with_limits(allocator, 4, 16384) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(allocator, 4, 16384) else Err(why):
         socket.close()
         return 3
     let zero: U8 = 0
     let Ok(buffer): Vec<U8> = Vec.filled(allocator, 256, zero) else Err(code):
         socket.close()
-        runtime.close()
         return 1
     let Ok(root): Dir<Read> = dir.dir("site") else Err(error):
         socket.close()
         buffer.close()
-        runtime.close()
         return 2
     let connection: Connection = Connection(socket, buffer, root)
     let shared = allocator.share()
     let timer = clock.share()
     match runtime.block_on(fn() -> (): answer_within(connection, shared, timer, 50)):
-        Ok(reported):
-            return reported
+        Ok:
+            return runtime.reported()
         Err(why):
             return 3
 

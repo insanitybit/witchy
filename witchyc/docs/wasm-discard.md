@@ -9,13 +9,16 @@ trait Discard:
 ```
 
 `value.discard()` consumes the value and releases every allocation it owns.
-It is implemented for `U64` and `Bool` (which own nothing), `String`,
+It is implemented for `U64`, `Bool` and `()` (which own nothing), `String`,
 `Vec<T>` and `HashMap<K, V>` whose parts are `Discard`, and for `Option<T>` and
 `Result<T, E>` whose values are (so a `Vec<Option<String>>` is discarded in one call;
 `tests/fixtures/discard/option.wy`). So `Vec<String>`,
 `Vec<Vec<String>>` and `HashMap<String, Vec<String>>` are each discarded in
 one call. Each impl sits in the library of its own type; those for the
-numbers, `Text` and `Result` come with the trait. A program that never names
+numbers, `()`, `Text` and `Result` come with the trait, so `()` and a
+`Result<(), U64>` meet a `Discard` bound (`tests/fixtures/discard/unit.wy`).
+A trait is implemented for the unit type as for any other, `impl Trait for ():`;
+the receiver of its methods is the one unit parameter a function declares. A program that never names
 `Discard` or `discard` carries none of it.
 A type with owners of its own implements the trait by taking itself apart
 and discarding each part; `Json` and `Member` in `library/wasm-json-tree.wy`

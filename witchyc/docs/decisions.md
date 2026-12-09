@@ -4393,12 +4393,39 @@ where the runtime owns the reactor and I/O objects register with it.
 
 - `Runtime.new(&allocator)` is 64 tasks and a 16 KiB stack for the work, which
   fits the three-page heap a build has when it names none.
-  `Runtime.with_limits` names both. `block_on` uses the runtime up.
-- `block_on` gives the sum of what tasks reported, as the functions it replaces
-  did, and its work is `fn() -> ()`. A typed result needs `R: Discard`, to
-  dispose of what the work gave when the run stalled, and `()` cannot implement
-  a trait (an impl block names a declared type), so neither `()` nor
-  `Result<(), E>` could be a result.
+  `Runtime.with_limits` names both.
+- `block_on` gives back what its work gave back, as Rust's does:
+  `block_on<R: Any + Discard, W: Any + WitchyOnce0<R>>(runtime: &mut Runtime,
+  work: W) -> Result<R, RunError>`. The result is left in a boxed `Option<R>`
+  by the task that runs the work, as a task group's child leaves its own
+  (library/wasm-task-group.wy). `R: Discard` because a run that stalled
+  disposes of what the work gave.
+- `()` takes a trait: `impl Trait for ()` is written like an impl for any
+  type, its methods are `().name`, and the receiver of such a method is the
+  one unit parameter a function may declare. The language's `Discard` has that
+  impl beside the ones for numbers and `Result<T, E>`, so `()` and
+  `Result<(), E>` meet `R: Discard`. A generic function already took `()` as
+  a type argument; what was missing was only a way to say the bound holds. A
+  record's type argument is still never `()`, so the task's input carries the
+  result's box as a word. Tuples implement no trait.
+- A type parameter that is in no parameter of a callee and only in a bound
+  (`R` in `W: WitchyOnce0<R>`) is fixed by the caller's own bound of the same
+  trait when the caller hands on its own type parameter, as it already was by
+  an impl when the caller hands on a concrete type.
+- `?` turns a `RunError` into a number through `U64.from(error: RunError)`,
+  the conversion `?` already calls on the function's error type, so a `main`
+  that returns `Result<(), U64>` writes `Runtime.new(&allocator)?`. A type has
+  one `from`, so this is the one conversion into `U64` a program that imports
+  the scheduler has.
+- `block_on` borrows the runtime. A scheduler whose tasks have all finished is
+  as it was made, apart from its counts, so the next `block_on` runs on it;
+  the run ends when the count of finished tasks the scheduler owns moves, and
+  the work is the only such task. `Runtime` implements `Discard`, so its
+  memory is given back at the end of its scope like any owner's.
+- What tasks report (`report(value)`) is summed by the scheduler and read with
+  `runtime.reported()`. It is not the result of `block_on`: a report comes
+  from any task at any depth, the cancelled included, and the fixtures and the
+  HTTP server's `serve` count with it.
 - One function runs every program's tasks. With nothing queued and nothing of
   the host's waited for, `block_on` tells every task to stop and gives
   `Err(Stalled)`; it never polls with nothing to wait for, where the Wasm host

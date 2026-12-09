@@ -50,26 +50,20 @@ fn fetch(console: Console<Write>, net: Net, rand: Rand, clock: Clock, allocator:
     let closed = net.raw_close()
 
 fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, roots_dir: Dir<Read>, allocator: Allocator):
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 8, 524288) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 524288) else Err(why):
         console.line("fetch-user: no memory for the runtime")
         return
     let Ok(file): File<Read> = roots_dir.open("root.pem") else Err(reason):
         console.line("fetch-user: no root.pem")
-        runtime.close()
         return
     let Ok(roots): Vec<U8> = tls_trust_pem.read_trust_bundle(file, &allocator) else Err(code):
         console.line("fetch-user: root.pem is not a trust bundle")
-        runtime.close()
         return
     let Ok(own): Net = net.only("localhost:8443") else Err(error):
         console.line("fetch-user: localhost:8443 is not granted")
-        runtime.close()
         return
     let dice: Rand = random.share()
     let timer: Clock = clock.share()
     let memory_for_task: Allocator = allocator.share()
-    match runtime.block_on(fn() -> (): fetch(console, own, dice, timer, memory_for_task, roots)):
-        Ok(reported):
-            return
-        Err(why):
-            return
+    if let Err(why) = runtime.block_on(fn() -> (): fetch(console, own, dice, timer, memory_for_task, roots)):
+        return

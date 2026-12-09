@@ -334,6 +334,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             for plain in ["U64", "Bool", "U8", "U16", "U32", "F64"].into_iter().chain(text_type.then_some(text_literal::TYPE)) {
                 text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n"));
             }
+            // So is the unit value: `Result<(), E>` is then discarded as any other `Result` is.
+            text.push_str("impl Discard for ():\n    fn discard(self: ()):\n        return\n\n");
             text.push_str("impl<T: Any + Discard, E: Any + Discard> Discard for Result<T, E>:\n    fn discard(self: Result<T, E>):\n        match self:\n            Ok(item):\n                item.discard()\n            Err(error):\n                error.discard()\n\n");
         }
         if !text.is_empty() {

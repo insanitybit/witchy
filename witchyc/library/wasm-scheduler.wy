@@ -3,14 +3,11 @@
 // runtime steps it and every task started under it as what they wait for becomes ready.
 //
 //     fn main(listener: Listener, allocator: Allocator) -> Result<(), U64>:
-//         let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
-//             return Err(why.code())
-//         let own = allocator.share()
-//         match runtime.block_on(fn() -> (): serve(listener, own)):
-//             Ok(reported):
-//                 return Ok(())
-//             Err(why):
-//                 return Err(why.code())
+//         let mut runtime = Runtime.new(&allocator)?
+//         return runtime.block_on(fn() -> Result<(), U64>: serve(listener, allocator))?
+//
+// `block_on` gives back what the work gave back. A `RunError` becomes a number where the
+// function's errors are numbers (`U64.from`), so `?` passes one on from such a `main`.
 //
 // The runtime owns the wait. A task that would block on a socket, a listener or a timer
 // pauses with a wait entry for it; the runtime keeps the entries of every paused task and
@@ -658,9 +655,10 @@ pub type RunError:
     // can have.
     BadLimits
 
-impl RunError:
-    // A number for each, for a `main` that ends with one: `return Err(why.code())`.
-    pub fn code(error: RunError) -> U64:
+// A number for each, which `?` makes of one in a function whose errors are numbers: a `main`
+// that returns `Result<(), U64>` writes `Runtime.new(&allocator)?`.
+impl U64:
+    pub fn from(error: RunError) -> U64:
         match error:
             NoMemory:
                 return 1
@@ -672,12 +670,38 @@ impl RunError:
                 return 4
 
 // A program's runtime: it steps the tasks and owns the wait for what they wait on. Made in
-// `main`, which is not a task and never pauses; `block_on` is where `main` waits.
+// `main`, which is not a task and never pauses; `block_on` is where `main` waits. Its memory
+// is given back when its scope ends (`Discard`).
 pub sealed type Runtime:
     scheduler: Box<Scheduler>
     allocator: Allocator
     // The stack of the task `block_on` runs the work in.
     stack_bytes: U64
+
+// What the task `block_on` starts is given: the work, and the word of the `Box<Option<R>>`
+// its result goes in. A word, so the record is the same whatever the result is: `()` too.
+type Root<W>:
+    work: W
+    slot: U64
+
+// That task's function: runs the work and leaves its result in the slot. Told to stop before
+// it began, it runs nothing and discards the work.
+fn root<R: Any + Discard, W: Any + WitchyOnce0<R>>(input: Root<W>) suspends:
+    let Root(work, at) = input
+    if first_word() == CANCELLED:
+        work.discard()
+        return
+    let value: R = work.call_once()
+    let mut cell: Box<Option<R>> = memory.box_from_word(at)
+    let place = memory.box_mut(&mut cell)
+    let before = place.replace(Some(value))
+    let kept = memory.box_into_word(cell)
+    before.discard()
+
+// Takes the result out of a slot and gives the slot back.
+fn root_result<R: Any + Discard>(at: U64) -> Option<R>:
+    let cell: Box<Option<R>> = memory.box_from_word(at)
+    return memory.unbox(cell)
 
 impl Runtime:
     // A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB: what fits
@@ -694,61 +718,87 @@ impl Runtime:
             return Err(NoMemory)
         let boxed: Result<Box<Scheduler>, Scheduler> = memory.try_box(allocator, scheduler)
         let Ok(owner): Box<Scheduler> = boxed else Err(back):
-            let empty = settle(back)
+            settle(back)
             return Err(NoMemory)
         return Ok(Runtime(owner, allocator.share(), stack_bytes))
 
-    // Gives back the memory of a runtime that ran nothing.
-    pub fn close(runtime: Runtime):
-        let Runtime(owner, allocator, stack_bytes) = runtime
-        let scheduler: Scheduler = memory.unbox(owner)
-        let empty = settle(scheduler)
-
     // Runs `work` (a closure that takes over what it needs) as a task until it finishes:
-    // Ok(what it and the tasks started under it reported, summed). Every socket, listener and
-    // timer they wait on is waited for meanwhile. The runtime is used up, and its memory
-    // given back. Called from code that is not a task (`main`): Err(InsideTask) otherwise.
-    // Err(NoMemory): the work could not be started, and was discarded. Err(Stalled): no task
-    // could be stepped and nothing of the host's was waited for, so the work could never
-    // finish; every task was then told to stop and stepped until it had.
-    pub fn block_on<W: Any + WitchyOnce0<()>>(runtime: Runtime, work: W) -> Result<U64, RunError>:
-        let Runtime(owner, allocator, stack_bytes) = runtime
-        let mut scheduler: Scheduler = memory.unbox(owner)
+    // Ok(what the work gave back). Every socket, listener and timer it and the tasks started
+    // under it wait on is waited for meanwhile. The runtime is only borrowed: it runs the
+    // next piece of work handed to it as it ran this one. Called from code that is not a
+    // task (`main`): Err(InsideTask) otherwise. Err(NoMemory): the work could not be
+    // started. In both the work was discarded unstarted. Err(Stalled): no task could be
+    // stepped and nothing of the host's was waited for, so the work could never finish;
+    // every task was then told to stop and stepped until it had, and what the work gave
+    // back was discarded.
+    pub fn block_on<R: Any + Discard, W: Any + WitchyOnce0<R>>(runtime: &mut Runtime, work: W) -> Result<R, RunError>:
         if memory.in_task():
             work.discard()
-            let empty = settle(scheduler)
             return Err(InsideTask)
-        let Ok(task): Task = Task.spawn(&allocator, stack_bytes, work) else Err(back):
-            back.discard()
-            let empty = settle(scheduler)
+        let none: Option<R> = None
+        let boxed: Result<Box<Option<R>>, Option<R>> = memory.try_box(&(*runtime).allocator, none)
+        let Ok(cell): Box<Option<R>> = boxed else Err(lost):
+            lost.discard()
+            work.discard()
             return Err(NoMemory)
-        if let Err(back) = scheduler.start(&allocator, task):
+        let at = memory.box_into_word(cell)
+        let input: Root<W> = Root(work, at)
+        let Ok(task): Task = Task.spawn(&(*runtime).allocator, (*runtime).stack_bytes, root, input) else Err(back):
+            let Root(unstarted, slot) = back
+            unstarted.discard()
+            let unused: Option<R> = root_result(at)
+            unused.discard()
+            return Err(NoMemory)
+        let scheduler = memory.box_mut(&mut (*runtime).scheduler)
+        if let Err(back) = scheduler.start(&(*runtime).allocator, task):
             // Not kept: told to stop before it began, the task discards the work.
             let mut lost = back
             let told = lost.cancel()
             lost.close()
-            let empty = settle(scheduler)
+            let unused: Option<R> = root_result(at)
+            unused.discard()
             return Err(NoMemory)
+        // The work is the one task the scheduler owns: the run ends when it has finished.
+        let before = scheduler.finished()
         let mut stalled = false
-        while scheduler.finished() == 0:
+        while scheduler.finished() == before:
             if scheduler.idle():
                 if stalled:
                     // Told to stop and still waiting: nothing here can ever step it again.
                     unreachable
                 stalled = true
-                scheduler.cancel_all(&allocator)
-            let seen = scheduler.step_ready(&allocator)
-        let reported = settle(scheduler)
+                scheduler.cancel_all(&(*runtime).allocator)
+            let seen = scheduler.step_ready(&(*runtime).allocator)
+        let given: Option<R> = root_result(at)
         if stalled:
+            given.discard()
             return Err(Stalled)
-        return Ok(reported)
+        match given:
+            Some(value):
+                return Ok(value)
+            None:
+                // The work was started, and was not told to stop: it ran to its end.
+                unreachable
 
-// Gives back a scheduler every task of which has finished: what they reported.
-fn settle(scheduler: Scheduler) -> U64:
-    let reported = scheduler.reported()
+    // The sum of what the tasks of every `block_on` so far reported (`report`,
+    // library/wasm-tasks.wy).
+    pub fn reported(runtime: &Runtime) -> U64:
+        let scheduler = memory.box_ref(&(*runtime).scheduler)
+        return scheduler.reported()
+
+// A runtime waits in `block_on` and nowhere else, so none of its tasks is left when its
+// scope ends: its memory is given back.
+impl Discard for Runtime:
+    fn discard(self: Runtime):
+        let Runtime(owner, allocator, stack_bytes) = self
+        let scheduler: Scheduler = memory.unbox(owner)
+        settle(scheduler)
+
+// Gives back a scheduler every task of which has finished.
+fn settle(scheduler: Scheduler):
     match scheduler.close():
         Ok:
-            return reported
+            return
         Err(left):
             // The work has finished, and a task started under it is in a group, which waits
             // for it before the work can finish.

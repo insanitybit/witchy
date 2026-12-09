@@ -1217,6 +1217,8 @@ impl Types {
         Ty::Borrow{mutable:false,pointee:super::logical_body::Pointee::Slice(id)} if self.is_str(id)=>Some("&str"),
         Ty::Aggregate(_)=>self.get(t)?.origin.as_ref().map(|(id,_)|self.definitions[*id].name.as_str()),
         // The built-in Result is a type a library may add methods to, like the console.
+        // `impl Discard for ()`: the unit type takes traits, so it can stand where a bound asks one.
+        Ty::Unit=>Some("()"),
         Ty::Sum(_) if self.result_sum(t).is_some()=>Some("Result"),
         Ty::Sum(_)=>self.sum(t)?.origin.as_ref().map(|(id,_)|self.sum_definitions[*id].name.as_str()),_=>None } }
     /// Whether a value of this type carries a console or allocator, at any depth of records.

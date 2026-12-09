@@ -28,10 +28,10 @@ fn all(own: Allocator, console: Console<Write>) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 16, 65536) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 16, 65536) else Err(why):
         return
     match runtime.block_on(fn() -> (): all(own, console)):
-        Ok(reported):
+        Ok:
             return
         Err(why):
             return

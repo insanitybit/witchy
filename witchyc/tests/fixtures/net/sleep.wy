@@ -65,15 +65,15 @@ fn race(pair: Pair) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
     let started = clock.now_ms()
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 8192) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 8192) else Err(why):
         return
     let one = clock.share()
     let two = clock.share()
     let own = allocator.share()
     match runtime.block_on(fn() -> (): race(Pair(one, two, own))):
-        Ok(reported):
+        Ok:
             // The nap (task 1) won, the long one reported 20 as it was cancelled, the nap 1.
-            console.print_int(reported)
+            console.print_int(runtime.reported())
         Err(why):
             console.line("failed")
     let took = clock.now_ms() - started

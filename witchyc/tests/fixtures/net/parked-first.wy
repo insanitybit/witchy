@@ -79,12 +79,12 @@ fn parent(input: Parent) suspends:
     tasks.close_all()
 
 fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 16384) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 16384) else Err(why):
         return
     let own = allocator.share()
     let timer = clock.share()
     match runtime.block_on(fn() -> (): parent(Parent(own, timer))):
-        Ok(reported):
-            console.print_int(reported)
+        Ok:
+            console.print_int(runtime.reported())
         Err(why):
             console.line("failed")

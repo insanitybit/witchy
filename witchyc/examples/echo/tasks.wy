@@ -50,14 +50,12 @@ fn finished(group: &mut TaskGroup<U64>) -> U64 suspends:
         Err(why):
             return 0
 
-// Accepts `connections` connections, each echoed by a task of its own, and reports how many
-// bytes they echoed once every one has finished.
-fn serve(listener: Listener, allocator: Allocator, connections: U64) suspends:
-    // A runtime steps 64 tasks at once (`Runtime.new`): this one, and 63 connections.
-    let Ok(made): TaskGroup<U64> = TaskGroup.new(&allocator, 63, 4096) else Err(code):
-        return
+// Accepts `connections` connections, each echoed by a task of its own: how many bytes they
+// echoed, once every one has finished.
+fn serve(listener: Listener, allocator: Allocator, connections: U64) -> Result<U64, U64> suspends:
     let mut echoed: U64 = 0
-    using mut group = made:
+    // A runtime steps 64 tasks at once (`Runtime.new`): this one, and 63 connections.
+    using mut group: TaskGroup<U64> = TaskGroup.new(&allocator, 63, 4096)?:
         let mut accepted: U64 = 0
         while accepted < connections:
             // At the group's limit, a connection finishes before the next is accepted.
@@ -77,16 +75,11 @@ fn serve(listener: Listener, allocator: Allocator, connections: U64) suspends:
                 refused.work.discard()
         while group.len() > 0:
             echoed += finished(&mut group)
-    report(echoed)
+    return Ok(echoed)
 
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load: Load) -> Result<(), U64>:
-    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
-        return Err(why.code())
-    let own = allocator.share()
+    let mut runtime = Runtime.new(&allocator)?
     let connections: U64 = load.connections
-    match runtime.block_on(fn() -> (): serve(listener, own, connections)):
-        Ok(echoed):
-            console.print_int(echoed)
-            return Ok(())
-        Err(why):
-            return Err(why.code())
+    let echoed = runtime.block_on(fn() -> Result<U64, U64>: serve(listener, allocator, connections))??
+    console.print_int(echoed)
+    return Ok(())

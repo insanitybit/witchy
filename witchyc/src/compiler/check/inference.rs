@@ -260,6 +260,23 @@ impl Checker<'_> {
         if solved.iter().any(Option::is_none) {
             for (at, bounds) in sig.bounds.iter().enumerate() {
                 let Some(Some(given)) = solved.get(at).copied() else { continue };
+                // Given this function's own type parameter (`W` handed on as `W`), its bound
+                // here says what they are: `W: WitchyOnce0<R>` fixes the callee's `R`. One
+                // bound of the trait: two leave the choice to the arguments.
+                if let Ty::Param { owner, index } = given && owner == self.definition {
+                    let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
+                    for bound in bounds {
+                        let Some((trait_name, _)) = bound.split_once('<') else { continue };
+                        let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
+                        let [only] = matching.as_slice() else { continue };
+                        let arguments = self.bound_arguments(only, self.definition, &generics, None)?;
+                        let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
+                        if written.len() != arguments.len() { continue; }
+                        let mut tried = solved.clone();
+                        if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
+                    }
+                    continue;
+                }
                 let Some(type_name) = self.layouts.nominal(given).map(str::to_string) else { continue };
                 for bound in bounds {
                     let Some((trait_name, _)) = bound.split_once('<') else { continue };

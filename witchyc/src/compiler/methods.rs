@@ -140,6 +140,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 let (owner, arguments) = match &target {
                     a::Type::Named(owner, arguments) => (owner.clone(), arguments),
                     _ if str_borrow => ("&str".to_string(), &no_arguments),
+                    // `impl Discard for ()`: a trait for the unit type, whose methods are `().name`.
+                    a::Type::Unit if implements.is_some() => ("()".to_string(), &no_arguments),
                     _ => return Err(refuse(&span, "an impl block names a declared type")),
                 };
                 let owner = &owner;

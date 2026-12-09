@@ -45,3 +45,26 @@ fn signatures_and_bodies_are_where_they_belong(){
     assert!(checked("fn bare(value: U64) -> U64\n").is_err());
     assert!(checked("impl Area for Plain:\n    fn area(self: &Plain) -> U64\n").is_err());
 }
+#[test]
+fn the_unit_type_takes_a_trait(){
+    // `Discard` is the language's, and `()` is discarded by doing nothing: it meets the bound
+    // alone and inside a `Result`, as a value a generic function is handed.
+    let drop="fn drop_it<R: Any + Discard>(value: R):\n    value.discard()\n\nfn nothing():\n    return\n\nfn fine() -> Result<(), U64>:\n    return Ok(())\n\n";
+    checked(&format!("{drop}fn run():\n    drop_it(())\n    drop_it(nothing())\n    drop_it(fine())\n")).unwrap();
+    // A program's own trait is implemented for it the same way; its receiver is the one unit parameter.
+    checked("trait Zero:\n    fn zero(self: Self) -> U64\n\nimpl Zero for ():\n    fn zero(self: ()) -> U64:\n        return 0\n\nfn ask<T: Zero>(value: T) -> U64:\n    return value.zero()\n\nfn run() -> U64:\n    return ask(())\n").unwrap();
+    // A trait `()` has no impl of is still refused, by its name.
+    assert!(refused("fn outer<T: Area>(shape: T) -> U64:\n    return 0\n\nfn run() -> U64:\n    return outer(())\n").contains("`()` does not implement `Area`"));
+    // Only a trait is implemented for it, once, and no other function takes a unit parameter.
+    assert!(refused("impl ():\n    fn zero(self: ()) -> U64:\n        return 0\n").contains("names a declared type"));
+    assert!(refused("impl Discard for ():\n    fn discard(self: ()):\n        return\n\nfn run<R: Discard>(value: R):\n    value.discard()\n").contains("implements a trait once"));
+    assert!(refused("fn take(value: ()) -> U64:\n    return 0\n").contains("unit parameters are unsupported"));
+}
+#[test]
+fn a_bound_handed_on_fixes_the_callees_type_parameter(){
+    // `R` of `inner` is in no parameter: `W: Makes<R>`, handed on as `outer`'s own `W: Makes<R>`, fixes it.
+    let makes="trait Makes<R>:\n    fn make(self: &Self) -> R\n\nfn inner<R, W: Makes<R>>(work: &W) -> U64:\n    let made: R = work.make()\n    return 1\n\n";
+    checked(&format!("{makes}fn outer<R, W: Makes<R>>(work: &W) -> U64:\n    return inner(work)\n")).unwrap();
+    // With no such bound of its own, nothing fixes it.
+    assert!(refused(&format!("{makes}fn outer<W>(work: &W) -> U64:\n    return inner(work)\n")).contains("ambiguous type arguments"));
+}

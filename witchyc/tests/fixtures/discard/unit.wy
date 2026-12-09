@@ -1,0 +1,39 @@
+// The unit value is discarded by doing nothing, so `()` and `Result<(), U64>` meet a
+// `Discard` bound as any other value that owns nothing does.
+import console
+import option
+
+fn drop_it<R: Any + Discard>(value: R) -> U64:
+    value.discard()
+    return 1
+
+fn keep<R: Any + Discard>(value: R) -> Option<R>:
+    let held: Option<R> = Some(value)
+    return held
+
+fn nothing():
+    return
+
+fn fine() -> Result<(), U64>:
+    return Ok(())
+
+fn main(console: Console<Write>):
+    let mut count: U64 = 0
+    count += drop_it(())
+    count += drop_it(nothing())
+    count += drop_it(fine())
+    let failed: Result<(), U64> = Err(7)
+    count += drop_it(failed)
+    let held = keep(fine())
+    match held:
+        Some(result):
+            match result:
+                Ok:
+                    count += 10
+                Err(code):
+                    count += code
+        None:
+            count += 100
+    let unit: Option<()> = keep(())
+    unit.discard()
+    console.print_int(count)

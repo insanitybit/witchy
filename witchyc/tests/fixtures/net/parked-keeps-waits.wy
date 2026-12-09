@@ -25,11 +25,11 @@ fn waiter(clock: Clock) suspends:
     clock.end_timer(long)
 
 fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 4096) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 4096) else Err(why):
         return
     let timer = clock.share()
     match runtime.block_on(fn() -> (): waiter(timer)):
-        Ok(reported):
-            console.print_int(reported)
+        Ok:
+            console.print_int(runtime.reported())
         Err(why):
             console.line("failed")

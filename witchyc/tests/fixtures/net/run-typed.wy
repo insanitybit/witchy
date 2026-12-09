@@ -1,0 +1,50 @@
+// `block_on` gives back what the work gave back, and `?` passes a `RunError` on as a number
+// from a `main` whose errors are numbers. The runtime is borrowed, so it runs a second piece
+// of work, and its memory is given back when `main` ends.
+import console
+import tasks
+import scheduler
+import string
+
+fn greet(console: Console<Write>, clock: Clock, allocator: Allocator) -> Result<(), U64> suspends:
+    let slept = clock.sleep(5)
+    let text = String.from_str(&allocator, "hello")?
+    console.print_int(text.byte_len())
+    text.discard()
+    return Ok(())
+
+fn fail(clock: Clock) -> Result<(), U64> suspends:
+    let slept = clock.sleep(5)
+    return Err(7)
+
+fn count(clock: Clock) -> U64 suspends:
+    let slept = clock.sleep(5)
+    return 42
+
+fn quiet(clock: Clock) suspends:
+    let slept = clock.sleep(5)
+
+fn limits(allocator: &Allocator) -> Result<(), U64>:
+    let runtime = Runtime.with_limits(allocator, 0, 8192)?
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock) -> Result<(), U64>:
+    match limits(&allocator):
+        Ok:
+            console.line("made")
+        Err(code):
+            console.print_int(code)
+    let mut runtime = Runtime.new(&allocator)?
+    let one = clock.share()
+    let answer: U64 = runtime.block_on(fn() -> U64: count(one))?
+    console.print_int(answer)
+    let two = clock.share()
+    runtime.block_on(fn() -> (): quiet(two))?
+    let three = clock.share()
+    let failed: Result<(), U64> = runtime.block_on(fn() -> Result<(), U64>: fail(three))?
+    match failed:
+        Ok:
+            console.line("ok")
+        Err(code):
+            console.print_int(code)
+    return runtime.block_on(fn() -> Result<(), U64>: greet(console, clock, allocator))?

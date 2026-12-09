@@ -91,16 +91,15 @@ fn main(console: Console<Write>, net: Net, random: Rand, clock: Clock, allocator
     let mut none = client_config()
     none.body_bytes = 0
     setup(&console, &net, &random, &clock, &allocator, "https://localhost:47999", none)
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 8, 262144) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 262144) else Err(why):
         return
     let Ok(own): Net = net.only("localhost:47999") else Err(error):
-        runtime.close()
         return
     let dice: Rand = random.share()
     let timer: Clock = clock.share()
     let shared: Allocator = allocator.share()
     match runtime.block_on(fn() -> (): work(console, own, dice, timer, shared)):
-        Ok(reported):
+        Ok:
             return
         Err(why):
             return

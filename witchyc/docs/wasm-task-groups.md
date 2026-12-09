@@ -17,12 +17,9 @@ fn fetch_both(own: &Allocator, one: Source, two: Source) -> Result<U64, U64> sus
             return Err(2)
         ...
 
-fn main(console: Console<Write>, allocator: Allocator, listener: Listener):
-    let Ok(runtime): Runtime = Runtime.new(&allocator) else Err(why):
-        return
-    let own = allocator.share()
-    match runtime.block_on(fn() -> (): serve(listener, own)):
-        ...
+fn main(listener: Listener, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    return runtime.block_on(fn() -> Result<(), U64>: serve(listener, allocator))?
 ```
 
 ## Running a program's tasks
@@ -36,9 +33,10 @@ entries, which it polls together.
 |---|---|
 | `Runtime.new(&allocator)` | A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB. `Err(NoMemory)`. |
 | `Runtime.with_limits(&allocator, tasks, stack_bytes)` | The same with the limits named: 1 to 2000 tasks (the work is one of them), a stack of 512 bytes to 1 MiB in multiples of 16. `Err(BadLimits)` otherwise. |
-| `runtime.block_on(work)` | Runs `work`, a closure `fn() -> ()` that takes over what it uses, until it finishes: `Ok(the sum of what was reported)`. It waits on the sockets, listeners and timers the tasks pause on. When every task waits and nothing of the host's is waited for, nothing can wake one: every task is told to stop and stepped until it has, and the result is `Err(Stalled)`. The runtime is used up. From code that is not a task: `Err(InsideTask)` otherwise, the work discarded (`net/run-task-inside.wy`). |
-| `runtime.close()` | Gives back a runtime that ran nothing. |
-| `RunError` | `NoMemory`, `InsideTask`, `Stalled`, `BadLimits`; `why.code()` is a number for each, for `main` to end with. |
+| `runtime.block_on(work)` | Runs `work`, a closure `fn() -> R` that takes over what it uses, until it finishes: `Ok(what it gave back)`. `R` is any value that can be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner. It waits on the sockets, listeners and timers the tasks pause on. When every task waits and nothing of the host's is waited for, nothing can wake one: every task is told to stop and stepped until it has, what the work gave back is discarded, and the result is `Err(Stalled)`. The runtime is borrowed (`&mut`), and runs the next piece of work as it ran this one (`net/run-typed.wy`). From code that is not a task: `Err(InsideTask)` otherwise, the work discarded (`net/run-task-inside.wy`). |
+| `runtime.reported()` | The sum of what the tasks of every `block_on` so far reported (`report(value)`). |
+| `RunError` | `NoMemory`, `InsideTask`, `Stalled`, `BadLimits`. `U64.from(why)` is a number for each (1 to 4), which `?` calls in a function whose errors are numbers: `Runtime.new(&allocator)?` in a `main` that returns `Result<(), U64>`. |
+| `Discard` | A runtime's memory is given back when its scope ends. No task is left then: a runtime waits in `block_on` and nowhere else. |
 | `pass()` | In a task: lets every task already queued run first. |
 | `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
 | `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered until the scheduler next waits on its host, so a wait that begins in the same round still sees it. |

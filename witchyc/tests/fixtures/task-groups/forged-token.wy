@@ -12,11 +12,11 @@ fn forge(own: Allocator) suspends:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 4096) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 4096) else Err(why):
         console.line("failed")
         return
     match runtime.block_on(fn() -> (): forge(own)):
-        Ok(reported):
-            console.print_int(reported)
+        Ok:
+            console.print_int(runtime.reported())
         Err(why):
             console.line("failed")

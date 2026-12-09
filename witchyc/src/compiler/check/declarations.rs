@@ -185,7 +185,9 @@ pub(super) fn declarations(
                     {
                         return Err(error("mutable Console/Allocator/Dir/File references are unsupported"));
                     }
-                    if t == Ty::Unit {
+                    // The receiver of a trait's method for the unit type is the one unit
+                    // parameter: `impl Discard for ()`, `fn discard(self: ())`.
+                    if t == Ty::Unit && !f.name.starts_with("().") {
                         Err(error("unit parameters are unsupported"))
                     } else {
                         Ok(t)

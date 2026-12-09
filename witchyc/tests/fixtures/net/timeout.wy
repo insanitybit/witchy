@@ -82,7 +82,7 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
         far.close()
         near.close()
         return
-    let Ok(runtime): Runtime = Runtime.with_limits(&allocator, 4, 8192) else Err(why):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 8192) else Err(why):
         far.close()
         buffer.close()
         near.close()
@@ -91,9 +91,9 @@ fn main(console: Console<Write>, net: Net, listener: Listener, allocator: Alloca
     let timer = clock.share()
     let started = clock.now_ms()
     match runtime.block_on(fn() -> (): limited(Limited(Reader(far, buffer), timer, shared))):
-        Ok(reported):
+        Ok:
             // The sleeper (task 2) won: 20; the reader was cancelled: 1.
-            console.print_int(reported)
+            console.print_int(runtime.reported())
         Err(why):
             console.line("failed")
     if clock.now_ms() - started < 2000:
