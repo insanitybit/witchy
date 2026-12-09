@@ -186,6 +186,41 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    /// A type parameter fixed only by another's bound (`U` in `F: WitchyFn1<T, U>`): the
+    /// one impl of that trait the type given for `F` has says what its arguments are. A
+    /// type with several is never asked which would fit: the arguments come from the call.
+    fn fixed_by_bounds(&mut self,sig:&Signature,mut solved:Vec<Option<Ty>>)->Result<Vec<Option<Ty>>> {
+        for (at, bounds) in sig.bounds.iter().enumerate() {
+            let Some(Some(given)) = solved.get(at).copied() else { continue };
+            // Given this function's own type parameter (`W` handed on as `W`), its bound
+            // here says what they are: `W: WitchyOnce0<R>` fixes the callee's `R`. One
+            // bound of the trait: two leave the choice to the arguments.
+            if let Ty::Param { owner, index } = given && owner == self.definition {
+                let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
+                for bound in bounds {
+                    let Some((trait_name, _)) = bound.split_once('<') else { continue };
+                    let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
+                    let [only] = matching.as_slice() else { continue };
+                    let arguments = self.bound_arguments(only, self.definition, &generics, None)?;
+                    let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
+                    if written.len() != arguments.len() { continue; }
+                    let mut tried = solved.clone();
+                    if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
+                }
+                continue;
+            }
+            if self.layouts.nominal(given).is_none() { continue; }
+            for bound in bounds {
+                let Some((trait_name, _)) = bound.split_once('<') else { continue };
+                let Some(arguments) = self.only_trait_arguments(trait_name, given)? else { continue };
+                let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
+                if written.len() != arguments.len() { continue; }
+                let mut tried = solved.clone();
+                if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
+            }
+        }
+    Ok(solved)
+    }
     /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
     pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
         // An opening's brand is offered to its own call only: taken before the arguments are
@@ -270,7 +305,14 @@ impl Checker<'_> {
         }
         // Inside another call's reading of its arguments, a bare number stays open (above).
         if self.open_numbers && depth > 0 && solved.iter().any(Option::is_none) {
-            return Err(error("generic call has ambiguous type arguments"));
+            // No number among the arguments is open: what is left may be fixed by a bound
+            // alone (`R` in `F: WitchyFn1<I.Item, R>`, of `map(source, f)` given to another call).
+            let whole = if args.iter().any(|arg| matches!(arg.kind, a::Expression::Integer(_))) { None } else {
+                let mut tried = self.fixed_by_bounds(sig, solved.clone())?;
+                self.project_into(sig, &mut tried)?;
+                tried.iter().all(Option::is_some).then_some(tried)
+            };
+            match whole { Some(whole) => solved = whole, None => return Err(error("generic call has ambiguous type arguments")) }
         }
         // A trait's method called on a type with one impl of the trait: a bare number given for
         // one of the trait's own parameters takes that impl's argument (`d * 4` where `Duration`
@@ -315,40 +357,7 @@ impl Checker<'_> {
             }
             self.project_into(sig, &mut solved)?;
         }
-        // A type parameter fixed only by another's bound (`U` in `F: WitchyFn1<T, U>`): the
-        // one impl of that trait the type given for `F` has says what its arguments are. A
-        // type with several is never asked which would fit: the arguments come from the call.
-        if solved.iter().any(Option::is_none) {
-            for (at, bounds) in sig.bounds.iter().enumerate() {
-                let Some(Some(given)) = solved.get(at).copied() else { continue };
-                // Given this function's own type parameter (`W` handed on as `W`), its bound
-                // here says what they are: `W: WitchyOnce0<R>` fixes the callee's `R`. One
-                // bound of the trait: two leave the choice to the arguments.
-                if let Ty::Param { owner, index } = given && owner == self.definition {
-                    let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
-                    for bound in bounds {
-                        let Some((trait_name, _)) = bound.split_once('<') else { continue };
-                        let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
-                        let [only] = matching.as_slice() else { continue };
-                        let arguments = self.bound_arguments(only, self.definition, &generics, None)?;
-                        let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
-                        if written.len() != arguments.len() { continue; }
-                        let mut tried = solved.clone();
-                        if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
-                    }
-                    continue;
-                }
-                if self.layouts.nominal(given).is_none() { continue; }
-                for bound in bounds {
-                    let Some((trait_name, _)) = bound.split_once('<') else { continue };
-                    let Some(arguments) = self.only_trait_arguments(trait_name, given)? else { continue };
-                    let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
-                    if written.len() != arguments.len() { continue; }
-                    let mut tried = solved.clone();
-                    if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
-                }
-            }
-        }
+        if solved.iter().any(Option::is_none) { solved=self.fixed_by_bounds(sig,solved)?; }
         // A trait method's own type parameters are the trait's arguments. Where `Self` is one of
         // this function's type parameters, its bound gives them (`F: WitchyFn1<U64, U64>` says
         // what `f.call(x)` returns), whatever the call's result is used for.
@@ -416,7 +425,9 @@ impl Checker<'_> {
             if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,borrowed)?;continue;}
             // `str` itself, held only as `&Q`: `map.get(text)` (Rust's `?Sized` key).
             if !callable && *any && self.layouts.unsized_str(*t) && self.layouts.only_lent(&sig.params,sig.result,sig.definition,i as u32) { continue; }
-            if callable{self.layouts.callable_argument(*t,*any,borrowed)?}else{
+            if !callable&&*any&&sig.bounds[i].iter().any(|b|crate::compiler::methods::call_bound(b))&&self.layouts.authority_in(*t,0){self.layouts.held_call_argument(*t,borrowed)?;continue;}
+            if call_trait&&i>0&&i+1<sig.generics.len()&&sig.bounds[0].iter().any(|b|crate::compiler::methods::call_bound(b)){self.layouts.call_argument(*t,*any)?}
+            else if callable{self.layouts.callable_argument(*t,*any,borrowed)?}else{
                 self.layouts.function_argument(*t,*any,borrowed).map_err(|refusal|if refusal.message==crate::compiler::semantic_types::NOT_BORROWED{
                     let name=&sig.generics[i];
                     if name.starts_with('#'){refusal}else{error(format!("{} (here `{name}`)",crate::compiler::semantic_types::NOT_BORROWED))}

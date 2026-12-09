@@ -1,0 +1,58 @@
+// `map` (`import iter`) over each kind of sequence: a generator over a borrowed Vec, a
+// range written as a value, a type with a `next` of its own. Its function is a closure that
+// captured a number, a shared reference, or a copied view; the Vec serves again after each loop.
+import console
+import vec
+import iter
+
+gen fn evens(items: &Vec<U64>) -> U64:
+    for item in items:
+        if *item % 2 == 0:
+            yield *item
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+type Countdown:
+    left: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left)
+
+fn filled(allocator: &Allocator, count: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..count:
+        let _ = items.push_mut(allocator, i)
+    return items
+
+type Window:
+    items: &Vec<U64>
+    from: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 10)
+    let by: U64 = 10
+    for x in map(evens(&numbers), fn(n: U64) -> U64: n * by):
+        console.print_int(x)
+    for x in map(0..4, fn(n: U64) -> U64: n + by):
+        console.print_int(x)
+    for x in map(Countdown(3), fn(n: U64) -> U64: n + by):
+        console.print_int(x)
+    // The items are references into the Vec; the function reads each.
+    for x in map(each(&numbers), fn(n: &U64) -> Bool: *n > 7):
+        console.print(if x: "yes" else: "no")
+    let table: &Vec<U64> = &numbers
+    for x in map(0..3, fn(i: U64) -> U64: table[i + 5]):
+        console.print_int(x)
+    let window: Window = Window(&numbers, 7)
+    for x in map(0..3, fn(i: U64) -> U64: window.items[window.from + i]):
+        console.print_int(x)
+    let _ = numbers.push_mut(&allocator, 99)
+    console.print_int(numbers.len())
+    numbers.close()

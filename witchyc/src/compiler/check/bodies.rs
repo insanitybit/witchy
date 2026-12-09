@@ -408,7 +408,7 @@ fn check_bodies(
                 } else { None };
                 functions.push(Function {
                     definition: sig.definition,
-                    type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true}],
+                    type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true,calls:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::call_bound(b)))}],
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
                     locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Vec::new(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
@@ -552,7 +552,7 @@ fn check_bodies(
             effects.last_mut().expect("pushed above").sites = std::mem::take(&mut checker.sites);
             functions.push(Function {
                 definition: sig.definition,
-                type_parameters: sig.generics.iter().enumerate().map(|(index,name)|TypeParameter{ty:Ty::Param{owner:sig.definition,index:index as u32},name:name.clone(),family:if sig.any[index]{ParameterFamily::AnyStorage}else{ParameterFamily::CopyStorage},work:sig.bounds[index].iter().any(|b|crate::compiler::methods::once_bound(b)),bounded:!sig.bounds[index].is_empty()}).collect(),
+                type_parameters: sig.generics.iter().enumerate().map(|(index,name)|TypeParameter{ty:Ty::Param{owner:sig.definition,index:index as u32},name:name.clone(),family:if sig.any[index]{ParameterFamily::AnyStorage}else{ParameterFamily::CopyStorage},work:sig.bounds[index].iter().any(|b|crate::compiler::methods::once_bound(b)),bounded:!sig.bounds[index].is_empty(),calls:sig.bounds[index].iter().any(|b|crate::compiler::methods::call_bound(b))}).collect(),
                 calls: checker.calls,
                 contract,
                 name: f.name.clone(),

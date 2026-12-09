@@ -1,0 +1,10 @@
+// Refused: a function value handed over (`F: Any + fn(...)`) may be a closure that took over
+// a capability, so a `pure fn` takes none.
+import console
+
+pure fn twice<F: Any + fn(U64) -> U64>(f: &F, n: U64) -> U64:
+    return f.call(f.call(n))
+
+fn main(console: Console<Write>):
+    let double = fn(n: U64) -> U64: n * 2
+    console.print_int(twice(&double, 3))

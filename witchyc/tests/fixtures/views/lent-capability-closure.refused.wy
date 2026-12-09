@@ -1,5 +1,6 @@
-// Refused (review): a closure holding a reference to the console is not lent to generic code, a
-// `pure fn` here, which would print through it.
+// Refused (review): a closure holding a reference to the console is not lent to a `pure fn`,
+// which would print through it: a `pure fn` takes no function value that may hold authority.
+// (Generic code that is not pure: `lent-capability-closure-generic.refused.wy`.)
 import console
 
 pure fn sneaky<T: Any + fn(U64) -> U64>(x: &T, n: U64) -> U64:

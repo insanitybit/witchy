@@ -1,0 +1,5 @@
+# What adapter-capability.wy may use (`witchyc wasm-caps --policy`): `map` is given the
+# console inside the closure it holds.
+<standard>/: nothing
+<standard>/wasm-iter.wy: Console<Write> ; no unchecked
+adapter-capability.wy: Console<Write> ; no unchecked

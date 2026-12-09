@@ -163,7 +163,8 @@ impl Parser {
         // method of `Vec<T>`): a closure literal's own types are still numbers and Bools, and
         // ownership through a call trait is checked like any generic call.
         let in_scope: Vec<String> = self.generic_scope.iter().cloned().chain(generics.iter().cloned()).collect();
-        let named = |t: &Type| scalar(t) || matches!(t, Type::Named(n, a) if a.is_empty() && in_scope.contains(n));
+        // And their associated types: `fn(I.Item) -> R`.
+        let named = |t: &Type| scalar(t) || matches!(t, Type::Named(n, a) if a.is_empty() && (in_scope.contains(n) || n.split_once('.').is_some_and(|(parameter, _)| in_scope.iter().any(|g| g == parameter))));
         // An argument may also be a shared reference to anything: `fn(&String) -> Bool`.
         let allowed = |t: &Type| named(t) || matches!(t, Type::Borrow { .. });
         // A result may also be nothing: `fn(U64) -> ()`, a callback run for what it does.
@@ -284,6 +285,11 @@ impl Parser {
                 // keeps what it borrows lent while it is in use (docs/design-references-to-views.md,
                 // step 3).
                 Some(t @ Type::Borrow { mutable: false, .. }) => captures.push((name.clone(), t.clone())),
+                // A record of numbers, Bools and shared references (a view such as a cursor)
+                // is copied in as they are, used by value or not. Read from the record's
+                // declaration; `call` copies it out of `&self`, which the checker allows only
+                // of a value that is copied.
+                Some(t) if self.copied_record(t, 0) => captures.push((name.clone(), t.clone())),
                 // What the body moves, it takes over: the closure is then called once.
                 Some(t) if !scalar(t) && !matches!(t, Type::Borrow { .. }) && by_value(&text, name) => owned.push((name.clone(), t.clone())),
                 Some(t) if capability(t) => held.push((name.clone(), t.clone())),
@@ -599,6 +605,16 @@ impl Parser {
     }
 }
 
+impl Parser {
+    /// Whether `ty` is a record declared so far, with no type parameters, whose fields are
+    /// numbers, Bools, shared references or such records.
+    fn copied_record(&self, ty: &Type, depth: usize) -> bool {
+        let Type::Named(name, arguments) = ty else { return false };
+        if !arguments.is_empty() || depth > 8 { return false; }
+        self.record_fields.get(name).is_some_and(|fields| !fields.is_empty() && fields.iter().all(|field|
+            scalar(field) || matches!(field, Type::Borrow { mutable: false, .. }) || self.copied_record(field, depth + 1)))
+    }
+}
 fn capability(ty: &Type) -> bool {
     match ty {
         Type::Named(name, arguments) => match name.as_str() {

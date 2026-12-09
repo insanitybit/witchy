@@ -1,0 +1,14 @@
+// Refused: a sequence a `gen fn` steps with `for` stays in the generator between steps and
+// is named nowhere else in its body.
+import console
+
+gen fn twice<I: Any + Iterator<Item = U64>>(source: I) -> U64:
+    for item in source:
+        yield item
+    for item in source:
+        yield item
+    let _ = source.next()
+
+fn main(console: Console<Write>):
+    for n in twice(0..3):
+        console.print_int(n)

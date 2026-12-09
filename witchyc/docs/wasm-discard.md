@@ -42,7 +42,13 @@ an owner behind, since every path must consume what it holds; that checker is
 trusted. That every allocation really goes back is tested (the fixture
 allocates again afterwards), not proved.
 
-## Not yet
+## A `discard` that reads what the value borrows
 
-Nothing is discarded for you:
-an owner that goes out of scope is still an error, not an implicit call.
+A type that owns one thing and borrows another may read the borrowed part in its
+`discard` (a count kept beside a container, a flush into a buffer it was lent).
+The end of a scope calls it unasked ([wasm-using.md](wasm-using.md)), so what
+such a value borrows stays lent until the value is disposed of, on every way out
+of its scope, and is not closed, moved or changed before that
+([wasm-views.md](wasm-views.md#a-view-that-owns-lent-until-it-is-disposed-of);
+`tests/fixtures/borrowed/disposal-*.refused.wy`). `value.discard()` written out
+ends the loans where it is written.

@@ -1,0 +1,113 @@
+// A value that owns and borrows keeps its source lent until it is disposed of: where its
+// scope ends, or where it is handed on or discarded before that. After each, the source is
+// changed again.
+import console
+import vec
+import option
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+// Disposal reads what the value borrows.
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own) = self
+        own.close()
+        let read = seen.len()
+
+type Steps:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    at: U64
+
+impl Discard for Steps:
+    fn discard(self: Steps):
+        let Steps(seen, own, at) = self
+        own.close()
+        let read = seen.len()
+
+impl Iterator for Steps:
+    type Item = U64
+    fn next(self: &mut Steps) -> Option<U64>:
+        if self.at >= self.seen.len():
+            return None
+        self.at += 1
+        return Some(self.at)
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + 40)
+    return items
+
+fn eat_both(b: Both):
+    b.discard()
+
+fn peek(b: &Both) -> U64:
+    return b.own.len()
+
+fn make(numbers: &Vec<U64>, allocator: &Allocator) -> Result<Both, U64>:
+    return Ok(Both(numbers, filled(allocator, 3)))
+
+// Generic code disposes of its value before it returns.
+fn kept<T: Any + Borrowed + Discard>(x: T) -> U64:
+    let held = x
+    return 7
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 2)
+    // The end of a branch.
+    if numbers.len() == 2:
+        let b = Both(&numbers, filled(&allocator, 3))
+        console.print_int(b.own.len())
+    let _ = numbers.push_mut(&allocator, 9)
+    // Discarded by hand.
+    let c = Both(&numbers, filled(&allocator, 4))
+    console.print_int(c.own.len())
+    c.discard()
+    let _ = numbers.push_mut(&allocator, 9)
+    // Handed on, on every path.
+    let d = Both(&numbers, filled(&allocator, 5))
+    if numbers.len() == 4:
+        eat_both(d)
+    else:
+        console.print_int(d.own.len())
+        d.discard()
+    let _ = numbers.push_mut(&allocator, 9)
+    // No name: disposed of where its statement ends.
+    Both(&numbers, filled(&allocator, 1))
+    console.print_int(peek(&Both(&numbers, filled(&allocator, 6))))
+    let _ = numbers.push_mut(&allocator, 9)
+    // The end of an arm, and an arm that names nothing (disposed of as the arm begins).
+    match make(&numbers, &allocator):
+        Ok(made):
+            console.print_int(made.own.len())
+        Err(code):
+            console.print_int(code)
+    let _ = numbers.push_mut(&allocator, 9)
+    let o: Option<Both> = Some(Both(&numbers, filled(&allocator, 2)))
+    match o:
+        Some(_):
+            let _ = numbers.push_mut(&allocator, 9)
+        None:
+            console.print_int(0)
+    // Given to generic code, which disposes of it.
+    console.print_int(kept(Both(&numbers, filled(&allocator, 2))))
+    let _ = numbers.push_mut(&allocator, 9)
+    // A sequence a `for` took: disposed of where the loop ends, by its end or by `break`.
+    let mut seen: U64 = 0
+    for x in Steps(&numbers, filled(&allocator, 2), 0):
+        seen += x
+        if x == 3:
+            break
+    let _ = numbers.push_mut(&allocator, 9)
+    // Each pass of a loop.
+    let mut k: U64 = 0
+    while k < 2:
+        let e = Both(&numbers, filled(&allocator, 2))
+        k += e.own.len()
+    let _ = numbers.push_mut(&allocator, 9)
+    console.print_int(seen)
+    console.print_int(numbers.len())
+    numbers.close()

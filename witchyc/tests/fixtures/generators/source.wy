@@ -1,0 +1,25 @@
+// A `gen fn` takes any sequence and steps it with `for`: the generator holds it between
+// steps. Stepped twice here, the second loop finds it finished.
+import console
+import vec
+
+gen fn doubled<I: Any + Borrowed + Iterator<Item = U64>>(source: I, by: U64) -> U64:
+    for item in source:
+        yield item * by
+    for item in source:
+        yield item
+
+gen fn evens(items: &Vec<U64>) -> U64:
+    for item in items:
+        if *item % 2 == 0:
+            yield *item
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    for i in 0..6:
+        let _ = numbers.push_mut(&allocator, i)
+    for n in doubled(0..3, 5):
+        console.print_int(n)
+    for n in doubled(evens(&numbers), 2):
+        console.print_int(n)
+    numbers.close()

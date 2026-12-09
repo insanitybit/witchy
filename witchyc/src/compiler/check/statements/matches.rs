@@ -8,6 +8,7 @@ impl Checker<'_> {
         arms: &[a::MatchArm],
         watch: &mut Vec<(usize, u32)>,
         index: usize,
+        around: &[a::Statement],
     ) -> Result<(Stmt, bool)> {
         let matched_at = value.span.clone();
         let try_site = value.span.clone();
@@ -79,7 +80,7 @@ impl Checker<'_> {
         self.release(&lent);
         // As for an `if`: a reference last used in the matched value is in use in no arm.
         // A binder that is a reference into the matched value lends again for itself, below.
-        self.finish(watch, index, &arms.iter().map(|arm| arm.body.as_slice()).collect::<Vec<_>>());
+        self.finish(watch, index, around, &arms.iter().map(|arm| arm.body.as_slice()).collect::<Vec<_>>());
         let handed_back = arms.iter().any(|arm| arm.binding.as_deref() == Some(crate::compiler::early_exit::ERROR));
         // Through a reference the sum stays where it is: each binder is a reference to its variant's
         // value, `&mut` when the matched reference is. A `&mut` binder keeps the matched value lent
@@ -202,7 +203,7 @@ impl Checker<'_> {
             let body = &arm.expect("checked above").body;
             let unmentioned = |this: &Self, local: u32| {
                 let mut names = this.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name);
-                names.next().is_some_and(|name| !crate::compiler::lending::block(body, name)) && names.next().is_none()
+                names.next().is_some_and(|name| !crate::compiler::lending::held(body, name, this.disposal_reads(local))) && names.next().is_none()
             };
             let mut unread: Vec<u32> = watch.iter().filter(|(at, local)| *at == index && unmentioned(self, *local)).map(|(_, local)| *local).collect();
             // An arm that leaves the function on every path runs nothing after this

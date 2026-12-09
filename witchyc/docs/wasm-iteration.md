@@ -156,6 +156,59 @@ runner's case list are iterators. A map is lent while its entries are walked; to
 while walking, count over its slots (`for slot in 0..map.capacity():` with
 `map.entry(slot)`, `hashmap/walk.wy`).
 
+## `map` and `filter`
+
+```
+import iter
+
+for x in map(evens(&numbers), fn(n: U64) -> U64: n * by):
+    ...
+for x in filter(map(0..10, fn(n: U64) -> U64: n * by), fn(n: U64) -> Bool: n > 50):
+    ...
+console.print_int(sum(map(Countdown(4), fn(n: U64) -> U64: n + 1)))
+```
+
+`map(source, f)` gives `f(item)` for each item of a sequence; `filter(source, keep)` gives
+the items `keep(item)` says yes to. One of each is in the library (`library/wasm-iter.wy`),
+for every source: a generator over a borrowed container, a range, a type with a `next` of
+its own, another `map` or `filter`. Each is a `gen fn` that holds its source and its
+function ([wasm-generators.md](wasm-generators.md#a-sequence-or-a-function-as-an-argument)),
+so each is an `Iterator` itself: a `for` steps it, generic code takes it, `next()` asks it
+for one item. Nothing is computed until an item is asked for
+(`iterators/map.wy`, `filter.wy`, `adapters-chained.wy`).
+
+```
+pub gen fn map<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R
+pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T
+```
+
+- **The source** may own something and may hold references. What it borrows stays lent
+  while the adapter is in use, and the adapter is disposed of with its source where its loop
+  ends, at `break`, and when it is dropped unused or half-way, once each
+  (`adapter-owning.wy`, `map-changed.refused.wy`, `map-closed.refused.wy`). It is
+  `Discard` for generic code when its source and its function are; a closure is not, so
+  generic code that takes `I: Any + Discard + Iterator` is given one over an owning source
+  with a function value of a type that implements `Discard`.
+- **The function** is called with the item as the source gives it, a reference or a copied
+  view too. It may be a closure that captured numbers, shared references or a copied view,
+  or one that took over a capability, which `wasm-caps` then reports for `iter` through
+  the type argument (`adapter-capability.wy` and its policy). An adapter holding such a
+  closure is stepped where it is made and is given to no other generic code
+  (`adapter-capability-chained.refused.wy`). The function does not pause: `next` does
+  not, so its type is bounded `nosuspend`, and a closure that may pause is refused where
+  it is given, as needing "a type whose methods never pause" (`map-pauses.refused.wy`).
+- **What `map` gives** holds no reference (`R: Any`; no function type gives one:
+  `map-reference.refused.wy`). **What `filter` gives** are the source's own items, each
+  copied to ask about it and then handed on: numbers, references into what the source
+  borrows, copied views; not owners (`filter-owner.refused.wy`). An item that is a
+  reference keeps the adapter lent while it is in use, so two are not held at once
+  (`filter-two-items.refused.wy`).
+
+A `for` over a `map` or `filter` steps it through `next()` (a generic `gen fn` is not run
+in place). Measured in Wasmtime, 400M items: `map` over a range 628 ms, the same range
+through generic `sum<I: Iterator>` 278 ms, the loop written by hand 162 ms; `filter` of
+`map` of a generator, 100M items, 448 ms.
+
 ## `break` and `continue`
 
 `break` leaves the innermost loop; `continue` goes on to its next step. Both

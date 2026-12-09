@@ -1,0 +1,30 @@
+// Refused: `filter` copies an item to ask about it, so its items are numbers, references
+// or copied views, not owners.
+import console
+import vec
+import iter
+
+type Rows:
+    left: U64
+
+impl Iterator for Rows:
+    type Item = Vec<U64>
+    fn next(self: &mut Rows) -> Option<Vec<U64>>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        let row: Vec<U64> = Vec.new()
+        return Some(row)
+
+type Empty:
+    nothing: Bool
+
+impl fn(Vec<U64>) -> Bool for Empty:
+    fn call(self: &Empty, row: Vec<U64>) -> Bool:
+        let empty = row.len() == 0
+        row.close()
+        return empty
+
+fn main(console: Console<Write>):
+    for row in filter(Rows(2), Empty(false)):
+        row.close()

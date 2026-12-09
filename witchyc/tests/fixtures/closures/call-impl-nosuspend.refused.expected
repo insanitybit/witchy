@@ -1,1 +1,1 @@
-`nosuspend` bounds a function's type parameter, not an impl's
+`nosuspend` bounds a type parameter, not the trait of an impl

@@ -696,6 +696,18 @@ mod diff_tests {
         let (report, widened) = super::diff(&before, &after);
         assert!(widened && report.contains("widened: the program now holds Quota (user capability)"), "{report}");
     }
+    /// A generator that holds a function value, lent or handed over, can use what that holds:
+    /// its function and its `next` are reported, through the type argument.
+    #[test]
+    fn a_generator_holding_a_function_value_reports_its_authority() {
+        let lent = footprint("gen fn steps(each: &fn(U64) -> () nosuspend, count: U64) -> U64:\n    for i in 0..count:\n        each(i)\n        yield i\n\nfn main(console: Console<Write>):\n    let f = fn(n: U64) -> (): console.print_int(n)\n    for i in steps(&f, 3):\n        f(i)\n");
+        let held = footprint("gen fn steps<F: Any + fn(U64) -> () nosuspend>(each: F, count: U64) -> U64:\n    for i in 0..count:\n        each(i)\n        yield i\n\nfn main(console: Console<Write>):\n    let mut total: U64 = 0\n    for i in steps(fn(n: U64) -> (): console.print_int(n), 3):\n        total += i\n");
+        for found in [lent, held] {
+            for name in ["steps", "Steps.next"] {
+                assert!(found.functions.get(name).is_some_and(|c| c.contains("Console<Write> (in a closure) (through a type argument)")), "{name}: {:?}", found.functions);
+            }
+        }
+    }
     /// A lent callback's authority is the receiver's, through its type argument.
     #[test]
     fn a_callback_carries_its_makers_authority_to_the_receiver() {

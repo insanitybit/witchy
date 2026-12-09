@@ -14,7 +14,7 @@ import io, re, sys
 PAGES = {
     'docs/library-text.md': ('Text, numbers as text, console output and encodings',
                              ['string', 'text', 'span', 'console', 'int', 'float', 'encoding']),
-    'docs/library-collections.md': ('Collections', ['vec', 'hashmap', 'keymap', 'sort', 'deque', 'heap']),
+    'docs/library-collections.md': ('Collections and sequences', ['vec', 'hashmap', 'keymap', 'sort', 'deque', 'heap', 'iter']),
 }
 
 def entries(path):
@@ -29,8 +29,11 @@ def entries(path):
         if line and not line.startswith(' ') and not line.startswith('impl'):
             if not line.startswith('//'):
                 owner = None
-        # Type parameters may nest one level (`<Q: Any + Hash + Equivalent<K>>`).
-        m = re.match(r'^(\s*)pub (?:nopanic )?fn ([a-z_0-9]+)(<(?:[^<>]|<[^<>]*>)*>)?\((.*)\)( -> (.*))?:\s*$', line)
+        # Type parameters may nest one level (`<Q: Any + Hash + Equivalent<K>>`) and hold a
+        # function type (`F: fn(T) -> Bool`).
+        # A `gen fn` makes a sequence of what it yields: shown as `Iter<T>`, as it may be written.
+        generator = re.match(r'^\s*pub gen fn ', line) is not None
+        m = re.match(r'^(\s*)pub (?:nopanic |gen )?fn ([a-z_0-9]+)(<(?:->|[^<>]|<[^<>]*>)*>)?\((.*)\)( -> (.*))?:\s*$', line)
         if not m:
             continue
         # The comment lines just above, joined; its first sentence.
@@ -43,6 +46,8 @@ def entries(path):
         first = re.split(r'(?<=[.!?])\s', text, maxsplit=1)[0] if text else ''
         params = m.group(4)
         result = m.group(6) or '()'
+        if generator and not result.startswith('Iter<'):
+            result = f'Iter<{result}>'
         name = m.group(2)
         # Helpers public for proofs, not for programs.
         if name.startswith('memory_'):

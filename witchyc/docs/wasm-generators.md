@@ -58,16 +58,20 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   and slices: `gen fn evens(items: &[U64]) -> U64` walks a container, and the generator then
   keeps what it borrows lent while it is in use (`generators/over-slice.wy`, `over-vec.wy`,
   `over-slice-changed.refused.wy`, `over-slice-escape.refused.wy`). What the record keeps
-  holds no capability (`generators/*.refused.wy`). Arguments may be owners:
+  holds no capability as written (`generators/*.refused.wy`); a function value it is given
+  may (below). Arguments may be owners:
   `gen fn above(items: Vec<U64>, limit: U64)` holds the Vec, its steps borrow it, and
   `g.finish()` hands it back, done with or not, to be closed or passed on; with several,
   `finish` gives an anonymous record of them (`.{left, right}`). A generator holding one is
   itself an owner, so forgetting `finish` is refused (`owner.wy`, `owners.wy`,
   `owner-unfinished.refused.wy`). A `for` that takes such a generator disposes of it, and
-  of the owners with it, where the loop ends (`iterators/owning-generator.wy`). The
-  generator's type does not implement `Discard`, so generic code that takes a sequence
-  holding an owner (`I: Any + Discard + Iterator`) does not take one: step it by `next()`
-  and end it with `finish()`. An owner *local* kept across a `yield` is refused with
+  of the owners with it, where the loop ends (`iterators/owning-generator.wy`): a
+  generator's record is disposed of field by field wherever it ends, in another file than
+  its `gen fn`'s too. A generator whose owners are all of its own type parameters' types
+  (`source: I`) implements `Discard` when those types do (`I: Discard`), so generic code
+  that takes `I: Any + Discard + Iterator` takes it (`iterators/adapter-owning.wy`). One
+  that holds an owner of a written type (`items: Vec<U64>`) does not: in generic code step
+  it by `next()` and end it with `finish()`. An owner *local* kept across a `yield` is refused with
   that advice: which owners are initialized at each `yield` is a flow fact, known only after
   checking, and this rewrite runs before; the typed state-machine lowering of
   docs/design-async.md (step 7) is where it belongs.
@@ -92,6 +96,40 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   or a value `match` is refused with what to write instead.
 - No contracts.
 
+## A sequence or a function as an argument
+
+```
+gen fn doubled<I: Any + Borrowed + Iterator<Item = U64>>(source: I, by: U64) -> U64:
+    for item in source:
+        yield item * by
+```
+
+A parameter whose type is a type parameter bounded `Iterator` is a sequence the generator
+holds: `for item in source` with a `yield` in it steps it where it is kept, in the record,
+one item for each step of the generator (`generators/source.wy`). It is named nowhere
+else in the body (`source-named.refused.wy`). With `Any` the sequence may own something,
+and goes with the generator; with `Borrowed` it may hold references (a generator over a
+borrowed Vec), which stay lent while the generator is in use.
+
+Any other parameter whose type is a type parameter without `Any` (`x: T`) is copied into
+each step, as generic code copies any such value. A `Borrowed` one is given a view or a
+bare reference alike, and may be yielded (`borrowed/generator-reference.wy`,
+`generator-yields.wy`).
+
+A parameter may be a function value: `f: fn(U64) -> U64 nosuspend`, `each: &fn(U64) -> ()
+nosuspend`, or a type parameter bounded by a function type. The record is generic over the
+function's type. `next` does not pause (`Iterator.next` does not), so the function's type
+is bounded `nosuspend`; without it the `gen fn` is refused, and a closure that may pause
+is refused where it is given (`generators/closure-parameter.refused.wy`,
+`iterators/map-pauses.refused.wy`). A closure that took over a capability is lent
+(`&fn`) or handed to `F: Any + fn(...)`; `wasm-caps` then reports the capability for the
+`gen fn` and its `next`, through the type argument (`generators/closure-parameter.wy` and
+its policy). Such a generator is stepped where it is made: it is no type argument for
+other generic code (`iterators/adapter-capability-chained.refused.wy`).
+
+`map` and `filter` (`import iter`, [wasm-iteration.md](wasm-iteration.md)) are written
+this way.
+
 ## Yielding references
 
 ```
@@ -110,8 +148,7 @@ written by the rewrite), never at a local of the generator, which the next step 
 (`generators/yield-view.wy`, `yield-local.refused.wy`). In a `for` the container stays lent
 while the loop runs (`yield-changed.refused.wy`). Stepped by hand or in generic code, an
 item keeps the generator lent until the item's last use, so two items are not in use at
-once (`yield-held.refused.wy`). A parameter whose type is a type parameter is not yielded
-by value (`borrowed/generator-yields.refused.wy`).
+once (`yield-held.refused.wy`, `iterators/filter-two-items.refused.wy`).
 
 An adversarial review found `break` and `continue` inside a `let ... else` arm, a
 `using` body or a value `match` copied through untranslated, aimed at the generator's own

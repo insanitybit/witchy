@@ -1,0 +1,18 @@
+// A closure that took over a capability is handed to `map`, which holds it: the library's
+// file is then reported as able to use it, through the type argument, and the policy beside
+// this file allows that (`witchyc wasm-caps --policy`).
+import console
+import iter
+
+fn noted(console: &Console<Write>, n: U64) -> U64:
+    console.print_int(n)
+    return n * 2
+
+fn run(console: Console<Write>) -> U64:
+    let mut sum: U64 = 0
+    for x in map(0..3, fn(n: U64) -> U64: noted(&console, n)):
+        sum += x
+    return sum
+
+fn main(console: Console<Write>):
+    let _ = run(console)

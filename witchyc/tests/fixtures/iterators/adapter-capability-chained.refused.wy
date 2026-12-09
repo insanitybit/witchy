@@ -1,0 +1,14 @@
+// Refused: a `map` that holds a closure with a capability is stepped where it is made. It
+// is no type argument for other generic code (`filter`'s source here), whose signature
+// would not show the capability.
+import console
+import iter
+
+fn noted(console: &Console<Write>, n: U64) -> U64:
+    console.print_int(n)
+    return n * 2
+
+fn main(console: Console<Write>):
+    let mut sum: U64 = 0
+    for x in filter(map(0..3, fn(n: U64) -> U64: noted(&console, n)), fn(n: U64) -> Bool: n > 1):
+        sum += x

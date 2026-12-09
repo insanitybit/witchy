@@ -259,7 +259,7 @@ impl Checker<'_> {
                 if self.layouts.properties(local.ty).copy { return self.expr(value); }
                 // A scope whose work borrows ends where it was opened: moved on, it could
                 // outlive what it was lent.
-                if !self.kept_sink && self.scope_kept.iter().any(|(holder, _)| *holder == local.id) {
+                if !self.kept_sink && !name.starts_with("?temporary") && self.scope_kept.iter().any(|(holder, _)| *holder == local.id) {
                     return Err(error(format!("`{name}` runs work that borrows: it is ended where it was opened (its `using` block drains it), not moved")));
                 }
                 let earlier = self.moved_at.get(&local.id).copied();

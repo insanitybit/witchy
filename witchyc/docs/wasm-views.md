@@ -40,7 +40,9 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    arguments borrow. A copy, a reference read out of it (`let items =
    view.items`), a record or sum built around it, and the result of a call it
    was passed to, each keep the same things lent. The loans end at the last use
-   of the last of these, as for a reference bound with `let`.
+   of the last of these, as for a reference bound with `let`. A view that owns
+   something beside its references keeps them to where it is disposed of
+   ("A view that owns" below).
 2. **It is returned only when it borrows from the caller.** The rule for a
    returned reference: every loan the returned value carries must come from a
    reference parameter or from a by-value parameter that holds references.
@@ -55,6 +57,49 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    several names would give each name a reference without its loans; read the
    fields instead.
 5. **`&` only.** A `&mut` field would need loans counted by field.
+
+## A view that owns: lent until it is disposed of
+
+```
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+let b = Both(&numbers, made)
+let k = b.own.len()
+numbers.close()          // refused: the end of the scope disposes of `b`
+```
+
+A value that is moved, not copied, and holds a reference is ended by code: its
+`Discard`, or its fields' and variants' in turn ([wasm-using.md](wasm-using.md)).
+That code may read what the value borrows. So such a value keeps its loans until
+it is disposed of, on every path where a disposal is made, and not only to its
+last written use:
+
+- to the end of its scope, and to each `return`, `?`, `break` and `continue`
+  that leaves the scope while it is held, as a `using` name's loans last;
+- for a `let`, a `let mut` (assigned again or not), a `let ... else`, a `let x =
+  match`, a name a `match` arm or a pattern gives, `let _ = value`, and the
+  sequence a `for` took;
+- for a value lent with no name (`f(&Both(..))`), to the end of its statement,
+  through any block the statement holds;
+- whatever holds it: a record, a tuple, an `Option`, a `Result`, a type
+  parameter declared `Any + Borrowed`.
+
+The loans end sooner only where the value is gone: handed on or discarded on
+every path, with no later assignment to its name. Then nothing is left to
+dispose of (`disposal-scope-ended.wy`). A value that is copied, or ended by
+doing nothing (a `&mut`, an `Option<&mut T>`, a closure that captured a
+capability and a reference), keeps the last-use rule: nothing runs for it.
+
+Generic code that takes `T: Any + Borrowed` by value disposes of it before it
+returns, or returns it: what the argument borrows is lent for the call, and for
+a result that holds it, until the caller disposes of that. A closure that takes
+over an owner holds no reference, so no closure is such a value.
+
+Before 2026-12-09 these loans ended at the last written use, and a source could
+be closed or moved before the disposal read it (`disposal-*.refused.wy`, 31
+programs, 22 of them accepted until then).
 
 ## A view as a type argument: `Borrowed`
 
@@ -105,7 +150,12 @@ parameter bound to an associated type (`S: Seq<Item = T>`). A type parameter
 declared `Borrowed` is itself a type argument only for another declared
 `Borrowed`. A function value taken by value (`f: fn(U64) -> U64`) is `Borrowed`
 without saying so, since a closure may have captured a reference; a named
-`F: fn(..)` says it. A record's type parameters have no kinds: `Wrap<T>` given
+`F: fn(..)` says it. What a function value is called with may hold a reference
+too, passed by value: a view, or a value of the caller's `Borrowed` type
+parameter (`f(item)` with `item: I.Item`), as a bare reference always could be.
+Its result is a separate type parameter that holds none, and the function's own
+type asks each of its type parameters for its kind (`closures/call-view.wy`,
+`call-view-unbounded.refused.wy`). A record's type parameters have no kinds: `Wrap<T>` given
 a view is a view, and a record that stores its parameter (`all: Vec<T>`)
 refuses one.
 
@@ -161,21 +211,20 @@ Limits:
   refused when the code is made concrete, on the line of the call that gave
   the reference (or, when generic code gave it, the nearest call written in
   code that is not generic); give a record that holds the reference. A `gen
-  fn` lends each parameter it keeps to its steps, so one generic over `T:
-  Borrowed` takes a view and no bare reference (`generator-view.wy`,
-  `generator-reference.refused.wy`).
+  fn` copies a parameter of a type parameter's type without `Any` into each
+  step and lends none, so one generic over `T: Borrowed` takes a view or a
+  bare reference (`generator-view.wy`, `generator-reference.wy`).
 - A value read through a `&` to a view is not returned (`fn head<S: Borrowed +
   Seq>(s: &S) -> S.Item` is refused), as in code with no type parameters.
 - A `gen fn` yields references and values that hold one
-  ([wasm-generators.md](wasm-generators.md#yielding-references)); a parameter whose type is a
-  type parameter, `Borrowed` or not, is not yielded by value
-  (`generator-yields.refused.wy`).
+  ([wasm-generators.md](wasm-generators.md#yielding-references)), a parameter of a
+  `Borrowed` type parameter's type among them (`generator-yields.wy`).
 
 `fn next(self: &mut Self) -> Option<Self.Item>` with `type Item: Borrowed` is
 accepted: the receiver stays lent, uniquely, while the item is in use
 (`next-item*.wy`).
 
-Tests: `tests/fixtures/borrowed/` (21 programs run in Wasmtime, 106 refusals) and
+Tests: `tests/fixtures/borrowed/` (25 programs run in Wasmtime, 135 refusals) and
 `a_borrowed_type_parameter_is_held_as_a_view` in `src/compiler/view_tests.rs`.
 
 ## Why the old refusal could go

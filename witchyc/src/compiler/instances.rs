@@ -68,7 +68,9 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
     }
 }
 struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
-struct Builder {functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls}
+struct Builder {functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
+    /// What `nosuspend` type parameters ask of each instance (effects.rs).
+    quiet:super::effects::Quiet}
 impl Builder {
     fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
         debug_assert_eq!(self.functions[definition.0 as usize].definition,definition);
@@ -95,7 +97,15 @@ impl Builder {
             if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
             let (params,result)=(self.functions[definition.0 as usize].params.clone(),self.functions[definition.0 as usize].result);
             if !callable&&any&&self.types.unsized_str(*t)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
-            if callable{self.types.callable_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}else{self.types.function_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}
+            if !callable&&any&&parameter.calls&&self.types.authority_in(*t,0){self.types.held_call_argument(*t,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            if call_trait&&at>0&&at+1<count&&name.starts_with("WitchyFn"){self.types.call_argument(*t,any)?}
+            else if callable{self.types.callable_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}else{self.types.function_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}
+        }
+        // A `nosuspend` type parameter is given only a type whose methods never pause, however
+        // this instance was reached (through a trait, from code that names no impl).
+        if self.quiet.asked(definition){
+            let mut program=super::effects::Concrete{functions:&self.functions,types:&mut self.types,impls:&self.impls,by_name:&self.by_name};
+            self.quiet.instance(&mut program,definition,&arguments)?;
         }
         let i=self.pending.len() as u32;self.pending.push(Pending{definition,arguments,body:None,active:false});Ok(i)
     }
@@ -178,9 +188,14 @@ impl Builder {
                     let implementation=*self.by_name.get(&found.method(&method)).ok_or_else(||error("a trait method was called on a type with no implementation"))?;
                     call.substitutions=given;call.definition=implementation;call.contract_site=None;
                 }
-                let instance=self.register(call.definition,call.substitutions.clone())?;call.instance=Some(instance);
-                // A body that cannot be made for these type arguments is refused at the call that gave them.
-                self.expand(instance).map_err(|mut refusal|{if gave&&refusal.span==(0..0)&&refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE{refusal.code="W0401";refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal})?;
+                // A body that cannot be made for these type arguments is refused at the call that gave
+                // them; an instance a `nosuspend` parameter refuses, at the nearest call written in
+                // code that is not generic.
+                let placed=|mut refusal:Diagnostic|{
+                    let here=if refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE{gave}else{args.is_empty()&&refusal.message.contains(super::effects::NEVER_PAUSES)};
+                    if here&&refusal.span==(0..0){refusal.code="W0401";refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
+                let instance=self.register(call.definition,call.substitutions.clone()).map_err(placed)?;call.instance=Some(instance);
+                self.expand(instance).map_err(placed)?;
                 Value::Call(call)
             },
             Value::TryAlloc{allocator,capacity,type_id}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1},
@@ -203,16 +218,16 @@ impl Builder {
 }
 /// Shared suspension validation and concrete instance selection for both targets.
 pub(super) fn prepare(mut p:Program)->Result<Plan>{
-    super::effects::check(&mut p)?;
-    plan(p)
+    let quiet=super::effects::check(&mut p)?;
+    plan(p,quiet)
 }
-pub(super) fn plan(mut p:Program)->Result<Plan>{
+fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     constraints(&mut p.functions,&mut p.types)?;
     let trait_methods:Vec<String>=p.functions.iter().filter(|f|f.required).map(|f|f.name.clone()).collect();
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls};
+    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those

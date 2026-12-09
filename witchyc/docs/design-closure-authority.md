@@ -26,7 +26,9 @@ exposing only its narrower callable interface to the receiver").
 - **A closure holding authority is lent.** (As built; the first plan made it an owner
   handed over.) A parameter `f: &fn(U64) -> ()` is `&F` with `F: Any`: the callee calls it
   and can neither copy nor keep it, and the maker keeps the closure. By value
-  (`f: fn(...)`, a copied type parameter) it is refused.
+  (`f: fn(...)`, a copied type parameter) it is refused. Since 2026-12-09 it is also
+  handed over to a type parameter declared `Any` and bounded by a function type
+  (`F: Any + fn(...)`), moved and never copied; `map` and `filter` take theirs so.
 - **`wasm-caps` follows type arguments, for call traits only.** The type-argument rule is
   relaxed for exactly the parameters of function types (and `Self` of a call trait's
   `call`), and the footprint of a generic function

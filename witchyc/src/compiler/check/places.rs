@@ -151,6 +151,7 @@ impl Checker<'_> {
                 || matches!(&target.kind, a::Expression::Name(name) if !self.scope.contains_key(name) && self.layouts.has_variant(name))) => {
                 // A temporary: it gets a local of its own for the reference to point at.
                 if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+                let mark = self.carried.len();
                 let value = self.expect(target, pointee.ty())?;
                 let owner = !self.layouts.properties(value.ty).copy;
                 if owner && !self.droppable(value.ty) {
@@ -161,6 +162,16 @@ impl Checker<'_> {
                     let name = format!("?temporary{}", local.id);
                     self.scope.insert(name.clone(), local);
                     self.temporaries.push(name);
+                    // An owner that borrows is disposed of where its statement ends, after any
+                    // block the statement holds has run, and the disposal reads what it
+                    // borrows: that stays lent while the temporary is held.
+                    if self.disposal_reads(local.id) {
+                        let lent = self.carried[mark.min(self.carried.len())..].to_vec();
+                        if lent.iter().any(|root| root & UNIQUE != 0) {
+                            return Err(error("a borrowed temporary that keeps a `&mut` loan is bound with `let` first"));
+                        }
+                        for root in lent { if !self.scope_kept.contains(&(local.id, root)) { self.scope_kept.push((local.id, root)); } }
+                    }
                 }
                 self.addressed.insert(local.id);
                 self.loan(local.id, false)?;

@@ -97,6 +97,8 @@ pub(super) struct Types {
     text_literals: Vec<std::sync::Arc<str>>,
     /// `grantable capability` names: reported by `wasm-caps` as user capabilities.
     pub grantable: BTreeSet<String>,
+    /// The records `gen fn`s became (parser/generator.rs).
+    pub generators: BTreeSet<String>,
     pub order: Vec<LayoutEntry>,
     instances: Vec<(usize, Vec<Ty>, Ty)>,
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
@@ -781,6 +783,9 @@ impl Types {
         let Ty::Borrow { mutable, pointee } = parameter else { return true };
         self.references(result).into_iter().any(|(unique, part)| (mutable || !unique) && self.can_hold(pointee.ty(), part))
     }
+    /// Whether `t` is the record a `gen fn` became: its arguments, its counters and where it
+    /// stopped, with no invariant of its own.
+    pub fn generator(&self, t: Ty) -> bool { self.nominal(t).is_some_and(|n| self.generators.contains(n)) }
     /// Whether `t` is a type parameter declared `Borrowed`.
     pub fn borrowed_parameter(&self, t: Ty) -> bool { matches!(t, Ty::Param { owner, index } if self.borrowed.contains(&(owner.0, index))) }
     /// Whether a value of this type is, or holds, a value of a `Borrowed` type parameter: what
@@ -1015,6 +1020,26 @@ impl Types {
     /// a call trait's `call`): it may hold authority, which `wasm-caps` follows through the
     /// call's type arguments (docs/design-closure-authority.md).
     pub fn callable_argument(&self, ty: Ty, any: bool, borrowed: bool) -> Result<()> { self.argument(ty, any, borrowed, true) }
+    /// A type argument for a type parameter declared `Any` and bounded by a function type
+    /// (`F: Any + fn(U64) -> ()`): a function value handed over, moved and never copied, so
+    /// it may be a closure that took over a capability, as work to run once may
+    /// (`work_argument`). `wasm-caps` follows the type argument to what holds it.
+    pub fn held_call_argument(&self, ty: Ty, borrowed: bool) -> Result<()> {
+        if !matches!(ty, Ty::Borrow { .. }) && self.authority_in(ty, 0) { return self.callable_argument(ty, true, borrowed); }
+        self.function_argument(ty, true, borrowed)
+    }
+    /// A type argument for one of a call trait's arguments (`A` of `fn(A) -> R`, not of
+    /// `once fn`, whose work a task may keep with what it is given): what the
+    /// call is given. A value that holds a reference (a view, or the caller's own `Borrowed`
+    /// type parameter, as `I.Item` is in `f(item)`) is passed by value as a bare reference is:
+    /// the result `R` is another type parameter, checked to hold no reference, so nothing the
+    /// argument points at leaves through it; and the impl that runs was checked as the types
+    /// it is given, each of its own type parameters asked for its kind. Never a `&mut` held
+    /// inside a value, which a copy would double.
+    pub fn call_argument(&self, ty: Ty, any: bool) -> Result<()> {
+        if !matches!(ty, Ty::Borrow { .. }) && self.lends(ty) && !self.authority_in(ty, 0) { return self.borrowed_argument(ty, any); }
+        self.argument(ty, any, false, true)
+    }
     /// A type argument for work to run once (`W: WitchyOnce0<()>`): moved in and consumed, so it
     /// may hold authority and owners; never a reference, which a task could outlive, unless
     /// the parameter is declared `Borrowed`: then the work is held as a view is, in a local

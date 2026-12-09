@@ -1,4 +1,5 @@
-// Refused, at the call: a `gen fn` lends each parameter it keeps to its steps, and a `&&Vec<U64>` is no type.
+// A closure that captured a copied view (numbers and shared references) copies it at each
+// call, so it is called as often as any `fn(U64) -> U64`: each call steps a copy of its own.
 import console
 import vec
 import option
@@ -42,13 +43,17 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-gen fn counted<T: Borrowed>(x: T, limit: U64) -> U64:
-    let mut n: U64 = 0
-    while n < limit:
-        yield n
-        n += 1
+fn twice(f: fn(U64) -> U64) -> U64:
+    return f(1) + f(2)
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 5)
-    for n in counted(&numbers, 2):
-        console.print_int(n)
+    let x: Peek = Peek(&numbers, 0)
+    let f = fn(n: U64) -> U64:
+        let mut y = x
+        match y.step():
+            Ok(v):
+                return v + n
+            Err(e):
+                return n
+    console.print_int(twice(f))
     numbers.close()

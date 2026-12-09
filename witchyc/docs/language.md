@@ -313,6 +313,8 @@ impl Counter:
     gen fn upto(self: &Counter) -> U64:   // a generator method
         ...
 fn sum<I: Iterator<Item = U64>>(source: I) -> U64    // takes `upto(9)`, `0..9`, any `Iterator`
+for x in filter(map(upto(9), fn(n: U64) -> U64: n * n), fn(n: U64) -> Bool: n > 9):   // `import iter`
+    ...
 let Ok(task): Task = Task.spawn(&allocator, 1024, worker, 3) else Err(given):
     return
 ```
@@ -498,15 +500,16 @@ and the [Wasmtime host](wasm-production-build.md).
 | Match guards, nested patterns, `if let`, `while let`, conditional expressions, and value-producing blocks | [Sums and matching](wasm-sums.md), [value-producing blocks](wasm-choose.md) |
 | `Result` and `Option`, refutable `let`, and propagation with `?` | [Results](wasm-results.md), [matching](wasm-sums.md), [propagation fixture](../tests/fixtures/try/chain.wy) |
 | Ranges, `for`, `Iterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
-| Moves, `Discard`, `using`, owner records, exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
+| `map` and `filter` over any `Iterator` (`import iter`). `map`'s function gives no reference; `filter`'s items are copied values, not owners; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
+| Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
 | Shared and unique references, loan lifetimes, result borrowing, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
 | Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
-| Function values, inferred closure types, captures, and closures used once | [Closures](wasm-closures.md) |
-| `gen fn`, `yield`, generator methods, and nested generators | [Generators](wasm-generators.md) |
+| Function values, inferred closure types, captures, closures used once, and `nosuspend` on a function's, impl's or `gen fn`'s type parameter | [Closures](wasm-closures.md) |
+| `gen fn`, `yield`, generator methods, nested generators, and generators that hold a sequence or a function value | [Generators](wasm-generators.md) |
 | Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
 | `pure fn`, `nopanic fn`, `unreachable`, and defined runtime traps | [Function guarantees](#contracts-and-proofs), [trap diagnostics](wasm-traps.md) |

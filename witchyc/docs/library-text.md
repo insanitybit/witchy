@@ -20,6 +20,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.byte_at` | `(value: &String, index: U64) -> Result<U8, U64>` | The byte at `index`. |
 | `String.push_scalar` | `(input: String, allocator: &Allocator, scalar: U64) -> Result<String, String>` | Append the UTF-8 encoding of one Unicode scalar value. |
 | `String.append` | `(input: String, allocator: &Allocator, suffix: &String) -> Result<String, String>` | Append a copy of `suffix`. |
+| `String.chars` | `(self: &String) -> Iter<U64>` | Each Unicode scalar value of the text, in order: `for c in name.chars()`. |
 | `String.scalar_at` | `(value: &String, index: U64) -> Result<Scalar, U64>` | The scalar whose encoding starts at byte `index`, and how many bytes it takes. |
 | `String.truncate` | `(input: String, length: U64) -> String` | Cut the text back to `length` bytes. |
 | `String.close` | `(input: String) -> ()` | Release the text and its room. |
@@ -36,6 +37,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.push_utf8_slice` | `(self: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>` | Validate borrowed bytes before appending them directly. |
 | `String.as_bytes` | `(text: &String) -> &[U8]` | The UTF-8 bytes as a slice (docs/design-slices.md): no copy; the String stays lent while the slice is in use. |
 | `String.as_str` | `(text: &String) -> &str` | Borrow the proved initialized UTF-8 prefix without scanning or copying. |
+| `str.chars` | `(self: &str) -> Iter<U64>` | Each Unicode scalar value, in order: `for c in "héllo".chars()`. |
 
 ## `import text` (library/wasm-text.wy)
 

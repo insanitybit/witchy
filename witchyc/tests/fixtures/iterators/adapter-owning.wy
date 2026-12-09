@@ -1,0 +1,91 @@
+// A `map` or `filter` over a sequence that owns something holds it, and is disposed of
+// with it exactly once: where its loop ends, at `break`, when it is never stepped, when it
+// is dropped half-way, and in generic code that asks for `Discard`. The count is of
+// `Counted.discard` calls so far.
+import console
+import vec
+import iter
+import shared
+
+// A sequence that owns a Vec and counts, in a cell it is lent, each time it is discarded.
+type Counted:
+    items: Vec<U64>
+    at: U64
+    closed: &Shared<U64>
+
+impl Iterator for Counted:
+    type Item = U64
+    fn next(self: &mut Counted) -> Option<U64>:
+        if self.at >= self.items.len():
+            return None
+        self.at += 1
+        return Some(self.items[self.at - 1])
+
+fn bump(n: &mut U64) -> U64:
+    *n += 1
+    return *n
+
+impl Discard for Counted:
+    fn discard(self: Counted):
+        let Counted(items, at, closed) = self
+        let _ = closed.update(fn(n: &mut U64) -> U64: bump(n))
+        items.close()
+
+fn counted(closed: &Shared<U64>, allocator: &Allocator) -> Counted:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..5:
+        let _ = items.push_mut(allocator, i)
+    return Counted(items, 0, closed)
+
+fn count(closed: &Shared<U64>) -> U64:
+    match closed.update(fn(n: &mut U64) -> U64: *n):
+        Ok(n):
+            return n
+        Err(_):
+            return 99
+
+fn unused(closed: &Shared<U64>, allocator: &Allocator):
+    let made = map(counted(closed, allocator), fn(n: U64) -> U64: n * 2)
+
+fn half(closed: &Shared<U64>, allocator: &Allocator):
+    let mut made = filter(map(counted(closed, allocator), fn(n: U64) -> U64: n * 2), fn(n: U64) -> Bool: n > 2)
+    let _ = made.next()
+
+// A function value with a `Discard` of its own: `map`'s sequence is `Discard` when what it
+// holds is, and a closure is not.
+type Times derive(Discard):
+    by: U64
+
+impl fn(U64) -> U64 for Times:
+    fn call(self: &Times, n: U64) -> U64:
+        return n * self.by
+
+fn first<I: Any + Borrowed + Discard + Iterator<Item = U64>>(source: I) -> U64:
+    for n in source:
+        if n > 0:
+            return n
+    return 0
+
+fn none<I: Any + Borrowed + Discard + Iterator<Item = U64>>(source: I) -> U64:
+    return 7
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(closed): Shared<U64> = Shared.new(&allocator, 0) else Err(back):
+        return
+    for x in map(counted(&closed, &allocator), fn(n: U64) -> U64: n * 2):
+        console.print_int(x)
+    console.print("discarded ${count(&closed)}")
+    for x in filter(counted(&closed, &allocator), fn(n: U64) -> Bool: n > 1):
+        if x == 3:
+            break
+        console.print_int(x)
+    console.print("discarded ${count(&closed)}")
+    unused(&closed, &allocator)
+    console.print("discarded ${count(&closed)}")
+    half(&closed, &allocator)
+    console.print("discarded ${count(&closed)}")
+    console.print_int(first(map(counted(&closed, &allocator), Times(3))))
+    console.print("discarded ${count(&closed)}")
+    console.print_int(none(map(counted(&closed, &allocator), Times(3))))
+    console.print("discarded ${count(&closed)}")
+    let _ = closed.into_inner()

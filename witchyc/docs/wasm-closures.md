@@ -76,7 +76,14 @@ impl once fn() -> U64 for Job:
 - `nosuspend` after either, in a bound or a parameter's type, says the type parameter's
   methods never pause, as it does after any bound (`F: fn(&mut T) -> R nosuspend`, `work:
   once fn() -> U64 nosuspend`; `closures/spelling-effects.wy`,
-  `*-nosuspend.refused.wy`). `suspends` is a function's own, after its result: what is
+  `*-nosuspend.refused.wy`). It bounds a type parameter of an impl block too (`impl<R: Any,
+  I: Any + Iterator, F: fn(I.Item) -> R nosuspend> Iterator for Mapped<R, I, F>`), and of a
+  `gen fn`, so a method that calls a function value may implement a trait whose method does
+  not pause (`closures/impl-nosuspend.wy`). Such a method is reached through its trait from
+  code that names no impl, so each instance made of it is held to the bound: a type whose
+  `call` may pause is refused where it is given, at the nearest call in code that is not
+  generic (`impl-nosuspend-pauses.refused.wy`). After the trait of an impl it is refused:
+  an impl's methods say what they do themselves (`call-impl-nosuspend.refused.wy`). `suspends` is a function's own, after its result: what is
   called through a call trait may always pause, so it is not written after one
   (`spelling-suspends*.refused.wy`).
 - Elsewhere a call trait is not a type: not a field's (`once-field.refused.wy`), and a
@@ -99,8 +106,13 @@ that writes one is refused and told the spelling, as it is for any name that beg
   result could outlive its loan (`lent-result.refused.wy`, a hand-written impl). Its
   captures are numbers, Bools, shared references or slices (a closure holding one is a view:
   it keeps the loan while in use and cannot outlive what it borrows,
-  `capture-reference*.wy`), or capabilities (`owner-capture.refused.wy`); a function type in a signature may also name type
-  parameters in scope (`fn(T) -> Bool` in a method of `Vec<T>`). A
+  `capture-reference*.wy`), a record declared above it in its file, without type
+  parameters, whose fields are those (a copied view such as a cursor: it is copied in and
+  copied again at each call, used by value or not, `borrowed/closure-copies-view.wy`, `closures/copied-record.wy`; given where `once fn` is asked it is written `once fn`, `copied-record-once.refused.wy`),
+  or capabilities (`owner-capture.refused.wy`); a function type in a signature may also name type
+  parameters in scope (`fn(T) -> Bool` in a method of `Vec<T>`) and their associated types
+  (`fn(I.Item) -> R`). A function value is called with what such a type is given, by value:
+  a view, or a value of a `Borrowed` type parameter (`closures/call-view.wy`). A
   closure holds no owner, so nothing is closed through one; a reference it holds is a loan the
   checker follows like any view's.
 - A closure's result type is any type as it is written, a tuple inside it included:
@@ -256,14 +268,25 @@ ordinary callback may exercise authority captured by its creator, while exposing
 narrower callable interface to the receiver"). Design: docs/design-closure-authority.md.
 
 - Such a closure is lent: the receiver takes `&fn(...)` and is given `&log`, so it can call
-  the callback but neither copy nor keep it. Handing it over by value is refused
-  (`authority-by-value.refused.wy`). A closure's result may be `()`.
+  the callback but neither copy nor keep it. Handing it over by value to a copied
+  parameter (`f: fn(...)`) is refused (`authority-by-value.refused.wy`). A closure's result
+  may be `()`.
+- Or it is handed over to a type parameter declared `Any` and bounded by a function type
+  (`F: Any + fn(U64) -> U64`): the receiver then owns the closure, moved and never copied,
+  as work to run once is. `map` and `filter` (`import iter`) take their function this way
+  and keep it in the sequence they make (`iterators/adapter-capability.wy`). A closure
+  holding a reference to a capability is still refused
+  (`views/lent-capability-closure-generic.refused.wy`).
 - `wasm-caps` follows it: a generic function holds what its type arguments hold, so
   `run_steps` is reported with `Console<Write> (in a closure) (through a type argument)`,
   and `wasm-caps-diff` lists it as a change for `run_steps` (`closures/authority.wy`; unit
   test `a_callback_carries_its_makers_authority_to_the_receiver`). A trait's method reached
   with a given type reaches that type's own method, so a hand-written callable record is
   followed the same way.
-- A `pure fn` takes no lent callback (`authority-pure.refused.wy`).
+- A `pure fn` takes no lent callback (`authority-pure.refused.wy`) and no function value
+  handed over to `F: Any + fn(...)` (`pure/function-value.refused.wy`).
+- A `gen fn` may take either; its generator holds the function value and is reported the
+  same way (`generators/closure-parameter.wy`; unit test
+  `a_generator_holding_a_function_value_reports_its_authority`).
 - A `File<Write>` (which must be finished) and owners are not captured
   (`owner-capture.refused.wy`).

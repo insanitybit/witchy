@@ -1,0 +1,21 @@
+// Refused: `map` calls its function from `next`, which does not pause, so the function's
+// type is bounded `nosuspend` and a closure that may pause is not given to it.
+import console
+import iter
+import tasks
+import scheduler
+
+fn slow(n: U64) -> U64 suspends:
+    pass()
+    return n + 1
+
+fn all() -> U64 suspends:
+    let mut sum: U64 = 0
+    for n in map(0..4, fn(n: U64) -> U64: slow(n)):
+        sum += n
+    return sum
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    console.print_int(runtime.block_on(once fn() -> U64: all())?)
+    return Ok(())

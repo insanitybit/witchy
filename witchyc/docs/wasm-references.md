@@ -341,6 +341,21 @@ value and lends again for itself until its own last use
 (`last-use-match-binder.refused.wy`); a name an arm reads keeps its loan in
 every arm (`last-use-match-arm.refused.wy`).
 
+## A value that owns and borrows: lent to its disposal
+
+The last-use rule is for values that are copied or ended by doing nothing: a
+reference, a copied view. A value that is moved and holds a reference (a record
+with a `&` field and a `Vec`, an `Option` or tuple of one, a type parameter
+declared `Any + Borrowed`) is ended by a disposal that may read what it borrows,
+so its loans last to that disposal on every path that makes it: the end of its
+scope, a `return`, a `?`, a `break` or `continue` that leaves the scope, and for
+a value with no name the end of its statement. A disposal the end of a scope
+asks for counts as a use of such a name, in the two rules above too: a branch
+or arm that leaves disposes of it, so it is in use there. Where the value is
+gone on every path (handed on, discarded) and is not assigned again, its loans
+end as before. [wasm-views.md](wasm-views.md#a-view-that-owns-lent-until-it-is-disposed-of);
+`borrowed/disposal-*.refused.wy`, `disposal-scope-ended.wy`.
+
 ## What a result can point into, by type
 
 ```

@@ -1,4 +1,5 @@
-// Refused (review): a generator holds no function value, which may have captured a capability.
+// Refused: a function value a `gen fn` takes is called by `next`, which does not pause, so
+// its type is bounded `nosuspend`: `each: &fn(U64) -> () nosuspend`.
 import console
 
 gen fn steps(each: &fn(U64) -> (), count: U64) -> U64:

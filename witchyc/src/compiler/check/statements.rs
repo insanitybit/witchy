@@ -74,7 +74,9 @@ impl Checker<'_> {
         // A type another file seals, or one with an invariant, is taken apart only by its own
         // file under a proof: it says how it is discarded itself. Asked without `unsealed`,
         // which notes that the function owes a proof.
-        if !self.sealed_reach(ty) || self.layouts.invariants(ty).is_some() { return DropWay::Cannot; }
+        // A generator's record is its arguments and counters, whichever file's `gen fn` made
+        // it: disposed of as what it holds is, wherever it ends.
+        if (!self.sealed_reach(ty) && !self.layouts.generator(ty)) || self.layouts.invariants(ty).is_some() { return DropWay::Cannot; }
         let fields: Vec<Ty> = self.layouts.get(ty).map(|record| record.fields.iter().map(|field| field.ty).collect()).unwrap_or_default();
         if fields.into_iter().all(|field| self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
     }
@@ -145,7 +147,7 @@ impl Checker<'_> {
         let mut returns = false;
         let mut watch: Vec<(usize, u32)> = Vec::new();
         for (name, local) in std::mem::take(&mut self.adopt) {
-            match crate::compiler::lending::last(body, 0, &name) {
+            match self.last_use(body, 0, &name, local) {
                 Some(last) => watch.push((last, local)),
                 None => self.drop_holder(local),
             }
@@ -351,8 +353,10 @@ impl Checker<'_> {
                     if self.layouts.record_name(value.ty) != Some(record.as_str()) || self.layouts.is_anonymous(value.ty) {
                         return Err(error("opening a record requires a value of the named record type"));
                     }
-                    // Taking a value apart reads it: nothing to show.
-                    self.unsealed_covered(value.ty, true)?;
+                    // Taking a value apart reads it: nothing to show. The disposal of a
+                    // generator's record (`drop_way`) opens it wherever it ends.
+                    let disposal = self.layouts.generator(value.ty) && names.iter().all(|name| name.starts_with("?field"));
+                    if !disposal { self.unsealed_covered(value.ty, true)?; }
                     if self.layouts.get(value.ty).unwrap().fields.len() != names.len() { return Err(error("opening a record binds every field, in declaration order")); }
                     self.open(&mut out, value, names.iter().cloned().enumerate().collect(), span, false)?;
                 }
@@ -602,7 +606,7 @@ impl Checker<'_> {
                         let name = format!("_unnamed{}_{}", at.start, at.end);
                         let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
                         let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
-                        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone(), self.scope.clone(), self.locals.len(), self.nodes, self.temporaries.len());
+                        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone(), self.scope.clone(), self.locals.len(), self.nodes, self.temporaries.len(), self.scope_kept.len());
                         let tried = self.block(&[
                             a::Statement::Bind { mutable: false, name: name.clone(), ty: None, value: expression.clone(), proof: None },
                             a::Statement::Dispose { name, call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } },
@@ -611,7 +615,7 @@ impl Checker<'_> {
                             Ok((made, _)) => { out.extend(made); continue; }
                             Err(_) => {
                                 (self.flow, self.loans, self.holds, self.carried, self.scope) = (saved.0, saved.1, saved.2, saved.3, saved.4);
-                                self.locals.truncate(saved.5); self.nodes = saved.6; self.temporaries.truncate(saved.7);
+                                self.locals.truncate(saved.5); self.nodes = saved.6; self.temporaries.truncate(saved.7); self.scope_kept.truncate(saved.8);
                             }
                         }
                     }
@@ -632,7 +636,7 @@ impl Checker<'_> {
                     let ended = std::mem::take(&mut self.carried); self.release(&ended);
                     // A reference last used in the condition is in use in neither branch: what it
                     // borrowed is free there, so a branch may close the container and leave.
-                    self.finish(&mut watch, index, &[yes, no]);
+                    self.finish(&mut watch, index, body, &[yes, no]);
                     let starting = self.flow.clone();
                     // Each branch starts from the loans in force before it; what each kept or
                     // released is combined after both.
@@ -731,7 +735,7 @@ impl Checker<'_> {
                     out.push(Stmt::Set(local.id, value));
                 }
                 a::Statement::Match { value, arms } => {
-                    let (matched, all_return) = self.match_statement(value, arms, &mut watch, index)?;
+                    let (matched, all_return) = self.match_statement(value, arms, &mut watch, index, body)?;
                     returns |= all_return;
                     out.push(matched);
                 }

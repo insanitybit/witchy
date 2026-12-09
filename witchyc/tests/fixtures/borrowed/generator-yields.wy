@@ -1,5 +1,5 @@
-// Refused: a parameter of a type parameter's type is held behind the generator, and is not
-// yielded out of it by value (the same holds without `Borrowed`).
+// A parameter of a `Borrowed` type parameter's type is copied into each step and may be
+// yielded: the item is the view the generator was given.
 import console
 import vec
 

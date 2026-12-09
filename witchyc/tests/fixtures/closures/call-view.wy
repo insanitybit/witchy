@@ -1,0 +1,24 @@
+// A function value is called with what a `Borrowed` type parameter holds, by value: a
+// view here, as `map` (`import iter`) calls its function with each item of its source.
+import console
+import vec
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Reads:
+    by: U64
+
+impl fn(Peek) -> U64 for Reads:
+    fn call(self: &Reads, peek: Peek) -> U64:
+        return peek.items[peek.at] + self.by
+
+fn apply<T: Borrowed, F: Borrowed + fn(T) -> U64>(item: T, f: F) -> U64:
+    return f(item)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 40)
+    console.print_int(apply(Peek(&numbers, 0), Reads(2)))
+    numbers.close()

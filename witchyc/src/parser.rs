@@ -398,6 +398,10 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 for ty in [RANGE, RANGE_INCLUSIVE] { language.insert(format!("{ty}.next")); }
             }
         }
+        // A generator's own `Discard` (generator.rs) is the language's trait's, in a program that carries it.
+        if declares || !wanted {
+            declarations.retain(|d| !matches!(d, Declaration::Impl { implements: Some(implements), target: Type::Named(target, _), .. } if implements == "Discard" && parser.generators.iter().any(|(name, _)| name == target)));
+        }
         if !declares && wanted {
             text.push_str("pub trait Discard:\n    fn discard(self: Self)\n\n");
             // A value that owns nothing is discarded by doing nothing, so it can sit beside owners.
@@ -1144,12 +1148,11 @@ impl Parser {
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
-            let (generics, any, bounds, quiet) = self.bounded_generics()?;
-            if quiet.contains(&true) { return Err(Diagnostic::new("W0100", span.clone(), "`nosuspend` bounds a function's type parameter, not an impl's")); }
+            let (generics, any, bounds, nosuspend) = self.bounded_generics()?;
             let mut head_at = self.cursor;
             // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.
             let called = self.call_spelling()?;
-            if called.is_some() && matches!(&self.token().kind, Kind::Name(n) if n == "nosuspend") { return Err(self.error("`nosuspend` bounds a function's type parameter, not an impl's")); }
+            if called.is_some() && matches!(&self.token().kind, Kind::Name(n) if n == "nosuspend") { return Err(self.error("`nosuspend` bounds a type parameter, not the trait of an impl: an impl's methods say what they do themselves")); }
             if called.is_some() && !matches!(&self.token().kind, Kind::Name(n) if n == "for") { return Err(self.error("a call trait is implemented for a type: `impl fn(U64) -> U64 for Type:`")); }
             let first = match called { Some(call) => call, None => self.ty()? };
             let mut head_end = self.cursor;
@@ -1239,7 +1242,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Impl { generics, any, bounds, implements, trait_arguments, target, outputs, methods, span });
+            return Ok(Declaration::Impl { generics, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
         }
         let module = self.module();
         // `capability Table:` and its fields: a sealed type that holds authority and the

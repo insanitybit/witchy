@@ -1,0 +1,51 @@
+// Refused: the sequence a `for` took is disposed of after the loop, so `numbers` is not closed before `break`.
+import console
+import vec
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+// Disposal reads what the value borrows.
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own) = self
+        own.close()
+        let read = seen.len()
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + 40)
+    return items
+
+type Steps:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    at: U64
+
+// Disposal reads what the sequence borrows.
+impl Discard for Steps:
+    fn discard(self: Steps):
+        let Steps(seen, own, at) = self
+        own.close()
+        let read = seen.len()
+
+impl Iterator for Steps:
+    type Item = U64
+    fn next(self: &mut Steps) -> Option<U64>:
+        if self.at >= 2:
+            return None
+        self.at += 1
+        return Some(self.at)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut k: U64 = 0
+    while k < 2:
+        k += 1
+        let numbers = filled(&allocator, 5)
+        for x in Steps(&numbers, filled(&allocator, 3), 0):
+            if x == 1:
+                numbers.close()
+                break
+        console.print_int(k)

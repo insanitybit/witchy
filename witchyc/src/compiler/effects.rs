@@ -154,8 +154,73 @@ impl Analysis<'_> {
     }
 }
 
-/// The effect check; it changes nothing.
-pub(super) fn check(program: &mut Program) -> Result<()> {
+/// What `nosuspend` type parameters ask of the types they are given, kept for the check of
+/// each concrete instance (instances.rs). A call is held to its callee's `nosuspend`
+/// parameters where it is written (`check`); a method of an impl whose block bounds a
+/// parameter `nosuspend` is also reached through its trait, from code that names no impl, so
+/// every instance made of such a function is held to them too.
+#[derive(Default)]
+pub(super) struct Quiet {
+    /// Per function with such a parameter: the parameter, the trait method called through it
+    /// (by the function or what it calls) that the trait lets pause, and that trait's arguments.
+    asks: BTreeMap<u32, Vec<(u32, u32, Vec<Ty>)>>,
+    /// Each function's effect, `nosuspend` parameters taken as never pausing.
+    summaries: Vec<Summary>,
+}
+/// What a concrete instance check reads of the program, as the planner holds it.
+pub(super) struct Concrete<'a> {
+    pub functions: &'a [Function],
+    pub types: &'a mut super::semantic_types::Types,
+    pub impls: &'a super::impls::Impls,
+    pub by_name: &'a BTreeMap<String, FunctionId>,
+}
+pub(super) const NEVER_PAUSES: &str = " needs a type whose methods never pause (`nosuspend`), and this one's `";
+impl Quiet {
+    pub(super) fn asked(&self, definition: FunctionId) -> bool { self.asks.contains_key(&definition.0) }
+    /// An instance of `definition` with these concrete type arguments: refused where a
+    /// `nosuspend` parameter is given a type whose method may pause.
+    pub(super) fn instance(&self, program: &mut Concrete, definition: FunctionId, arguments: &[Ty]) -> Result<()> {
+        let Some(asks) = self.asks.get(&definition.0) else { return Ok(()) };
+        for (index, m, trait_arguments) in asks {
+            let Some(&this) = arguments.get(*index as usize) else { continue };
+            let given = trait_arguments.iter().map(|t| program.types.substitute(*t, definition, arguments)).collect::<Result<Vec<_>>>()?;
+            if self.pauses(program, *m, this, &given, &mut Vec::new())? {
+                let method = shown(&program.functions[*m as usize].name);
+                return Err(Diagnostic::new("W0401", 0..0, format!("`{}`{NEVER_PAUSES}{method}` may", shown(&program.functions[definition.0 as usize].name))));
+            }
+        }
+        Ok(())
+    }
+    /// Whether trait method `m`, called on a value of the concrete type `this`, may pause.
+    fn pauses(&self, program: &mut Concrete, m: u32, this: Ty, arguments: &[Ty], active: &mut Vec<(u32, Vec<Ty>)>) -> Result<bool> {
+        let name = program.functions[m as usize].name.clone();
+        let Some((trait_name, method)) = name.split_once('.') else { return Ok(false) };
+        let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
+        let Some((found, given)) = program.impls.select(program.types, trait_name, this, arguments, None, 0)? else { return Err(none()) };
+        let h = program.by_name.get(&found.method(method)).ok_or_else(none)?.0;
+        self.runs(program, h, &given, active)
+    }
+    /// Whether function `h`, with these concrete type arguments, may pause.
+    fn runs(&self, program: &mut Concrete, h: u32, given: &[Ty], active: &mut Vec<(u32, Vec<Ty>)>) -> Result<bool> {
+        let summary = &self.summaries[h as usize];
+        if summary.always { return Ok(true); }
+        // Met again on the way: it pauses only if something else on the way does.
+        let key = (h, given.to_vec());
+        if active.contains(&key) { return Ok(false); }
+        active.push(key);
+        let mut pauses = false;
+        for (index, m, arguments) in &summary.via {
+            let Some(&this) = given.get(*index as usize) else { continue };
+            let arguments = arguments.iter().map(|t| program.types.substitute(*t, FunctionId(h), given)).collect::<Result<Vec<_>>>()?;
+            if self.pauses(program, *m, this, &arguments, active)? { pauses = true; break; }
+        }
+        active.pop();
+        Ok(pauses)
+    }
+}
+
+/// The effect check; it changes nothing. Returns what is left to ask of each instance.
+pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     if program.effects.len() != program.functions.len() { return Err(Diagnostic::new("W0401", 0..0, "effect facts do not match the functions")); }
     let by_name = program.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i as u32)).collect();
     let mut analysis = Analysis { program, by_name, summaries: Vec::new(), filter: true };
@@ -223,7 +288,7 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
                     let arguments = analysis.given(g as u32, arguments, &edge.substitutions)?;
                     if analysis.method(f as u32, *m, given, &arguments)?.pauses() {
                         let method = shown(&analysis.program.functions[*m as usize].name);
-                        return Err(refuse(*at, format!("`{}` needs a type whose methods never pause (`nosuspend`), and this one's `{method}` may", callee(analysis.program))));
+                        return Err(refuse(*at, format!("`{}`{NEVER_PAUSES}{method}` may", callee(analysis.program))));
                     }
                 }
             }
@@ -252,5 +317,12 @@ pub(super) fn check(program: &mut Program) -> Result<()> {
             return Err(refuse(*at, format!("`main` may pause here (`{callee}` may), but nothing would resume it: run pausing code in a task, `Task.spawn`")));
         }
     }
-    Ok(())
+    let mut asks: BTreeMap<u32, Vec<(u32, u32, Vec<Ty>)>> = BTreeMap::new();
+    for g in 0..n {
+        let quiet = &analysis.program.effects[g].nosuspend;
+        let through: Vec<(u32, u32, Vec<Ty>)> = raw[g].via.iter().filter(|(p, _, _)| quiet.get(*p as usize).copied().unwrap_or(false)).cloned().collect();
+        if !through.is_empty() { asks.insert(g as u32, through); }
+    }
+    if asks.is_empty() { return Ok(Quiet::default()); }
+    Ok(Quiet { asks, summaries: std::mem::take(&mut analysis.summaries) })
 }

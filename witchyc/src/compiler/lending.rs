@@ -3,7 +3,12 @@ use crate::ast as a;
 
 /// The last statement at or after `from` that names `name`, if any.
 pub(super) fn last(body: &[a::Statement], from: usize, name: &str) -> Option<usize> {
-    (from..body.len()).rev().find(|index| statement(&body[*index], name))
+    (from..body.len()).rev().find(|index| statement(&body[*index], name, false))
+}
+/// As `last`, for a value its scope's end disposes of: where `disposed`, a disposal the
+/// scope's end asks for is a use too, since the disposal reads what the value borrows.
+pub(super) fn last_held(body: &[a::Statement], from: usize, name: &str, disposed: bool) -> Option<usize> {
+    (from..body.len()).rev().find(|index| statement(&body[*index], name, disposed))
 }
 /// Whether a function's body or clauses use `name` anywhere.
 pub(super) fn function_names(f: &a::Function, name: &str) -> bool {
@@ -89,9 +94,12 @@ pub(super) fn only_handed_on(f: &a::Function, name: &str) -> bool {
     all(&f.body, name)
 }
 /// Whether any statement of the block uses `name`.
-pub(super) fn block(body: &[a::Statement], name: &str) -> bool { body.iter().any(|s| statement(s, name)) }
-fn statement(s: &a::Statement, name: &str) -> bool {
+pub(super) fn block(body: &[a::Statement], name: &str) -> bool { held(body, name, false) }
+/// As `block`; where `disposed`, a disposal of `name` that a scope's end asks for is a use.
+pub(super) fn held(body: &[a::Statement], name: &str, disposed: bool) -> bool { body.iter().any(|s| statement(s, name, disposed)) }
+fn statement(s: &a::Statement, name: &str, disposed: bool) -> bool {
     use a::Statement as S;
+    let block = |body: &[a::Statement], name: &str| held(body, name, disposed);
     match s {
         S::Bind { value, .. } | S::Open { value, .. } | S::OpenFields { value, .. } | S::Expr(value) => expr(value, name),
         S::Guard { value, failure, .. } => expr(value, name) || block(&failure.body, name),
@@ -101,14 +109,15 @@ fn statement(s: &a::Statement, name: &str) -> bool {
         S::For { start, end, body, .. } => expr(start, name) || end.as_ref().is_some_and(|e| expr(e, name)) || block(body, name),
         S::If { condition, yes, no } => expr(condition, name) || block(yes, name) || block(no, name),
         S::Match { value, arms } => expr(value, name) || arms.iter().any(|arm| block(&arm.body, name)),
-        S::Choose { inner, .. } => statement(inner, name),
+        S::Choose { inner, .. } => statement(inner, name, disposed),
         S::Yield { value, .. } => expr(value, name),
         S::Proof(_) | S::Break | S::Continue | S::Unreachable(_) => false,
         S::Using { value, body, .. } => expr(value, name) || block(body, name),
         S::Block(body) => block(body, name),
-        // A disposal a scope's end asks for is not a use: a reference's loan ends at its last
-        // use, and such a disposal is made only for an owner.
-        S::Dispose { name: held, call } => held == name && !matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(_, m) if m.starts_with("?drop"))),
+        // A disposal a scope's end asks for is not a use of a value that is copied: a
+        // reference's loan ends at its last use, and nothing is run for it. For an owner that
+        // borrows it is (`disposed`): its `discard` reads what it borrows.
+        S::Dispose { name: held, call } => held == name && (disposed || !matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(_, m) if m.starts_with("?drop")))),
         // Unread here, so assumed to name everything: the loan only lasts longer.
         S::Assert(_) => true,
     }

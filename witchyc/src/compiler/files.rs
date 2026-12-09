@@ -128,6 +128,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-heap.wy", include_str!("../../library/wasm-heap.wy")),
     ("wasm-big.wy", include_str!("../../library/wasm-big.wy")),
     ("wasm-int.wy", include_str!("../../library/wasm-int.wy")),
+    ("wasm-iter.wy", include_str!("../../library/wasm-iter.wy")),
     ("wasm-float.wy", include_str!("../../library/wasm-float.wy")),
     ("wasm-json-tree.wy", include_str!("../../library/wasm-json-tree.wy")),
     ("wasm-json-sorted.wy", include_str!("../../library/wasm-json-sorted.wy")),
@@ -1132,7 +1133,7 @@ mod tests {
         // A trait's method in `impl Trait for T`.
         assert_eq!(module_declaring_method("F64", "show_on").as_deref(), Some("float"));
         assert_eq!(module_declaring_method("String", "no_such_method"), None);
-        for module in ["hashmap", "json_tree", "span", "sort", "encoding", "text", "int", "vec", "float"] {
+        for module in ["hashmap", "json_tree", "span", "sort", "encoding", "text", "int", "iter", "vec", "float"] {
             assert!(standard(Path::new(STANDARD_ROOT).join(format!("wasm-{}.wy", module.replace('_', "-"))).as_path()).is_some(), "{module}");
         }
     }

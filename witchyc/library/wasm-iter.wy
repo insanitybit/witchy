@@ -1,0 +1,18 @@
+// Sequences made from sequences (`import iter`): `map` and `filter` take any `Iterator` (a
+// range, a generator, a type with a `next` of its own) and a function, and are sequences
+// themselves, stepped by a `for` or handed on. Each holds its source and its function and
+// asks for the next item only when it is asked for one. What it holds is disposed of with
+// it where its loop ends (docs/wasm-iteration.md).
+
+// `f(item)` for each item. The function takes the item as the source gives it, a reference
+// or a view too, and gives a value that holds no reference. It does not pause.
+pub gen fn map<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R:
+    for item in source:
+        yield f(item)
+
+// The items `keep` says yes to. An item is copied to ask and then handed on, so it is a
+// number, a reference or a copied view, not an owner.
+pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T:
+    for item in source:
+        if keep(item):
+            yield item

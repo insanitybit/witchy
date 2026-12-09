@@ -1,0 +1,46 @@
+// Refused: an impl's `nosuspend` type parameter is given a type whose `call` may pause. The
+// `next` that would call it is reached only through `Iterator`, from generic code that
+// names no impl, so the instance is refused where the type is given to that code.
+import console
+import tasks
+import scheduler
+
+type Mapped<R, I, F>:
+    source: I
+    f: F
+
+impl<R: Any, I: Any + Borrowed + Iterator, F: Borrowed + fn(I.Item) -> R nosuspend> Iterator for Mapped<R, I, F>:
+    type Item = R
+    fn next(self: &mut Mapped<R, I, F>) -> Option<R>:
+        match self.source.next():
+            Some(item):
+                let f = self.f
+                return Some(f(item))
+            None:
+                return None
+
+fn slow(n: U64) -> U64 suspends:
+    pass()
+    return n + 1
+
+type Slow:
+    by: U64
+
+impl fn(U64) -> U64 for Slow:
+    fn call(self: &Slow, n: U64) -> U64:
+        return slow(n) + self.by
+
+fn total<I: Iterator<Item = U64>>(source: I) -> U64:
+    let mut sum: U64 = 0
+    for n in source:
+        sum += n
+    return sum
+
+fn all() -> U64 suspends:
+    let made: Mapped<U64, Range, Slow> = Mapped(0..4, Slow(1))
+    return total(made)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    console.print_int(runtime.block_on(once fn() -> U64: all())?)
+    return Ok(())

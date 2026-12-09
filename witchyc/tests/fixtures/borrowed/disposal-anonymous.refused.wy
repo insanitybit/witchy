@@ -1,0 +1,27 @@
+// Refused: an anonymous record that holds the value keeps what it borrows lent as the value does.
+import console
+import vec
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+// Disposal reads what the value borrows.
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own) = self
+        own.close()
+        let read = seen.len()
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + 40)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5)
+    let t = .{b: Both(&numbers, filled(&allocator, 3)), n: 3}
+    numbers.close()
+    t.discard()
+    console.print_int(1)

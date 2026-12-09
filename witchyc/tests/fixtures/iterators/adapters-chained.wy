@@ -1,0 +1,58 @@
+// `map` and `filter` are sequences themselves: one is given to the other, to generic code
+// that takes any `Iterator` of numbers, and stepped by hand.
+import console
+import vec
+import iter
+
+gen fn evens(items: &Vec<U64>) -> U64:
+    for item in items:
+        if *item % 2 == 0:
+            yield *item
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+type Countdown:
+    left: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left)
+
+fn filled(allocator: &Allocator, count: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..count:
+        let _ = items.push_mut(allocator, i)
+    return items
+
+fn total<I: Borrowed + Iterator<Item = U64>>(source: I) -> U64:
+    let mut sum: U64 = 0
+    for n in source:
+        sum += n
+    return sum
+
+fn plain<I: Iterator<Item = U64>>(source: I) -> U64:
+    let mut sum: U64 = 0
+    for n in source:
+        sum += n
+    return sum
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 10)
+    let by: U64 = 10
+    for x in filter(map(evens(&numbers), fn(n: U64) -> U64: n + 1), fn(n: U64) -> Bool: n > 4):
+        console.print_int(x)
+    for x in map(filter(each(&numbers), fn(n: &U64) -> Bool: *n > 6), fn(n: &U64) -> U64: *n * 2):
+        console.print_int(x)
+    console.print_int(plain(map(0..5, fn(n: U64) -> U64: n * by)))
+    console.print_int(total(map(evens(&numbers), fn(n: U64) -> U64: n * by)))
+    console.print_int(total(filter(map(0..10, fn(n: U64) -> U64: n * by), fn(n: U64) -> Bool: n > 50)))
+    let mut stepped = map(filter(0..10, fn(n: U64) -> Bool: n % 4 == 3), fn(n: U64) -> U64: n + by)
+    while let Some(n) = stepped.next():
+        console.print_int(n)
+    numbers.close()

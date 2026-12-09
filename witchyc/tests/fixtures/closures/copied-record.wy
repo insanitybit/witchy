@@ -1,0 +1,23 @@
+// A closure captures a copied record (numbers, Bools, shared references) by copying it,
+// and copies it again at each call: called twice here, and written `once fn` where work to
+// run once is asked for.
+import console
+
+type Point:
+    x: U64
+    y: U64
+
+fn sum(p: Point) -> U64:
+    return p.x + p.y
+
+fn twice(f: fn(U64) -> U64) -> U64:
+    return f(1) + f(2)
+
+fn run<R: Any>(work: once fn() -> R) -> R:
+    return work()
+
+fn main(console: Console<Write>):
+    let p: Point = Point(3, 4)
+    console.print_int(twice(fn(n: U64) -> U64: sum(p) + n))
+    console.print_int(twice(fn(n: U64) -> U64: p.x * n))
+    console.print_int(run(once fn() -> U64: sum(p)))

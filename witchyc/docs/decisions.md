@@ -4850,3 +4850,110 @@ deleted ([wasm-generators.md](wasm-generators.md#yielding-references)).
 
 Fixtures: `iterators/` (7 run, 13 refused), `generators/yield-*.wy`, `for/`. Every `.wy`
 loop in the library, the examples, the fixtures and Coven is written the new way.
+
+## An owner that borrows is lent to its disposal (2026-12-09)
+
+An adversarial review of `Borrowed` found that the disposal a scope's end makes was not
+counted as a use of what the value borrows. A loan ended at the value's last written use,
+so `let b = Both(&numbers, made)`, `numbers.close()` compiled, and the `discard` the end
+of the scope called for `b` read freed memory. The written forms (`using`, `b.discard()`
+after the close) were refused already.
+
+The rule: a value that is moved, not copied, that holds a reference and is ended by code
+keeps its loans until it is disposed of, on every path where a disposal is made
+([wasm-views.md](wasm-views.md#a-view-that-owns-lent-until-it-is-disposed-of)). In the
+checker a disposal the end of a scope asks for is a use of such a name wherever a last use
+is looked for (`lending::last_held`, `held`; `Checker::disposal_reads`), which covers every
+binding the `using` walk disposes of, on every exit it writes. A value lent with no name
+holds its loans while it is held, to the end of its statement. Loans end sooner only where
+the value is gone on every path and not assigned again (`moved_away`).
+
+Chosen against:
+
+- Counting the disposal as a use of every name. A reference and a copied view are ended by
+  nothing; `let r = &v` would keep `v` lent to the end of the block.
+- Lending only where the type's `Discard` is seen to read a reference. A caller would then
+  be checked against a body (P4), and generic code disposes of a `T` whose `Discard` it
+  cannot see.
+- Disposing at the last use. The time an owner is released would then depend on what the
+  checker could show, and a `discard` that prints or flushes would move.
+
+What it costs: a source is not changed or closed between the last use of such a value and
+the end of its scope. Hand the value on, `discard()` it, or give it a block of its own.
+
+Fixtures: `borrowed/disposal-*.refused.wy` (31, of which 22 compiled before),
+`borrowed/disposal-scope-ended.wy`. The reviewer's 722 probes: none newly accepted, 16 newly
+refused, all of this kind.
+
+## One `map` and one `filter` in the library (2026-12-09)
+
+`import iter` gives `map(source, f)` and `filter(source, keep)` over any `Iterator`
+([wasm-iteration.md](wasm-iteration.md#map-and-filter)). Each is a `gen fn` that holds its
+source and its function:
+
+```
+pub gen fn map<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R
+pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T
+```
+
+What the language took on for them:
+
+- **A `gen fn` holds a sequence and a function value.** `for item in source` over a
+  parameter whose type is a type parameter bounded `Iterator` steps it in the record. A
+  parameter of a type parameter's type without `Any` is copied into each step, so a bare
+  reference is given for a `Borrowed` one (it was refused as a reference to a reference).
+  The refusal of every function value in a generator is deleted: the record is generic
+  over the function's type, and `wasm-caps` reports what that holds for the `gen fn` and
+  its `next`.
+- **`nosuspend` bounds an impl's type parameter**, and so a `gen fn`'s. `next` calls the
+  function and does not pause. A method of such an impl is reached through its trait from
+  code that names no impl, where the check at the call's edge sees no bound, so every
+  instance made of a function with a `nosuspend` type parameter is held to it when the
+  instance is made (`effects::Quiet`, instances.rs `register`).
+- **A function value handed over may hold a capability**: `F: Any + fn(...)` is given a
+  closure that took one over, moved and never copied, as `W: Any + once fn()` is. A `pure
+  fn` takes none. An adapter holding one is a type argument for no other generic code,
+  whose signature would not show the capability; a `for` steps it where it is made.
+- **A function value is called with a view by value** (`f(item)` with `item: I.Item`): the
+  arguments of a call trait take a value that holds a shared reference, as they took a
+  bare one. The result is another type parameter, which holds none.
+- **A generator's record is disposed of field by field wherever it ends**, in another
+  file than its `gen fn`'s too (the seal bars building and reading it, not ending it), and
+  a generator whose owners are all of its type parameters' types implements `Discard` when
+  they do.
+- **A closure captures a copied record** (numbers, Bools, shared references) by copying
+  it, used by value or not. Used by value it was work to run once, and otherwise refused.
+  Such a closure given where `once fn` is asked is now written `once fn() -> U64: sum(p)`,
+  as one that captured a number always was.
+- **A call among another call's arguments** takes a type parameter that only a bound
+  fixes (`R` in `filter(map(source, f), keep)`), when no bare number is among its own.
+
+Chosen against:
+
+- `filter(source, keep: fn(&I.Item) -> Bool)` with any item. An item that is a reference
+  would be lent as `&&T`, which is no type, and an item not kept must be disposed of, so
+  the item's type would need `Discard`, which references and most copied values lack.
+  `filter` copies the item to ask, so its items are copied values.
+- `map` giving references (`R: Borrowed`). Through a function type the argument and the
+  result are separate type parameters; nothing says what the result points into.
+- Records and impls written by hand in place of `gen fn`s. Measured slower (800 ms
+  against 628 ms for 400M items of `map` over a range), and a sealed record of another
+  file is not disposed of field by field.
+- A `Discard` for every closure, so that an adapter holding one is `Discard` in generic
+  code. A program that never names `Discard` carries none of it; not added here.
+- Lending a capability closure to `map` (`&fn`). A closure that captured a reference is
+  not lent, so no one signature would take both.
+
+Limits, each with a fixture: a function that may pause (`iterators/map-pauses.refused.wy`);
+a `map` whose function gives a reference (`map-reference.refused.wy`); a `filter` over
+owners (`filter-owner.refused.wy`); two reference items held at once
+(`filter-two-items.refused.wy`); an adapter with a capability closure given to other
+generic code (`adapter-capability-chained.refused.wy`). A `for` over an adapter steps it
+(a generic `gen fn` is not run in place): `map` over a range, 400M items, 628 ms against
+278 ms for the range through generic `sum` and 162 ms by hand.
+
+Fixtures: `iterators/map.wy`, `filter.wy`, `adapters-chained.wy`, `adapter-owning.wy`,
+`adapter-capability.wy` (with its policy), `generators/source.wy`, `closure-parameter.wy`,
+`closures/impl-nosuspend.wy`, `call-view.wy`, `borrowed/generator-reference.wy`,
+`generator-yields.wy`, `closure-copies-view.wy`, and the refusals beside them; all on
+Wasm and native.

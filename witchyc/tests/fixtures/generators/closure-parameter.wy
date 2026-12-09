@@ -1,0 +1,17 @@
+// A `gen fn` takes a function value, here one lent (`&fn`) that took over the console: the
+// generator's type is generic over it, and `wasm-caps` reports the console for `steps` and
+// `Steps.next` through that type argument. The function does not pause (`nosuspend`), as
+// `Iterator.next` does not.
+import console
+
+gen fn steps(each: &fn(U64) -> () nosuspend, count: U64) -> U64:
+    for i in 0..count:
+        each(i)
+        yield i
+
+fn main(console: Console<Write>):
+    let log = fn(n: U64) -> (): console.print_int(n * 100)
+    let mut total: U64 = 0
+    for i in steps(&log, 3):
+        total += i
+    log(total)

@@ -1,0 +1,34 @@
+// `nosuspend` bounds a type parameter of an impl as it does a function's: `next` here calls
+// a function value and does not pause, so it implements `Iterator`, whose `next` does not.
+import console
+
+type Mapped<R, I, F>:
+    source: I
+    f: F
+
+impl<R: Any, I: Any + Borrowed + Iterator, F: Borrowed + fn(I.Item) -> R nosuspend> Iterator for Mapped<R, I, F>:
+    type Item = R
+    fn next(self: &mut Mapped<R, I, F>) -> Option<R>:
+        match self.source.next():
+            Some(item):
+                let f = self.f
+                return Some(f(item))
+            None:
+                return None
+
+type Add:
+    by: U64
+
+impl fn(U64) -> U64 for Add:
+    fn call(self: &Add, n: U64) -> U64:
+        return n + self.by
+
+fn total<I: Iterator<Item = U64>>(source: I) -> U64:
+    let mut sum: U64 = 0
+    for n in source:
+        sum += n
+    return sum
+
+fn main(console: Console<Write>):
+    let made: Mapped<U64, Range, Add> = Mapped(0..4, Add(1))
+    console.print_int(total(made))

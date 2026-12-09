@@ -1,0 +1,31 @@
+// Refused: a value lent with no name is disposed of where its statement ends, after the branch has run.
+import console
+import vec
+
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+
+// Disposal reads what the value borrows.
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own) = self
+        own.close()
+        let read = seen.len()
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + 40)
+    return items
+
+fn peek(b: &Both) -> U64:
+    return b.own.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = filled(&allocator, 5)
+    if peek(&Both(&numbers, filled(&allocator, 3))) > 0:
+        numbers.close()
+        console.print_int(1)
+    else:
+        numbers.close()

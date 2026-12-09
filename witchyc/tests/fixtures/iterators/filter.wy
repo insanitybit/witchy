@@ -1,0 +1,46 @@
+// `filter` (`import iter`) over each kind of sequence. An item is copied to ask about it
+// and then handed on: a number, or a reference into the Vec the source borrows.
+import console
+import vec
+import iter
+
+gen fn evens(items: &Vec<U64>) -> U64:
+    for item in items:
+        if *item % 2 == 0:
+            yield *item
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+type Countdown:
+    left: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left)
+
+fn filled(allocator: &Allocator, count: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..count:
+        let _ = items.push_mut(allocator, i)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 10)
+    let by: U64 = 3
+    for x in filter(evens(&numbers), fn(n: U64) -> Bool: n > by):
+        console.print_int(x)
+    for x in filter(0..7, fn(n: U64) -> Bool: n % by == 1):
+        console.print_int(x)
+    for x in filter(Countdown(5), fn(n: U64) -> Bool: n % 2 == 1):
+        console.print_int(x)
+    for x in filter(each(&numbers), fn(n: &U64) -> Bool: *n % by == 0):
+        console.print_int(*x)
+    let _ = numbers.push_mut(&allocator, 99)
+    console.print_int(numbers.len())
+    numbers.close()

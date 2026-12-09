@@ -1,4 +1,4 @@
-# Collections: library reference
+# Collections and sequences: library reference
 
 Generated from the library source by `scripts/library-reference.py`; each line is a public
 function as declared, with the first sentence of its comment. `self: &String` is called as
@@ -167,4 +167,11 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Heap<T>.push` | `(self: &mut Heap<T>, allocator: &Allocator, item: T) -> Result<(), T>` | Add an item. |
 | `Heap<T>.pop` | `(self: &mut Heap<T>) -> Result<T, U64>` | Take the element that comes before all the others. |
 | `Heap<T>.into_vec` | `(self: Heap<T>) -> Vec<T>` | The elements as a Vec, in no particular order. |
+
+## `import iter` (library/wasm-iter.wy)
+
+| Function | Signature | What it does |
+| --- | --- | --- |
+| `map` | `<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> Iter<R>` | `f(item)` for each item. |
+| `filter` | `<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The items `keep` says yes to. |
 

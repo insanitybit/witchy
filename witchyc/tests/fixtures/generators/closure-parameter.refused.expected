@@ -1,1 +1,1 @@
-would hold a function value
+`Steps.next` may pause, but `Iterator.next` does not allow its implementations to

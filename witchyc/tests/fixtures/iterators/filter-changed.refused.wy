@@ -1,0 +1,42 @@
+// Refused: the items a `filter` hands on are the source's, references into the Vec here,
+// so the Vec is lent while one is in use.
+import console
+import vec
+import iter
+
+gen fn evens(items: &Vec<U64>) -> U64:
+    for item in items:
+        if *item % 2 == 0:
+            yield *item
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+type Countdown:
+    left: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left)
+
+fn filled(allocator: &Allocator, count: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..count:
+        let _ = items.push_mut(allocator, i)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 4)
+    let mut kept = filter(each(&numbers), fn(n: &U64) -> Bool: *n > 0)
+    let got = kept.next()
+    numbers.close()
+    match got:
+        Some(n):
+            console.print_int(*n)
+        None:
+            return

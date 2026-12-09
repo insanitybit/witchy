@@ -34,6 +34,7 @@ impl Checker<'_> {
     /// Whether a reference that is still in use borrows this root.
     pub(super) fn kept(&self, root: u32) -> bool {
         self.holds.values().any(|held| held.iter().any(|loan| self.overlaps(*loan, root))) || self.carried.iter().any(|loan| self.overlaps(*loan, root))
+            || self.scope_kept.iter().any(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root))
     }
     /// Whether a type implements a trait: by a bound on one of this function's own type
     /// parameters, or by an `impl Trait for Type` whose own bounds its type arguments meet.

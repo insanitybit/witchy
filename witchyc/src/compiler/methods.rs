@@ -312,7 +312,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     out.push(a::Declaration::Function(method));
                 }
             }
-            a::Declaration::Impl { mut generics, mut any, mut bounds, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
+            a::Declaration::Impl { mut generics, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
                 // `impl<K: Eq> Equivalent<K> for K`: a trait for every type that meets the bounds.
                 // Its methods are one generic function per method, under a name no source spells.
@@ -463,9 +463,10 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         },
                     }
                     method.name = lifted(owner, &method.name, number);
-                    // An impl's own parameters come first and bound nothing `nosuspend`: the
-                    // method's flags stay beside its own parameters.
-                    method.nosuspend = generics.iter().map(|_| false).chain(method.nosuspend).collect();
+                    // An impl's own parameters come first, with the block's `nosuspend` flags
+                    // (its associated types, added after them, have none); the method's flags
+                    // stay beside its own parameters.
+                    method.nosuspend = generics.iter().enumerate().map(|(index, _)| nosuspend.get(index).copied().unwrap_or(false)).chain(method.nosuspend).collect();
                     method.generics = generics.iter().cloned().chain(method.generics).collect();
                     method.any = any.iter().copied().chain(method.any).collect();
                     method.bounds = bounds.iter().cloned().chain(method.bounds).collect();
@@ -487,6 +488,10 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
 
 /// Whether a bound is a call-once trait (`WitchyOnce0<()>`, `WitchyOnce1<U64, ()>`): work run
 /// once, which takes over what it holds (closure.rs writes these traits).
+/// A function type as a bound (`F: fn(U64) -> U64`, closure.rs `WitchyFn<n>`).
+pub(super) fn call_bound(bound: &str) -> bool {
+    bound.strip_prefix("WitchyFn").and_then(|rest| rest.split('<').next()).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
 pub(super) fn once_bound(bound: &str) -> bool {
     bound.strip_prefix("WitchyOnce").and_then(|rest| rest.split('<').next()).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }

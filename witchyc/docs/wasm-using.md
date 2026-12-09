@@ -78,6 +78,10 @@ match arm leaves unnamed (`Ok(_):`, or the `_:` arm)
 (`cleanup/temporaries.wy`). A field read from an unnamed owner
 (`make().field`) is not: bind the owner first.
 
+An owner that also borrows (a record with a `&` field and a `Vec`) keeps what it
+borrows lent until its disposal, on every way out, since the disposal may read
+it: [wasm-views.md](wasm-views.md#a-view-that-owns-lent-until-it-is-disposed-of).
+
 `using` is still the way to end an owner before its scope does.
 (`cleanup/scope-end.wy`, `cleanup/scope-end-moved.wy`.)
 

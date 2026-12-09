@@ -146,9 +146,33 @@ impl Checker<'_> {
     /// leaves the function: nothing after the branch runs on its path, so their loans end there.
     pub(super) fn unread_holders(&self, body: &[a::Statement]) -> Vec<u32> {
         self.holds.keys().copied().filter(|local| {
+            let disposed = self.disposal_reads(*local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
-            names.next().is_some_and(|name| !crate::compiler::lending::block(body, name)) && names.next().is_none()
+            names.next().is_some_and(|name| !crate::compiler::lending::held(body, name, disposed)) && names.next().is_none()
         }).collect()
+    }
+    /// Whether the end of this local's scope runs a disposal that may read what the value
+    /// borrows: a value that is moved, not copied, that holds a reference and is not ended by
+    /// doing nothing. Its loans last to that disposal on every path that makes it, as a
+    /// `using` owner's do, and not only to its last written use.
+    pub(super) fn disposal_reads(&self, local: u32) -> bool {
+        let Some(ty) = self.locals.get(local as usize).map(|local| local.ty) else { return false };
+        let p = self.layouts.properties(ty);
+        !p.copy && !p.implicit_discard && self.layouts.lends(ty)
+    }
+    /// Whether the local is an owner that borrows, held on no path here, that no statement of
+    /// `body` after `index` names: it was moved away, so its scope's end has nothing of it
+    /// to dispose of, and nothing assigns it again.
+    pub(super) fn moved_away(&self, local: u32, body: &[a::Statement], index: usize) -> bool {
+        self.disposal_reads(local) && self.flow.gone(local) && {
+            let mut names = self.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name);
+            names.next().is_some_and(|name| crate::compiler::lending::last(body, index + 1, name).is_none()) && names.next().is_none()
+        }
+    }
+    /// The last statement of `body` at or after `from` that uses the local `name` is: a
+    /// written use, or the disposal its scope's end makes where that reads what it borrows.
+    pub(super) fn last_use(&self, body: &[a::Statement], from: usize, name: &str, local: u32) -> Option<usize> {
+        crate::compiler::lending::last_held(body, from, name, self.disposal_reads(local))
     }
     pub(super) fn drop_holder(&mut self, local: u32) {
         if let Some(held) = self.holds.remove(&local) { self.release(&held); }
@@ -162,30 +186,34 @@ impl Checker<'_> {
                 self.local_parts.insert(local, (kept, parts));
             }
             self.holds.insert(local, rest);
-            match crate::compiler::lending::last(body, index + 1, &name) {
+            match self.last_use(body, index + 1, &name, local) {
                 Some(last) => watch.push((last, local)),
                 None => self.drop_holder(local),
             }
         } else { self.release(&rest); }
         // The names an opening gave references to: each took the value's loans for itself.
         for (name, local) in std::mem::take(&mut self.opened_views) {
-            match crate::compiler::lending::last(body, index + 1, &name) {
+            match self.last_use(body, index + 1, &name, local) {
                 Some(last) => watch.push((last, local)),
                 None => self.drop_holder(local),
             }
         }
-        let due = watch.iter().filter(|(at, _)| *at == index).map(|(_, local)| *local).collect::<Vec<_>>();
-        watch.retain(|(at, _)| *at != index);
+        // An owner that borrows, kept lent to its scope's end, and moved away on every path:
+        // no disposal of it is left to run, so its loans end with its last written use.
+        let due = watch.iter().filter(|(at, local)| *at == index || (*at > index && self.moved_away(*local, body, index))).map(|(_, local)| *local).collect::<Vec<_>>();
+        watch.retain(|(_, local)| !due.contains(local));
         for local in due { self.drop_holder(local); }
     }
     /// Ends the loans of every name whose last use in its block is the statement at `index`
     /// and which none of that statement's inner `blocks` mentions: the part of the statement
-    /// that used it has been evaluated, and nothing reads it again.
-    pub(super) fn finish(&mut self, watch: &mut Vec<(usize, u32)>, index: usize, blocks: &[&[a::Statement]]) {
-        let finished: Vec<u32> = watch.iter().filter(|(at, local)| *at == index && {
+    /// that used it has been evaluated, and nothing reads it again. And of an owner that
+    /// borrows which that part moved away (`moved_away`).
+    pub(super) fn finish(&mut self, watch: &mut Vec<(usize, u32)>, index: usize, body: &[a::Statement], blocks: &[&[a::Statement]]) {
+        let finished: Vec<u32> = watch.iter().filter(|(at, local)| (*at == index && {
+            let disposed = self.disposal_reads(*local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
-            names.next().is_some_and(|name| !blocks.iter().any(|block| crate::compiler::lending::block(block, name))) && names.next().is_none()
-        }).map(|(_, local)| *local).collect();
+            names.next().is_some_and(|name| !blocks.iter().any(|block| crate::compiler::lending::held(block, name, disposed))) && names.next().is_none()
+        }) || (*at > index && self.moved_away(*local, body, index))).map(|(_, local)| *local).collect();
         watch.retain(|(_, local)| !finished.contains(local));
         for local in finished { self.drop_holder(local); }
     }

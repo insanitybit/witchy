@@ -104,6 +104,7 @@ impl Checker<'_> {
     /// The owner whose work keeps `root` lent (`keeps`), while that owner is held: its name.
     pub(super) fn lent_to_work(&self, root: u32) -> Option<String> {
         let (holder, _) = self.scope_kept.iter().find(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root))?;
+        if self.scope.iter().any(|(name, local)| local.id == *holder && name.starts_with("?temporary")) { return None; }
         Some(self.scope.iter().find(|(_, local)| local.id == *holder).map_or_else(|| "a scope".to_string(), |(name, _)| format!("`{name}`")))
     }
     /// After a call to a function that `keeps`: the owner its first argument names takes on

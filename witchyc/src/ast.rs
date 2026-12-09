@@ -336,6 +336,9 @@ pub enum Declaration {
         any: Vec<bool>,
         /// Per type parameter: the traits it must implement.
         bounds: Vec<Vec<String>>,
+        /// Per type parameter: bound `nosuspend`, so no method of it that these methods call
+        /// may pause (empty: none is).
+        nosuspend: Vec<bool>,
         /// `impl Trait for Type`: the trait these methods implement.
         implements: Option<String>,
         /// `impl Equivalent<String> for Text`: the trait's type arguments.

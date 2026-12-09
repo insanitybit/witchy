@@ -31,6 +31,7 @@ pub(super) fn declarations(
     // A generator keeps its arguments between steps and can be handed on: it holds no
     // authority, not even a reference to some (docs/wasm-generators.md).
     for (name, at) in &program.generators {
+        layouts.generators.insert(name.clone());
         // A generic generator (`gen fn all<G: Brand>`) has no concrete record to look at: its
         // fields are read as written with each type parameter `U64`, which lays out wherever a
         // type parameter may stand. A type argument never holds authority (semantic_types,
@@ -49,12 +50,6 @@ pub(super) fn declarations(
                     a::Type::Union(tags) => a::Type::Union(tags.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| unit(t, generics)))).collect()),
                     a::Type::Unit => a::Type::Unit,
                 }
-            }
-            let shown = name.split('@').next().unwrap_or(name);
-            // A `&fn(...)` parameter is a hidden type parameter that may carry authority
-            // (review: a closure that captured the console was held).
-            if generics.iter().any(|g| g.starts_with("#F")) {
-                return Err(Diagnostic::new("W0401", at.clone(), format!("the generator type `{shown}` would hold a function value, which may hold authority: a `gen fn` takes no `&fn(...)` yet")));
             }
             for (_, t) in &fields {
                 let concrete = layouts.ty(&unit(t, &generics));
@@ -213,6 +208,10 @@ pub(super) fn declarations(
             // A lent callback (`&fn(...)`) may hold authority its maker gave it.
             if f.generics.iter().zip(&f.any).any(|(g, any)| g.starts_with("#F") && *any) {
                 return Err(error("a `pure fn` takes no lent callback (`&fn(...)`): it may hold authority, and calling it would have an effect"));
+            }
+            // Nor a function value handed over (`F: Any + fn(...)`), which may too.
+            if f.generics.iter().zip(&f.any).zip(&f.bounds).any(|((g, any), bounds)| !g.starts_with("#F") && *any && bounds.iter().any(|b| crate::compiler::methods::call_bound(b))) {
+                return Err(error("a `pure fn` takes no function value handed over (`F: Any + fn(...)`): it may hold authority, and calling it would have an effect"));
             }
             // Nor work to run once (`W: WitchyOnce0<R>`), which may hold authority by value.
             if f.bounds.iter().flatten().any(|bound| crate::compiler::methods::once_bound(bound)) {

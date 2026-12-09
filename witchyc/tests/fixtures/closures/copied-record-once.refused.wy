@@ -1,0 +1,17 @@
+// Refused: a closure that captured a copied record is called any number of times, like one
+// that captured a number, so it is not work to run once: write `once fn() -> U64: sum(p)`.
+import console
+
+type Point:
+    x: U64
+    y: U64
+
+fn sum(p: Point) -> U64:
+    return p.x + p.y
+
+fn run<R: Any>(work: once fn() -> R) -> R:
+    return work()
+
+fn main(console: Console<Write>):
+    let p: Point = Point(3, 4)
+    console.print_int(run(fn() -> U64: sum(p)))
