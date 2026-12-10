@@ -1,0 +1,16 @@
+import console
+import iter
+
+fn bump(n: &mut U64) -> Range:
+    *n = *n + 10
+    let r = 0..2
+    return r
+
+fn main(console: Console<Write>):
+    let mut m: U64 = 1
+    for x in map(bump(&mut m), fn(i: U64) -> U64: i + m):
+        console.print_int(x)
+    let mut q: U64 = 1
+    let it = map(bump(&mut q), fn(i: U64) -> U64: i + q)
+    for x in it:
+        console.print_int(x)

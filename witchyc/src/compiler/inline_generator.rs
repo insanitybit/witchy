@@ -98,10 +98,34 @@ pub(super) fn adapt(generator: &a::Function, arguments: &[a::Expr], binding: &st
         if !mentions(ty, generics) { return Some(Some(ty.clone())); }
         matches!(ty, a::Type::Named(n, args) if args.is_empty() && generics.contains(n)).then_some(None)
     };
+    // A name the source's making may change: one lent `&mut`, or a method's receiver (which may
+    // be lent `&mut` without saying so).
+    fn root(e: &a::Expr) -> Option<&str> {
+        match &e.kind {
+            Expression::Name(n) => Some(n),
+            Expression::Field(inner, _) | Expression::Index(inner, _) | Expression::Unary(_, inner) => root(inner),
+            _ => None,
+        }
+    }
+    let mut changed = BTreeSet::new();
+    arguments[source].clone().visit_mut(&mut |e| {
+        match &e.kind {
+            Expression::Unary("&mut", inner) => changed.extend(root(inner).map(str::to_owned)),
+            Expression::Call(callee, _) => if let Expression::Field(receiver, _) = &callee.kind { changed.extend(root(receiver).map(str::to_owned)) },
+            _ => {}
+        }
+        false
+    });
+    let mut read = BTreeSet::new();
+    for (at, e) in arguments.iter().enumerate() {
+        if at != source { e.clone().visit_mut(&mut |e| { if let Expression::Name(n) = &e.kind { read.insert(n.clone()); } false }); }
+    }
+    // The other arguments are bound before a source made in place, so that is done only where
+    // making it cannot change what they read; otherwise each is bound in its written turn.
     let made = match &arguments[source].kind {
         Expression::Call(callee, _) => matches!(&callee.kind, Expression::Name(n) if !n.starts_with("Closure#")),
         _ => false,
-    };
+    } && changed.is_disjoint(&read);
     if made && !arguments.iter().enumerate().all(|(at, e)| at == source || quiet(e)) { return None; }
     let prefix = format!("adapter#{}.", span.start);
     let hide = |e: &a::Expr| {
