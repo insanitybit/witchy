@@ -160,11 +160,12 @@ pub enum Statement {
         operation: &'static str,
         value: Expr,
     },
-    Return(Option<Expr>),
+    /// With where it is written (`0..0` for one the compiler wrote).
+    Return(Option<Expr>, std::ops::Range<usize>),
     /// Leave the innermost loop.
-    Break,
+    Break(std::ops::Range<usize>),
     /// Go on to the innermost loop's next step.
-    Continue,
+    Continue(std::ops::Range<usize>),
     /// Stop the run with a trap: a path the program holds cannot be taken.
     Unreachable(Site),
     /// `using name = value:` an owner discarded on every way out of the block (`src/compiler/using.rs`).
@@ -255,6 +256,8 @@ pub struct PostconditionArm {
 pub struct Function {
     pub name: String,
     pub generics: Vec<String>,
+    /// How many of them, the first, are its impl block's and not its own.
+    pub inherited: usize,
     /// Per type parameter: declared `T: Any`, so the body may not copy or drop a `T`.
     pub any: Vec<bool>,
     /// Per type parameter: the traits it must implement.
@@ -452,7 +455,8 @@ pub struct Program {
     /// authority (parser/generator.rs).
     pub generators: Vec<(String, std::ops::Range<usize>)>,
     /// `gen fn`s as written, by their function's name (`Owner.method` for a method), that a `for`
-    /// over a call of one may run in place of stepping a record (generator.rs `inlinable`).
+    /// over a call of one may run in place of stepping a record (generator.rs `inlinable`); and
+    /// under `name#adapter`, those that adapt another sequence (inline_generator.rs `adapter`).
     pub inline_generators: std::collections::BTreeMap<String, Vec<Function>>,
     /// The library types the key law trusted (wasm/key_law.rs), with the file declaring each:
     /// a build refuses one not declared in a standard file (wasm/files.rs).
@@ -502,7 +506,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, body, name, generics, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, borrows, projections),
+                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, borrows, projections),
                 _ => false,
             }
         })
@@ -576,7 +580,7 @@ impl Statement {
     pub fn visit_exprs_mut(&mut self, visit: &mut dyn FnMut(&mut Expr) -> bool) {
         let all = |statements: &mut Vec<Statement>, visit: &mut dyn FnMut(&mut Expr) -> bool| for s in statements { s.visit_exprs_mut(visit); };
         match self {
-            Statement::Expr(e) | Statement::Assert(e) | Statement::Return(Some(e)) | Statement::Yield { value: e, .. } => e.visit_mut(visit),
+            Statement::Expr(e) | Statement::Assert(e) | Statement::Return(Some(e), _) | Statement::Yield { value: e, .. } => e.visit_mut(visit),
             Statement::Bind { value, .. } | Statement::Open { value, .. } | Statement::OpenFields { value, .. } => value.visit_mut(visit),
             Statement::Assign { target, value, .. } => { target.visit_mut(visit); value.visit_mut(visit); }
             Statement::Guard { value, failure, .. } => { value.visit_mut(visit); all(&mut failure.body, visit); }

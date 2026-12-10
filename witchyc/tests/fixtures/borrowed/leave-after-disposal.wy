@@ -1,0 +1,75 @@
+// A branch that leaves the function lends what an owner from outside it borrows to that
+// owner's last use in the branch: its disposal before the `return`, or `discard()` written
+// there. What it borrowed may then be handed on in the same branch.
+import console
+import vec
+import option
+
+// An owner that borrows: its `discard` reads what it borrows.
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    log: &Console<Write>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own, log) = self
+        own.close()
+        match seen.at(0):
+            Ok(n):
+                log.print_int(*n + 1000)
+            Err(e):
+                log.print_int(999)
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn shut(b: Vec<U64>) -> U64:
+    let n = b.len()
+    b.close()
+    return n
+
+fn pick(n: U64) -> Option<U64>:
+    if n > 1:
+        return Some(n)
+    return None
+
+// The scope's end disposes of `c` before the `return`, inside a loop.
+fn in_loop(allocator: &Allocator, console: &Console<Write>) -> U64:
+    let b = filled(allocator, 5, 40)
+    let c = Both(&b, filled(allocator, 3, 10), console)
+    let mut i: U64 = 0
+    while i < 3:
+        i += 1
+        if i == 2:
+            return shut(b)
+    return 0
+
+fn written(allocator: &Allocator, console: &Console<Write>) -> U64:
+    let b = filled(allocator, 4, 50)
+    let c = Both(&b, filled(allocator, 3, 10), console)
+    if b.len() > 1:
+        c.discard()
+        let n = shut(b)
+        return n
+    return 0
+
+// In a `match` arm, through another name.
+fn in_arm(allocator: &Allocator, console: &Console<Write>) -> U64:
+    let b = filled(allocator, 3, 60)
+    let c = Both(&b, filled(allocator, 3, 10), console)
+    match pick(2):
+        Some(k):
+            let d = c
+            d.discard()
+            return shut(b) + k
+        None:
+            return 0
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(in_loop(&allocator, &console))
+    console.print_int(written(&allocator, &console))
+    console.print_int(in_arm(&allocator, &console))

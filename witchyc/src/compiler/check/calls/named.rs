@@ -39,7 +39,8 @@ impl Checker<'_> {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
         }
         let this=self.static_self(name,call_span);
-        let substitutions=self.infer_call(&sig,args,expected,this,0,&mut 0)?;
+        let given=self.written_types(name,call_span);
+        let substitutions=self.infer_call(&sig,args,expected,this,given,0,&mut 0)?;
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
             for bound in wanted {
                 let arguments = self.bound_arguments(bound, sig.definition, &sig.generics, Some(&substitutions))?;
@@ -208,6 +209,28 @@ impl Checker<'_> {
                 if let (Ty::Borrow { mutable: false, .. }, Value::Stored(place, _)) = (args[index].ty, &args[index].kind) && !place.pointer && place.projections.is_empty() {
                     let root = place.identity;
                     if let Some(at) = self.carried[mark..].iter().position(|kept| *kept == root) {
+                        self.carried.remove(mark + at);
+                        self.release(std::slice::from_ref(&root));
+                        if let Some(at) = borrowed[index].iter().position(|taken| *taken == root) { borrowed[index].remove(at); }
+                    }
+                    continue;
+                }
+                // A reference a call gave (`pass(&make(&v)).head()`), shared: what it took on a
+                // value with no name made in this statement, whole, ends as above, where every
+                // loan that value keeps itself was repeated by the reference and stays, and no
+                // other value this argument lent borrows it (`make(&fill())`: what `make` gave
+                // borrows the `fill()`, which stays lent). The result points only where
+                // references read out of the referent point: into that value's loans, kept, or
+                // into what another loan here reaches, kept too.
+                if let (Ty::Borrow { mutable: false, .. }, Value::Call(_)) = (args[index].ty, &args[index].kind) {
+                    let lent_on: BTreeSet<u32> = borrowed[index].iter().flat_map(|root| self.temporary_lends.get(&self.decode(*root).0).cloned().unwrap_or_default())
+                        .map(|loan| self.decode(loan).0).collect();
+                    for root in borrowed[index].clone() {
+                        if root & UNIQUE != 0 || root >= FIELD_LOAN || lent_on.contains(&root) { continue; }
+                        if !self.scope.iter().any(|(name, local)| local.id == root && name.starts_with("?temporary")) { continue; }
+                        let Some(held) = self.temporary_lends.get(&root).cloned() else { continue };
+                        if !held.iter().all(|loan| *loan != root && self.carried[mark..].contains(loan)) { continue; }
+                        let Some(at) = self.carried[mark..].iter().position(|kept| *kept == root) else { continue };
                         self.carried.remove(mark + at);
                         self.release(std::slice::from_ref(&root));
                         if let Some(at) = borrowed[index].iter().position(|taken| *taken == root) { borrowed[index].remove(at); }

@@ -1,0 +1,19 @@
+// A method with no receiver: one impl for a type of its own, one for every type. Each prints.
+import console
+
+pub trait Shout:
+    fn shout(c: &Console<Write>)
+
+pub type Loud:
+    a: U64
+
+impl Shout for Loud:
+    fn shout(c: &Console<Write>):
+        c.print_int(79)
+
+pub trait Yell:
+    fn yell(c: &Console<Write>)
+
+impl<K: Any> Yell for K:
+    fn yell(c: &Console<Write>):
+        c.print_int(80)

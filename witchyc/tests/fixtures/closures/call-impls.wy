@@ -1,0 +1,56 @@
+// One type with several call impls: `fn(U64) -> U64`, `fn(U8) -> U64`, `fn(Bool) -> Bool`,
+// `fn(U64, U64) -> U64` and `fn() -> Bool`. A call picks by how many arguments it has and
+// their types; a bare number takes the type's only impl for that many, else it is a U64.
+import console
+
+type Scale:
+    by: U64
+
+impl fn(U64) -> U64 for Scale:
+    fn call(self: &Scale, n: U64) -> U64:
+        return n * self.by
+
+impl fn(U8) -> U64 for Scale:
+    fn call(self: &Scale, n: U8) -> U64:
+        return 100
+
+impl fn(Bool) -> Bool for Scale:
+    fn call(self: &Scale, flag: Bool) -> Bool:
+        return !flag
+
+impl fn(U64, U64) -> U64 for Scale:
+    fn call(self: &Scale, a: U64, b: U64) -> U64:
+        return (a + b) * self.by
+
+impl fn() -> Bool for Scale:
+    fn call(self: &Scale) -> Bool:
+        return self.by > 1
+
+fn once_over<F: fn(U64) -> U64>(f: F, n: U64) -> U64:
+    return f(n)
+
+fn pair_over<F: fn(U64, U64) -> U64>(f: F, n: U64) -> U64:
+    return f(n, n)
+
+fn flip<F: fn(Bool) -> Bool>(f: F) -> Bool:
+    return f(false)
+
+// Two call bounds on one type parameter: the call's arguments say which.
+fn both<F: fn(U64) -> U64 + fn(U64, U64) -> U64>(f: F) -> U64:
+    return f(1) + f(2, 3)
+
+fn main(console: Console<Write>):
+    let scale = Scale(3)
+    console.print_int(scale(2))
+    let small: U8 = 2
+    console.print_int(scale(small))
+    console.print_int(scale(2, 4))
+    if scale(false) && scale():
+        console.print_int(1)
+    console.print_int(once_over(scale, 5))
+    console.print_int(pair_over(scale, 5))
+    if flip(scale):
+        console.print_int(2)
+    console.print_int(both(scale))
+    let passed = fn(n: U64) -> U64: scale(n, n) + scale(n)
+    console.print_int(passed(1))

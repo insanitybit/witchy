@@ -1,0 +1,19 @@
+// Refused: a guard of `&` references and numbers with a `discard` of its own is ended at its
+// scope's end, which reads what it borrows: the Vec stays lent until then.
+import console
+import vec
+
+type Watch:
+    seen: &Vec<U64>
+    out: &Console<Write>
+
+impl Discard for Watch:
+    fn discard(self: Watch):
+        let Watch(seen, out) = self
+        out.print_int(seen.len())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 4)
+    let watch = Watch(&numbers, &console)
+    numbers.close()

@@ -142,7 +142,7 @@ impl Checker<'_> {
         let loan = self.related(root);
         if loan.1 != 0 || (mutable && loan.0 != 0) {
             if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }
-            return Err(error(if self.kept(root) { "this value is lent: a reference into it is still in use" } else { "overlapping unique call-argument loans" }));
+            return Err(error(if self.kept(root) { format!("this value is lent: a reference into it is still in use{}", self.lent_to_disposal(root)) } else { "overlapping unique call-argument loans".into() }));
         }
         let loan = self.loans.entry(root).or_default();
         if mutable { loan.1 += 1; } else { loan.0 += 1; }

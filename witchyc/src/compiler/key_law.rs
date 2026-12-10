@@ -125,7 +125,7 @@ fn eq_fields(method: &a::Function) -> Option<Vec<String>> {
     let (last, steps) = method.body.split_last()?;
     for step in steps {
         let a::Statement::If { condition, yes, no } = step else { return None };
-        if !no.is_empty() || !matches!(yes.as_slice(), [a::Statement::Return(Some(a::Expr { kind: a::Expression::Bool(false), .. }))]) { return None; }
+        if !no.is_empty() || !matches!(yes.as_slice(), [a::Statement::Return(Some(a::Expr { kind: a::Expression::Bool(false), .. }), _)]) { return None; }
         let tested = match &condition.kind {
             a::Expression::Unary("!", inner) => test(inner)?,
             a::Expression::Binary("!=", left, right) => { let (l, r) = (field_of(left, "self")?, field_of(right, &other)?); if l != r { return None; } l.to_string() }
@@ -133,7 +133,7 @@ fn eq_fields(method: &a::Function) -> Option<Vec<String>> {
         };
         fields.push(tested);
     }
-    let a::Statement::Return(Some(value)) = last else { return None };
+    let a::Statement::Return(Some(value), _) = last else { return None };
     conjunction(value, &test, &mut fields).then_some(fields)
 }
 
@@ -202,11 +202,11 @@ fn equivalent_pairs(method: &a::Function) -> Option<Vec<(String, String)>> {
     let mut pairs = Vec::new();
     for step in steps {
         let a::Statement::If { condition, yes, no } = step else { return None };
-        if !no.is_empty() || !matches!(yes.as_slice(), [a::Statement::Return(Some(a::Expr { kind: a::Expression::Bool(false), .. }))]) { return None; }
+        if !no.is_empty() || !matches!(yes.as_slice(), [a::Statement::Return(Some(a::Expr { kind: a::Expression::Bool(false), .. }), _)]) { return None; }
         let a::Expression::Unary("!", inner) = &condition.kind else { return None };
         pairs.push(test(inner)?);
     }
-    let a::Statement::Return(Some(value)) = last else { return None };
+    let a::Statement::Return(Some(value), _) = last else { return None };
     conjunction(value, &test, &mut pairs).then_some(pairs)
 }
 

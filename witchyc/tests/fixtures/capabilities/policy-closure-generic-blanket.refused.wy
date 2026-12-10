@@ -1,0 +1,19 @@
+// Refused by the policy beside it: a closure generic over its function's type parameter
+// calls a trait method of an impl for every type, in a file the policy allows nothing.
+import console
+import "parts/shout_any.wy"
+
+type Rec:
+    a: U64
+
+fn apply(g: &fn(U64) -> U64, n: U64) -> U64:
+    return g(n)
+
+fn enclosing<T: Any + Yell>(t: &T, c: Console<Write>) -> U64:
+    let f = fn(n: U64) -> U64:
+        T.yell(&c)
+        return n
+    return apply(&f, 1)
+
+fn main(console: Console<Write>):
+    let k = enclosing(&Rec(1), console)

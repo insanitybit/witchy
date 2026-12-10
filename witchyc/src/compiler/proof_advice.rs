@@ -279,7 +279,7 @@ pub(super) fn returns_of(f: &a::Function) -> Vec<Range<usize>> {
     fn walk(statements: &[a::Statement], out: &mut Vec<Range<usize>>) {
         for statement in statements {
             match statement {
-                a::Statement::Return(Some(value)) if value.span != (0..0) => out.push(value.span.clone()),
+                a::Statement::Return(Some(value), _) if value.span != (0..0) => out.push(value.span.clone()),
                 a::Statement::If { yes, no, .. } => { walk(yes, out); walk(no, out); }
                 a::Statement::Match { arms, .. } => for arm in arms { walk(&arm.body, out); },
                 a::Statement::Guard { failure, .. } => walk(&failure.body, out),

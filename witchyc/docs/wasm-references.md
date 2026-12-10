@@ -105,8 +105,9 @@ the statement that made it ends, as a scope's end disposes of a name. Three rule
   (`temporary-right-of-and.refused.wy`), in the condition of a `while`, which runs each
   time round (`temporary-in-while.refused.wy`), and where a `?`, or a `return`, `break` or
   `continue` in a block the statement holds, leaves before the statement ends
-  (`temporary-left-by-*.refused.wy`). In a loop body it is disposed of each time round
-  (`temporary-in-loop.wy`).
+  (`temporary-left-by-*.refused.wy`). The refusal is at the exit: the `return` (at the
+  value it gives, where it gives one), the `break` or the `continue`. In a loop body it is
+  disposed of each time round (`temporary-in-loop.wy`).
 
 Two forms are worked out first, so that control leaves after the owner is disposed of:
 
@@ -114,7 +115,8 @@ Two forms are worked out first, so that control leaves after the owner is dispos
   reference. It is a statement of its own, whose end disposes of the owner; then the
   function returns. A closure's body is such a `return`.
 - `if make().len() > n: break`: the condition of an `if` whose blocks hold a `return`, a
-  `break` or a `continue`. The owner is disposed of before the blocks run.
+  `break` or a `continue`, an arm of a `let x = match` in them too
+  (`borrowed/temporary-leaves-choose.wy`). The owner is disposed of before the blocks run.
 
 Both only where the words themselves lend a value with no name (`&make()`, a method called
 on what a call gave); any other statement is as written (`borrowed/temporary-leaves.wy`,
@@ -127,7 +129,12 @@ borrows while that is still held. A name that would keep either is refused as ab
 (`borrowed/temporary-borrows-temporary*.wy`). A method that says `borrows from past self`
 gives, on a receiver with no name, a result that keeps only what the receiver borrowed
 from named values: `let h = both(&numbers).head()` (`borrowed/temporary-past-*.refused.wy`
-for the edges).
+for the edges). So does a receiver a call gave, a reference to such an owner
+(`pass(&both(&numbers)).head()`), where nothing else in that argument is lent from it:
+the result points only where the owner's own references point (`borrowed/past-through-call.wy`;
+refused where the owner borrows another owner with no name, where the method says no
+`past`, and where `numbers` is closed while the result is in use:
+`past-through-call-*.refused.wy`).
 
 ## Checked and trusted
 
@@ -395,6 +402,17 @@ or arm that leaves disposes of it, so it is in use there. Where the value is
 gone on every path (handed on, discarded) and is not assigned again, its loans
 end as before. [wasm-views.md](wasm-views.md#a-view-that-owns-lent-until-it-is-disposed-of);
 `borrowed/disposal-*.refused.wy`, `disposal-scope-ended.wy`.
+
+In a branch that leaves the function on every path (an `if` or `match` arm ending in
+`return`), nothing after the branch runs, so such a name from outside it is ended in the
+branch as a name of the branch's own is: its loans end at its last use there, the disposal
+the `return` asks for or a `discard()` written before. What it borrowed may then be handed
+on, inside a loop too: `return shut(b)` after `c`, which borrows `b`, is disposed of
+(`borrowed/leave-after-disposal.wy`). Still refused where `c`, or a name that took it
+over, is used after `b` is handed on, and at a `?`, whose success path goes on with `c`
+(`leave-after-disposal-*.refused.wy`). The refusal names the holder: "`c` holds a
+reference into it, and its scope's end discards it, which reads what it borrows; end `c`
+before this (`c.discard()`), or hand it on".
 
 ## What a result can point into, by type
 

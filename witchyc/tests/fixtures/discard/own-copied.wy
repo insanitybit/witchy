@@ -1,0 +1,39 @@
+// A type whose own `discard` does more than take the value apart is moved, whatever it holds: a
+// guard of a number and a `&` reference, and a `Guard<F>` around a closure that is copied. Each is
+// ended once, by that `discard`, where its scope ends.
+import console
+import vec
+
+type Mark:
+    id: U64
+    out: &Console<Write>
+
+impl Discard for Mark:
+    fn discard(self: Mark):
+        let Mark(id, out) = self
+        out.print_int(900 + id)
+
+type Guard<F>:
+    work: F
+    out: &Console<Write>
+
+impl<F: Any + Borrowed + Discard> Discard for Guard<F>:
+    fn discard(self: Guard<F>):
+        let Guard(work, out) = self
+        out.print_int(7)
+        work.discard()
+
+fn pass(m: Mark) -> Mark:
+    return m
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let n: U64 = 3
+    if true:
+        let mark = Mark(1, &console)
+        console.print_int(1)
+    if true:
+        let guard = Guard(fn(x: U64) -> U64: x + n, &console)
+        console.print_int(2)
+    let moved = pass(Mark(2, &console))
+    let again = moved
+    console.print_int(3)

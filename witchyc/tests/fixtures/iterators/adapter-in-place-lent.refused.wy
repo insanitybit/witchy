@@ -1,0 +1,14 @@
+// Refused: the function given to `map` holds a reference to `values` while the loop's body
+// changes it; written around the source's loop, the function is still in use until the
+// loop ends.
+import console
+import vec
+import iter
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut values: Vec<U64> = Vec.filled(&allocator, 4, 1)?
+    let seen: &Vec<U64> = &values
+    for n in map(0..4, fn(n: U64) -> U64: n + seen.len()):
+        values[0] = n
+    values.close()
+    return Ok(())

@@ -414,6 +414,16 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
     // (docs/design-closure-authority.md). For each type parameter, the types it is given,
     // followed through calls until nothing new is found. A trait's method reached with a
     // given `Self` reaches that type's own method.
+    // Per type, the methods of its impls of each trait, by the impl's trait.
+    let mut methods_of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for f in functions { if let Some((owner, _)) = f.name.split_once('.') { methods_of.entry(owner).or_default().push(&f.name); } }
+    let mut others_of: BTreeMap<&str, Vec<(&str, String)>> = BTreeMap::new();
+    for found in program.impls.all().filter(|found| !found.blanket) {
+        for name in methods_of.get(found.owner.as_str()).into_iter().flatten() {
+            let method = name[found.owner.len() + 1..].split('#').next().unwrap_or_default();
+            if found.method(method) == *name { others_of.entry(found.owner.as_str()).or_default().push((found.trait_name.as_str(), name.to_string())); }
+        }
+    }
     let mut reached = BTreeSet::from([program.main.0]);
     let mut given: BTreeMap<(u32, u32), Vec<Ty>> = BTreeMap::new();
     let mut changed = true;
@@ -434,6 +444,12 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
                 // What the trait's other type parameters (its arguments, its associated types)
                 // are given here, for an impl parameter the implementing type does not fix.
                 let others: Vec<Ty> = (1..f.type_parameters.len() as u32).flat_map(|index| given.get(&(at, index)).cloned().unwrap_or_default()).collect();
+                // What the trait's arguments are given, each position alone: an impl is passed
+                // over only where every type given there is known and none is its argument. A
+                // position given nothing, or a type not yet concrete, may be anything.
+                let inputs = program.impls.inputs(trait_name).unwrap_or(0);
+                let arguments: Vec<Option<Vec<Ty>>> = (1..=inputs as u32).map(|index| given.get(&(at, index)).cloned()
+                    .filter(|all| !all.is_empty() && all.iter().all(|t| types.concrete(*t)))).collect();
                 for t in selves {
                     // The name the type's own impls are filed under, as the call itself is
                     // resolved (impls.rs `select`): a tuple, an array, a slice or a reference
@@ -442,16 +458,32 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
                     // every type that ran for it was reached by no report.)
                     let owner = types.impl_owner(t).map(std::borrow::Cow::into_owned);
                     let owner = owner.as_deref().unwrap_or("#");
-                    // Each of the type's impls of the trait: which one runs is the trait arguments' to say.
+                    // The impl that runs is the one `select` (instances.rs) finds for `Self` and
+                    // the trait's arguments. One whose arguments no type given here fits does not
+                    // run here (until 2026-12-09 each of the type's impls of the trait was
+                    // reached: `fn(U64) -> U64` beside `fn(Bool) -> Bool` reported both).
+                    let fits = |found: &super::impls::Impl| {
+                        let mut solved: Vec<Option<Ty>> = vec![None; found.parameters.len()];
+                        types.unify(found.this, t, super::impls::IMPL, &mut solved).is_ok()
+                            && found.arguments.iter().zip(&arguments).all(|(written, given)| given.as_ref().is_none_or(|given|
+                                given.iter().any(|ty| types.unify(*written, *ty, super::impls::IMPL, &mut solved.clone()).is_ok())))
+                    };
                     if owner != "#" {
+                        // By name, every method of the type's that is called so; but not the
+                        // method of an impl of this trait that does not fit, nor of another trait.
+                        let passed: BTreeSet<String> = program.impls.own(trait_name, owner).iter().filter(|found| !fits(found)).map(|found| found.method(method))
+                            .chain(others_of.get(owner).into_iter().flatten().filter(|(other, _)| *other != trait_name).map(|(_, name)| name.clone())).collect();
                         let (exact, numbered) = (super::methods::name(owner, method), super::methods::numbered(owner, method));
-                        for (_, &target) in by_name.range(exact.as_str()..).take_while(|(name, _)| **name == exact || name.starts_with(&numbered)) { changed |= reached.insert(target); }
+                        for (name, &target) in by_name.range(exact.as_str()..).take_while(|(name, _)| **name == exact || name.starts_with(&numbered)) {
+                            if !passed.contains(*name) { changed |= reached.insert(target); }
+                        }
                     }
                     // The impl's method is generic over the impl's own parameters, and holds what
                     // they are given: `Holder<F>.call` holds what the `F` of this `Holder` holds
                     // (until 2026-12-09 it was reached and given nothing, so a closure behind a
                     // hand-written callable's `Self` was reported by none of what ran it).
                     for found in (if owner == "#" { &[][..] } else { program.impls.own(trait_name, owner) }).iter().chain(program.impls.blankets(trait_name)) {
+                        if !fits(found) { continue; }
                         let Some(&target) = by_name.get(found.method(method).as_str()) else { continue };
                         changed |= reached.insert(target);
                         let mut solved: Vec<Option<Ty>> = vec![None; found.parameters.len()];

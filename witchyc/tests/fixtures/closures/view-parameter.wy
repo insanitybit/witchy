@@ -1,0 +1,92 @@
+// A closure takes what its call is given, by value: a view (a record or an `Option` that
+// holds a reference), a record of numbers, an owner it ends. What the view borrows stays
+// lent while the view lives, as for a function. `map` and `filter` over views, and
+// `filter_owned` over owners, which asks by reference and discards what it does not keep.
+import console
+import vec
+import option
+import iter
+import string
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+type Point:
+    x: U64
+    y: U64
+
+fn value(found: Option<&U64>) -> U64:
+    match found:
+        Some(n):
+            return *n
+        None:
+            return 0
+
+gen fn peeks(items: &Vec<U64>) -> Peek:
+    for i in 0..items.len():
+        yield Peek(items, i)
+
+fn apply<F: fn(Peek) -> U64>(f: F, p: Peek) -> U64:
+    return f(p)
+
+fn make(allocator: &Allocator, i: U64) -> String:
+    match String.new(allocator):
+        Ok(made):
+            let mut t = made
+            for k in 0..i:
+                let _ = t.push_text(allocator, "ab")
+            return t
+        Err(code):
+            unreachable
+
+type Pops:
+    items: Vec<String>
+
+impl Iterator for Pops:
+    type Item = String
+    fn next(self: &mut Pops) -> Option<String>:
+        match self.items.take_last_mut():
+            Ok(item):
+                return Some(item)
+            Err(code):
+                return None
+
+impl Discard for Pops:
+    fn discard(self: Pops):
+        let Pops(items) = self
+        items.discard()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    for i in 0..5:
+        let _ = numbers.push_mut(&allocator, i * 3)
+    let first = fn(o: Option<&U64>) -> U64: value(o)
+    console.print_int(first(Some(numbers.cell(1))))
+    let reach = fn(p: Peek) -> U64: p.at + p.items.len()
+    console.print_int(reach(Peek(&numbers, 3)))
+    console.print_int(apply(reach, Peek(&numbers, 4)))
+    let sum = fn(p: Point) -> U64: p.x + p.y
+    console.print_int(sum(Point(3, 4)))
+    let mut spare: Vec<U64> = Vec.new()
+    let _ = spare.push_mut(&allocator, 4)
+    let count = fn(v: Vec<U64>) -> U64:
+        let n = v.len()
+        v.close()
+        return n
+    console.print_int(count(spare))
+    for p in filter(peeks(&numbers), fn(p: Peek) -> Bool: p.at > 2):
+        console.print_int(p.at)
+    for n in map(peeks(&numbers), fn(p: Peek) -> U64: p.at + p.items.len()):
+        console.print_int(n)
+    let mut made: Vec<String> = Vec.new()
+    for i in 0..4:
+        match made.push_mut(&allocator, make(&allocator, i)):
+            Ok(done):
+                continue
+            Err(back):
+                unreachable
+    for s in filter_owned(Pops(made), fn(s: &String) -> Bool: s.byte_len() > 1):
+        console.print_int(s.byte_len())
+        s.close()
+    numbers.close()

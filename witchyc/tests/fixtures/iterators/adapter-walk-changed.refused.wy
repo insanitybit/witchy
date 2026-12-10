@@ -1,0 +1,18 @@
+// Refused: an adapter over a generator that walks a vector keeps the vector lent for the
+// whole loop, run in place or stepped: the body does not grow it.
+import console
+import vec
+import iter
+
+gen fn each(items: &Vec<U64>) -> &U64:
+    for item in items:
+        yield item
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(filled): Vec<U64> = Vec.filled(&allocator, 3, 5) else Err(code):
+        return
+    let mut numbers = filled
+    for n in filter(each(&numbers), fn(n: &U64) -> Bool: *n > 1):
+        console.print_int(*n)
+        let _ = numbers.push_mut(&allocator, 1)
+    numbers.close()

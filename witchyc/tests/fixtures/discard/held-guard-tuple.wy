@@ -1,0 +1,24 @@
+// A tuple holding a guard whose `discard` is bounded by a call-once
+// trait, around a closure that took over the console: at the scope's end it is taken apart
+// and the guard ended by its own `discard`, once, as the bare guard is. (Its generic
+// `Discard` would take a capability as a type argument.)
+import console
+import vec
+
+type Guard<F>:
+    f: F
+    v: Vec<U64>
+
+impl<F: Any + once fn() -> U64 nosuspend> Discard for Guard<F>:
+    fn discard(self: Guard<F>):
+        let Guard(f, v) = self
+        let k = f.call_once()
+        v.close()
+
+fn noted(console: Console<Write>, n: U64) -> U64:
+    console.print_int(n)
+    return n * 2
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v: Vec<U64> = Vec.new()
+    let held = (Guard(once fn() -> U64: noted(console, 41), v), 1)

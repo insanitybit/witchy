@@ -112,7 +112,7 @@ fn statements(body:&[a::Statement],c:&Catalog)->Result<()>{
     for s in body{match s{
         a::Statement::Bind{value,..}|a::Statement::Open{value,..}|a::Statement::OpenFields{value,..}|a::Statement::Expr(value)|a::Statement::Assert(value)=>reject(value,c)?,
         a::Statement::Assign{target,value,..}=>{reject(target,c)?;reject(value,c)?;},
-        a::Statement::Return(Some(e))=>reject(e,c)?,
+        a::Statement::Return(Some(e), _)=>reject(e,c)?,
         a::Statement::While{condition,invariants,body}=>{reject(condition,c)?;for e in invariants{reject(e,c)?;}statements(body,c)?;},
         a::Statement::If{condition,yes,no}=>{reject(condition,c)?;statements(yes,c)?;statements(no,c)?;},
         a::Statement::Match{value,arms}=>{reject(value,c)?;for arm in arms{statements(&arm.body,c)?;}},

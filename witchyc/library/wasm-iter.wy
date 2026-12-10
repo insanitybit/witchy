@@ -16,3 +16,12 @@ pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + 
     for item in source:
         if keep(item):
             yield item
+
+// The owners `keep` says yes to. It is asked by reference; an item it says no to is
+// discarded there, so the items have `Discard`.
+pub gen fn filter_owned<T: Any + Borrowed + Discard, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(&T) -> Bool nosuspend>(source: I, keep: F) -> T:
+    for item in source:
+        if !keep(&item):
+            item.discard()
+            continue
+        yield item

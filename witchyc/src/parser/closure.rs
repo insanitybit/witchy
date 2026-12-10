@@ -69,6 +69,13 @@ fn by_value(text: &str, name: &str) -> bool {
     all > lent
 }
 
+/// Whether a body (its debug text) names `name` among a call's written type arguments, which
+/// are kept in the name called (`zero<T>`, expression.rs).
+fn in_type_arguments(text: &str, name: &str) -> bool {
+    text.split('"').skip(1).step_by(2).filter(|written| written.ends_with('>') && written.contains('<'))
+        .any(|written| written.split_once('<').is_some_and(|(_, list)| list.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '@')).any(|word| word == name)))
+}
+
 /// The type parameters a closure's record and impl are written with: `<T, U>` after the
 /// record's name, and `<T: Any + Discard, U>` after `impl`. Empty for a closure that names none.
 struct Generic { applied: String, declared: String, names: Vec<String> }
@@ -87,7 +94,7 @@ impl Parser {
         let bounds = |name: &str| self.generic_bounds.iter().rev().find(|(n, _, _)| n == name).map(|(_, any, traits)| (*any, traits.as_slice())).unwrap_or((false, &[]));
         let mut named: Vec<bool> = in_scope.iter().map(|name| {
             let as_type = format!("Named({name:?}, [])");
-            shown.contains(&as_type) || body.contains(&as_type) || (body.contains(&format!("Name({name:?})")) && !variable(name)) || inner.iter().any(|names| names.contains(name))
+            shown.contains(&as_type) || body.contains(&as_type) || in_type_arguments(body, name) || (body.contains(&format!("Name({name:?})")) && !variable(name)) || inner.iter().any(|names| names.contains(name))
         }).collect();
         // A bound of one it names may name another: `X: Extract<C>`.
         loop {
@@ -237,6 +244,34 @@ impl Parser {
         Ok(names)
     }
 
+    /// A closure's `impl Discard`: the record taken apart, and each owner it took over given up,
+    /// as its call trait's own `discard` does (`once_closure`). With it a closure is a
+    /// `T: Discard` like any other value, so what holds one (an adapter over an owning
+    /// sequence) is discarded whole.
+    fn closure_discard(&mut self, record: &str, generic: &Generic, at: &std::ops::Range<usize>, fields: &[&str], owned: &[(String, Type)]) -> Result<Declaration, Diagnostic> {
+        let this = format!("WitchyClosure{}", generic.applied);
+        let mut text = format!("impl{} Discard for {this}:\n    fn discard(self: {this}):\n", generic.declared);
+        if fields.is_empty() { text.push_str("        return\n"); } else { text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.join(", "))); }
+        let module = self.module();
+        let mut tokens = super::lex_written(&text)?;
+        for token in &mut tokens {
+            token.span = at.clone();
+            if let Kind::Name(name) = &mut token.kind && name == "WitchyClosure" { *name = record.to_string(); }
+        }
+        let mut implementation = Parser::written(tokens, &self.modules).declaration()?;
+        if let Declaration::Impl { methods, .. } = &mut implementation {
+            for (method, _) in methods.iter_mut() {
+                method.module = module;
+                for (name, ty) in owned {
+                    if capability(ty) { continue; }
+                    let receiver = Expr { kind: Expression::Name(name.clone()), span: at.clone() };
+                    let callee = Expr { kind: Expression::Field(Box::new(receiver), crate::ast::GIVE_UP.into()), span: at.clone() };
+                    method.body.push(Statement::Dispose { name: name.clone(), call: Expr { kind: Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
+                }
+            }
+        }
+        Ok(implementation)
+    }
     /// A closure, after the `fn` that starts it.
     pub(super) fn closure(&mut self, at: std::ops::Range<usize>, once: bool) -> Result<Expression, Diagnostic> {
         self.expect(Kind::Symbol("("))?;
@@ -268,13 +303,12 @@ impl Parser {
                 None => self.inferred(&body, &parameters).ok_or_else(|| refuse(&at, "this closure's result type is not evident from its body (a parameter, a captured variable, a comparison or a decimal number): state it, `fn(n: U64) -> U64: ...`".into()))?,
             },
         };
-        // Work that takes over what it needs and is run once may give back any value that
-        // holds no reference (a task's typed result: library/wasm-task-group.wy); whether this
-        // closure is such work is known once its captures are (`wide`, below).
+        // A closure gives any value that holds no reference; the checker asks the same of the
+        // call trait's result (`a callable ... its result holds no reference`).
         let wide = !(scalar(&result) || result == Type::Unit);
         let lends = { let shown = format!("{result:?}"); shown.contains("Borrow") || shown.contains("Slice") };
-        if !parameters.iter().all(|(_, t)| scalar(t) || matches!(t, Type::Borrow { .. })) || (wide && lends) {
-            return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version".into()));
+        if wide && lends {
+            return Err(refuse(&at, "a closure gives back no reference, nor a value that holds one: give a value that holds none, and take what the reference points at as a parameter".into()));
         }
         // What the body names of the enclosing function's variables, latest binding first.
         let text = match &block { Some(statements) => format!("{statements:?}"), None => format!("{body:?}") };
@@ -307,9 +341,6 @@ impl Parser {
             }
         }
         let record = format!("Closure#{}", at.start);
-        if wide && owned.is_empty() && !once {
-            return Err(refuse(&at, "a closure takes and gives numbers or Bools in this first version; work run once, which takes over what it names by value, may give back any value that holds no reference".into()));
-        }
         let generic = {
             let types: Vec<&Type> = captures.iter().chain(&held).chain(&owned).chain(&parameters).map(|(_, t)| t).chain([&result]).collect();
             self.closure_generics_of(&types, &text)
@@ -352,7 +383,7 @@ impl Parser {
                     for statement in &mut statements { through_self_in(statement, &names); }
                     method.body.pop();
                     method.body.extend(statements);
-                } else if let Some(Statement::Return(Some(value))) = method.body.last_mut() {
+                } else if let Some(Statement::Return(Some(value), _)) = method.body.last_mut() {
                     let mut body = body.clone();
                     through_self(&mut body, &names);
                     *value = body;
@@ -361,6 +392,9 @@ impl Parser {
         }
         self.extra.push(declaration);
         self.extra.push(implementation);
+        // It holds nothing that needs ending: its `Discard` does nothing.
+        let discard = self.closure_discard(&record, &generic, &at, &[], &[])?;
+        self.extra.push(discard);
         let name = |n: &String| Expr { kind: Expression::Name(n.clone()), span: at.clone() };
         let values = if captures.is_empty() && held.is_empty() { vec![Expr { kind: Expression::Bool(false), span: at.clone() }] }
             else { captures.iter().map(|(n, _)| name(n))
@@ -441,12 +475,15 @@ impl Parser {
                 if method.name != "call_once" { continue; }
                 match &block {
                     Some(statements) => { method.body.pop(); method.body.extend(statements.iter().cloned()); }
-                    None => if let Some(Statement::Return(Some(value))) = method.body.last_mut() { *value = body.clone(); },
+                    None => if let Some(Statement::Return(Some(value), _)) = method.body.last_mut() { *value = body.clone(); },
                 }
             }
         }
         self.extra.push(declaration);
         self.extra.push(implementation);
+        let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+        let discard = self.closure_discard(&record, &generic, &at, &names, &owned)?;
+        self.extra.push(discard);
         let name = |n: &String| Expr { kind: Expression::Name(n.clone()), span: at.clone() };
         let values = if empty { vec![Expr { kind: Expression::Bool(false), span: at.clone() }] } else { captures.iter().map(|(n, _)| name(n))
             .chain(held.iter().chain(&owned).map(|(n, _)| Expr { kind: Expression::Unary("move", Box::new(name(n))), span: at.clone() })).collect() };
@@ -504,7 +541,7 @@ pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<us
     fn walk(statements: &[Statement], records: &mut Vec<String>, other: &mut bool) {
         for statement in statements {
             match statement {
-                Statement::Return(Some(value)) => match &value.kind {
+                Statement::Return(Some(value), _) => match &value.kind {
                     Expression::Call(callee, _) if matches!(&callee.kind, Expression::Name(n) if n.starts_with("Closure#")) => {
                         let Expression::Name(n) = &callee.kind else { unreachable!() };
                         if !records.contains(n) { records.push(n.clone()); }
@@ -620,6 +657,9 @@ impl Parser {
     fn copied_record(&self, ty: &Type, depth: usize) -> bool {
         let Type::Named(name, arguments) = ty else { return false };
         if !arguments.is_empty() || depth > 8 { return false; }
+        // One with a `discard` of its own may be an owner (semantic_types.rs, `properties`):
+        // taken over where the body uses it by value, as an owner is.
+        if self.results.contains_key(&format!("{}{name}", super::expression::DISCARDS)) { return false; }
         self.record_fields.get(name).is_some_and(|fields| !fields.is_empty() && fields.iter().all(|field|
             scalar(field) || matches!(field, Type::Borrow { mutable: false, .. }) || self.copied_record(field, depth + 1)))
     }
@@ -662,7 +702,7 @@ fn through_self(e: &mut Expr, names: &[String]) {
 fn through_self_in(statement: &mut Statement, names: &[String]) {
     let all = |statements: &mut Vec<Statement>| for s in statements { through_self_in(s, names); };
     match statement {
-        Statement::Expr(e) | Statement::Assert(e) | Statement::Return(Some(e)) => through_self(e, names),
+        Statement::Expr(e) | Statement::Assert(e) | Statement::Return(Some(e), _) => through_self(e, names),
         Statement::Bind { value, .. } | Statement::Open { value, .. } | Statement::OpenFields { value, .. } => through_self(value, names),
         Statement::Assign { target, value, .. } => { through_self(target, names); through_self(value, names); }
         Statement::Guard { value, failure, .. } => { through_self(value, names); all(&mut failure.body); }

@@ -1,0 +1,15 @@
+// Refused: a view a closure will be given keeps what it borrows lent.
+import console
+import vec
+
+type Peek:
+    items: &Vec<U64>
+    at: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 4)
+    let reach = fn(p: Peek) -> U64: p.at + p.items.len()
+    let p = Peek(&numbers, 3)
+    numbers.close()
+    console.print_int(reach(p))

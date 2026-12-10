@@ -1,0 +1,29 @@
+// A sum with an owner in one variant and a shared reference in another, at its scope's end:
+// matched, the owner discarded, the reference ended by doing nothing.
+import console
+import vec
+
+type Counted:
+    n: U64
+    log: &Console<Write>
+
+impl Discard for Counted:
+    fn discard(self: Counted):
+        let Counted(n, log) = self
+        log.print_int(n)
+
+fn pick(flag: Bool, items: &Vec<U64>, console: &Console<Write>) -> Result<Counted, &Vec<U64>>:
+    if flag:
+        return Ok(Counted(7, console))
+    return Err(items)
+
+fn use(numbers: &Vec<U64>, console: &Console<Write>):
+    let a = pick(true, numbers, console)
+    let b = pick(false, numbers, console)
+    console.print_int(1)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 3)
+    use(&numbers, &console)
+    numbers.close()

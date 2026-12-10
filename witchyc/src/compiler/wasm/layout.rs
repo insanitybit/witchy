@@ -106,12 +106,16 @@ impl Layouts {
         (entry.element, entry.stride, entry.alignment) = (element, stride, alignment);
         Ok(())
     }
+    /// A type that is moved and never ended by doing nothing, though no field of it is: its
+    /// own `discard` makes it so (semantic_types.rs, `properties`).
+    fn owner_by_discard(&self, ty: Ty) -> bool { self.traits.get(&ty).is_some_and(|p| !p.copy && !p.implicit_discard) }
     pub fn supported_linear(&self, ty: Ty) -> bool {
         match ty {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
             Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Write) | crate::compiler::host::Host::Task | crate::compiler::host::Host::P384Key) => true,
-            Ty::Aggregate(_) => self.owner_field(ty).is_some(),
-            Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)),
+            // One with a `discard` of its own is an owner whatever it holds, numbers alone too.
+            Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty),
+            Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)) || self.owner_by_discard(ty),
             _ => false,
         }
     }

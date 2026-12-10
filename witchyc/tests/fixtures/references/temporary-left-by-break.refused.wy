@@ -1,0 +1,18 @@
+// Refused: a bare `break` leaves while an owner with no name (the `Vec` the `match` reads)
+// is still held; the refusal is at the `break`.
+import console
+import vec
+
+fn filled(allocator: &Allocator) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.push_mut(allocator, 4)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for i in 0..3:
+        match filled(&allocator).at(0):
+            Ok(n):
+                console.print_int(*n)
+                break
+            Err(e):
+                continue

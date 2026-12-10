@@ -275,6 +275,7 @@ fn check_bodies(
                 others: &others,
                 inline_generators: &program.inline_generators,
                 inlining: Vec::new(),
+                adapting: false,
                 definition: sig.definition,
                 module: f.module,
                 derived: program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module == f.module
@@ -363,6 +364,8 @@ fn check_bodies(
                 opening: None,
                 fresh_for: None,
                 static_selves: BTreeMap::new(),
+                type_arguments: BTreeMap::new(),
+                temporary_lends: BTreeMap::new(),
                 opened: false,
                 for_reach: BTreeSet::new(),
                 for_outer: None,

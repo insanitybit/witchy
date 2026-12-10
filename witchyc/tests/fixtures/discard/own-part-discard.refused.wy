@@ -1,0 +1,28 @@
+// Refused: the same where the part's method is named `discard` and is not `Discard`'s.
+import console
+import vec
+
+type Inner:
+    seen: &Vec<U64>
+    out: &Console<Write>
+
+impl Inner:
+    fn discard(self: Inner):
+        let Inner(seen, out) = self
+        out.print_int(seen.len() + 1000)
+
+type Outer:
+    inner: Inner
+    cap: Clock
+
+impl Discard for Outer:
+    fn discard(self: Outer):
+        let Outer(inner, cap) = self
+        inner.discard()
+
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 4)
+    let a = Outer(Inner(&numbers, &console), clock)
+    numbers.close()
+    console.print_int(7)

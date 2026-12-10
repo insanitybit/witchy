@@ -1,0 +1,1 @@
+give the parameter a type parameter of its own, `f: F` with `F: Borrowed + fn(U64) -> U64`, and pass the closure itself

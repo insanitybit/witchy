@@ -1,0 +1,24 @@
+// Refused: the items are `Node<G>`, and the function given takes a `U64`. (This said
+// nothing fixed `R`.)
+import console
+import graph
+import option
+import iter
+fn pick<G: Brand>(nodes: &Nodes<G>, home: Node<G>, table: &Distances<G>) -> U64:
+    let mut sum: U64 = 0
+    for k in map(nodes.neighbors(home), fn(n: U64) -> U64: n):
+        sum += k
+    return sum
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Graph = Graph.new(&allocator, 3) else Err(code):
+        return
+    let mut roads = made
+    let _ = roads.connect(&allocator, 0, 1)
+    let _ = roads.connect(&allocator, 0, 2)
+    brand roads.nodes() as nodes:
+        if let Some(home) = nodes.first():
+            let Ok(table) = nodes.distances(&allocator, 7) else Err(code):
+                return
+            console.print_int(pick(&nodes, home, &table))
+            table.close()
+    roads.close()

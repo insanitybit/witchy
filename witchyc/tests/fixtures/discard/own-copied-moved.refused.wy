@@ -1,0 +1,16 @@
+// Refused: a type with a `discard` of its own is moved, though it holds only a number and a
+// reference: a copy would be ended twice.
+import console
+type Mark:
+    id: U64
+    out: &Console<Write>
+
+impl Discard for Mark:
+    fn discard(self: Mark):
+        let Mark(id, out) = self
+        out.print_int(900 + id)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mark = Mark(1, &console)
+    let copy = mark
+    console.print_int(mark.id)

@@ -1,0 +1,1 @@
+`Scale` does not implement `fn(Bool) -> Bool`

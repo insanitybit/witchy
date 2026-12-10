@@ -1,0 +1,6 @@
+// Refused: the function has no type parameters.
+fn one() -> U64:
+    return 1
+
+fn main(console: Console<Write>):
+    console.print_int(one<U64>())

@@ -99,7 +99,7 @@ mod key_law;
 mod early_exit;
 mod nested_patterns;
 mod iteration;
-mod inline_generator;
+pub(crate) mod inline_generator;
 mod lending;
 mod check;
 mod files;

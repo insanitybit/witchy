@@ -1,0 +1,26 @@
+// Refused: `a` may hold the owner, whose `discard` its scope's end runs, or a reference to
+// `numbers`: it keeps `numbers` lent to that end.
+import console
+import vec
+
+type Counted:
+    n: U64
+    log: &Console<Write>
+
+impl Discard for Counted:
+    fn discard(self: Counted):
+        let Counted(n, log) = self
+        log.print_int(n)
+
+fn pick(flag: Bool, items: &Vec<U64>, console: &Console<Write>) -> Result<Counted, &Vec<U64>>:
+    if flag:
+        return Ok(Counted(7, console))
+    return Err(items)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 3)
+    let a = pick(true, &numbers, &console)
+    let b = pick(false, &numbers, &console)
+    console.print_int(1)
+    numbers.close()

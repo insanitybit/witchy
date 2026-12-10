@@ -72,7 +72,14 @@ impl once fn() -> U64 for Job:
 - As the trait of an impl it makes a program's own type callable (`closures/call-bound.wy`,
   `callable-record.wy`) or work to run once (`closures/once-impl.wy`): the impl has the
   methods above, and for `once fn()` with no arguments `start_task(self: Self)` too, which
-  is what a task runs. A type has one call trait: two would each give it a `call`.
+  is what a task runs. A type may have several call impls (`fn(U64) -> U64` beside
+  `fn(Bool) -> Bool`, `fn(U64, U64) -> U64` and `fn() -> Bool`): a call picks the impl by
+  how many arguments it is given and their types, a bare number taking the type's only
+  impl for that many arguments and else being a U64, and the result is what that impl
+  gives. Two impls that take the same arguments and give different types leave the result
+  to where it is used (`let x: U64 = scale(1)`). Each bound (`F: fn(U64) -> U64`) asks for
+  its own impl; `wasm-caps` and the effect rules follow the impl chosen
+  (`closures/call-impls*.wy`).
 - `nosuspend` after either, in a bound or a parameter's type, says the type parameter's
   methods never pause, as it does after any bound (`F: fn(&mut T) -> R nosuspend`, `work:
   once fn() -> U64 nosuspend`; `closures/spelling-effects.wy`,
@@ -156,9 +163,31 @@ A closure's body is the value it returns. One that lends an owner with no name
 (`fn() -> U64: fill(lent, 3).len() + 2`) works the value out first and disposes of the
 owner before it returns, as a `return` in a function does
 ([wasm-references.md](wasm-references.md#borrowing-a-value-that-has-no-name);
-`borrowed/temporary-leaves.wy`). A closure has no `Discard` yet: one that took over an
-owner is run once (`once fn`), and a record that holds a closure is not ended by a
-`discard` bounded `F: Discard` (`discard/own-unmet.refused.wy`).
+`borrowed/temporary-leaves.wy`).
+
+A closure literal takes what its call is given, by value: numbers, `&` references, a view
+(a record or an `Option` that holds a reference, `fn(o: Option<&U64>) -> U64: ...`), a
+record of numbers, an owner it ends. A view keeps what it borrows lent while it lives, as
+one given to a function does; the closure gives none back, its result being a number, a
+Bool or `()` (`closures/view-parameter.wy`, `view-parameter-lent.refused.wy`,
+`view-result.refused.wy`). A function type written as a parameter's type (`f: fn(U64) ->
+U64`) still takes and gives numbers and Bools; a view goes through a bound (`F: fn(Peek)
+-> U64`).
+
+A closure has `Discard`. One that took over an owner gives it up exactly once: where it is
+run, where `discard()` is called on it, or where its scope ends, alone or held in a tuple,
+an `Option` or an adapter that is dropped half stepped; that disposal reads what the owner
+borrows, which stays lent until then. One that holds nothing to end is copied and its
+`discard` does nothing. So a closure meets a `T: Discard` bound: `map(owning, f)` is given
+to `I: Any + Iterator + Discard` code, and a `Guard<F>` whose `discard` is bounded `F:
+Discard` is ended by it (`closures/discard-counts.wy`, `discard-*.refused.wy`,
+`discard/own-closure.wy`).
+
+A closure that captured a callable lent to its maker (`g: &fn(U64) -> U64`) holds a
+reference, so it is not lent on as `&fn(...)`, which would be a reference to a value that
+holds one; it is given by value to a parameter of a type parameter of its own, `f: F` with
+`F: Borrowed + fn(U64) -> U64`, and the refusal says so
+(`closures/lent-view-closure.wy`, `lent-view-closure.refused.wy`).
 
 ## Closures in generic functions
 

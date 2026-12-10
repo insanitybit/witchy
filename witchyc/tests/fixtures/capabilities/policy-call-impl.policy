@@ -1,0 +1,4 @@
+# What policy-call-impl.wy may use: the imported file may do nothing unchecked.
+<standard>/: *
+parts/call_two.wy: nothing ; no unchecked
+policy-call-impl.wy: Console<Write> ; no unchecked

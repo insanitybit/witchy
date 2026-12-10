@@ -1,0 +1,8 @@
+// Refused: an owner is a type argument only of an `Any` parameter, written or inferred.
+import vec
+
+fn count<T>() -> U64:
+    return 0
+
+fn main(console: Console<Write>):
+    console.print_int(count<Vec<U64>>())

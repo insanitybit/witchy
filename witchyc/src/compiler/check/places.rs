@@ -53,7 +53,7 @@ impl Checker<'_> {
             if unique != 0 || (write && shared != 0) {
                 if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }
                 let held = self.kept(root);
-                return Err(error(if held { "this value is lent: a reference into it is still in use" } else { "root access conflicts with an active call-argument loan" }));
+                return Err(error(if held { format!("this value is lent: a reference into it is still in use{}", self.lent_to_disposal(root)) } else { "root access conflicts with an active call-argument loan".into() }));
             }
         }
         Ok(())
@@ -162,6 +162,7 @@ impl Checker<'_> {
                     let name = format!("?temporary{}", local.id);
                     self.scope.insert(name.clone(), local);
                     self.temporaries.push(name);
+                    self.temporary_lends.insert(local.id, self.carried[mark.min(self.carried.len())..].to_vec());
                     // An owner that borrows is disposed of where its statement ends, after any
                     // block the statement holds has run, and the disposal reads what it
                     // borrows: that stays lent while the temporary is held.

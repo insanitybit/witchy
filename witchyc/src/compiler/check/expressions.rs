@@ -19,6 +19,13 @@ impl Checker<'_> {
             return Ok(value);
         }
         self.count()?;
+        if let Some((call, name, types)) = self.typed_call(expr)? {
+            const NOT_A_FUNCTION: &str = "type arguments are written at a call of a function or method that has type parameters (`zero<U64>()`, `value.map<Bool>(f)`): a record or a variant takes its type from where it is used (`let pair: Pair<U64> = Pair(1, 2)`)";
+            if matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if !self.scope.contains_key(n) && (self.layouts.has_record(n) || self.layouts.is_variant(n)))) { return Err(error(NOT_A_FUNCTION)); }
+            let (value, taken) = self.with_types(&expr.span, name, types, |this| this.expr_inner(&call, expected))?;
+            if !taken { return Err(error(NOT_A_FUNCTION)); }
+            return Ok(value);
+        }
         if expected.is_none_or(|ty| matches!(ty, Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) } if self.layouts.is_str(id)))
             && let a::Expression::Call(callee, args) = &expr.kind
             && matches!(&callee.kind, a::Expression::Name(name) if name == "Text")

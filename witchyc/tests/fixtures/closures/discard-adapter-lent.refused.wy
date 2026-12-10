@@ -1,0 +1,83 @@
+// Refused: an adapter over an owning sequence is disposed of at its scope's end, with the
+// closure it holds: what the sequence borrows stays lent until then.
+import console
+import vec
+import iter
+import shared
+
+fn bump(n: &mut U64, by: U64) -> U64:
+    *n = *n + by
+    return *n
+
+// An owner that counts each time it is discarded: 100 a time.
+type Loud:
+    id: U64
+    count: &Shared<U64>
+    keep: Vec<U64>
+
+fn loud(id: U64, count: &Shared<U64>) -> Loud:
+    return Loud(id, count, Vec.new())
+
+impl Discard for Loud:
+    fn discard(self: Loud):
+        let Loud(id, count, keep) = self
+        let _ = count.update(fn(n: &mut U64) -> U64: bump(n, 100))
+        keep.discard()
+
+fn spend(a: Loud) -> U64:
+    let n = a.id
+    a.discard()
+    return n
+
+// An owning sequence that counts its own disposal: 1 a time.
+type Drain:
+    left: U64
+    count: &Shared<U64>
+    keep: Vec<U64>
+
+impl Iterator for Drain:
+    type Item = U64
+    fn next(self: &mut Drain) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left = self.left - 1
+        return Some(self.left)
+
+impl Discard for Drain:
+    fn discard(self: Drain):
+        let Drain(left, count, keep) = self
+        let _ = count.update(fn(n: &mut U64) -> U64: bump(n, 1))
+        keep.discard()
+
+fn wrap<T: Any + Borrowed>(value: T) -> Option<T>:
+    return Some(value)
+
+fn give<I: Any + Borrowed + Discard>(source: I):
+    source.discard()
+
+fn step_once<I: Any + Borrowed + Iterator<Item = U64> + Discard>(source: I) -> U64:
+    let mut it = source
+    let mut got = 0
+    match it.next():
+        Some(n):
+            got = n
+        None:
+            got = 77
+    it.discard()
+    return got
+
+fn seen(console: &Console<Write>, count: &Shared<U64>):
+    match count.update(fn(n: &mut U64) -> U64: bump(n, 0)):
+        Ok(now):
+            console.print_int(now)
+        Err(why):
+            console.print_int(999999)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(cell): Shared<U64> = Shared.new(&allocator, 0) else Err(back):
+        return
+    let count: &Shared<U64> = &cell
+    let by: U64 = 2
+    let keep: Vec<U64> = Vec.new()
+    let mut stepped = map(Drain(3, count, keep), fn(n: U64) -> U64: n * by)
+    console.print_int(cell.into_inner())

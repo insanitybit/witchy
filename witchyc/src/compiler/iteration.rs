@@ -52,7 +52,7 @@ pub(super) fn counted_in(body: &mut [a::Statement], slice: &str, counter: &str, 
 fn visit_counted(body: &mut [a::Statement], slice: &str, mark: &mut dyn FnMut(&mut a::Expr) -> bool) {
     for statement in body {
         match statement {
-            a::Statement::Expr(e) | a::Statement::Assert(e) | a::Statement::Return(Some(e)) => e.visit_mut(mark),
+            a::Statement::Expr(e) | a::Statement::Assert(e) | a::Statement::Return(Some(e), _) => e.visit_mut(mark),
             a::Statement::Bind { value, .. } | a::Statement::Open { value, .. } | a::Statement::OpenFields { value, .. } => value.visit_mut(mark),
             // A write through the same slice (`s[j] = s[j] + 1`) is a `&mut` slice: its reads keep
             // their test and their ordinary order with the target's loan (regression of

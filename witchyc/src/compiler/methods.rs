@@ -394,7 +394,11 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), given.clone()))).collect::<BTreeMap<_, _>>();
                     matches_trait(&Header { declared, names }, &methods, &span)?;
                     if !declared.generics.is_empty() {
-                        number = Some(program.implements.iter().filter(|i| i.trait_name == *trait_name && i.target.starts_with('#') == blanket && (blanket || i.target == *owner)).count() as u32);
+                        // The call traits (`fn(A) -> R`, one for each number of arguments) all give
+                        // `call`, and the call-once traits `call_once`: one count for the type's
+                        // impls of any of them, so each method has a name of its own.
+                        let same = |other: &str| other == trait_name || (call_bound(trait_name) && call_bound(other)) || (once_bound(trait_name) && once_bound(other));
+                        number = Some(program.implements.iter().filter(|i| same(&i.trait_name) && i.target.starts_with('#') == blanket && (blanket || i.target == *owner)).count() as u32);
                     }
                     let bare_name = |name: &str| name.split('@').next().unwrap_or(name).to_string();
                     let header = if trait_arguments.is_empty() { format!("impl {} for {}", bare_name(trait_name), target.render()) }
@@ -470,6 +474,11 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         std::collections::btree_map::Entry::Vacant(free) => { free.insert(implements.clone()); }
                         std::collections::btree_map::Entry::Occupied(taken) => match (taken.get(), &implements) {
                             (Some(first), Some(trait_name)) if first == trait_name && number.is_some() => {}
+                            // `fn(U64) -> U64` beside `fn(U64, U64) -> U64`: two call traits.
+                            (Some(first), Some(trait_name)) if (call_bound(first) && call_bound(trait_name)) || (once_bound(first) && once_bound(trait_name)) => {}
+                            // A closure's `Discard` beside its call-once trait's own `discard`:
+                            // the compiler wrote both, and they do the same.
+                            (Some(first), Some(trait_name)) if owner.starts_with("Closure#") && once_bound(first) && trait_name.split('@').next() == Some("Discard") => {}
                             // The same trait twice, with no type arguments to tell the impls apart.
                             (Some(first), Some(trait_name)) if first == trait_name => {
                                 let earlier = program.implements.iter().find(|i| i.trait_name == *trait_name && (if blanket { i.target.starts_with('#') } else { i.target == *owner })).map_or(0, |i| i.at);
@@ -483,6 +492,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // (its associated types, added after them, have none); the method's flags
                     // stay beside its own parameters.
                     method.nosuspend = generics.iter().enumerate().map(|(index, _)| nosuspend.get(index).copied().unwrap_or(false)).chain(method.nosuspend).collect();
+                    method.inherited = generics.len();
                     method.generics = generics.iter().cloned().chain(method.generics).collect();
                     method.any = any.iter().copied().chain(method.any).collect();
                     method.bounds = bounds.iter().cloned().chain(method.bounds).collect();

@@ -92,7 +92,7 @@ impl Flattener {
     fn set(&self, target: Expr, value: Expr) -> Statement { Statement::Assign { target, operation: "=", value } }
     /// Go to `state` on the dispatcher's next turn.
     fn jump(&self, state: u64) -> Vec<Statement> {
-        vec![self.set(self.name(STATE), self.expr(Expression::Integer(state))), Statement::Continue]
+        vec![self.set(self.name(STATE), self.expr(Expression::Integer(state))), Statement::Continue(0..0)]
     }
     /// The type a local's value shows, as an ordinary `let` would take it: a whole number is a
     /// U64, a decimal an F64, a comparison a Bool, a name its own type, and arithmetic the type
@@ -132,7 +132,7 @@ impl Flattener {
         }
     }
     fn finish(&self) -> Vec<Statement> {
-        vec![self.set(self.field("state"), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")))]
+        vec![self.set(self.field("state"), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")), 0..0)]
     }
     fn save(&self) -> Vec<Statement> {
         self.locals.iter().map(|(name, _)| self.set(self.field(name), self.name(name))).collect()
@@ -210,7 +210,7 @@ impl Flattener {
         let mut body = vec![Statement::Bind { mutable: false, name: VALUE.into(), ty: Some(self.element.clone()), value, proof: None }];
         body.extend(self.save());
         body.push(self.set(self.field("state"), self.expr(Expression::Integer(next))));
-        body.push(Statement::Return(Some(self.expr(Expression::Call(Box::new(self.name("Some")), vec![self.name(VALUE)])))));
+        body.push(Statement::Return(Some(self.expr(Expression::Call(Box::new(self.name("Some")), vec![self.name(VALUE)]))), 0..0));
         body
     }
     /// A `match` arm whose body yields: its statements before the first cut, and a leading
@@ -342,11 +342,11 @@ impl Flattener {
         Ok(match statement {
             // One of the record's locals (`collect`): its binding is an assignment.
             Statement::Bind { name, value, .. } if !scoped => vec![self.set(self.name(&name), value)],
-            Statement::Return(None) => self.finish(),
-            Statement::Return(Some(value)) => return Err(refuse(&value.span, "a `gen fn` ends with `return` and no value; it hands out values with `yield`")),
+            Statement::Return(None, _) => self.finish(),
+            Statement::Return(Some(value), _) => return Err(refuse(&value.span, "a `gen fn` ends with `return` and no value; it hands out values with `yield`")),
             // Not inside a loop of its own: these leave a loop that was cut into states.
-            Statement::Break => match exits { Some((after, _)) => self.jump(after), None => return Err(refuse(&self.span, "`break` outside a loop")) },
-            Statement::Continue => match exits { Some((_, head)) => self.jump(head), None => return Err(refuse(&self.span, "`continue` outside a loop")) },
+            Statement::Break(_) => match exits { Some((after, _)) => self.jump(after), None => return Err(refuse(&self.span, "`break` outside a loop")) },
+            Statement::Continue(_) => match exits { Some((_, head)) => self.jump(head), None => return Err(refuse(&self.span, "`continue` outside a loop")) },
             Statement::If { condition, yes, no } => {
                 let mut kept = Vec::new();
                 for s in yes { kept.extend(self.plain(s, exits, true)?); }
@@ -405,8 +405,8 @@ impl Flattener {
     /// a `return` still ends the generator.
     fn inner(&mut self, statement: Statement) -> Result<Vec<Statement>, Diagnostic> {
         Ok(match statement {
-            Statement::Return(None) => self.finish(),
-            Statement::Return(Some(value)) => return Err(refuse(&value.span, "a `gen fn` ends with `return` and no value; it hands out values with `yield`")),
+            Statement::Return(None, _) => self.finish(),
+            Statement::Return(Some(value), _) => return Err(refuse(&value.span, "a `gen fn` ends with `return` and no value; it hands out values with `yield`")),
             Statement::If { condition, yes, no } => {
                 let mut y = Vec::new(); for s in yes { y.extend(self.inner(s)?); }
                 let mut n = Vec::new(); for s in no { n.extend(self.inner(s)?); }
@@ -458,7 +458,7 @@ impl Flattener {
 fn returns(statement: &Statement) -> bool {
     let any = |body: &[Statement]| body.iter().any(returns);
     match statement {
-        Statement::Return(_) => true,
+        Statement::Return(_, _) => true,
         Statement::If { yes, no, .. } => any(yes) || any(no),
         Statement::While { body, .. } | Statement::For { body, .. } | Statement::Using { body, .. } | Statement::Block(body) => any(body),
         Statement::Match { arms, .. } => arms.iter().any(|arm| any(&arm.body)),
@@ -511,10 +511,10 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
                 found.extend(containers(body, span, generators, sources)?);
                 let arms = if stepped { vec![
                     MatchArm { variant: "Some".into(), binding: Some(binding), body: found, nested: None, open: Vec::new() },
-                    MatchArm { variant: "None".into(), binding: None, body: vec![Statement::Break], nested: None, open: Vec::new() },
+                    MatchArm { variant: "None".into(), binding: None, body: vec![Statement::Break(0..0)], nested: None, open: Vec::new() },
                 ] } else { vec![
                     MatchArm { variant: "Ok".into(), binding: Some(binding), body: found, nested: None, open: Vec::new() },
-                    MatchArm { variant: "Err".into(), binding: Some(format!("gen#code{}", start.span.start)), body: vec![Statement::Break], nested: None, open: Vec::new() },
+                    MatchArm { variant: "Err".into(), binding: Some(format!("gen#code{}", start.span.start)), body: vec![Statement::Break(0..0)], nested: None, open: Vec::new() },
                 ] };
                 if !stepped { out.push(Statement::Bind { mutable: true, name: at, ty: Some(u64), value: e(Expression::Integer(0)), proof: None }); }
                 Statement::While { condition: e(Expression::Bool(true)), invariants: Vec::new(), body: vec![Statement::Match { value: call, arms }] }
@@ -663,7 +663,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         else if owned.is_empty() { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], past: vec!["self".into()], implied: true, span: span.clone() }] }
         else { Vec::new() };
     let next = Function {
-        name: "next".into(), generics: Vec::new(), any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
+        name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
         parameters: vec![("self".into(), Type::Borrow { mutable: true, inner: Box::new(this.clone()) })],
         result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), borrows, projections: Vec::new(),
@@ -678,7 +678,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let build = flat.expr(Expression::Call(Box::new(flat.name(&record)), values));
     let field_names = fields_names(&f.parameters, &flat.locals);
     let (generics, any, bounds, nosuspend) = (f.generics.clone(), f.any.clone(), f.bounds.clone(), f.nosuspend.clone());
-    let constructor = Function { body: vec![Statement::Return(Some(build))], result: this.clone(), ..f };
+    let constructor = Function { body: vec![Statement::Return(Some(build), 0..0)], result: this.clone(), ..f };
     let declaration = Declaration::Record { name: record.clone(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: 0..0 };
     // `finish(self)`: the generator, done with or not, hands back the owner it was given.
     let mut impls = vec![Declaration::Impl { generics: generics.clone(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some("Iterator".into()), trait_arguments: Vec::new(), target: this.clone(),
@@ -710,7 +710,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
             name: "finish".into(), parameters: vec![("self".into(), this.clone())], result,
             body: vec![
                 Statement::Open { record: record.clone(), names, value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) },
-                Statement::Return(Some(value)),
+                Statement::Return(Some(value), 0..0),
             ],
             defaults: vec![None], borrows: Vec::new(),
             ..next

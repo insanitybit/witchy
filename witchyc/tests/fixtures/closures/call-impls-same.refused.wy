@@ -1,0 +1,14 @@
+// Refused: the same call trait with the same arguments twice.
+type Scale:
+    by: U64
+
+impl fn(U64, U64) -> U64 for Scale:
+    fn call(self: &Scale, a: U64, b: U64) -> U64:
+        return a + b
+
+impl fn(U64, U64) -> U64 for Scale:
+    fn call(self: &Scale, a: U64, b: U64) -> U64:
+        return a * b
+
+fn main(console: Console<Write>):
+    console.print_int(Scale(1)(2, 3))

@@ -1,0 +1,11 @@
+// Refused by the policy beside it: the call impl that takes a U64 is chosen, through a bound,
+// and it reads text with no check in a file the policy forbids it.
+import console
+import "parts/call_two.wy"
+
+fn twice<F: fn(U64) -> U64>(f: &F) -> U64:
+    return f(1) + f(2)
+
+fn main(console: Console<Write>):
+    let tool = Tool(3)
+    console.print_int(twice(&tool))

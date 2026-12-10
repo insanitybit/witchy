@@ -1,0 +1,1 @@
+`Scale` is not called with 3 arguments: it implements `fn(U64) -> U64`, `fn(U64, U64) -> U64`

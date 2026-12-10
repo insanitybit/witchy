@@ -99,7 +99,7 @@ fn calls(expr: &a::Expr) -> bool {
 /// Whether every way through `body` leaves the enclosing block.
 fn leaves(body: &[a::Statement]) -> bool {
     match body.last() {
-        Some(a::Statement::Return(_) | a::Statement::Break | a::Statement::Continue | a::Statement::Unreachable(_)) => true,
+        Some(a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_)) => true,
         Some(a::Statement::If { yes, no, .. }) => leaves(yes) && leaves(no),
         Some(a::Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| leaves(&arm.body)),
         Some(a::Statement::Block(inner)) => leaves(inner),
@@ -128,7 +128,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Result<Option<Vec<a::Statement>>
         a::Statement::Guard { .. } => true,
         a::Statement::Yield { value, .. } => holds(value),
         a::Statement::Choose { inner, .. } => matches!(&**inner, a::Statement::Match { value, .. } | a::Statement::If { condition: value, .. } if holds(value)),
-        a::Statement::Bind { value, .. } | a::Statement::Expr(value) | a::Statement::Assign { value, .. } | a::Statement::Return(Some(value))
+        a::Statement::Bind { value, .. } | a::Statement::Expr(value) | a::Statement::Assign { value, .. } | a::Statement::Return(Some(value), _)
             | a::Statement::Match { value, .. } | a::Statement::If { condition: value, .. } | a::Statement::OpenFields { value, .. } | a::Statement::Open { value, .. } => holds(value),
         a::Statement::While { condition, .. } => holds(condition),
         _ => false,
@@ -141,7 +141,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Result<Option<Vec<a::Statement>>
     if let a::Statement::While { condition, invariants, body: inner } = &body[at] {
         let span = condition.span.clone();
         let done = a::Expr { kind: a::Expression::Unary("!", Box::new(condition.clone())), span: span.clone() };
-        let mut passes = vec![a::Statement::If { condition: done, yes: vec![a::Statement::Break], no: vec![] }];
+        let mut passes = vec![a::Statement::If { condition: done, yes: vec![a::Statement::Break(0..0)], no: vec![] }];
         passes.extend(inner.iter().cloned());
         let mut out = body[..at].to_vec();
         out.push(a::Statement::While { condition: a::Expr { kind: a::Expression::Bool(true), span }, invariants: invariants.clone(), body: passes });
@@ -214,7 +214,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Result<Option<Vec<a::Statement>>
                     a::Statement::Match { value, .. } | a::Statement::If { condition: value, .. } => value,
                     _ => unreachable!(),
                 },
-                a::Statement::Expr(value) | a::Statement::Yield { value, .. } | a::Statement::Assign { value, .. } | a::Statement::Return(Some(value)) | a::Statement::Match { value, .. }
+                a::Statement::Expr(value) | a::Statement::Yield { value, .. } | a::Statement::Assign { value, .. } | a::Statement::Return(Some(value), _) | a::Statement::Match { value, .. }
                     | a::Statement::If { condition: value, .. } | a::Statement::OpenFields { value, .. } | a::Statement::Open { value, .. } => value,
                 _ => unreachable!(),
             };
@@ -387,5 +387,5 @@ fn hand_back(at: &a::Expr) -> a::MatchArm {
     let expr = |kind| a::Expr { kind, span: at.span.clone() };
     let error = expr(a::Expression::Unary("move", Box::new(expr(a::Expression::Name(ERROR.into())))));
     let result = expr(a::Expression::Call(Box::new(expr(a::Expression::Name("Err".into()))), vec![error]));
-    a::MatchArm { variant: "Err".into(), binding: Some(ERROR.into()), body: vec![a::Statement::Return(Some(result))], nested: None, open: vec![] }
+    a::MatchArm { variant: "Err".into(), binding: Some(ERROR.into()), body: vec![a::Statement::Return(Some(result), 0..0)], nested: None, open: vec![] }
 }

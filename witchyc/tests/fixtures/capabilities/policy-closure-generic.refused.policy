@@ -1,0 +1,4 @@
+# What policy-closure-generic.refused.wy may use: the imported file is allowed nothing.
+<standard>/: nothing
+parts/shout_any.wy: nothing
+policy-closure-generic.refused.wy: Console<Write> ; no unchecked

@@ -74,7 +74,10 @@ shrinking or growing container is still safe.
 `for x in &grid[0]`, where the element that `grid`'s `index` gives owns something (a `Vec`
 in a `Vec`): the element is lent once, before the loop, and walked through that reference,
 so `grid` is lent for the whole loop. `&mut grid[1]` changes the element in place
-(`for/element-of-owners.wy`, `element-of-owners-changed.refused.wy`).
+(`for/element-of-owners.wy`, `element-of-owners-changed.refused.wy`). An element of an
+element, `&deep[0][1]`, is lent through each container's `cell` in turn
+(`deep.cell(0).cell(1)`), shared or unique, in a `for` or a `let`
+(`for/element-nested.wy`, `element-nested-lent*.refused.wy`).
 
 ## Stepping a sequence: `Iterator`
 
@@ -207,14 +210,51 @@ pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + 
 - **What `map` gives** holds no reference (`R: Any`; no function type gives one:
   `map-reference.refused.wy`). **What `filter` gives** are the source's own items, each
   copied to ask about it and then handed on: numbers, references into what the source
-  borrows, copied views; not owners (`filter-owner.refused.wy`). An item that is a
+  borrows, copied views; not owners (`filter-owner.refused.wy`). Owners go through
+  `filter_owned(source, keep)`, whose `keep` is asked by reference (`fn(s: &String) ->
+  Bool`) and which discards an item it does not keep, so the items have `Discard`
+  (`closures/view-parameter.wy`). The two are not one function: a copied view need not
+  have `Discard`, and an owner cannot be copied to ask. An item that is a
   reference keeps the adapter lent while it is in use, so two are not held at once
   (`filter-two-items.refused.wy`).
 
-A `for` over a `map` or `filter` steps it through `next()` (a generic `gen fn` is not run
-in place). Measured in Wasmtime, 400M items: `map` over a range 628 ms, the same range
-through generic `sum<I: Iterator>` 278 ms, the loop written by hand 162 ms; `filter` of
-`map` of a generator, 100M items, 448 ms.
+A `for` over a `map` or `filter` is written around its source's loop, a counting loop for
+`a..b`, a generator run in place, another adapter's loop or a type's own `next()`:
+
+```
+for x in filter(map(0..n, f), keep):        let f' = f; let keep' = keep
+    body                             is      for item in 0..n:
+                                                 let y = f'(item)
+                                                 if keep'(y):
+                                                     let x = y
+                                                     body
+```
+
+`break` and `continue` are the source loop's; nothing is stepped through `next()` and no
+adapter record is made. This is done for any `gen fn` whose body is one `for item in
+source:` over a parameter, yielding a value or yielding under an `if`, where the value and
+the test name only the item and the other parameters (`inline_generator.rs`, `adapt`).
+The loop as written is still what is judged: it is checked first with an empty body, so
+the call meets its bounds, and its calls are kept, so `nosuspend` and `wasm-caps` judge the
+adapter as given (`map-pauses.refused.wy`). A source that a call does not make (a borrowed
+container a generator walks) is bound for the whole loop, as the adapter would hold it
+(`adapter-walk-changed.refused.wy`). Where the rewritten loop is refused, the loop as
+written is checked and stepped, so the rewriting never changes what is accepted. Arguments
+other than a source a call makes are names, references to names, numbers and closure
+literals, which do nothing when made, so binding them first keeps the order of effects
+(`adapter-in-place.wy`, `adapter-in-place-lent.refused.wy`).
+
+Measured in Wasmtime, median of 9 runs, before and after (the hand-written loop beside it):
+
+| Loop | Items | Stepped | In place | By hand |
+|---|---|---|---|---|
+| `map` over a range | 400M | 641 ms | 122 ms | 121 ms |
+| `filter` of `map` of a generator | 100M | 460 ms | 66 ms | 64 ms |
+| `map` of `filter` of `map` over a range | 100M | 440 ms | 64 ms | 63 ms |
+| `filter` of `map` of a generator over a `Vec` | 100M | 497 ms | 71 ms | 70 ms |
+
+A range through generic `sum<I: Iterator>` is still stepped (290 ms for 400M). Compile
+time is unchanged within noise (seven programs, 25 runs each, -1.6% to +2.2%).
 
 ## `break` and `continue`
 

@@ -1,0 +1,18 @@
+// Refused by the policy beside it: a closure generic over its function's type parameter
+// calls that parameter's trait method, whose impl for the type the function is given prints
+// in a file the policy allows nothing. The closure's record is named for its line, and its
+// impls with it (`Impls::rename_owner`): the impl's method is found for that type.
+import console
+import "parts/shout_any.wy"
+
+fn apply(g: &fn(U64) -> U64, n: U64) -> U64:
+    return g(n)
+
+fn enclosing<T: Any + Shout>(t: &T, c: Console<Write>) -> U64:
+    let f = fn(n: U64) -> U64:
+        T.shout(&c)
+        return n
+    return apply(&f, 1)
+
+fn main(console: Console<Write>):
+    let k = enclosing(&Loud(1), console)

@@ -56,7 +56,7 @@ fn first_method_call<'b>(statements: &'b [a::Statement], name: &str) -> Option<(
         }
     }
     statements.iter().find_map(|statement| match statement {
-        a::Statement::Expr(e) | a::Statement::Assert(e) | a::Statement::Return(Some(e)) => in_expr(e, name),
+        a::Statement::Expr(e) | a::Statement::Assert(e) | a::Statement::Return(Some(e), _) => in_expr(e, name),
         a::Statement::Bind { value, .. } | a::Statement::Assign { value, .. } | a::Statement::Open { value, .. } | a::Statement::OpenFields { value, .. } => in_expr(value, name),
         a::Statement::Guard { value, failure, .. } => in_expr(value, name).or_else(|| first_method_call(&failure.body, name)),
         a::Statement::If { condition, yes, no } => in_expr(condition, name).or_else(|| first_method_call(yes, name)).or_else(|| first_method_call(no, name)),

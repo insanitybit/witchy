@@ -1,0 +1,53 @@
+// Refused: a `?` goes on with `c` held on its success path, and `c` borrows `b`, which the
+// value before the `?` hands on. The refusal says to end `c` first.
+import console
+import vec
+import option
+
+// An owner that borrows: its `discard` reads what it borrows.
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    log: &Console<Write>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own, log) = self
+        own.close()
+        match seen.at(0):
+            Ok(n):
+                log.print_int(*n + 1000)
+            Err(e):
+                log.print_int(999)
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn shut(b: Vec<U64>) -> U64:
+    let n = b.len()
+    b.close()
+    return n
+
+fn pick(n: U64) -> Option<U64>:
+    if n > 1:
+        return Some(n)
+    return None
+
+fn fail(n: U64) -> Result<U64, U64>:
+    return Err(n)
+
+fn run(allocator: &Allocator, console: &Console<Write>) -> Result<U64, U64>:
+    let b = filled(allocator, 5, 40)
+    let c = Both(&b, filled(allocator, 3, 10), console)
+    let k = fail(shut(b))?
+    return Ok(k)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match run(&allocator, &console):
+        Ok(n):
+            console.print_int(n)
+        Err(n):
+            console.print_int(n)

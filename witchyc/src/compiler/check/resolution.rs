@@ -29,6 +29,38 @@ impl Checker<'_> {
         let callee = a::Expr { kind: a::Expression::Name(function), span: callee.span.clone() };
         Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() }))
     }
+    /// `name<Types>(args)`, `value.method<Types>(args)`: the parser keeps a call's written type
+    /// arguments in the name called (`zero<U64>`). The call without them, the name alone, and
+    /// the types, read as this function reads its own (its type parameters by name). None: a
+    /// call with none written.
+    pub(super) fn typed_call(&mut self, expr: &a::Expr) -> Result<Option<(a::Expr, String, Vec<Ty>)>> {
+        let a::Expression::Call(callee, args) = &expr.kind else { return Ok(None) };
+        let (a::Expression::Name(written) | a::Expression::Field(_, written)) = &callee.kind else { return Ok(None) };
+        if !written.ends_with('>') { return Ok(None); }
+        let Some((base, list)) = written.split_once('<') else { return Ok(None) };
+        let generics = self.generics.clone();
+        let types = self.bound_arguments(&format!("X<{list}"), self.definition, &generics, None)?;
+        let kind = match &callee.kind { a::Expression::Field(receiver, _) => a::Expression::Field(receiver.clone(), base.to_string()), _ => a::Expression::Name(base.to_string()) };
+        let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind, span: callee.span.clone() }), args.clone()), span: expr.span.clone() };
+        Ok(Some((call, base.to_string(), types)))
+    }
+    /// The type arguments written at the call of `name` at `at`, which that function now takes.
+    pub(super) fn written_types(&mut self, name: &str, at: &std::ops::Range<usize>) -> Option<Vec<Ty>> {
+        let (called, types, taken) = self.type_arguments.get_mut(&(at.start, at.end))?;
+        let last = name.rsplit('.').next().unwrap_or(name);
+        if last.split(['#', '@']).next() != Some(called.as_str()) { return None; }
+        *taken = true;
+        Some(types.clone())
+    }
+    /// Checks or reads `call`, which `typed_call` gave, with its type arguments noted for it.
+    pub(super) fn with_types<T>(&mut self, at: &std::ops::Range<usize>, name: String, types: Vec<Ty>, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<(T, bool)> {
+        let key = (at.start, at.end);
+        let before = self.type_arguments.insert(key, (name, types, false));
+        let done = work(self);
+        let taken = self.type_arguments.remove(&key).is_some_and(|(_, _, taken)| taken);
+        if let Some(before) = before { self.type_arguments.insert(key, before); }
+        Ok((done?, taken))
+    }
     /// `Self` for a call of the trait method `name` written at `at`, when it was written on a
     /// type parameter (`static_call`).
     pub(super) fn static_self(&self, name: &str, at: &std::ops::Range<usize>) -> Option<Ty> {

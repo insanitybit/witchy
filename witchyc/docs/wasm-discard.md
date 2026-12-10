@@ -55,19 +55,39 @@ ends the loans where it is written.
 
 ## A `discard` of the type's own runs at the end of its scope
 
-A type that is moved, with an `impl Discard` written by hand that does more than take the
-value apart and discard, close or release its parts, is ended by that `discard` where its
-scope ends, though everything it holds (a reference, a capability) would end by doing
-nothing. What it borrows stays lent until then, as above (`discard/own-at-scope-end.wy`,
-`own-at-scope-end-lent.refused.wy`). Where that impl does not hold for the type's arguments
-(`impl<F: Discard> Discard for Guard<F>` given a closure), nothing else ends the value in its
-place: it is refused as an owner left behind (`discard/own-unmet.refused.wy`).
+A type with an `impl Discard` written by hand that does more than take the value apart and
+call `discard()` on its parts is an owner, whatever it holds: it is moved, never copied, and
+is ended by that `discard` where its scope ends, though everything it holds (a number, a
+reference, a capability) would end by doing nothing. So a guard made only of `&` references
+and numbers, and a `Guard<F>` around a closure that is copied, are each ended once
+(`discard/own-copied.wy`, `own-copied-moved.refused.wy`). What it borrows stays lent until
+then, as above (`discard/own-at-scope-end.wy`, `own-at-scope-end-lent.refused.wy`,
+`own-copied-lent.refused.wy`). Where that impl does not hold for the type's arguments
+(`impl<F: Discard> Discard for Guard<F>` given a type with no `Discard`), nothing else ends
+the value in its place: it is refused as an owner left behind (`discard/own-unmet.refused.wy`).
 
-A `discard` that only takes the value apart, as `derive(Discard)` writes and the library's
-are, does for a value that holds no owner what doing nothing does, and is not called for one.
-A type that is copied has no one end: its `discard` runs where it is called, and nowhere
-else. So a guard made only of `&` references and numbers is not run by a scope's end: give
-it something that is moved.
+A `discard` that only takes the value apart and calls `discard()` on its parts, as
+`derive(Discard)` writes and the library's are for `Option`, `Duration` and the like, does
+for a value that holds no owner what doing nothing does: the type is copied when its parts
+are, and is not given to its `discard` at a scope's end. Whose `discard()` a part's is, is
+judged by the part's type: a part with a method `discard` of its own that is not
+`Discard`'s (or a call-once impl's), and any other method (`close`, `release`), make the
+whole type an owner (`discard/own-part-method.refused.wy`, `own-part-discard.refused.wy`).
+
+A closure has `Discard` ([closures](wasm-closures.md)): one that took over an owner gives
+it up, once, and one that holds nothing to end does nothing.
+
+A closure that names such a value takes it over as an owner: it is not copied into the
+closure, so the value's `discard` runs once, with the closure's (round 5, `c1`).
+
+A sum one of whose variants is a shared reference and another an owner
+(`Result<Counted, &Vec<U64>>`) is ended at its scope's end by a `match`: the owner's arm
+ends it, the reference's arm does nothing (`discard/variant-reference.wy`,
+`variant-reference-lent.refused.wy`). A tuple or an anonymous record that holds a guard
+around a closure that took over a capability is taken apart there, and the guard ended by
+its own `discard`, as the bare guard is: as a whole its `Discard` would give generic code a
+capability as a type argument (`discard/held-guard-tuple.wy`, `held-guard-record.wy`;
+`held-guard-unmet.refused.wy` where the guard's own `discard` does not hold).
 
 A tuple or an anonymous record of values that own and borrow is disposed of whole, by
 `discard()` or by its scope's end, each value once, the last first

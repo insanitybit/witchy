@@ -141,7 +141,14 @@ A trait's method reached with a given `Self` reaches the method of the impl that
 has, found as a call finds it: a type's own impl by the type's name, and an impl for every
 type whatever `Self` is, a tuple, an array, a slice, a reference or an anonymous record
 too (`capabilities/policy-blanket-*.refused.wy`, one for each, and one whose method does
-something unchecked in a file whose policy line forbids it).
+something unchecked in a file whose policy line forbids it). Where a type has several impls of one
+trait (two call impls, `fn(U64) -> U64` and `fn(Bool) -> Bool`), the impl is chosen by the
+trait's arguments as a call chooses it, where those are known; where they are not, every
+impl that could be chosen is followed, so nothing is left out (`capabilities/policy-call-impl.wy`
+follows only the impl that runs; `policy-call-impl.refused.wy` the other). A closure's
+record and its impls are renamed together for the report, so the impl of a trait method a
+closure generic over its function's type parameter calls is found for the type given
+(`policy-closure-generic*.refused.wy`).
 
 Each function `main` can reach, with the capabilities its parameters hold:
 directly, through a reference, or inside a record or sum. One held through a

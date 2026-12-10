@@ -1,5 +1,45 @@
 use super::*;
 
+/// In `results`, under keys no source spells: that the parser reads a whole program (so a call
+/// may be given several type arguments), and each variant a sum declares anywhere in it.
+pub(super) const TYPED: &str = "#typed";
+pub(super) const VARIANT: &str = "#variant ";
+/// And each type given an `impl Discard` by hand (closure.rs, `copied_record`).
+pub(super) const DISCARDS: &str = "#discards ";
+
+/// Every variant declared by a `type Name:` block, wherever it is: a line under it that starts
+/// with a capital letter; and every type given an `impl Discard` by hand. Noted before
+/// parsing, so one declared later is known.
+pub(super) fn note_variants(tokens: &[Token], found: &mut std::collections::BTreeMap<String, Option<crate::ast::Type>>) {
+    found.insert(TYPED.into(), None);
+    let mut at = 0;
+    while at < tokens.len() {
+        let starts = at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) || matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "sealed"));
+        if starts && matches!(&tokens[at].kind, Kind::Name(n) if n == "impl") {
+            let mut end = at;
+            while end < tokens.len() && !matches!(tokens[end].kind, Kind::Newline | Kind::End) { end += 1; }
+            if let [.., Token { kind: Kind::Name(trait_name), .. }, Token { kind: Kind::Name(word), .. }, Token { kind: Kind::Name(target), .. }, Token { kind: Kind::Symbol(":"), .. }] = &tokens[at..end]
+                && trait_name == "Discard" && word == "for" { found.insert(format!("{DISCARDS}{target}"), None); }
+            at = end;
+            continue;
+        }
+        if !(starts && matches!(&tokens[at].kind, Kind::Name(n) if n == "type")) { at += 1; continue; }
+        while at < tokens.len() && !matches!(tokens[at].kind, Kind::Newline | Kind::End) { at += 1; }
+        if !matches!(tokens.get(at + 1).map(|t| &t.kind), Some(Kind::Indent)) { continue; }
+        at += 2;
+        let mut depth = 1usize;
+        while at < tokens.len() && depth > 0 {
+            match &tokens[at].kind {
+                Kind::Indent => depth += 1,
+                Kind::Dedent => depth -= 1,
+                Kind::Name(name) if depth == 1 && matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && name.starts_with(|c: char| c.is_ascii_uppercase()) => { found.insert(format!("{VARIANT}{name}"), None); }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+}
+
 impl Parser {
     /// A text literal (`"pen"`): an index into the program's literal table, the same text once.
     pub(super) fn text_literal(&mut self, s: String, span: std::ops::Range<usize>) -> Result<Expression, Diagnostic> {
@@ -35,6 +75,49 @@ impl Parser {
             return Err(Diagnostic::new("W0102", span.clone(), "expression nesting limit exceeded: this expression is more than 256 operators and brackets deep; give its parts names with `let`"));
         }
         Ok(())
+    }
+    /// Whether `<` here opens a call's type arguments: it follows the name of a function or
+    /// method with nothing between, what is up to its `>` reads as types, and `(` follows that
+    /// with nothing between. With one type nothing else could be meant (`a<B>(c)` compares a
+    /// Bool). With several, in a list, `f(a<B, C>(d))` could be two comparisons: it stays those
+    /// when the name before `<` or a name between is a value this parser knows (a local, a
+    /// parameter, a variant; a constant is its value already), and in text the compiler wrote.
+    fn type_arguments_ahead(&self, left: &Expr) -> bool {
+        if !matches!(self.token().kind, Kind::Symbol("<")) || self.cursor == 0 { return false; }
+        let before = self.read_token(self.cursor - 1);
+        let Kind::Name(written) = &before.kind else { return false };
+        // Text read from inside a literal has the literal's span on every token.
+        let beside = |one: &Token, next: &Token| one.span.end == next.span.start || one.span == next.span;
+        if !beside(before, self.token()) { return false; }
+        let value = |name: &str| self.variants.contains_key(name) || self.results.contains_key(&format!("{VARIANT}{name}")) || self.scope_types.iter().any(|(n, _, _)| n == name);
+        let callee_value = match &left.kind { Expression::Name(name) if name == written => value(name), Expression::Field(_, name) if name == written => false, _ => return false };
+        let (mut angles, mut round, mut square, mut types, mut values) = (0usize, 0usize, 0usize, 1usize, callee_value);
+        let mut at = self.cursor;
+        loop {
+            let Some(token) = self.peek_token(at) else { return false };
+            match &token.kind {
+                Kind::Symbol("<") => angles += 1,
+                Kind::Symbol(">") => {
+                    angles -= 1;
+                    if angles == 0 { break; }
+                }
+                Kind::Symbol("(") => round += 1,
+                Kind::Symbol("[") => square += 1,
+                Kind::Symbol(")") => { if round == 0 { return false; } round -= 1; }
+                Kind::Symbol("]") => { if square == 0 { return false; } square -= 1; }
+                Kind::Symbol(",") => { if angles == 1 && round == 0 && square == 0 { types += 1; } }
+                Kind::Symbol("&" | "." | ";") | Kind::Integer(_) => {}
+                Kind::Name(name) if name == "mut" || name == "str" => {}
+                Kind::Name(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) => { if self.constants.contains_key(name) { return false; } values |= value(name); }
+                // `shapes.Box`: a type of an imported module.
+                Kind::Name(name) if self.qualifier(name).is_some() && matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol("."))) => {}
+                _ => return false,
+            }
+            at += 1;
+        }
+        if round != 0 || square != 0 || at == self.cursor + 1 { return false; }
+        if types > 1 && (values || !self.results.contains_key(TYPED)) { return false; }
+        self.peek_token(at + 1).is_some_and(|next| matches!(next.kind, Kind::Symbol("(")) && self.peek_token(at).is_some_and(|close| beside(close, next)))
     }
     fn expression_inner(&mut self, minimum: u8) -> Result<Expr, Diagnostic> {
         let token = self.take().clone();
@@ -212,6 +295,16 @@ impl Parser {
             operations += 1;
             // Each pass but the last puts one more operator above what is read so far.
             if operations > 1 { self.deeper(&left.span)?; }
+            // `zero<U64>()`, `value.map<Bool>(f)`: the call's type arguments, kept in the name
+            // (`zero<U64>`) for the checker, which reads them as it reads a bound's.
+            if minimum <= 19 && self.type_arguments_ahead(&left) {
+                self.take();
+                let types = self.parameters(">", Self::ty)?;
+                let list = types.iter().map(crate::ast::Type::render).collect::<Vec<_>>().join(", ");
+                if let Expression::Name(name) | Expression::Field(_, name) = &mut left.kind { name.push_str(&format!("<{list}>")); }
+                left.span.end = self.read_token(self.cursor - 1).span.end;
+                continue;
+            }
             if minimum <= 19 && matches!(self.token().kind, Kind::Symbol("(" | "." | "[" | "?")) {
                 let kind = match self.take().kind.clone() {
                     Kind::Symbol("(") => {

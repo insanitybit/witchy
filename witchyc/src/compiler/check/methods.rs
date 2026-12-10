@@ -169,7 +169,8 @@ impl Checker<'_> {
                 let mut changed = false;
                 let mut rewritten = Vec::with_capacity(arguments.len());
                 for arg in arguments {
-                    match container(self, arg).then(|| self.celled(arg)).transpose()?.flatten() {
+                    let celled = if container(self, arg) { self.celled(arg)? } else { None };
+                    match celled {
                         Some(call) => { changed = true; rewritten.push(call); }
                         None => rewritten.push(arg.clone()),
                     }
@@ -403,7 +404,10 @@ impl Checker<'_> {
         let function = match owner {
             // A value of a type parameter has the methods of the traits the parameter is bound by.
             Ty::Param { owner: declared, index } if declared == self.definition => {
-                let mut found = self.bounds[index as usize].iter().map(|bound| crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)).filter(|f| self.signatures.contains_key(f));
+                // Of the call traits (`F: fn(U64) -> U64 + fn(U64, U64) -> U64`), the one that takes
+                // as many arguments as are given.
+                let other_arity = |bound: &str| matches!(method.as_str(), "call" | "call_once") && ["WitchyFn", "WitchyOnce"].iter().any(|family| crate::compiler::methods::bound_name(bound).strip_prefix(family).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != args.len()));
+                let mut found = self.bounds[index as usize].iter().filter(|bound| !other_arity(bound)).map(|bound| crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)).filter(|f| self.signatures.contains_key(f));
                 let Some(first) = found.next() else {
                     // `I.Item`: an associated type is opaque here.
                     if let Some(written) = self.generics.get(index as usize).filter(|g| g.contains('.')) {
@@ -434,8 +438,8 @@ impl Checker<'_> {
                 // impl for every type. `f(x)` of a closure that took over an owner: it has
                 // `call_once` alone, and is consumed.
                 let found = if self.signatures.contains_key(&own) { None } else {
-                    match self.trait_method(nominal, method, true, &callee.span)? {
-                        None if method == "call" => self.trait_method(nominal, "call_once", true, &callee.span)?,
+                    match self.trait_method_of(nominal, method, true, Some(args.len()), &callee.span)? {
+                        None if method == "call" => self.trait_method_of(nominal, "call_once", true, Some(args.len()), &callee.span)?,
                         found => found,
                     }
                 };
@@ -481,6 +485,15 @@ impl Checker<'_> {
                 let base = shown.split('<').next().unwrap_or(&shown).to_string();
                 if let Some(module) = crate::compiler::files::module_declaring_method(&base, method) {
                     return Err(Diagnostic::new("W0401", callee.span.clone(), format!("the receiver's type has no method of this name: `{base}.{method}` is in the standard library's `{module}`: add `import {module}`")));
+                }
+            }
+            // `scale(1, 2, 3)` of a type with call impls, none for three arguments: say which it has.
+            if matches!(method.as_str(), "call" | "call_once") && let Some(nominal) = self.layouts.nominal(owner) {
+                let has: Vec<String> = self.impls.found_by_trait(nominal).iter().filter(|t| crate::compiler::methods::call_bound(t) || crate::compiler::methods::once_bound(t))
+                    .flat_map(|t| self.impls.own(t, nominal)).filter_map(|i| i.header.strip_prefix("impl ").and_then(|h| h.split_once(" for ")).map(|(implemented, _)| format!("`{implemented}`"))).collect();
+                if !has.is_empty() {
+                    let shown = nominal.split('@').next().unwrap_or(nominal);
+                    return Err(Diagnostic::new("W0401", callee.span.clone(), format!("`{shown}` is not called with {} argument{}: it implements {}", args.len(), if args.len() == 1 { "" } else { "s" }, has.join(", "))));
                 }
             }
             // The methods it does have that are nearest what was written: a few letters apart,

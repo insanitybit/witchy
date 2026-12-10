@@ -48,7 +48,7 @@ fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
 fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
     use a::Statement as S;
     let expr = match stmt {
-        S::Assert(e) | S::Expr(e) | S::Return(Some(e)) => e,
+        S::Assert(e) | S::Expr(e) | S::Return(Some(e), _) => e,
         S::Bind { value, .. } | S::Open { value, .. } | S::OpenFields { value, .. } | S::Guard { value, .. }
         | S::Using { value, .. } | S::Match { value, .. } | S::Yield { value, .. } => value,
         S::Assign { target, .. } => target,
@@ -64,6 +64,8 @@ fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
 pub(super) struct Signature {
     definition: FunctionId,
     pub(super) generics: Vec<String>,
+    /// How many of them, the first, are its impl block's.
+    inherited: usize,
     any: Vec<bool>,
     /// Per type parameter: the traits it must implement.
     bounds: Vec<Vec<String>>,
@@ -185,7 +187,7 @@ impl Shape {
         };
         // A `proof:` block runs nothing: a body is its other statements.
         let runs: Vec<&a::Statement> = f.body.iter().filter(|statement| !matches!(statement, a::Statement::Proof(_))).collect();
-        let returned = match runs.as_slice() { [a::Statement::Return(Some(e))] => Some(e), _ => None };
+        let returned = match runs.as_slice() { [a::Statement::Return(Some(e), _)] => Some(e), _ => None };
         let first = parameter(0);
         let projection = match (returned, &first) { (Some(e), Some(p)) if f.parameters.len() == 1 => path(e, p), _ => None };
         let slice_index = match (returned, &first, parameter(1)) {
@@ -311,6 +313,8 @@ struct Checker<'a> {
     inline_generators: &'a BTreeMap<String, Vec<a::Function>>,
     /// The generators being run in place around the code being checked: never again inside.
     inlining: Vec<String>,
+    /// Checking a loop over an adapting generator as written, not around its source.
+    adapting: bool,
     definition: FunctionId,
     /// The source file this function was written in.
     module: u32,
@@ -458,6 +462,9 @@ struct Checker<'a> {
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,
+    /// What each owner with no name lent where it is made borrows: the loans its value took
+    /// (`calls/named.rs`, `past` through a reference a call gave).
+    temporary_lends: BTreeMap<u32, Vec<u32>>,
     /// Checking the statements a leaving statement was written out as (statements.rs).
     hoisting: bool,
     /// For each loop being checked, how many locals there were when it began.
@@ -489,6 +496,9 @@ struct Checker<'a> {
     /// the trait method it is, and `T` (`Checker::static_call`). The call is checked as the
     /// trait's function with `Self` given, not inferred.
     static_selves: BTreeMap<(usize, usize), (String, Ty)>,
+    /// A call's written type arguments (`zero<U64>()`), by where the call is written, with the
+    /// name called and whether a function took them (`Checker::typed_call`).
+    type_arguments: BTreeMap<(usize, usize), (String, Vec<Ty>, bool)>,
     opened: bool,
     /// Why the last method a clause called on a type parameter's value is not read
     /// (`observer`): said in place of "no such method".
@@ -693,7 +703,7 @@ fn touches_name(statement: &a::Statement, counter: &str, methods: bool) -> bool 
             a::Statement::Match { arms, .. } => arms.iter().any(|arm| writes(&arm.body, counter)),
             a::Statement::Choose { inner, .. } => writes(std::slice::from_ref(&**inner), counter),
             // Anything else this does not know is taken to change it.
-            a::Statement::Expr(_) | a::Statement::Return(_) | a::Statement::Break | a::Statement::Continue | a::Statement::Unreachable(_)
+            a::Statement::Expr(_) | a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_)
             | a::Statement::Assert(_) | a::Statement::Bind { .. } | a::Statement::Open { .. } | a::Statement::OpenFields { .. } => false,
             _ => true,
         })
@@ -733,7 +743,7 @@ fn deref_lets(body: &mut Vec<a::Statement>) {
 /// each of its own last statements.
 fn tail(mut body: Vec<a::Statement>) -> Vec<a::Statement> {
     match body.pop() {
-        Some(a::Statement::Expr(value)) => body.push(a::Statement::Return(Some(value))),
+        Some(a::Statement::Expr(value)) => { let at = value.span.clone(); body.push(a::Statement::Return(Some(value), at)) },
         Some(a::Statement::If { condition, yes, no }) if !no.is_empty() => body.push(a::Statement::If { condition, yes: tail(yes), no: tail(no) }),
         Some(a::Statement::Match { value, arms }) => body.push(a::Statement::Match { value, arms: arms.into_iter().map(|mut arm| { arm.body = tail(arm.body); arm }).collect() }),
         Some(a::Statement::Using { mutable, name, ty, value, body: inner }) => body.push(a::Statement::Using { mutable, name, ty, value, body: tail(inner) }),
@@ -767,7 +777,7 @@ fn leaves_function(body: &[a::Statement]) -> bool {
 /// around it.
 fn escapes(body: &[a::Statement]) -> bool {
     body.iter().any(|statement| match statement {
-        a::Statement::Break | a::Statement::Continue => true,
+        a::Statement::Break(_) | a::Statement::Continue(_) => true,
         a::Statement::If { yes, no, .. } => escapes(yes) || escapes(no),
         a::Statement::Match { arms, .. } => arms.iter().any(|arm| escapes(&arm.body)),
         a::Statement::Block(inner) | a::Statement::Using { body: inner, .. } => escapes(inner),
@@ -780,7 +790,7 @@ fn escapes(body: &[a::Statement]) -> bool {
 }
 fn ends_in_return(body: &[a::Statement]) -> bool {
     match body.last() {
-        Some(a::Statement::Return(_) | a::Statement::Unreachable(_)) => true,
+        Some(a::Statement::Return(_, _) | a::Statement::Unreachable(_)) => true,
         Some(a::Statement::If { yes, no, .. }) => !no.is_empty() && ends_in_return(yes) && ends_in_return(no),
         Some(a::Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| ends_in_return(&arm.body)),
         Some(a::Statement::Block(inner)) => ends_in_return(inner),

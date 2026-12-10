@@ -150,7 +150,7 @@ impl Checker<'_> {
             // Only the `return` changes: what runs before it (a `using` block's discards)
             // stays.
             let mut arm = selected[1].expect("the Err arm of a `?`").clone();
-            if let Some(a::Statement::Return(Some(value))) = arm.body.last_mut() {
+            if let Some(a::Statement::Return(Some(value), _)) = arm.body.last_mut() {
                 let at = value.span.clone();
                 let expr = |kind| a::Expr { kind, span: at.clone() };
                 let error = expr(a::Expression::Unary("move", Box::new(expr(a::Expression::Name(crate::compiler::early_exit::ERROR.into())))));
@@ -212,6 +212,7 @@ impl Checker<'_> {
             let leaves = leaves_function(body);
             if leaves { unread.extend(self.unread_holders(body)); }
             for local in unread { self.drop_holder(local); }
+            if leaves { self.adopt_read_holders(body); }
             let own = parts.as_ref().map(|parts| parts[tag].as_slice()).unwrap_or(&lent);
             let outer_try = self.try_exit.clone();
             if arm.expect("checked above").binding.as_deref() == Some(crate::compiler::early_exit::ERROR) { self.try_exit = Some(try_site.clone()); }

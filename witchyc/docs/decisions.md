@@ -5148,3 +5148,116 @@ A closure that captured a parameter lent as a function type wrote that parameter
 type name into its record, which the lexer refused as "unexpected character" at a line of
 another file. The text is read as the compiler's own, and the hidden parameter is in
 scope, so the closure is generic over it (`closures/captures-callable.wy`).
+
+## Type arguments written at a call (2026-12-09)
+
+`zero<U64>()`, `Box.of<U64>(4)`, `box.or<Bool>(true)`. All of a function's type parameters
+or none; a method takes its own, or its impl block's then its own. A written type is held
+to everything an inferred one is: kind, bounds, the impl chosen, the loans a `Borrowed`
+argument carries. `<` after a name opens type arguments only when `(` follows the `>`; with
+several, a value named among them keeps the comparisons. Removes the "not yet" row.
+Fixtures: `generic/type-arguments*.wy`; [wasm-generic-functions.md](wasm-generic-functions.md#type-arguments-written-at-a-call).
+
+## Several call impls on one type (2026-12-09)
+
+A type may implement `fn(U64) -> U64` and `fn(Bool) -> Bool`, and others of other arities. A
+call picks by the number and types of its arguments; a bare number takes the only impl for
+that many arguments, else U64. Two impls with the same arguments leave the result to its
+use. A bound asks for its own impl, and `wasm-caps` and the effect rules follow the impl
+chosen. Fixtures: `closures/call-impls*.wy`, `capabilities/policy-call-impl*.wy`.
+
+## Closures have `Discard` (2026-12-09)
+
+A closure that took over an owner gives it up once: where it runs, at `discard()`, or at
+its scope's end, held in a tuple, `Option` or adapter too; its disposal reads what the
+owner borrows, which stays lent until then. One that holds nothing to end is copied and
+its `discard` does nothing. So closures meet `T: Discard`. Fixtures:
+`closures/discard-*.wy`, `discard/own-closure.wy`.
+
+## A copied type's own `discard` is never skipped; whose `discard` is judged by type (2026-12-09)
+
+A type with a hand-written `Discard` that does more than take itself apart is an owner,
+whatever it holds: moved, never copied, and ended by that `discard`. Before, a type of
+numbers and references was copied and its `discard` silently not run. Where the impl does
+not hold for the type's arguments the value is refused as left behind. "Only takes itself
+apart" read the method's name; a part whose own `discard` method is not `Discard`'s, or any
+other method, now makes the whole an owner (review round 5, F1, `x2`). A closure that names
+such a value takes it over: the parser's prepass records `impl Discard for` targets so the
+closure record does not copy them (`c1`). Fixtures: `discard/own-*.wy`.
+
+## Closure literals take views by value; `filter_owned` (2026-12-09)
+
+`fn(o: Option<&U64>) -> U64: ...` takes a view by value and keeps what it borrows lent
+while it lives; the closure gives no reference back. `filter` copies an item to ask about
+it, so owners go through `filter_owned`, asked by reference, which discards the items it
+does not keep. Two functions, since a copied view need not have `Discard` and an owner
+cannot be copied. Fixtures: `closures/view-*.wy`; library reference regenerated.
+
+## `map` over branded items (2026-12-09)
+
+A closure over `Node<G>`, `G` the enclosing function's brand, given to `map` and `filter`.
+The refusal where the function's parameter does not match the items says so, rather than
+that nothing fixed `R`. Fixtures: `brands/map-items*.wy`.
+
+## A bare exit is where its refusal points (2026-12-09)
+
+`Break`, `Continue` and a `Return` with no value carry their spans. "A value with no name
+owns something, and control leaves here" is at the exit, not at the enclosing statement
+(`references/temporary-left-by-break.refused.wy`, `tests/wasm_cli.rs`).
+
+## A branch that leaves ends outer holders at their last use there (2026-12-09)
+
+`return shut(b)` in a loop's `if`, after `c`, which borrows `b` and is disposed of by the
+`return`, was refused: `c`'s loans were kept to the end of its scope. A branch that leaves
+the function on every path runs nothing after it, and its loans and holds are dropped at
+the join, so a holder from outside named only there is ended as a local of the branch:
+at its last use, the disposal or a written `discard()`. Taken only for holders named once
+in scope and named in that branch. A `?` is not such a branch: its success path goes on
+with the holder, so that stays refused, and the refusal now names the holder and says to
+end it first. Fixtures: `borrowed/leave-after-disposal*.wy`.
+
+## `past` through a reference a call gave (2026-12-09)
+
+`pass(&both(&numbers)).head()` with `head` saying `borrows from past self`: the result
+points only where the `Both`'s own references point. The temporary's loans are recorded
+when it is made (`temporary_lends`); the loan on it ends with the statement only when the
+temporary is lent to nothing else in that argument, every loan it carries is still carried
+by the argument, and the loan is shared. Sound for the reason `past` is: what is read out
+of the referent is a copy of a reference it holds, the referent is not mutated in between,
+and the temporary's own loans stay with the result. A first version that tracked holds
+only accepted a dangling read (`tx`); the `lent_on` exclusion refuses it. Fixtures:
+`borrowed/past-through-call*.wy`.
+
+## Over-refusals from review round 5 (2026-12-09)
+
+- `for x in &deep[0][1]`: nested elements are lent through each container's `cell`
+  (`for/element-nested*.wy`).
+- A `let x = match` whose arm breaks counts as leaving, so a temporary in an `if`
+  condition around it is disposed of first (`borrowed/temporary-leaves-choose.wy`).
+- `Result<Counted, &Vec<U64>>` at its scope's end: the reference's arm does nothing
+  (`discard/variant-reference*.wy`).
+- A tuple or anonymous record holding a `Guard<once fn>` around a capability closure is
+  taken apart, not given to its generic `Discard` (`discard/held-guard-*.wy`).
+- A closure that captured a lent callable stays refused as `&fn(..)`: lent, it would be a
+  reference to a value that holds one, which a closure the callee makes around it cannot
+  hold. The refusal now says to take it by value, `F: Borrowed + fn(..)`, which works
+  (`closures/lent-view-closure*.wy`).
+
+## `wasm-caps` follows the impl a call chooses (2026-12-09)
+
+For a trait with several impls on one type, `footprint` reached every impl's method, and
+by name every method of the owner. It now selects as `instances.rs` does: by the trait's
+arguments where every type given at that position is concrete; where any is not, every
+impl that could be chosen, so it never reports less than runs. A fixture now covers
+`Impls::rename_owner`: without it the closure-generic policy fixture passes. Fixtures:
+`capabilities/policy-call-impl*.wy`, `policy-closure-generic*.refused.wy`.
+
+## Adapters run in place (2026-12-09)
+
+A `for` over a `gen fn` shaped `for item in source: [if c:] yield v` (`map`, `filter`, and
+any such) is written around the source's loop, so the source runs in place: a counting
+loop, a generator inlined, another adapter. Acceptance is unchanged: the loop as written
+is checked first with an empty body and its call edges kept (bounds, `nosuspend`,
+`wasm-caps`); a source a call does not make is bound for the loop; where the rewrite is
+refused the loop as written is checked and used. 400M items of `map` over a range: 641 ms
+to 122 ms (by hand 121). Compile time within noise. [wasm-iteration.md](wasm-iteration.md#map-and-filter).

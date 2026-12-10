@@ -144,8 +144,8 @@ impl Walk<'_> {
     }
     fn one(&mut self, statement: &a::Statement, out: &mut Vec<a::Statement>) -> Result<(), Diagnostic> {
         match statement {
-            a::Statement::Return(value) => { self.exit(|_| true, value.as_ref(), false, out); out.push(statement.clone()); }
-            a::Statement::Break | a::Statement::Continue => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, false, out); out.push(statement.clone()); }
+            a::Statement::Return(value, _) => { self.exit(|_| true, value.as_ref(), false, out); out.push(statement.clone()); }
+            a::Statement::Break(_) | a::Statement::Continue(_) => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, false, out); out.push(statement.clone()); }
             a::Statement::Yield { name: choice, value } => {
                 // The value leaves every block inside the `let x = match` it is for.
                 let inside = self.chosen.iter().rposition(|name| name == choice).map_or(0, |at| at + 1);
@@ -254,7 +254,7 @@ fn dispose(name: &str, at: &a::Expr, method: &str) -> a::Statement {
 /// value of a `let x = match` outside the block (one inside it is a whole `Choose`), so it leaves.
 fn leaves(body: &[a::Statement]) -> bool {
     match body.last() {
-        Some(a::Statement::Return(_) | a::Statement::Break | a::Statement::Continue | a::Statement::Unreachable(_) | a::Statement::Yield { .. }) => true,
+        Some(a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_) | a::Statement::Yield { .. }) => true,
         Some(a::Statement::If { yes, no, .. }) => !no.is_empty() && leaves(yes) && leaves(no),
         Some(a::Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| leaves(&arm.body)),
         Some(a::Statement::Block(inner)) => leaves(inner),
@@ -283,8 +283,8 @@ fn one(statement: &a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &
         let method = if asked == Asked::Scope { DROP } else { "discard" };
         let dispose = |name: &str, at: &a::Expr| dispose(name, at, method);
         match statement {
-            a::Statement::Return(None) => { out.push(dispose(name, at)); out.push(statement.clone()); }
-            a::Statement::Return(Some(value)) => {
+            a::Statement::Return(None, _) => { out.push(dispose(name, at)); out.push(statement.clone()); }
+            a::Statement::Return(Some(value), _) => {
                 if moves(value, name) {
                     out.push(statement.clone());
                 } else if asked == Asked::Scope && super::lending::mentions(value, name) {
@@ -298,13 +298,13 @@ fn one(statement: &a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &
                     out.push(a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(result.clone()), value: value.clone(), proof: None });
                     out.push(dispose(name, at));
                     let held = a::Expr { kind: a::Expression::Name(hidden), span: value.span.clone() };
-                    out.push(a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value.span.clone() })));
+                    out.push(a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value.span.clone() }), value.span.clone()));
                 } else {
                     out.push(dispose(name, at));
                     out.push(statement.clone());
                 }
             }
-            a::Statement::Break | a::Statement::Continue if loops == 0 => { out.push(dispose(name, at)); out.push(statement.clone()); }
+            a::Statement::Break(_) | a::Statement::Continue(_) if loops == 0 => { out.push(dispose(name, at)); out.push(statement.clone()); }
             a::Statement::Yield { name: choice, value } if !chosen.contains(choice) => {
                 if moves(value, name) {
                     out.push(statement.clone());
@@ -352,7 +352,7 @@ fn one(statement: &a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &
 /// Whether the statement itself (not a block inside it) moves `name` away.
 fn statement_moves(statement: &a::Statement, name: &str) -> bool {
     match statement {
-        a::Statement::Bind { value, .. } | a::Statement::Expr(value) | a::Statement::Assign { value, .. } | a::Statement::Return(Some(value))
+        a::Statement::Bind { value, .. } | a::Statement::Expr(value) | a::Statement::Assign { value, .. } | a::Statement::Return(Some(value), _)
             | a::Statement::Open { value, .. } | a::Statement::OpenFields { value, .. } => moves(value, name),
         _ => false,
     }
@@ -406,9 +406,9 @@ mod tests {
                         },
                         _ => out.push_str(&format!("{pad}call\n")),
                     },
-                    a::Statement::Return(_) => out.push_str(&format!("{pad}return\n")),
-                    a::Statement::Break => out.push_str(&format!("{pad}break\n")),
-                    a::Statement::Continue => out.push_str(&format!("{pad}continue\n")),
+                    a::Statement::Return(_, _) => out.push_str(&format!("{pad}return\n")),
+                    a::Statement::Break(_) => out.push_str(&format!("{pad}break\n")),
+                    a::Statement::Continue(_) => out.push_str(&format!("{pad}continue\n")),
                     _ => out.push_str(&format!("{pad}other\n")),
                 }
             }
@@ -444,9 +444,9 @@ mod tests {
         let expanded = super::expand(body, &f.result).unwrap().unwrap();
         let a::Statement::Block(inner) = &expanded[0] else { panic!() };
         // let t; inner loop with its break alone; then the discard before the outer break.
-        assert!(matches!(&inner[1], a::Statement::While { body, .. } if matches!(body[..], [a::Statement::Break])));
+        assert!(matches!(&inner[1], a::Statement::While { body, .. } if matches!(body[..], [a::Statement::Break(_)])));
         assert!(matches!(&inner[2], a::Statement::Dispose { .. }));
-        assert!(matches!(&inner[3], a::Statement::Break));
+        assert!(matches!(&inner[3], a::Statement::Break(_)));
         assert_eq!(inner.len(), 4);
     }
 }

@@ -103,3 +103,23 @@ as they would be at the binding: literals, and variables already in scope. A loo
 or a variable bound later says nothing, and an annotation is still needed
 (`inference/no-use.refused.wy` is the case with no use at all). Implemented in
 `src/compiler/check/statements.rs`, `later_use`, feeding the same hint a `match` arm's typed `let` gives.
+
+## Type arguments written at a call
+
+`zero<U64>()`, `Box.of<U64>(4)` and `box.or<Bool>(true)` give a call its type arguments.
+A function is given all of its type parameters or none; a method is given its own, or its
+impl block's followed by its own. A parameter the signature does not spell (a `fn(..)`
+parameter's type, an `impl Trait` parameter's) is not in the list, and an associated type
+(`I.Item`) follows from the type it is of. A written type is held to what an inferred one
+is: the kind the parameter admits (`Any`, `Borrowed`), its bounds, the impl chosen and the
+loans a `Borrowed` argument carries. It must agree with the arguments and with what the
+result is used as.
+
+`<` opens type arguments when it follows a function's or method's name with nothing
+between, what is up to its `>` reads as types, and `(` follows the `>` with nothing
+between. With one type nothing else could be meant: `a<B>(c)` compared a Bool with a
+number and was refused. With several, `f(a<Floor, Roof>(d))` could be two comparisons,
+and stays those when `a`, `Floor` or `Roof` is a value: a local, a parameter, a constant
+or a variant. A record or a variant takes no type arguments: its type comes from where it
+is used. Fixtures: `generic/type-arguments*.wy`.
+

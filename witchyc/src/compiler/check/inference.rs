@@ -222,14 +222,29 @@ impl Checker<'_> {
     Ok(solved)
     }
     /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
-    pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
+    pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,given:Option<Vec<Ty>>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
         // An opening's brand is offered to its own call only: taken before the arguments are
         // read, so a call among them is not offered it.
         let fresh=self.fresh_for.take();
         if args.len()!=sig.params.len(){return Err(error("call argument count mismatch"));}
+        // Type arguments written at the call (`zero<U64>()`): all of the function's written
+        // type parameters, or all of a method's own (its impl's are the receiver's). Each is then
+        // what an argument or the result's use would have had to give, and is held to the same
+        // rules below.
+        let mut written=Vec::new();
+        if let Some(given)=&given {
+            let all:Vec<usize>=(0..sig.generics.len()).filter(|at|{let g=&sig.generics[*at];g!="Self"&&!g.contains('#')&&!g.contains('.')}).collect();
+            let own:Vec<usize>=all.iter().copied().filter(|at|*at>=sig.inherited).collect();
+            let listed=|slots:&[usize]|slots.iter().map(|at|format!("`{}`",sig.generics[*at])).collect::<Vec<_>>().join(", ");
+            written=if !own.is_empty()&&given.len()==own.len(){own}else if !all.is_empty()&&given.len()==all.len(){all}
+                else if all.is_empty(){return Err(error("this call gives type arguments to a function that has no type parameters: write the call without `<...>`"));}
+                else{return Err(error(format!("a call gives all of a function's type parameters or none: this one has {}{}, and {} {} given",listed(&all),
+                    if !own.is_empty()&&own.len()<all.len(){format!(" (its own: {}; the others are its type's)",listed(&own))}else{String::new()},given.len(),if given.len()==1{"is"}else{"are"})));};
+        }
         if sig.generics.is_empty(){return Ok(vec![]);}
         let mut solved=vec![None;sig.generics.len()];
         solved[0]=this;
+        if let Some(given)=given{for (slot,ty) in written.into_iter().zip(given){solved[slot]=Some(ty);}}
         if let Some(t)=expected{self.layouts.unify(sig.result,t,sig.definition,&mut solved).map_err(|e| {
             // `if !v.push_mut(...)`: the call gives a sum (a `Result`), and a plain value is wanted.
             let gives=self.layouts.nominal(sig.result).map(|n| n.split('@').next().unwrap_or(n).to_string());
@@ -357,6 +372,22 @@ impl Checker<'_> {
             }
             self.project_into(sig, &mut solved)?;
         }
+        // A call trait's `call` on a type with several impls of it (`fn(U64) -> U64` beside
+        // `fn(Bool) -> Bool`): the argument types are all known, and the one impl that takes
+        // them says what it gives. Two that differ only in what they give leave it open.
+        if solved.last().is_some_and(Option::is_none) && sig.generics.len()>=2 && sig.generics[0]=="Self" && let Some(Some(this))=solved.first().copied()
+            && !matches!(this,Ty::Param{..}) && let Some([bound])=sig.bounds.first().map(Vec::as_slice)
+            && (crate::compiler::methods::call_bound(bound)||crate::compiler::methods::once_bound(bound))
+            && solved[..solved.len()-1].iter().all(Option::is_some) {
+            let trait_name=crate::compiler::methods::bound_name(bound);
+            if self.impls.blankets(trait_name).is_empty() {
+                let last=solved.len()-1;
+                let taken:Vec<Ty>=solved[1..last].iter().map(|t|t.expect("checked")).collect();
+                let all=self.impl_trait_arguments(trait_name,this)?;
+                let mut fits=all.iter().filter(|given|given.len()==last&&given[..last-1]==taken[..]);
+                if let (Some(only),None)=(fits.next(),fits.next()) { solved[last]=Some(only[last-1]); }
+            }
+        }
         if solved.iter().any(Option::is_none) { solved=self.fixed_by_bounds(sig,solved)?; }
         // A trait method's own type parameters are the trait's arguments. Where `Self` is one of
         // this function's type parameters, its bound gives them (`F: WitchyFn1<U64, U64>` says
@@ -400,6 +431,28 @@ impl Checker<'_> {
         // Name the type parameters nothing fixed, and how to fix them.
         if solved.iter().any(Option::is_none) {
             let open = solved.iter().zip(&sig.generics).filter(|(t, _)| t.is_none()).map(|(_, g)| format!("`{g}`")).collect::<Vec<_>>();
+            // What a call trait's `call` gives, of a type whose impls leave it open.
+            if open.len()==1 && open[0]=="`WitchyResult`" {
+                return Err(error("this call's result has no one type: two of the type's call impls take these arguments and give different types; name the type where the result is bound (`let x: U64 = ...`)"));
+            }
+            // A function given that does not take what the bound calls it with (`map` over
+            // `Node<G>` items given `fn(n: U64) -> U64`): its bound fixed nothing, which is why.
+            for (at, bounds) in sig.bounds.iter().enumerate() {
+                let Some(Some(function)) = solved.get(at).copied() else { continue };
+                let Some(nominal) = self.layouts.nominal(function).map(str::to_string) else { continue };
+                for bound in bounds {
+                    let Some((trait_name, _)) = bound.split_once('<') else { continue };
+                    if !crate::compiler::methods::call_bound(trait_name) && !crate::compiler::methods::once_bound(trait_name) { continue; }
+                    let Some(arguments) = self.only_trait_arguments(trait_name, function)? else { continue };
+                    let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
+                    if written.len() != arguments.len() { continue; }
+                    let mut tried = solved.clone();
+                    if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { continue; }
+                    let has: Vec<String> = self.impls.own(trait_name, &nominal).iter().filter_map(|i| i.header.strip_prefix("impl ").and_then(|h| h.split_once(" for ")).map(|(implemented, _)| format!("`{implemented}`"))).collect();
+                    if has.is_empty() { continue; }
+                    return Err(error(format!("the function given here is {}, which is not what `{}` calls it with: its parameters take what the call gives them (for `map` and `filter`, the source's items)", has.join(", "), sig.generics[at])));
+                }
+            }
             if !open.is_empty() {
                 return Err(error(format!("generic call has ambiguous type arguments: nothing given here fixes {}; name the type where the result is bound (`let x: Vec<U64> = ...`)", open.join(", "))));
             }
@@ -521,6 +574,7 @@ impl Checker<'_> {
         self.hint_work=self.hint_work.saturating_add(1);
         if self.hint_work>HINT_WORK{return Err(Diagnostic::new("W0401",e.span.clone(),HINT_WORK_MESSAGE));}
         self.operands=None;
+        if let Some((call,name,types))=self.typed_call(e)?{return Ok(self.with_types(&e.span,name,types,|this|this.infer_hint(&call,expected,depth+1,visits))?.0);}
         if let Some(call)=self.static_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         if let Some(call)=self.method_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         // Set by that call, for this expression, or not at all.
@@ -583,7 +637,8 @@ impl Checker<'_> {
                 a::Expression::Name(n) if !self.scope.contains_key(n)=>{
                     if let Some(sig)=self.signatures.get(&self.function_named(n)).cloned(){
                         let this=self.static_self(n,&e.span);
-                        match self.infer_call(&sig,args,expected,this,depth+1,visits){
+                        let given=self.written_types(n,&e.span);
+                        match self.infer_call(&sig,args,expected,this,given,depth+1,visits){
                             Ok(subs)=>Some(self.layouts.substitute(sig.result,sig.definition,&subs)?),
                             Err(e) if expected.is_none()&&(e.message=="generic call has ambiguous type arguments"||e.message.contains("is already a reference: pass"))=>None,
                             Err(e)=>return Err(e),

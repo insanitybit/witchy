@@ -1,0 +1,43 @@
+// `borrows from past self` through a reference a call gave: `pass(&both(..)).head()` points
+// only where the `Both`'s own reference points, so the `Both`, an owner with no name, is
+// disposed of where the statement ends and the result stays lent on `numbers`.
+import console
+import vec
+
+// An owner that borrows: its `discard` reads what it borrows.
+type Both:
+    seen: &Vec<U64>
+    own: Vec<U64>
+    console: &Console<Write>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own, console) = self
+        console.print_int(own.len())
+        own.close()
+
+impl Both:
+    fn head(self: &Both) -> &U64:
+        borrows from past self
+        let seen = (*self).seen
+        return &seen[0]
+    fn mine(self: &Both) -> &U64:
+        return &self.own[0]
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..3:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn both(seen: &Vec<U64>, allocator: &Allocator, console: &Console<Write>) -> Both:
+    return Both(seen, fill(allocator, 20), console)
+
+fn pass(a: &Both) -> &Both:
+    return a
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = fill(&allocator, 40)
+    let r = pass(&both(&numbers, &allocator, &console)).head()
+    console.print_int(*r)
+    numbers.close()

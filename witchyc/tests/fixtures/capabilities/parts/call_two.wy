@@ -1,0 +1,23 @@
+// A type with two call impls: the one that takes a U64 reads text with no check, shown safe
+// by a proof; the one that takes a Bool does nothing of the kind.
+import vec
+
+fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
+    ensures result.len() == text.len()
+    proof:
+        auto
+    return memory.utf8_unchecked(text.as_bytes())
+
+pub type Tool:
+    width: U64
+
+impl fn(U64) -> U64 for Tool:
+    fn call(self: &Tool, n: U64) -> U64:
+        let buffer: Vec<U8> = Vec.new()
+        let length = reborrow(&buffer, "hello").len()
+        buffer.close()
+        return n + length
+
+impl fn(Bool) -> Bool for Tool:
+    fn call(self: &Tool, flag: Bool) -> Bool:
+        return !flag

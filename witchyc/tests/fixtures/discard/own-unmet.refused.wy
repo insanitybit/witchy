@@ -1,6 +1,9 @@
-// Refused: a type's own `discard` does not hold for this type argument (a closure has no
+// Refused: a type's own `discard` does not hold for this type argument (`Plain` has no
 // `Discard`), and nothing ends the value in its place.
 import console
+
+type Plain:
+    n: U64
 
 type Guard<F>:
     work: F
@@ -13,5 +16,4 @@ impl<F: Any + Discard> Discard for Guard<F>:
         work.discard()
 
 fn main(console: Console<Write>):
-    let n: U64 = 3
-    let guard = Guard(fn(x: U64) -> U64: x + n, console)
+    let guard = Guard(Plain(3), console)

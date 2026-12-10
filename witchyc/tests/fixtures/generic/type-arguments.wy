@@ -1,0 +1,76 @@
+// Type arguments written at a call: `name<Types>(args)`, `Type.method<Types>(args)` and
+// `value.method<Types>(args)`. All of the function's type parameters, or a method's own.
+import console
+import iter
+import sort
+
+trait Zero:
+    fn zero() -> Self
+
+impl Zero for U64:
+    fn zero() -> U64:
+        return 7
+
+impl Zero for Bool:
+    fn zero() -> Bool:
+        return true
+
+// `W` is only in the result.
+fn zero<W: Zero>() -> W:
+    return W.zero()
+
+// `W` is nowhere in the signature.
+fn width<W: Zero>() -> U64:
+    return 8
+
+// `I` is given, `I.Item` follows from it.
+fn total<I: Iterator<Item = U64>>(source: I) -> U64:
+    let mut sum = 0
+    for item in source:
+        sum = sum + item
+    return sum
+
+fn left<A, B>(a: A, b: B) -> A:
+    return a
+
+type Box<T>:
+    held: T
+
+impl<T> Box<T>:
+    fn of(value: T) -> Box<T>:
+        return Box(value)
+    fn or<U>(self: Box<T>, other: U) -> U:
+        return other
+
+// A closure names its function's type parameter only among a call's type arguments.
+fn through<T: Zero>() -> U64:
+    let add = fn(n: U64) -> U64: n + width<T>()
+    return add(1)
+
+type Level derive(Eq, Before):
+    Low
+    High
+
+fn both(a: Bool, b: Bool) -> U64:
+    if a && b:
+        return 1
+    return 0
+
+fn main(console: Console<Write>):
+    console.print_int(zero<U64>())
+    if zero<Bool>():
+        console.print_int(width<Bool>())
+    console.print_int(total<Range>(0..4))
+    console.print_int(U8.to_u64(left<U8, Bool>(3, false)))
+    let box = Box.of<U64>(4)
+    console.print_int(box.or<U64>(9))
+    console.print_int(box.or<U64, U64>(10))
+    console.print_int(through<U64>())
+    console.print("in text: ${zero<U64>()} ${left<U64, U64>(1, 2)}")
+    // Still comparisons: the names between `<` and `>` are values.
+    let Floor = 3
+    let Roof = 5
+    let (a, d) = (1, 2)
+    console.print_int(both(a<Floor, Roof>(d)))
+    let level = Low
+    console.print_int(both(level<High, High>(level)))

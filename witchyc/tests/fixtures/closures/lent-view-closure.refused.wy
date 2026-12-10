@@ -1,0 +1,15 @@
+// Refused: a closure that captured a callable lent to its maker holds a reference, and is not
+// lent on as `&fn(...)`; the refusal says to take it by value, `F: Borrowed + fn(...)`.
+import console
+
+fn apply(f: &fn(U64) -> U64, n: U64) -> U64:
+    return f(n)
+
+fn relay(g: &fn(U64) -> U64, n: U64) -> U64:
+    let again = fn(m: U64) -> U64: g(g(m))
+    return apply(&again, n)
+
+fn main(console: Console<Write>):
+    let k: U64 = 5
+    let f = fn(n: U64) -> U64: n + k
+    console.print_int(relay(&f, 1))

@@ -805,3 +805,21 @@ mod native_manifest;
 #[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_exit_status.rs"]
 mod native_exit_status;
+
+#[test]
+fn an_owner_with_no_name_left_by_a_bare_exit_is_refused_at_the_exit() {
+    let fixture = Fixture::new();
+    let made = "import vec\n\nfn filled(allocator: &Allocator) -> Vec<U64>:\n    let mut items: Vec<U64> = Vec.new()\n    let _ = items.push_mut(allocator, 4)\n    return items\n\n";
+    let exits = [
+        ("fn main(allocator: Allocator):\n    for i in 0..3:\n        match filled(&allocator).at(0):\n            Ok(n):\n                break\n            Err(e):\n                break\n", "input.wy:12:17:"),
+        ("fn main(allocator: Allocator):\n    for i in 0..3:\n        match filled(&allocator).at(0):\n            Ok(n):\n                continue\n            Err(e):\n                continue\n", "input.wy:12:17:"),
+        ("fn main(allocator: Allocator):\n    match filled(&allocator).at(0):\n        Ok(n):\n            return\n        Err(e):\n            return\n", "input.wy:11:13:"),
+    ];
+    for (body, at) in exits {
+        fs::write(fixture.0.join("input.wy"), format!("{made}{body}")).unwrap();
+        let refused = fixture.run(&["build", "input.wy", "-o", "output.wasm"]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success());
+        assert!(stderr.contains(&format!("{at} W0401: a value with no name owns something, and control leaves here")), "{stderr}");
+    }
+}

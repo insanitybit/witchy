@@ -1,0 +1,21 @@
+// Refused: a walk through `&mut deep[0][1]` keeps `deep` lent uniquely: `&deep[0]` in its body is refused.
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..3:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut grid: Vec<Vec<U64>> = Vec.new()
+    let _ = grid.push_mut(&allocator, fill(&allocator, 1))
+    let _ = grid.push_mut(&allocator, fill(&allocator, 10))
+    let mut deep: Vec<Vec<Vec<U64>>> = Vec.new()
+    let _ = deep.push_mut(&allocator, grid)
+    for x in &mut deep[0][1]:
+        *x += 1
+        let y = &deep[0]
+        console.print_int(y.len())
+    deep.discard()

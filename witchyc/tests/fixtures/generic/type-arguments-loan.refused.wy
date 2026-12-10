@@ -1,0 +1,16 @@
+// Refused: with its type written, a view argument keeps what it borrows lent, as when inferred.
+import vec
+
+type Peek:
+    first: &U64
+
+fn keep<T: Borrowed>(value: T) -> T:
+    return value
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 1)
+    let peek = keep<Peek>(Peek(numbers.cell(0)))
+    let _ = numbers.push_mut(&allocator, 2)
+    console.print_int(*peek.first)
+    numbers.discard()

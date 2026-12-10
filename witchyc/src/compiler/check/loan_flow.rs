@@ -172,6 +172,27 @@ impl Checker<'_> {
             names.next().is_some_and(|name| !crate::compiler::lending::held(body, name, disposed)) && names.next().is_none()
         }).collect()
     }
+    /// For a branch that leaves the function: holders from a block around it that `body`
+    /// names lend to their last use in the branch, as a name bound there does. Nothing after
+    /// the branch runs on its path, and the branch's loans and holders are not carried on
+    /// (`If`, `match_statement`), so what the holder borrows is free in the rest of the branch
+    /// once nothing there reads it: `c.discard()` or a disposal its scope's end makes, then
+    /// `return shut(b)` of what `c` borrowed (review round 3, `g13`).
+    pub(super) fn adopt_read_holders(&mut self, body: &[a::Statement]) {
+        for local in self.holds.keys().copied().collect::<Vec<_>>() {
+            let disposed = self.disposal_reads(local);
+            let mut names = self.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name.clone());
+            let (Some(name), None) = (names.next(), names.next()) else { continue };
+            if crate::compiler::lending::held(body, &name, disposed) && !self.adopt.iter().any(|(_, adopted)| *adopted == local) { self.adopt.push((name, local)); }
+        }
+    }
+    /// What a refusal of a use of `root` adds where a holder that its scope's end discards,
+    /// reading what it borrows, keeps `root` lent: which, and what to write.
+    pub(super) fn lent_to_disposal(&self, root: u32) -> String {
+        let holder = self.holds.iter().find(|(local, held)| self.disposal_reads(**local) && held.iter().any(|loan| self.overlaps(*loan & !UNIQUE, root)));
+        let Some(name) = holder.and_then(|(local, _)| self.scope.iter().find(|(name, held)| held.id == *local && !name.contains(['?', '#']) && !name.starts_with("_unnamed"))).map(|(name, _)| name) else { return String::new() };
+        format!(": `{name}` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `{name}` before this (`{name}.discard()`), or hand it on")
+    }
     /// Whether the end of this local's scope runs a disposal that may read what the value
     /// borrows: a value that is moved, not copied, that holds a reference and is not ended by
     /// doing nothing. Its loans last to that disposal on every path that makes it, as a

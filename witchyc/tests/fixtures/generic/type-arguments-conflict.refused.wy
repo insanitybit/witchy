@@ -1,0 +1,7 @@
+// Refused: the written type argument is not the type the argument has.
+fn same<T>(value: T) -> T:
+    return value
+
+fn main(console: Console<Write>):
+    let flag = true
+    console.print_int(same<U64>(flag))

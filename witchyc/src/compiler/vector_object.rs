@@ -94,7 +94,7 @@ fn source(program: &Program) -> Result<String, String> {
         if !f.parameters.iter().all(|(name, _)| params.insert(name)) {
             return Err(format!("duplicate parameter in {}", f.name));
         }
-        let [Statement::Return(Some(value))] = f.body.as_slice() else {
+        let [Statement::Return(Some(value), _)] = f.body.as_slice() else {
             return Err(format!("{} requires one return expression", f.name));
         };
         let signature = (0..f.parameters.len())

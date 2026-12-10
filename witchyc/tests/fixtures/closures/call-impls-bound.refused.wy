@@ -1,0 +1,18 @@
+// Refused: the type's call impls take one and two numbers; the bound asks for a Bool.
+type Scale:
+    by: U64
+
+impl fn(U64) -> U64 for Scale:
+    fn call(self: &Scale, n: U64) -> U64:
+        return n
+
+impl fn(U64, U64) -> U64 for Scale:
+    fn call(self: &Scale, a: U64, b: U64) -> U64:
+        return a + b
+
+fn flip<F: fn(Bool) -> Bool>(f: F) -> Bool:
+    return f(false)
+
+fn main(console: Console<Write>):
+    if flip(Scale(1)):
+        console.print_int(1)

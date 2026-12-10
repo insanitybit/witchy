@@ -491,6 +491,7 @@ and the [Wasmtime host](wasm-production-build.md).
 |---|---|
 | Numeric widths, checked conversions, bitwise operations, signed numbers, and F64 | [Numbers](#values), [bits](wasm-bits.md), [signed](wasm-signed.md), [F64](wasm-f64.md) |
 | Constants, literal defaults, argument labels, and caller-site defaults | [Constants](wasm-constants.md), [functions](wasm-functions.md), [package tests](#package-tests) |
+| Type arguments written at a call (`zero<U64>()`, `value.method<Bool>(x)`) | [Generic functions](wasm-generic-functions.md#type-arguments-written-at-a-call) |
 | Generic functions and records, the kinds `Any` and `Borrowed` (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [kinds](wasm-views.md) |
 | Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and `borrows` clauses on a trait's method | [Traits](wasm-traits.md) |
 | Methods, equality, ordering, and operators through traits with an `Output` | [Methods](wasm-methods.md), [traits and operators](wasm-traits.md#operators) |
@@ -501,7 +502,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Match guards, nested patterns, `if let`, `while let`, conditional expressions, and value-producing blocks | [Sums and matching](wasm-sums.md), [value-producing blocks](wasm-choose.md) |
 | `Result` and `Option`, refutable `let`, and propagation with `?` | [Results](wasm-results.md), [matching](wasm-sums.md), [propagation fixture](../tests/fixtures/try/chain.wy) |
 | Ranges, `for`, `Iterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
-| `map` and `filter` over any `Iterator` (`import iter`). `map`'s function gives no reference; `filter`'s items are copied values, not owners; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
+| `map` and `filter` over any `Iterator` (`import iter`). `map`'s function gives no reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
 | Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
 | Shared and unique references, loan lifetimes, result borrowing (`borrows from p`, `borrows Variant from p`, `borrows from past p`), owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
@@ -509,7 +510,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
-| Function values, inferred closure types, captures, closures used once, `fn` and `once fn` as bounds and as the trait of an impl, and `nosuspend` on a function's, impl's or `gen fn`'s type parameter | [Closures](wasm-closures.md) |
+| Function values, inferred closure types, captures, closures used once, `fn` and `once fn` as bounds and as the trait of an impl (several on one type), and `nosuspend` on a function's, impl's or `gen fn`'s type parameter | [Closures](wasm-closures.md) |
 | `gen fn`, `yield`, generator methods, nested generators, and generators that hold a sequence or a function value | [Generators](wasm-generators.md) |
 | Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
@@ -547,11 +548,7 @@ Not built yet, each refused with a message that says what to write instead:
 
 | Not yet | Write |
 |---|---|
-| Type arguments written at a call (`zero<U64>()`) | give the type on the `let`, or pass a value that settles it |
-| Two impls of a call trait (`fn(U64) -> U64` and `fn(Bool) -> Bool`) on one type | one type for each |
-| A closure literal that takes a view by value (`fn(o: Option<&U64>) -> U64: ...`) | take numbers, Bools, type parameters or `&` references |
 | A sum that holds a reference behind `&`, or in a record, tuple, `Vec`, closure or generator | `match` on it and keep what it holds |
-| A closure, or a type that is copied, ended by a `discard` of its own at a scope's end | call `discard()`, or hold something that is moved |
 | An adapter over an adapter whose closure holds a capability | step the inner one where it is made |
 
 A proved function cannot yet take or hold a record that holds a reference (a `Span`):

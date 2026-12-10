@@ -1,0 +1,55 @@
+// A `for` over `map` or `filter` is written around its source's loop: `break` and `continue`
+// are that loop's, the source is made once, the function is called once per item, in order,
+// and a loop over one inside another's body is its own (docs/wasm-iteration.md).
+import console
+import vec
+import iter
+
+gen fn each(values: &Vec<U64>) -> U64:
+    for x in values:
+        yield *x
+
+gen fn upto(limit: U64) -> U64:
+    let mut n: U64 = 0
+    while n < limit:
+        yield n
+        n += 1
+
+fn made(console: &Console<Write>, n: U64) -> U64:
+    console.print_int(1000 + n)
+    return n
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let by: U64 = 3
+    let mut total: U64 = 0
+    // `continue` skips, `break` stops: 0 3 6 9 12 is kept below 10, 4 * 3 stops it.
+    for n in filter(map(0..100, fn(n: U64) -> U64: n * by), fn(n: U64) -> Bool: n % 2 == 0):
+        if n == 6:
+            continue
+        if n > 10:
+            break
+        console.print_int(n)
+    // The source is made once: one 1005.
+    for n in map(upto(made(&console, 5)), fn(n: U64) -> U64: n + by):
+        total += n
+    console.print_int(total)
+    // Over a vector, through a generator; and a loop over one inside another's body.
+    let mut values: Vec<U64> = Vec.filled(&allocator, 4, 0)?
+    for i in 0..4:
+        values[i] = i * 10
+    for a in filter(each(&values), fn(n: U64) -> Bool: n > 0):
+        let at: U64 = a
+        for b in map(0..=2, fn(n: U64) -> U64: n + at):
+            if b == a + 1:
+                continue
+            console.print_int(b)
+        if a == 20:
+            break
+    // The same function value, named, given twice.
+    let twice = fn(n: U64) -> U64: n * 2
+    let mut seen: U64 = 0
+    for n in map(map(each(&values), twice), twice):
+        seen = seen * 1000 + n
+    console.print_int(seen)
+    values.close()
+    return Ok(())

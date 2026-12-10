@@ -1,0 +1,13 @@
+// Refused: a written type argument meets the bound as an inferred one does.
+trait Zero:
+    fn zero() -> Self
+
+impl Zero for U64:
+    fn zero() -> U64:
+        return 0
+
+fn zero<W: Zero>() -> W:
+    return W.zero()
+
+fn main(console: Console<Write>):
+    let flag = zero<Bool>()

@@ -158,9 +158,14 @@ impl Checker<'_> {
     /// each impl: with one impl in all it is that function, and with several of one trait it is
     /// the trait's own method, whose type arguments the call's arguments give, so the impl is
     /// found by them. None: the type has no such method.
-    pub(super) fn trait_method(&self, owner: &str, method: &str, every: bool, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+    pub(super) fn trait_method(&self, owner: &str, method: &str, every: bool, at: &std::ops::Range<usize>) -> Result<Option<String>> { self.trait_method_of(owner, method, every, None, at) }
+    /// The same, for a call with `given` arguments: of the call traits (`fn(A) -> R`, one for
+    /// each number of arguments, each with a `call`) only the one that takes that many.
+    pub(super) fn trait_method_of(&self, owner: &str, method: &str, every: bool, given: Option<usize>, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+        let other_arity = |trait_name: &str| matches!(method, "call" | "call_once") && given.is_some_and(|given| ["WitchyFn", "WitchyOnce"].iter().any(|family| trait_name.strip_prefix(family).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != given)));
         let mut found: Vec<(&str, String)> = Vec::new();
         for trait_name in self.impls.found_by_trait(owner) {
+            if other_arity(trait_name) { continue; }
             if !self.signatures.contains_key(&crate::compiler::methods::name(trait_name, method)) { continue; }
             found.extend(self.impls.own(trait_name, owner).iter().map(|i| (trait_name.as_str(), i.method(method))));
         }

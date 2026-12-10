@@ -40,8 +40,8 @@ pub(super) fn clauses_name(f: &a::Function, name: &str) -> bool {
             S::Match { arms, .. } => arms.iter().any(|arm| within(&arm.body, name)),
             S::Choose { inner, .. } => within(std::slice::from_ref(inner), name),
             S::Assert(_) => true,
-            S::Bind { .. } | S::Open { .. } | S::OpenFields { .. } | S::Expr(_) | S::Assign { .. } | S::Return(_) | S::Yield { .. }
-            | S::Proof(_) | S::Break | S::Continue | S::Unreachable(_) | S::Dispose { .. } => false,
+            S::Bind { .. } | S::Open { .. } | S::OpenFields { .. } | S::Expr(_) | S::Assign { .. } | S::Return(_, _) | S::Yield { .. }
+            | S::Proof(_) | S::Break(_) | S::Continue(_) | S::Unreachable(_) | S::Dispose { .. } => false,
         })
     }
     f.requires.iter().any(|e| expr(e, name)) || f.ensures.iter().any(|p| clause(p, name)) || within(&f.body, name)
@@ -76,7 +76,7 @@ pub(super) fn only_handed_on(f: &a::Function, name: &str) -> bool {
             S::Bind { value, .. } | S::Open { value, .. } | S::OpenFields { value, .. } | S::Expr(value) | S::Yield { value, .. } => ok(value, name, false),
             S::Guard { value, failure, .. } => ok(value, name, false) && all(&failure.body, name),
             S::Assign { target, value, .. } => ok(target, name, false) && ok(value, name, false),
-            S::Return(value) => value.as_ref().is_none_or(|v| ok(v, name, false)),
+            S::Return(value, _) => value.as_ref().is_none_or(|v| ok(v, name, false)),
             S::While { condition, invariants, body } => ok(condition, name, false) && invariants.iter().all(|e| ok(e, name, false)) && all(body, name),
             S::For { start, end, invariants, body, .. } => ok(start, name, false) && end.as_ref().is_none_or(|e| ok(e, name, false))
                 && invariants.iter().all(|e| ok(e, name, false)) && all(body, name),
@@ -87,7 +87,7 @@ pub(super) fn only_handed_on(f: &a::Function, name: &str) -> bool {
             S::Block(body) => all(body, name),
             S::Dispose { call, .. } if matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(_, m) if m.starts_with("?drop"))) => true,
             S::Dispose { name: held, call } => held != name && ok(call, name, false),
-            S::Proof(_) | S::Break | S::Continue | S::Unreachable(_) => true,
+            S::Proof(_) | S::Break(_) | S::Continue(_) | S::Unreachable(_) => true,
             S::Assert(_) => false,
         })
     }
@@ -104,14 +104,14 @@ fn statement(s: &a::Statement, name: &str, disposed: bool) -> bool {
         S::Bind { value, .. } | S::Open { value, .. } | S::OpenFields { value, .. } | S::Expr(value) => expr(value, name),
         S::Guard { value, failure, .. } => expr(value, name) || block(&failure.body, name),
         S::Assign { target, value, .. } => expr(target, name) || expr(value, name),
-        S::Return(value) => value.as_ref().is_some_and(|v| expr(v, name)),
+        S::Return(value, _) => value.as_ref().is_some_and(|v| expr(v, name)),
         S::While { condition, invariants, body } => expr(condition, name) || invariants.iter().any(|e| expr(e, name)) || block(body, name),
         S::For { start, end, body, .. } => expr(start, name) || end.as_ref().is_some_and(|e| expr(e, name)) || block(body, name),
         S::If { condition, yes, no } => expr(condition, name) || block(yes, name) || block(no, name),
         S::Match { value, arms } => expr(value, name) || arms.iter().any(|arm| block(&arm.body, name)),
         S::Choose { inner, .. } => statement(inner, name, disposed),
         S::Yield { value, .. } => expr(value, name),
-        S::Proof(_) | S::Break | S::Continue | S::Unreachable(_) => false,
+        S::Proof(_) | S::Break(_) | S::Continue(_) | S::Unreachable(_) => false,
         S::Using { value, body, .. } => expr(value, name) || block(body, name),
         S::Block(body) => block(body, name),
         // A disposal a scope's end asks for is not a use of a value that is copied: a

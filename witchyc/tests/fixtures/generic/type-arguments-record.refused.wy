@@ -1,0 +1,8 @@
+// Refused: a record takes its type from where it is used, not from type arguments.
+type Pair<T>:
+    left: T
+    right: T
+
+fn main(console: Console<Write>):
+    let pair = Pair<U64>(1, 2)
+    console.print_int(pair.left)

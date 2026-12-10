@@ -88,7 +88,14 @@ impl Parser {
             // record kept (review: counted from 0, it took the outer literal's name, and its own
             // record was dropped, so the inner literal printed with the outer one's text).
             written.formats = self.formats;
+            // What says whether `a<B, C>(d)` is a call with type arguments (expression.rs).
+            written.results = std::mem::take(&mut self.results);
+            written.scope_types = std::mem::take(&mut self.scope_types);
+            written.variants = std::mem::take(&mut self.variants);
             let value = written.expression(0);
+            self.results = std::mem::take(&mut written.results);
+            self.scope_types = std::mem::take(&mut written.scope_types);
+            self.variants = std::mem::take(&mut written.variants);
             self.texts = std::mem::take(&mut written.texts);
             self.formats = written.formats;
             self.extra.append(&mut written.extra);

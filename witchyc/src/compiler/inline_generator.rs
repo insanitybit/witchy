@@ -22,6 +22,113 @@
 use crate::ast::{self as a, Expression, Statement};
 use std::collections::BTreeSet;
 
+/// The key suffix of an adapting generator in `Program::inline_generators`.
+pub(crate) const ADAPTER: &str = "#adapter";
+
+/// A generator that adapts another sequence: its body one `for item in source:` over one of its
+/// parameters, whose body is `yield value` or `if condition: yield value`, where `value` and
+/// `condition` name only `item` and the other parameters, and call only those (`map`,
+/// `filter`). Its parameter of the source, `item`, the condition and the value.
+pub(crate) fn adapter(f: &a::Function) -> Option<(usize, &str, Option<&a::Expr>, &a::Expr)> {
+    if !f.requires.is_empty() || !f.ensures.is_empty() { return None; }
+    let [Statement::For { index: None, binding, start, end: None, invariants, body }] = f.body.as_slice() else { return None };
+    let Expression::Name(source) = &start.kind else { return None };
+    let at = f.parameters.iter().position(|(n, _)| n == source)?;
+    if !invariants.is_empty() || f.parameters.iter().any(|(n, _)| n == binding) { return None; }
+    let (condition, value) = match body.as_slice() {
+        [Statement::Yield { value, .. }] => (None, value),
+        [Statement::If { condition, yes, no }] if no.is_empty() => match yes.as_slice() {
+            [Statement::Yield { value, .. }] => (Some(condition), value),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let names: Vec<&str> = f.parameters.iter().map(|(n, _)| n.as_str()).filter(|n| n != source).chain([binding.as_str()]).collect();
+    fn plain(e: &a::Expr, names: &[&str]) -> bool {
+        match &e.kind {
+            Expression::Name(n) => names.contains(&n.as_str()),
+            Expression::Call(callee, arguments) => matches!(&callee.kind, Expression::Name(n) if names.contains(&n.as_str())) && arguments.iter().all(|e| plain(e, names)),
+            _ => false,
+        }
+    }
+    if !plain(value, &names) || condition.is_some_and(|c| !plain(c, &names)) { return None; }
+    Some((at, binding, condition, value))
+}
+
+/// `for binding in g(arguments): body` over an adapting generator, as the loop over its source:
+///
+///     let parameters = their arguments
+///     for item in source:
+///         if condition:            (for one that has one)
+///             let binding: Result = value
+///             body
+///
+/// The loop's `break` and `continue` are the source loop's own. A source that is made by a
+/// call (a range, a generator, another adapter) is looped over as written, so that loop runs
+/// in place too; the other arguments are then bound before it is made, so each is one whose
+/// making does nothing: a name, a reference to one, or a closure literal of those. Any other
+/// source is bound in its turn, so what it borrows stays lent for the whole loop, as the
+/// adapter holding it would keep it. Each binding has the parameter's type and the item the
+/// generator's result type, as written, where they name none of its type parameters; a type
+/// parameter's is the value's own, whatever it is (no value is made another type there). The
+/// checker uses this only where the loop as written is accepted (check/statements.rs).
+pub(super) fn adapt(generator: &a::Function, arguments: &[a::Expr], binding: &str, body: &[Statement], span: &std::ops::Range<usize>) -> Option<Vec<Statement>> {
+    let (source, item, condition, value) = adapter(generator)?;
+    if arguments.len() != generator.parameters.len() { return None; }
+    fn quiet(e: &a::Expr) -> bool {
+        match &e.kind {
+            Expression::Name(_) | Expression::Integer(_) | Expression::Bool(_) => true,
+            Expression::Unary("&" | "&mut", inner) => matches!(inner.kind, Expression::Name(_)),
+            Expression::Call(callee, arguments) => matches!(&callee.kind, Expression::Name(n) if n.starts_with("Closure#")) && arguments.iter().all(quiet),
+            _ => false,
+        }
+    }
+    fn mentions(ty: &a::Type, generics: &[String]) -> bool {
+        match ty {
+            a::Type::Unit => false,
+            a::Type::Named(name, arguments) => generics.iter().any(|g| name == g || name.split_once('.').is_some_and(|(p, _)| p == g)) || arguments.iter().any(|t| mentions(t, generics)),
+            a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => mentions(inner, generics),
+            a::Type::Record(fields) => fields.iter().any(|(_, t)| mentions(t, generics)),
+            a::Type::Union(arms) => arms.iter().any(|(_, t)| t.as_ref().is_some_and(|t| mentions(t, generics))),
+        }
+    }
+    let generics = &generator.generics;
+    // As written, or a bare type parameter; any other type with one in it is not run in place.
+    let typed = |ty: &a::Type| -> Option<Option<a::Type>> {
+        if !mentions(ty, generics) { return Some(Some(ty.clone())); }
+        matches!(ty, a::Type::Named(n, args) if args.is_empty() && generics.contains(n)).then_some(None)
+    };
+    let made = match &arguments[source].kind {
+        Expression::Call(callee, _) => matches!(&callee.kind, Expression::Name(n) if !n.starts_with("Closure#")),
+        _ => false,
+    };
+    if made && !arguments.iter().enumerate().all(|(at, e)| at == source || quiet(e)) { return None; }
+    let prefix = format!("adapter#{}.", span.start);
+    let hide = |e: &a::Expr| {
+        let mut e = e.clone();
+        e.visit_mut(&mut |e| { if let Expression::Name(n) = &mut e.kind { *n = format!("{prefix}{n}"); } false });
+        e
+    };
+    let mut out = Vec::new();
+    for (at, ((name, ty), value)) in generator.parameters.iter().zip(arguments).enumerate() {
+        if at != source || !made { out.push(Statement::Bind { mutable: false, name: format!("{prefix}{name}"), ty: typed(ty)?, value: value.clone(), proof: None }); }
+    }
+    let mut inner = vec![Statement::Bind { mutable: false, name: binding.to_owned(), ty: typed(&generator.result)?, value: hide(value), proof: None }];
+    inner.extend(body.iter().cloned());
+    if let Some(condition) = condition { inner = vec![Statement::If { condition: hide(condition), yes: inner, no: Vec::new() }]; }
+    // A range written `a..b` is the counting loop `for item in a..b`, not one stepped through
+    // its `Iterator`.
+    let (start, end) = match &arguments[source].kind {
+        _ if !made => (a::Expr { kind: Expression::Name(format!("{prefix}{}", generator.parameters[source].0)), span: arguments[source].span.clone() }, None),
+        Expression::Call(callee, bounds) if matches!(&callee.kind, Expression::Name(n) if n == "Range") && bounds.len() == 2 => (bounds[0].clone(), Some(bounds[1].clone())),
+        Expression::Call(callee, bounds) if matches!(&callee.kind, Expression::Name(n) if n == "RangeInclusive") && bounds.len() == 2 =>
+            (bounds[0].clone(), Some(a::Expr { span: bounds[1].span.clone(), kind: Expression::Unary("..=", Box::new(bounds[1].clone())) })),
+        _ => (arguments[source].clone(), None),
+    };
+    out.push(Statement::For { index: None, binding: format!("{prefix}{item}"), start, end, invariants: Vec::new(), body: inner });
+    Some(out)
+}
+
 /// What the checker allows of names the generator's body does not bind.
 pub(super) struct Allowed<'a> {
     /// A free name (a function, a constant, a type) read or called.
@@ -56,7 +163,7 @@ pub(super) fn inline(generator: &a::Function, arguments: Vec<a::Expr>, binding: 
     out.push(Statement::Bind { mutable: true, name: stop.clone(), ty: Some(a::Type::Named("Bool".into(), Vec::new())), value: e(Expression::Bool(false)), proof: None });
     let context = Context { bound: &bound, prefix: &prefix, stop: &stop, binding, body, element: &generator.result, span };
     let mut inner = context.generator_block(&generator.body)?;
-    inner.push(Statement::Break);
+    inner.push(Statement::Break(0..0));
     out.push(Statement::While { condition: e(Expression::Bool(true)), invariants: Vec::new(), body: inner });
     Some(out)
 }
@@ -66,7 +173,7 @@ fn binds(statements: &[Statement], out: &mut BTreeSet<String>) -> bool {
     for statement in statements {
         let ok = match statement {
             Statement::Bind { name, .. } => { out.insert(name.clone()); true }
-            Statement::Assign { .. } | Statement::Return(_) | Statement::Expr(_) | Statement::Break | Statement::Continue | Statement::Yield { .. } => true,
+            Statement::Assign { .. } | Statement::Return(_, _) | Statement::Expr(_) | Statement::Break(_) | Statement::Continue(_) | Statement::Yield { .. } => true,
             Statement::If { yes, no, .. } => binds(yes, out) && binds(no, out),
             Statement::While { body, invariants, .. } => invariants.is_empty() && binds(body, out),
             Statement::For { index, binding, body, invariants, .. } => {
@@ -140,10 +247,10 @@ impl Context<'_> {
     }
     /// `stop = true; break`.
     fn leave(&self) -> Vec<Statement> {
-        vec![Statement::Assign { target: self.e(Expression::Name(self.stop.to_owned())), operation: "=", value: self.e(Expression::Bool(true)) }, Statement::Break]
+        vec![Statement::Assign { target: self.e(Expression::Name(self.stop.to_owned())), operation: "=", value: self.e(Expression::Bool(true)) }, Statement::Break(0..0)]
     }
     fn stopped(&self) -> Statement {
-        Statement::If { condition: self.e(Expression::Name(self.stop.to_owned())), yes: vec![Statement::Break], no: Vec::new() }
+        Statement::If { condition: self.e(Expression::Name(self.stop.to_owned())), yes: vec![Statement::Break(0..0)], no: Vec::new() }
     }
     fn generator_block(&self, statements: &[Statement]) -> Option<Vec<Statement>> {
         let mut out = Vec::new();
@@ -153,16 +260,16 @@ impl Context<'_> {
                     // Bound inside the one-pass loop: two `yield`s in a block bind it in two scopes.
                     let mut once = vec![Statement::Bind { mutable: false, name: self.binding.to_owned(), ty: Some(self.element.clone()), value: self.expr(value), proof: None }];
                     once.extend(self.user_block(self.body)?);
-                    once.push(Statement::Break);
+                    once.push(Statement::Break(0..0));
                     out.push(Statement::While { condition: self.e(Expression::Bool(true)), invariants: Vec::new(), body: once });
                     out.push(self.stopped());
                 }
-                Statement::Return(_) => out.extend(self.leave()),
+                Statement::Return(_, _) => out.extend(self.leave()),
                 Statement::Bind { mutable, name, ty, value, proof } => out.push(Statement::Bind { mutable: *mutable, name: self.hidden(name), ty: ty.clone(), value: self.expr(value), proof: proof.clone() }),
                 Statement::Assign { target, operation, value } => out.push(Statement::Assign { target: self.expr(target), operation, value: self.expr(value) }),
                 Statement::Expr(value) => out.push(Statement::Expr(self.expr(value))),
-                Statement::Break => out.push(Statement::Break),
-                Statement::Continue => out.push(Statement::Continue),
+                Statement::Break(at) => out.push(Statement::Break(at.clone())),
+                Statement::Continue(at) => out.push(Statement::Continue(at.clone())),
                 Statement::If { condition, yes, no } => out.push(Statement::If { condition: self.expr(condition), yes: self.generator_block(yes)?, no: self.generator_block(no)? }),
                 Statement::While { condition, body, .. } => {
                     out.push(Statement::While { condition: self.expr(condition), invariants: Vec::new(), body: self.generator_block(body)? });
@@ -192,8 +299,8 @@ impl Context<'_> {
         let mut out = Vec::new();
         for statement in statements {
             match statement {
-                Statement::Continue => out.push(Statement::Break),
-                Statement::Break => out.extend(self.leave()),
+                Statement::Continue(at) => out.push(Statement::Break(at.clone())),
+                Statement::Break(_) => out.extend(self.leave()),
                 Statement::If { condition, yes, no } => out.push(Statement::If { condition: condition.clone(), yes: self.user_block(yes)?, no: self.user_block(no)? }),
                 Statement::Match { value, arms } => {
                     let mut lowered = Vec::new();
@@ -215,7 +322,7 @@ impl Context<'_> {
 /// Whether a `break` or `continue` outside any loop is somewhere in this statement.
 fn exits(statement: &Statement) -> bool {
     match statement {
-        Statement::Break | Statement::Continue => true,
+        Statement::Break(_) | Statement::Continue(_) => true,
         Statement::While { .. } | Statement::For { .. } => false,
         Statement::If { yes, no, .. } => yes.iter().chain(no).any(exits),
         Statement::Match { arms, .. } => arms.iter().any(|arm| arm.body.iter().any(exits)),

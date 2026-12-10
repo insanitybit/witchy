@@ -155,6 +155,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         view: Vec::new(),
     };
     parser.results = results(&parser.tokens, &parser.modules);
+    expression::note_variants(&parser.tokens, &mut parser.results);
     parser.recipes = recipes;
     let mut declarations = Vec::new();
     let prefix_end = (allow_checkpoint && modules.len() > 1 && members.is_empty() && test_entry.is_none() && production_entry.is_none()
@@ -398,9 +399,10 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 for ty in [RANGE, RANGE_INCLUSIVE] { language.insert(format!("{ty}.next")); }
             }
         }
-        // A generator's own `Discard` (generator.rs) is the language's trait's, in a program that carries it.
+        // A generator's own `Discard` (generator.rs) and a closure's (closure.rs) are the
+        // language's trait's, in a program that carries it.
         if declares || !wanted {
-            declarations.retain(|d| !matches!(d, Declaration::Impl { implements: Some(implements), target: Type::Named(target, _), .. } if implements == "Discard" && parser.generators.iter().any(|(name, _)| name == target)));
+            declarations.retain(|d| !matches!(d, Declaration::Impl { implements: Some(implements), target: Type::Named(target, _), .. } if implements == "Discard" && (target.starts_with("Closure#") || parser.generators.iter().any(|(name, _)| name == target))));
         }
         if !declares && wanted {
             text.push_str("pub trait Discard:\n    fn discard(self: Self)\n\n");
@@ -1098,6 +1100,9 @@ impl Parser {
             }
             let home = function.module;
             if generator::inlinable(&function) { self.inline_generators.entry(function.name.clone()).or_default().push(function.clone()); }
+            // One that adapts another sequence (`map`, `filter`): its loop is written around
+            // the source's (`Program::inline_generators`, under `name#adapter`).
+            if crate::compiler::inline_generator::adapter(&function).is_some() { self.inline_generators.entry(format!("{}{}", function.name, crate::compiler::inline_generator::ADAPTER)).or_default().push(function.clone()); }
             let (record, constructor, methods) = generator::desugar(function, at.clone(), made.clone(), &self.results)?;
             self.generators.push((made.clone(), at.clone()));
             self.declared.insert(made, (home, at, false));
@@ -1720,7 +1725,7 @@ impl Parser {
         nosuspend.resize(generics.len(), false);
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { name, generics, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(), projections: Vec::new() });
+            return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(), projections: Vec::new() });
         }
         let (requires, ensures, borrows, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -1774,7 +1779,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { name, generics, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, borrows, projections: Vec::new() })
+        Ok(Function { name, generics, inherited: 0, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, borrows, projections: Vec::new() })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;
@@ -1986,7 +1991,7 @@ impl Parser {
             return guarded(&value, &arms);
         }
         let here = self.token().span.clone();
-        for (word, statement) in [("break", Statement::Break), ("continue", Statement::Continue), ("unreachable", Statement::Unreachable(Site { span: here, why: Why::Written }))] {
+        for (word, statement) in [("break", Statement::Break(here.clone())), ("continue", Statement::Continue(here.clone())), ("unreachable", Statement::Unreachable(Site { span: here, why: Why::Written }))] {
             if matches!(&self.token().kind, Kind::Name(n) if n == word) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Newline)) {
                 self.take(); self.expect(Kind::Newline)?;
                 return Ok(statement);
@@ -2016,7 +2021,7 @@ impl Parser {
                 let span = condition.span.clone();
                 let arms = vec![
                     MatchArm { variant, binding, body, nested, open },
-                    MatchArm { variant: "_".into(), binding: None, body: vec![Statement::Break], nested: None, open: vec![] },
+                    MatchArm { variant: "_".into(), binding: None, body: vec![Statement::Break(0..0)], nested: None, open: vec![] },
                 ];
                 return Ok(Statement::While { condition: Expr { kind: Expression::Bool(true), span }, invariants, body: vec![Statement::Match { value: condition, arms }] });
             }
@@ -2289,13 +2294,14 @@ impl Parser {
             }
             self.binding(mutable)?
         } else if self.keyword("return") {
+            let written = self.tokens[self.cursor - 1].span.clone();
             // `return match ...:` returns the value that ends whichever path runs.
-            if self.chooses() { return self.chosen(&|value| Statement::Return(Some(value))); }
+            if self.chooses() { return self.chosen(&|value| Statement::Return(Some(value), written.clone())); }
             Statement::Return(if self.at(&Kind::Newline) {
                 None
             } else {
                 Some(self.expression(0)?)
-            })
+            }, written)
         } else {
             let target = self.expression(0)?;
             let operation = ["=", "+=", "-="].into_iter().find(|s| self.symbol(s));
@@ -2376,7 +2382,7 @@ impl Parser {
                 body.push(with(value));
                 Ok(())
             }
-            Some(Statement::Return(_) | Statement::Break | Statement::Continue | Statement::Unreachable(_)) => Ok(()),
+            Some(Statement::Return(_, _) | Statement::Break(_) | Statement::Continue(_) | Statement::Unreachable(_)) => Ok(()),
             Some(Statement::If { yes, no, .. }) => {
                 if no.is_empty() { return Err("an `if` used as a value needs an `else`"); }
                 Self::tails(yes, with)?;

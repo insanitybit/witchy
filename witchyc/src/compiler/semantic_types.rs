@@ -130,16 +130,17 @@ fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
 }
-/// Whether a `discard` body only takes values apart and discards, closes or releases names:
-/// what a derived one does.
+/// Whether a `discard` body only takes values apart and calls `discard()` on names: what a
+/// derived one does. Whose `discard` each call is, is judged by type where this is asked
+/// (`Types::built`), never by the name alone.
 fn only_takes_apart(body: &[a::Statement]) -> bool {
     fn name(e: &a::Expr) -> bool { match &e.kind { a::Expression::Name(_) => true, a::Expression::Unary("move" | "*", inner) | a::Expression::Field(inner, _) => name(inner), _ => false } }
     body.iter().all(|statement| match statement {
-        a::Statement::Return(None) => true,
+        a::Statement::Return(None, _) => true,
         a::Statement::Open { value, .. } | a::Statement::OpenFields { value, .. } => name(value),
         a::Statement::Match { value, arms } => name(value) && arms.iter().all(|arm| only_takes_apart(&arm.body)),
         a::Statement::Expr(e) | a::Statement::Bind { name: _, value: e, .. } => matches!(&e.kind, a::Expression::Call(callee, arguments) if arguments.is_empty()
-            && matches!(&callee.kind, a::Expression::Field(receiver, method) if name(receiver) && matches!(method.as_str(), "discard" | "close" | "release"))),
+            && matches!(&callee.kind, a::Expression::Field(receiver, method) if name(receiver) && method == "discard")),
         _ => false,
     })
 }
@@ -178,10 +179,40 @@ impl Types {
         // parts: that one runs where a value of the type ends. (One that only does that, as
         // `derive` writes and the library's are, does for a value that holds no owner what
         // doing nothing does.)
+        // A `discard()` such a body calls is `Discard`'s, which a scope's end would call too,
+        // unless the part's type has a `discard` that is not that trait's: a method of its own,
+        // or a call-once impl's (review round 5: a part's own `close` passed by its name).
+        let discards = |name: &str| program.implements.iter().any(|i| i.trait_name == "Discard" && i.target == name);
+        let mut other: BTreeSet<&str> = program.implements.iter().filter(|i| super::methods::once_bound(&i.trait_name) && !i.target.starts_with("Closure#")).map(|i| i.target.as_str()).collect();
+        for d in &program.declarations {
+            if let a::Declaration::Function(f) = d && let Some((owner, "discard")) = f.name.rsplit_once('.') && !discards(owner) { other.insert(owner); }
+        }
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '#' | '@');
+        let reaches_other = |target: &str| {
+            if other.is_empty() { return false; }
+            let (mut seen, mut pending) = (BTreeSet::new(), vec![target.to_string()]);
+            while let Some(name) = pending.pop() {
+                if !seen.insert(name.clone()) { continue; }
+                let held: Vec<String> = program.declarations.iter().flat_map(|d| match d {
+                    a::Declaration::Record { name: declared, fields, .. } if *declared == name => fields.iter().map(|(_, t)| t.render()).collect::<Vec<_>>(),
+                    a::Declaration::Sum { name: declared, variants, .. } if *declared == name => variants.iter().filter_map(|(_, t)| t.as_ref().map(a::Type::render)).collect(),
+                    _ => Vec::new(),
+                }).collect();
+                for text in held {
+                    for part in text.split(|c: char| !word(c)).filter(|part| !part.is_empty()) {
+                        if other.contains(part) { return true; }
+                        pending.push(part.to_string());
+                    }
+                }
+            }
+            false
+        };
         for i in &program.implements {
-            if i.trait_name != "Discard" || i.derived || i.target.starts_with('#') || !matches!(i.self_type, a::Type::Named(..)) { continue; }
+            if i.trait_name != "Discard" || i.derived || i.target.starts_with('#') || i.target.starts_with("Closure#") || !matches!(i.self_type, a::Type::Named(..)) { continue; }
             let method = super::methods::name(&i.target, "discard");
-            let plain = program.declarations.iter().any(|d| matches!(d, a::Declaration::Function(f) if f.name == method && f.module == i.module && only_takes_apart(&f.body)));
+            let plain = program.declarations.iter().any(|d| matches!(d, a::Declaration::Function(f) if f.name == method && f.module == i.module && only_takes_apart(&f.body)))
+                // A part of a type parameter bounded by a call-once trait has that trait's `discard`.
+                && !i.bounds.iter().flatten().any(|bound| super::methods::once_bound(bound)) && !reaches_other(&i.target);
             if !plain { types.own_discard.insert(i.target.clone()); }
         }
         // Borrowed UTF-8 exists in every program: a literal is one.
@@ -1117,7 +1148,9 @@ impl Types {
         // A closure holding a reference (a view) is passed by value only; lending it would need
         // loans two levels deep (adversarial review round 20: the old message pointed nowhere).
         if callable && self.view(ty) && self.authority_in(ty,0) { return Err(error("a closure that holds a reference to a capability is called where it is made, not passed on yet: capture the capability itself (it is moved in) and lend the closure as `&fn(...)`")); }
-        if callable && !borrowed && self.lends(ty) && !matches!(ty, Ty::Borrow { .. }) { return Err(error("a value that holds a reference (a closure that captured one, a Span) is passed by value, not lent through `&` to a function parameter (`&fn(...)`)")); }
+        // Lent, it would be a reference to a value that holds one, which a closure the callee
+        // makes around it could not hold (review round 5, `caps/clo/k1b`).
+        if callable && !borrowed && self.lends(ty) && !matches!(ty, Ty::Borrow { .. }) { return Err(error("a value that holds a reference (a closure that captured one, a Span) is passed by value, not lent through `&` to a function parameter (`&fn(...)`): give the parameter a type parameter of its own, `f: F` with `F: Borrowed + fn(U64) -> U64`, and pass the closure itself")); }
         if callable && !any && self.authority_in(ty,0) { return Err(error("a closure that holds a capability is lent, not handed over: take it as `&fn(...)` and pass `&closure`")); }
         // A closure's argument may be a shared reference (`fn(&String) -> Bool`): the call
         // gives a result that holds none (closure.rs), so nothing it points at escapes.
@@ -1533,7 +1566,7 @@ impl Types {
             // A type that says itself how it is discarded is ended by that, at its scope's end
             // too: never by doing nothing, though everything it holds would be. (One that is
             // copied has no one end: its `discard` runs where it is called.)
-            if p.implicit_discard&&!p.copy&&self.discards_itself(t) { Properties{copy:false,implicit_discard:false} } else { p }
+            if self.discards_itself(t) { Properties{copy:false,implicit_discard:false} } else { p }
         },
         _=>Properties{copy:true,implicit_discard:true} } }
     fn combine(&self,types:impl Iterator<Item=Ty>)->Properties { types.fold(Properties{copy:true,implicit_discard:true},|p,t| { let next=self.properties(t); Properties{copy:p.copy&&next.copy,implicit_discard:p.implicit_discard&&next.implicit_discard} }) }

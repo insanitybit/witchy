@@ -95,14 +95,60 @@ impl Checker<'_> {
             && self.signatures.get(&crate::compiler::methods::name(owner, m)).is_none_or(|sig| sig.public || sig.module == self.module)));
         crate::compiler::inline_generator::inline(generator, given, binding, body, &start.span, &crate::compiler::inline_generator::Allowed { free: &free, static_call: &static_call, value_calls: same }).map(|s| (marked, s))
     }
+    /// `for x in map(source, f)` over an adapting generator (inline_generator.rs `adapt`): the
+    /// loop written around its source's. Not in a function with a proof, as a generator run in
+    /// place is not.
+    pub(super) fn adapted_loop(&self, binding: &str, start: &a::Expr, invariants: &[a::Expr], body: &[a::Statement]) -> Option<Vec<a::Statement>> {
+        if self.adapting || !invariants.is_empty() || self.contracted || self.memory_proof || self.scalar_proof || self.record_proof.is_some() { return None; }
+        let a::Expression::Call(callee, arguments) = &start.kind else { return None };
+        let a::Expression::Name(name) = &callee.kind else { return None };
+        if self.scope.contains_key(name) { return None; }
+        let module = self.signatures.get(&self.function_named(name))?.module;
+        let key = format!("{name}{}", crate::compiler::inline_generator::ADAPTER);
+        let generator = self.inline_generators.get(&key)?.iter().find(|g| g.module == module)?;
+        crate::compiler::inline_generator::adapt(generator, arguments, binding, body, &start.span)
+    }
+    /// What checking a statement changes, to put back when what was tried is not used.
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            flow: self.flow.clone(), loans: self.loans.clone(), holds: self.holds.clone(), carried: self.carried.clone(), scope: self.scope.clone(),
+            locals: self.locals.len(), nodes: self.nodes, temporaries: self.temporaries.len(), scope_kept: self.scope_kept.len(),
+            local_names: self.local_names.clone(), moved_at: self.moved_at.clone(), bound_at: self.bound_at.clone(), steps: self.steps.clone(),
+            overwrites: self.overwrites.clone(), addressed: self.addressed.clone(), paths: self.paths.clone(), local_parts: self.local_parts.clone(),
+            own: (self.own_borrows.clone(), self.own_freed.clone(), self.own_past.clone(), self.own_keeps.clone()),
+            temporary_lends: self.temporary_lends.clone(), adopt: self.adopt.clone(),
+            calls: (self.calls.len(), self.sites.len(), self.call_spans.len()),
+        }
+    }
+    /// `restore`, the calls made since kept.
+    pub(super) fn restore_keeping_calls(&mut self, saved: Snapshot) {
+        let calls = (self.calls.len(), self.sites.len(), self.call_spans.len());
+        self.restore(Snapshot { calls, ..saved });
+    }
+    pub(super) fn restore(&mut self, saved: Snapshot) {
+        (self.flow, self.loans, self.holds, self.carried, self.scope) = (saved.flow, saved.loans, saved.holds, saved.carried, saved.scope);
+        self.locals.truncate(saved.locals); self.nodes = saved.nodes; self.temporaries.truncate(saved.temporaries); self.scope_kept.truncate(saved.scope_kept);
+        (self.local_names, self.moved_at, self.bound_at, self.steps) = (saved.local_names, saved.moved_at, saved.bound_at, saved.steps);
+        (self.overwrites, self.addressed, self.paths, self.local_parts) = (saved.overwrites, saved.addressed, saved.paths, saved.local_parts);
+        (self.own_borrows, self.own_freed, self.own_past, self.own_keeps) = saved.own;
+        (self.temporary_lends, self.adopt) = (saved.temporary_lends, saved.adopt);
+        self.calls.truncate(saved.calls.0); self.sites.truncate(saved.calls.1); self.call_spans.truncate(saved.calls.2);
+    }
     /// A local holding a shared reference to a Copy value.
     pub(super) fn copied_through(&self, e: &a::Expr) -> bool {
         matches!(&e.kind, a::Expression::Name(n) if self.scope.get(n).is_some_and(|local| matches!(local.ty, Ty::Borrow { mutable: false, pointee } if !matches!(pointee.ty(), Ty::Slice(_)) && self.layouts.properties(pointee.ty()).copy)))
     }
-    pub(super) fn celled(&self, expr: &a::Expr) -> Result<Option<a::Expr>> {
+    pub(super) fn celled(&mut self, expr: &a::Expr) -> Result<Option<a::Expr>> {
         let a::Expression::Unary(lend @ ("&" | "&mut"), inner) = &expr.kind else { return Ok(None) };
         let a::Expression::Index(receiver, at) = &inner.kind else { return Ok(None) };
-        let given = self.hint(receiver);
+        // `&deep[0][1]`: the container indexed is itself an element, lent the same way
+        // (`deep.cell(0).cell(1)`), not read out by value (review round 5, `p5`).
+        let mut receiver = receiver.clone();
+        let mut given = self.hint(&receiver);
+        if given.is_none() && matches!(receiver.kind, a::Expression::Index(..)) {
+            let lent = a::Expr { kind: a::Expression::Unary(lend, receiver.clone()), span: receiver.span.clone() };
+            if let Some(call) = self.celled(&lent)? { given = self.call_hint(&call); receiver = Box::new(call); }
+        }
         // A slice lends its element with its own `cell(i)`: `&s[i]` of a shared slice, `&mut s[i]`
         // of a unique one (as the slice is, it lends; the other pairing stays refused).
         if let Some(Ty::Borrow { pointee: Pointee::Slice(_), mutable }) = given {
@@ -193,4 +239,29 @@ impl Checker<'_> {
             && matches!(self.scope.get(slice).map(|l| l.ty), Some(Ty::Borrow { pointee: Pointee::Slice(id), mutable: false }) if self.layouts.properties(self.layouts.slice_element(id)).copy));
         found
     }
+}
+
+/// `Checker::snapshot`.
+pub(super) struct Snapshot {
+    flow: Flow,
+    loans: BTreeMap<u32, (usize, usize)>,
+    holds: BTreeMap<u32, Vec<u32>>,
+    carried: Vec<u32>,
+    scope: BTreeMap<String, Local>,
+    locals: usize,
+    nodes: usize,
+    temporaries: usize,
+    scope_kept: usize,
+    local_names: BTreeMap<u32, String>,
+    moved_at: BTreeMap<u32, usize>,
+    bound_at: BTreeMap<String, usize>,
+    steps: BTreeSet<u32>,
+    overwrites: BTreeSet<u32>,
+    addressed: BTreeSet<u32>,
+    paths: Vec<(u32, Vec<u32>)>,
+    local_parts: BTreeMap<u32, (Vec<u32>, Vec<Vec<u32>>)>,
+    own: (Vec<Option<Vec<usize>>>, Vec<usize>, Vec<usize>, Vec<usize>),
+    temporary_lends: BTreeMap<u32, Vec<u32>>,
+    adopt: Vec<(String, u32)>,
+    calls: (usize, usize, usize),
 }

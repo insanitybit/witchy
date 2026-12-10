@@ -405,7 +405,7 @@ mod tests {
     fn first_return(source: &str) -> Expression {
         let program = parse(source).expect("parses");
         let Some(Declaration::Function(f)) = program.declarations.first() else { panic!("a function") };
-        let Some(Statement::Return(Some(e))) = f.body.first() else { panic!("a return") };
+        let Some(Statement::Return(Some(e), _)) = f.body.first() else { panic!("a return") };
         e.kind.clone()
     }
     #[test]

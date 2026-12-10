@@ -1,0 +1,13 @@
+// The policy beside it forbids unchecked operations in the file of a type with two call
+// impls. Only the one that takes a Bool runs, here and through a bound, and the check follows
+// the impl a call chooses (`wasm-caps`): the other's unchecked read is not reached.
+import console
+import "parts/call_two.wy"
+
+fn flip<F: fn(Bool) -> Bool>(f: &F) -> Bool:
+    return f(false)
+
+fn main(console: Console<Write>):
+    let tool = Tool(3)
+    if flip(&tool) && tool(false):
+        console.print_int(1)

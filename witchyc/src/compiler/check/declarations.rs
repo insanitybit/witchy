@@ -261,6 +261,7 @@ pub(super) fn declarations(
                 Signature {
                     definition,
                     generics: f.generics.clone(),
+                    inherited: f.inherited,
                     any: f.any.clone(),
                     bounds: f.bounds.clone(),
                     contracted,

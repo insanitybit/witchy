@@ -174,4 +174,5 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | --- | --- | --- |
 | `map` | `<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> Iter<R>` | `f(item)` for each item. |
 | `filter` | `<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The items `keep` says yes to. |
+| `filter_owned` | `<T: Any + Borrowed + Discard, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(&T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The owners `keep` says yes to. |
 
