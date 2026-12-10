@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def build(source, output, native):
-    target = ["--target=macos-arm64"] if native else []
+    target = ["--target=native"] if native else []
     subprocess.run([os.environ["WITCHYC"], "build", source, "-o", output, *target],
                    check=True, stdout=subprocess.DEVNULL, timeout=30)
 
@@ -113,7 +113,7 @@ def check_server(work, native):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", action="store_true", help="use the macOS ARM64 native target")
+    parser.add_argument("--native", action="store_true", help="use the native target of this machine")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
         check_client(Path(temporary), args.native, "client", SOCKET_CASES)
