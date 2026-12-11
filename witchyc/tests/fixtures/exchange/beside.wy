@@ -1,0 +1,36 @@
+// A field is exchanged beside a reference to another field of the same value, as an
+// assignment writes it: the loan is of the field's path, so `&one.left` stays in use.
+import vec
+
+type Pair:
+    left: U64
+    right: U64
+
+type Held:
+    kept: Vec<U64>
+    spare: Vec<U64>
+
+fn swap_spare(held: &mut Held, next: &mut Vec<U64>) -> U64:
+    let seen: &Vec<U64> = &(*held).kept
+    memory.exchange(&mut (*held).spare, next)
+    return seen.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut one = Pair(1, 2)
+    let mut two: U64 = 7
+    let seen = &one.left
+    memory.exchange(&mut one.right, &mut two)
+    console.print_int(*seen)
+    console.print_int(one.right * 10 + two)
+    let mut kept: Vec<U64> = Vec.new()
+    let _ = kept.push_mut(&allocator, 5)
+    let mut held = Held(kept, Vec.new())
+    let mut next: Vec<U64> = Vec.new()
+    let _ = next.push_mut(&allocator, 6)
+    let _ = next.push_mut(&allocator, 7)
+    console.print_int(swap_spare(&mut held, &mut next))
+    console.print_int(held.spare.len() * 10 + next.len())
+    let Held(a, b) = held
+    a.discard()
+    b.discard()
+    next.discard()

@@ -23,8 +23,9 @@ returned by value.
 Each argument is `&mut place` or a `&mut` reference. The checker requires: both
 can change (a `let mut`, or what a `&mut` points at); both hold a value now; one
 type; not a type that holds a reference; two different places; no reference
-into either still in use; and the authority an assignment to each place would
-need. That last rule keeps sealing: a whole sealed value may be exchanged
+into either still in use (a reference to another field of the same value may
+be, as beside an assignment: `exchange/beside.wy`, `lent-field.refused.wy`);
+and the authority an assignment to each place would need. That last rule keeps sealing: a whole sealed value may be exchanged
 anywhere, but a field of a sealed or invariant-bearing type only where that
 type's fields may be written. Two fields of
 one value are different places when their paths part at a field
@@ -32,7 +33,10 @@ one value are different places when their paths part at a field
 the same value is refused as overlapping.
 
 It is in the `memory` namespace, which a program cannot define, so library
-code that uses it cannot be captured by a function of the program's own. An
+code that uses it cannot be captured by a function of the program's own. A
+local or parameter named `memory` hides it where it is in scope; code the
+compiler writes into a program's function (a generator's lowering) names it by
+a name no source spells. An
 unqualified `swap` was tried first and was captured by a fixture's `swap`.
 
 No heap is needed: exchanging two numbers stays in the scalar profile.

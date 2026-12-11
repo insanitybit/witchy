@@ -78,8 +78,15 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
 - A local's type is written (`let mut n: U64 = 1`) unless its value shows it: a whole number is a
   U64, a decimal an F64, a comparison a Bool, a parameter or earlier local its own type, and
   arithmetic the type of an operand that shows one, and a plain function's call its signature's
-  result type (`generators/local-types.wy`, `closures/captures-calls.wy`); a generic call's
-  result is written out. A name is used once.
+  result type (`generators/local-types.wy`, `closures/captures-calls.wy`), and a `gen fn`'s
+  call the generator it makes (`let mut inner = items(v)`); a generic call's
+  result is written out. A name is used once. What `let Pair(a, b) = p`, `let Some(v) = o
+  else`, `let (a, b) = t` and a value `if` or `match` bind is kept past a `yield` when its
+  type is shown: by the record's declaration (a record of the generator's own file, not
+  generic), by the type of the local or parameter taken apart, or as written (`let Some(v):
+  U64 = found(n) else`, `let v: U64 = if`); otherwise it is refused with what to write
+  (`generators/kept-opened.wy`, `kept-guard.wy`, `kept-chosen.wy`, `kept-typed-binding.wy`,
+  `kept-untyped-binding.refused.wy`).
 - A `yield` sits in the body, in `while` loops, in counted `for i in a..b` loops (the
   counter and the end are kept between steps; the end is read once and `continue` still
   moves the counter on: `generators/counted.wy`), in `if` branches, and in `match`
@@ -129,8 +136,13 @@ an owner that holds a reference too (`Tagged<'a>` with a `Vec` and a `&str`), ke
 `yield` (`kept-owner-reference.refused.wy`): keep the owner and the reference in two locals;
 an owner moved away on some paths to a `yield` and kept on others, which the checker's own
 disposal at the join leaves no way to write. A generator that keeps no such local is lowered
-as before, in one pass, and a library's that nothing names keeps a stand-in that is never
-called, so a program that does not use one pays nothing for it.
+as before, in one pass, and a library's that nothing names, in the program or in the body of
+another generator that is lowered so, keeps a stand-in that is never called, so a program
+that does not use one pays nothing for it (`generators/library-inside-deferred.wy`).
+
+What the lowering writes names no binding of the program's: the record's field for where it
+stopped and the module of `memory.exchange` have names no source spells, so a parameter or a
+local may be called `state` or `memory` (`generators/state-*.wy`, `memory-parameter.wy`).
 
 ## A sequence or a function as an argument
 
@@ -248,8 +260,11 @@ gen fn even_fibonacci(limit: U64) -> U64:
 ```
 
 The inner generator is bound to a name first (`let mut numbers = ...`); the two functions may be
-declared in either order. One that holds a reference (`gen fn items(v: &Vec<U64>)`)
-is not a record of numbers and is refused as a local (`tests/fixtures/generators/compose*`).
+declared in either order. One that is not a record of numbers, because it holds a reference
+(`gen fn items(v: &Vec<U64>)`) or keeps a local that is not a number, is a local of the outer
+like any other value that is not a number, kept between steps as
+[above](#locals-kept-between-steps) (`generators/compose-reference.wy`,
+`kept-generator-owner.wy`, `kept-generator-text.wy`, `kept-generator-finished.wy`).
 
 ## A `for` over a generator
 

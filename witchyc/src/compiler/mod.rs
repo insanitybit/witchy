@@ -241,22 +241,35 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
     // body is not checked again for a program that does not use it.
     let wanted: std::collections::BTreeSet<String> = deferred.iter().map(|d| d.function.name.clone()).collect();
     let mut named = std::collections::BTreeSet::new();
+    let names = |body: &mut [crate::ast::Statement], named: &mut std::collections::BTreeSet<String>| for statement in body.iter_mut() {
+        statement.visit_exprs_mut(&mut |e| { e.visit_mut(&mut |e| {
+            if let Expression::Name(n) | Expression::Field(_, n) = &e.kind && wanted.contains(n) { named.insert(n.clone()); }
+            false
+        }); true });
+    };
     for declaration in parsed.declarations.iter_mut() {
         let functions: Vec<&mut crate::ast::Function> = match declaration {
             Declaration::Function(f) => vec![f],
             Declaration::Impl { methods, .. } => methods.iter_mut().map(|(f, _)| f).collect(),
             _ => Vec::new(),
         };
-        for f in functions {
-            for statement in f.body.iter_mut() {
-                statement.visit_exprs_mut(&mut |e| { e.visit_mut(&mut |e| {
-                    if let Expression::Name(n) | Expression::Field(_, n) = &e.kind && wanted.contains(n) { named.insert(n.clone()); }
-                    false
-                }); true });
-            }
-        }
+        for f in functions { names(&mut f.body, &mut named); }
     }
     let standard = |module: u32| parsed.packages.get(module as usize).is_some_and(|(_, standard)| *standard);
+    // A deferred generator's body among the declarations is a stand-in: the body as written of
+    // each one that is lowered is read too, until nothing new is named (review of the lowering:
+    // `flatten`, named only inside another deferred generator, kept its stand-in and yielded
+    // nothing).
+    let mut read = std::collections::BTreeSet::new();
+    loop {
+        let before = named.len();
+        for (index, d) in deferred.iter().enumerate() {
+            if read.contains(&index) || !(named.contains(&d.function.name) || !standard(d.function.module)) { continue; }
+            read.insert(index);
+            names(&mut d.function.body.clone(), &mut named);
+        }
+        if named.len() == before { break; }
+    }
     deferred.retain(|d| named.contains(&d.function.name) || !standard(d.function.module));
     if deferred.is_empty() { return Ok(parsed); }
     let mut first = parsed.clone();
@@ -273,7 +286,14 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
         if let Some(refusal) = collected.refused.get(&format!("{}{}", d.record, generator::BODY)) { return Err(refusal.clone()); }
     }
     checked?;
-    for d in deferred {
+    for mut d in deferred {
+        // A record of the generator's own file, not generic, is opened by name: its fields' types
+        // are what `let Pair(a, b) = p` binds.
+        for declaration in &parsed.declarations {
+            if let Declaration::Record { name, generics, fields, module, .. } = declaration && generics.is_empty() && *module == d.function.module {
+                d.results.insert(format!("{}{name}", generator::RECORD), Some(Type::Record(fields.clone())));
+            }
+        }
         let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&collected.facts, d.first_mark))?;
         let ours = |target: &Type, span: &std::ops::Range<usize>| matches!(target, Type::Named(n, _) if *n == d.record) && *span == d.at;
         let mut impls = Some(lowered.impls);

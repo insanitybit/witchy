@@ -2634,10 +2634,56 @@ fn guarded(value: &Expr, arms: &[(MatchArm, Option<Expr>)]) -> Result<Statement,
     Ok(Statement::Match { value: value.clone(), arms: out })
 }
 
+/// `results` under this and a `gen fn`'s name (not generic, not a method): the type of the
+/// generator a call of it makes.
+pub(crate) const MADE: &str = "#made ";
+/// What a `gen fn` whose parameters are numbers binds with `let`, from the tokens after its
+/// parameters: the type names written (`let n: U64`) and the functions called where none is
+/// (`let it = inner(k)`). `None` where a `let` binds anything else: a pattern, or a type that is
+/// not one name. Its locals are numbers when each type is a number or another such generator's,
+/// and each function called is not a `gen fn` or another such one (`results`, to a fixed point).
+fn numbers_only(tokens: &[Token], close: usize) -> Option<(Vec<String>, Vec<String>)> {
+    let name_at = |i: usize| match tokens.get(i).map(|t| &t.kind) { Some(Kind::Name(n)) => Some(n.as_str()), _ => None };
+    let symbol_at = |i: usize, s: &str| matches!(tokens.get(i).map(|t| &t.kind), Some(Kind::Symbol(x)) if *x == s);
+    // The body: the block after the signature's `:`.
+    let mut at = close + 1;
+    while at < tokens.len() && !matches!(tokens[at].kind, Kind::Indent) {
+        if matches!(tokens[at].kind, Kind::Dedent | Kind::End) { return Some((Vec::new(), Vec::new())); }
+        at += 1;
+    }
+    let (mut types, mut calls) = (Vec::new(), Vec::new());
+    let mut depth = 0usize;
+    while at < tokens.len() {
+        match &tokens[at].kind {
+            Kind::Indent => depth += 1,
+            Kind::Dedent => { depth -= 1; if depth == 0 { break; } }
+            Kind::End => break,
+            Kind::Name(word) if word == "let" => {
+                let mut j = at + 1;
+                if name_at(j) == Some("mut") && name_at(j + 1).is_some() { j += 1; }
+                name_at(j)?;
+                if symbol_at(j + 1, ":") {
+                    let ty = name_at(j + 2)?;
+                    if !(symbol_at(j + 3, "=") || matches!(tokens.get(j + 3).map(|t| &t.kind), Some(Kind::Newline))) { return None; }
+                    types.push(ty.to_string());
+                } else if symbol_at(j + 1, "=") {
+                    if let Some(called) = name_at(j + 2) && symbol_at(j + 3, "(") { calls.push(called.to_string()); }
+                } else { return None; }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    Some((types, calls))
+}
+
 /// `fn name(...) -> Type:` at the start of a line, without type parameters: the result type, read
 /// from the tokens before anything is parsed, so a function declared later is known too.
 fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<String, Option<Type>> {
     let mut found: std::collections::BTreeMap<String, Option<Type>> = Default::default();
+    // `gen fn`s whose parameters are numbers, with what their locals name (`numbers_only`).
+    let mut candidates: Vec<(String, (Vec<String>, Vec<String>))> = Vec::new();
+    let mut gen_fns = std::collections::BTreeSet::new();
     for at in 0..tokens.len() {
         if !matches!(&tokens[at].kind, Kind::Name(n) if n == "fn") { continue; }
         if at > 0 && !matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && !matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "pure" | "nopanic" | "gen")) { continue; }
@@ -2668,6 +2714,7 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
         // generator, a record of numbers (its locals are numbers too), whose type is named for it.
         // Such a generator may be a local of another `gen fn` (generator.rs `collect`).
         if at > 0 && matches!(&tokens[at - 1].kind, Kind::Name(g) if g == "gen") && !is_method {
+            gen_fns.insert(name.clone());
             let mut numbers = true;
             let mut index = at + 3;
             while index < close {
@@ -2679,6 +2726,18 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
                 if !shaped { numbers = false; break; }
                 index += 4;
             }
+            // Any such `gen fn` makes its generator, stepped by `next` where a local of another
+            // holds it (generator.rs `containers`), under a key no source can spell.
+            if !generator::built_in(&generator::type_name(name)) {
+                let made = Type::Named(generator::type_name(name), Vec::new());
+                match found.get(&format!("{MADE}{name}")) { Some(_) => { found.insert(format!("{MADE}{name}"), None); } None => { found.insert(format!("{MADE}{name}"), Some(made)); } }
+            }
+            // Its locals are numbers too, or generators of numbers: with any other, it is lowered
+            // once its body is checked and its record holds more than numbers (review of the
+            // lowering: a local of another `gen fn` that held one was copied as numbers).
+            let locals = if numbers { numbers_only(tokens, close) } else { None };
+            if numbers && locals.is_none() { numbers = false; }
+            if let Some(locals) = locals { candidates.push((name.clone(), locals)); }
             if numbers && !generator::built_in(&generator::type_name(name)) {
                 let made = Type::Named(generator::type_name(name), Vec::new());
                 match found.get(name) { Some(_) => { found.insert(name.clone(), None); } None => { found.insert(name.clone(), Some(made)); } }
@@ -2699,6 +2758,26 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
             })
         } else { None };
         for name in keys { match found.get(&name) { Some(_) => { found.insert(name, None); } None => { found.insert(name, ty.clone()); } } }
+    }
+    // A generator of numbers whose locals are not all numbers, or hold a generator that is not
+    // one, is not one either; to a fixed point.
+    let number = |t: &str| matches!(t, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool");
+    loop {
+        let kept: std::collections::BTreeSet<String> = candidates.iter().map(|(n, _)| n.clone()).collect();
+        let made: std::collections::BTreeSet<String> = kept.iter().map(|n| generator::type_name(n)).collect();
+        let before = candidates.len();
+        candidates.retain(|(_, (types, calls))| types.iter().all(|t| number(t) || made.contains(t)) && calls.iter().all(|c| !gen_fns.contains(c) || kept.contains(c)));
+        if candidates.len() == before { break; }
+    }
+    let kept: std::collections::BTreeSet<String> = candidates.into_iter().map(|(n, _)| n).collect();
+    let dropped: Vec<String> = found.iter().filter_map(|(key, value)| {
+        let made = key.strip_prefix("#generator ")?;
+        match value { Some(Type::Named(function, _)) if !kept.contains(function) => Some(made.to_string()), _ => None }
+    }).collect();
+    for made in dropped {
+        if let Some(Some(Type::Named(function, _))) = found.remove(&format!("#generator {made}")) && found.get(&function).is_some_and(|t| t.as_ref().is_some_and(|t| matches!(t, Type::Named(n, a) if *n == made && a.is_empty()))) {
+            found.remove(&function);
+        }
     }
     found
 }

@@ -34,14 +34,16 @@ pub(super) fn refused(name: &str, refusal: &Diagnostic) {
 }
 
 impl Checker<'_> {
-    /// `MARK`: each local of the body in scope here that is not a number or a Bool, and whether
-    /// it is held. A place checked more than once (a loop's body, read to a fixed point) keeps
-    /// what every reading found: an owner held on one and not another is held on some paths.
+    /// `MARK`: each local of the body in scope here, and whether it is held. A number is a copy:
+    /// one the lowering keeps in the record as written is not asked for, but one whose type is
+    /// written another way (`type Count = U64`) is kept as any other copy. A place checked more
+    /// than once (a loop's body, read to a fixed point) keeps what every reading found: an owner
+    /// held on one and not another is held on some paths.
     pub(super) fn generator_place(&mut self, name: &str) -> Result<()> {
         let mark: u32 = name[MARK.len()..].parse().map_err(|_| error("a generator's place has a number"))?;
         let mut found = Vec::new();
         for (name, local) in &self.scope {
-            if name.contains('#') || local.id < self.parameters || matches!(local.ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool) { continue; }
+            if name.contains('#') || local.id < self.parameters { continue; }
             let copied = self.layouts.properties(local.ty).copy || matches!(local.ty, Ty::Borrow { .. });
             let kept = if copied { a::Kept::Copied } else {
                 match self.flow.held(local.id) {

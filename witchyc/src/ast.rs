@@ -546,8 +546,8 @@ pub struct DeferredGenerator {
 }
 
 /// What checking a deferred generator's body found at each place a step may begin, by
-/// number: each local of the body in scope there that is not a number or a Bool, and whether
-/// it is held there.
+/// number: each local of the body in scope there, and whether it is held there (a number is
+/// a copy).
 pub type GeneratorFacts = std::collections::BTreeMap<u32, Vec<(String, Kept)>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {

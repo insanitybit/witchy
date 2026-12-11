@@ -6136,3 +6136,54 @@ holds there, so its disposal is exact.
   §5, not this.
 - **Cost.** A generator nothing names is not checked twice: a library's keeps its stand-in.
   A program with no generator that keeps such a local is lowered and checked as before.
+
+## Generator lowering: what a review of it found (2026-12-11)
+
+An adversarial review of the two-pass generator lowering (the entry above) found two wrong
+results and a set of programs refused for the lowering's sake, not the program's.
+
+- **A library generator named only inside a deferred one.** `lower_generators` kept the
+  stand-in of a library generator that nothing named, and read only the declarations, where
+  a deferred generator's own body is already its stand-in: `flatten` called only inside such
+  a generator yielded nothing. The bodies as written of the generators being lowered are read
+  too, to a fixed point.
+- **Hygiene.** The lowering wrote `memory.exchange`, which a parameter `memory` of a type with
+  an `exchange` method took (the program trapped), and a field `state`, which a parameter or
+  local `state` duplicated. The module is named `gen#memory` (the checker takes it as
+  `memory.exchange` whatever is in scope) and the field `state#`; no source spells either.
+  `state#` sorts where `state` did, so the records of every generator keep their layout and
+  the code made is the same byte for byte. The program's names are not refused.
+- **A way out written twice.** A step whose statements already leave (`break` in a `match`
+  arm, written as a jump) had another jump appended, and each jump puts the kept owners back:
+  the second was a use of a moved value. Nothing is appended after statements that leave.
+- **Bindings that are not a typed `let`.** A local whose type is a name for a number (`type
+  Count = U64`) was slotted by the parser, which reads types as written, and skipped by the
+  checker, which sees a U64: the checker now notes numbers too, as copies. What `let Pair(a,
+  b) = p`, `let Some(v) = o else`, `let (a, b) = t` and a value `if` or `match` bind was a
+  local of the step that bound it, unknown in the next. When a later `yield` of the same list
+  is followed by a use, it is kept as a typed `let` is, with its type from the record's
+  declaration (passed to the lowering under a key no source spells), the typed value's type,
+  or the type written; with none, it is refused with what to write. A binding no later step
+  names stays the step's own, so those generators are lowered as before.
+- **A closure the generator holds, lent beside a kept owner.** `memory.exchange` lent each
+  place whole, so putting an owner back into `(*self).kept` conflicted with `&(*self).keep`,
+  a closure parameter in use. It now writes and lends each place by its field path, as an
+  assignment and `&mut place` do: a reference to another field of the same value stays in
+  use; one to the place itself, or to the whole value, still refuses it
+  (`exchange/beside.wy`, `lent-field.refused.wy`). Sound for the reason the assignment is:
+  the two fields are disjoint memory, and the place itself is checked as before.
+- **A generator whose parameters are numbers and whose locals are not.** It was taken for a
+  record of numbers (from the tokens, before parsing), and another generator kept it as
+  numbers. A `gen fn` is a generator of numbers only when each `let` of its body binds a
+  number or another such generator, to a fixed point; any `gen fn` not generic and not a
+  method shows its generator as a call's type (`#made`), so another keeps it as any local.
+  The stand-in record now holds a field for each slotted local whose type is written and
+  holds no reference, so a body checked beside it sees an owner where the lowered record will
+  hold one, not a copy.
+- **Verdicts that changed.** `generators/compose-reference.refused.wy` (a generator holding a
+  reference, kept as a local of another) is accepted and run (`compose-reference.wy`): what
+  it borrows is the outer generator's `&` parameter's, which the first check allows. Every
+  review witness is a run fixture (`generators/library-inside-deferred*.wy`,
+  `memory-parameter.wy`, `kept-owner-*.wy`, `kept-generator-*.wy`, `kept-alias*.wy`,
+  `kept-guard.wy`, `kept-opened*.wy`, `kept-closure-condition.wy`, `state-*.wy`), the heap
+  ones stopped after each number of steps in a small heap.

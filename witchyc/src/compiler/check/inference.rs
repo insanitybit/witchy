@@ -674,7 +674,7 @@ impl Checker<'_> {
                         }self.layouts.constructed(n,&fields)?}
                     }}
                 },
-                a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory")&&!self.scope.contains_key("memory")=>{
+                a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory"&&!self.scope.contains_key("memory")||n==crate::parser::generator::MEMORY)=>{
                     match method.as_str(){
                         "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
                         "try_allocate"|"empty_allocation"|"null_ptr"|"try_box"|"box_from_word"=>expected,"ptr_address"|"fresh_position"|"box_into_word"|"ask"=>Some(Ty::U64),

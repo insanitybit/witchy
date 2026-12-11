@@ -1,0 +1,24 @@
+// What a value `if` or `match` binds, its type written, is kept past a `yield`.
+import console
+import option
+
+gen fn g(n: U64) -> U64:
+    let v: U64 = if n > 3:
+        n * 2
+    else:
+        0
+    let o: Option<U64> = Some(n)
+    let w: U64 = match o:
+        Some(x):
+            x + 1
+        None:
+            0
+    yield v
+    yield w
+    yield v + w
+
+fn main(console: Console<Write>):
+    for x in g(10):
+        console.print_int(x)
+    for x in g(2):
+        console.print_int(x)

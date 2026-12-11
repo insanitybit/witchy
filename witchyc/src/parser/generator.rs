@@ -26,11 +26,22 @@ pub(crate) const BODY: &str = "#body";
 /// Where a step leaves for another state, before the state is written: replaced by what puts
 /// the locals kept in the record back (`Flattener::slot`).
 const EXIT: &str = "gen#exit#";
+/// `results` under this and a record's name: its fields, for `let Pair(a, b) = p` in a generator
+/// lowered once its body is checked (compiler/mod.rs `lower_generators`). No source spells it.
+pub(crate) const RECORD: &str = "#record ";
 /// The prefix of a slotted local's field (`kept_field`).
 pub(crate) const KEPT: &str = "gen#kept#";
+/// The module `memory`, as the lowering names it for `memory.exchange`: a name no source can
+/// spell, so a binding of the program's own named `memory` does not take the call (review of
+/// the lowering: a parameter `memory` of a type with an `exchange` method did).
+pub(crate) const MEMORY: &str = "gen#memory";
 /// Where a finished generator stays.
 const DONE: u64 = u64::MAX;
 const STATE: &str = "gen#state";
+/// The record's field that says where it stopped: a name no source can spell, so a parameter
+/// or a local may be called `state` (review of the lowering: the field was `state`). Fields are
+/// laid out in the order of their names, and this one keeps the place `state` had.
+const STOPPED: &str = "state#";
 const VALUE: &str = "gen#value";
 /// `container.#walked_at(index)`: `container.at(index)` once the checker has found the
 /// container's `Walk` (compiler/iteration.rs `WALKED_AT`). No source spells the name.
@@ -107,6 +118,8 @@ struct Flattener {
     entries: Vec<Option<u32>>,
     /// Whether a jump says where it goes (`EXIT`), for the slotted locals.
     slots: bool,
+    /// Whether this is the lowering of a checked body (`Lowering::Checked`), not the stand-in.
+    checked: bool,
 }
 
 impl Flattener {
@@ -147,7 +160,9 @@ impl Flattener {
             }
             Expression::Unary("-" | "~", inner) => self.evident(inner),
             Expression::Call(callee, _) => match &callee.kind {
-                Expression::Name(name) if !self.locals.iter().any(|(n, _)| n == name) && !self.parameters.contains(name) => self.results.get(name).cloned().flatten(),
+                // A plain function's result, or the generator a `gen fn` makes (`MADE`).
+                Expression::Name(name) if !self.locals.iter().any(|(n, _)| n == name) && !self.parameters.contains(name) => self.results.get(name).cloned().flatten()
+                    .or_else(|| self.results.get(&format!("{}{name}", crate::parser::MADE)).cloned().flatten()),
                 // A number type's conversions: `U8.to_u64(b)` is a U64, `U8.truncate(n)` a U8
                 // (a gen fn local held them only with the type written out).
                 Expression::Field(receiver, method) => match &receiver.kind {
@@ -167,7 +182,7 @@ impl Flattener {
         }
     }
     fn finish(&self) -> Vec<Statement> {
-        vec![self.set(self.field("state"), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")), 0..0)]
+        vec![self.set(self.field(STOPPED), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")), 0..0)]
     }
     fn save(&self) -> Vec<Statement> {
         self.locals.iter().map(|(name, _)| self.set(self.field(name), self.name(name))).collect()
@@ -184,7 +199,29 @@ impl Flattener {
     /// found before any state is made, since states are made from the end and a `yield`
     /// saves every local.
     fn collect(&mut self, statements: &[Statement]) -> Result<(), Diagnostic> {
-        for statement in statements {
+        for (index, statement) in statements.iter().enumerate() {
+            // `let Pair(a, b) = p`, `let Some(v) = o else`, `let (a, b) = t`, `let v: T = if`:
+            // a name these bind that is named past a later `yield` of this list is kept as a
+            // typed `let`'s is (review of the lowering: it was bound in the step that made it and
+            // unknown in the next). Each is bound in the step as written.
+            if let Some(bound) = self.destructured(statement) {
+                let rest = &statements[index + 1..];
+                if !contains_yield(rest) { continue; }
+                let later = format!("{rest:?}");
+                let at = match statement { Statement::Open { value, .. } | Statement::Guard { value, .. } | Statement::OpenFields { value, .. } => value.span.clone(), _ => self.span.clone() };
+                for (name, ty, mutable) in bound {
+                    if name == "_" || !later.contains(&format!("Name({name:?})")) { continue; }
+                    if self.locals.iter().any(|(n, _)| *n == name) || self.slotted.iter().any(|(n, _, _)| *n == name) || self.parameters.contains(&name) { return Err(refuse(&at, "a `gen fn` names each of its locals once")); }
+                    let ty = match ty {
+                        Some(ty) => ty,
+                        // The stand-in keeps nothing; the lowering needs the type.
+                        None if !self.checked => Type::Unit,
+                        None => return Err(refuse(&at, &format!("`{name}` is kept past a `yield` and its type is not written where it is bound: bind it with its type first, `let {name}: T = ...`, or write the type (`let Some({name}): T = value else ...`, `let {name}: T = if ...`)"))),
+                    };
+                    self.slotted.push((name, ty, mutable));
+                }
+                continue;
+            }
             match statement {
                 // `let _ = value` binds nothing: the value goes where its statement ends.
                 Statement::Bind { name, .. } if name == "_" => {}
@@ -225,6 +262,42 @@ impl Flattener {
         Ok(())
     }
 
+    /// The names a binding that is not a plain `let` binds, each with its type where it is
+    /// written or shown by a record's declaration or a typed local or parameter, and whether it
+    /// is `mut`. `None` for any other statement.
+    fn destructured(&self, statement: &Statement) -> Option<Vec<(String, Option<Type>, bool)>> {
+        let split = |name: &str| match name.strip_prefix("mut ") { Some(bare) => (bare.to_string(), true), None => (name.to_string(), false) };
+        // The written type of a name the value is: a local of this list's level or a parameter.
+        let typed = |value: &Expr| match &value.kind {
+            Expression::Name(name) => self.slotted.iter().map(|(n, t, _)| (n, t)).chain(self.locals.iter().map(|(n, t)| (n, t))).chain(self.parameter_types.iter().map(|(n, t)| (n, t)))
+                .find(|(n, _)| *n == name).map(|(_, t)| t.clone()),
+            _ => None,
+        };
+        let named = |fields: &[(String, Type)], label: &str| fields.iter().find(|(l, _)| l == label).map(|(_, t)| t.clone());
+        Some(match statement {
+            Statement::Open { record, names, .. } => {
+                let fields = match self.results.get(&format!("{RECORD}{record}")) { Some(Some(Type::Record(fields))) if fields.len() == names.len() => Some(fields.clone()), _ => None };
+                names.iter().enumerate().map(|(index, name)| { let (name, mutable) = split(name); (name, fields.as_ref().map(|f| f[index].1.clone()), mutable) }).collect()
+            }
+            Statement::Guard { value, variant, binding, ty, .. } => {
+                let (name, mutable) = split(binding);
+                let shown = ty.clone().or_else(|| match (typed(value), variant.as_str()) {
+                    (Some(Type::Named(sum, arguments)), "Some") if sum == "Option" && arguments.len() == 1 => Some(arguments[0].clone()),
+                    (Some(Type::Named(sum, arguments)), "Ok") if sum == "Result" && arguments.len() == 2 => Some(arguments[0].clone()),
+                    (Some(Type::Named(sum, arguments)), "Err") if sum == "Result" && arguments.len() == 2 => Some(arguments[1].clone()),
+                    _ => None,
+                });
+                vec![(name, shown, mutable)]
+            }
+            Statement::OpenFields { fields, value, mutable, ty } => {
+                let whole = match ty.clone().or_else(|| typed(value)) { Some(Type::Record(fields)) => Some(fields), _ => None };
+                fields.iter().map(|(label, name)| (name.clone(), whole.as_ref().and_then(|w| named(w, label)), *mutable)).collect()
+            }
+            Statement::Choose { mutable, name, ty, .. } => vec![(name.clone(), ty.clone(), *mutable)],
+            _ => return None,
+        })
+    }
+
     /// The statements as states; returns the state that starts them. `next` is where they
     /// go after, and `exits` where `break` and `continue` of the loop around them go.
     fn sequence(&mut self, statements: Vec<Statement>, next: u64, exits: Option<(u64, u64)>) -> Result<u64, Diagnostic> {
@@ -243,7 +316,7 @@ impl Flattener {
             at = if cut { self.cut(run.into_iter().next().expect("one statement"), at, exits, entry)? } else {
                 let mut body = Vec::new();
                 for statement in run { body.extend(self.plain(statement, exits, false)?); }
-                body.extend(self.jump(at));
+                if !(self.slots && leaves(&body)) { body.extend(self.jump(at)); }
                 self.block_at(body, entry)
             };
         }
@@ -255,7 +328,7 @@ impl Flattener {
         let mut body = vec![Statement::Bind { mutable: false, name: VALUE.into(), ty: Some(self.element.clone()), value, proof: None }];
         body.extend(self.save());
         body.extend(self.exit(next));
-        body.push(self.set(self.field("state"), self.expr(Expression::Integer(next))));
+        body.push(self.set(self.field(STOPPED), self.expr(Expression::Integer(next))));
         body.push(Statement::Return(Some(self.expr(Expression::Call(Box::new(self.name("Some")), vec![self.name(VALUE)]))), 0..0));
         body
     }
@@ -269,7 +342,7 @@ impl Flattener {
             if let Some(mark) = marked(&statement) { place = Some(mark); continue; }
             out.extend(self.plain(statement, exits, false)?);
         }
-        if body.is_empty() { out.extend(self.jump(next)); return Ok(out); }
+        if body.is_empty() { if !(self.slots && leaves(&out)) { out.extend(self.jump(next)); } return Ok(out); }
         let first = body.remove(0);
         // `if *item % 2 == 0: yield *item`: an `if` whose branches each start with their
         // `yield` (or yield nothing) is decided, and its leading `yield` handed out, here in the
@@ -509,6 +582,22 @@ impl Flattener {
     }
 }
 
+/// Whether statements of a step end by leaving it on every path: a jump to another state or the
+/// generator's end, a `break` or `continue` of a loop kept as it is, or a trap. Where the
+/// slotted locals are kept, nothing follows them: a jump after one would put back again what
+/// the first put back (review of the lowering: `break` in a `match` arm put an owner back
+/// twice, "use of a moved value"). A generator of numbers keeps the jump, never run, and the
+/// code it was made into.
+fn leaves(statements: &[Statement]) -> bool {
+    match statements.last() {
+        Some(Statement::Continue(_) | Statement::Break(_) | Statement::Return(..) | Statement::Unreachable(_)) => true,
+        Some(Statement::If { yes, no, .. }) => leaves(yes) && leaves(no),
+        Some(Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| leaves(&arm.body)),
+        Some(Statement::Block(body)) => leaves(body),
+        _ => false,
+    }
+}
+
 fn returns(statement: &Statement) -> bool {
     let any = |body: &[Statement]| body.iter().any(returns);
     match statement {
@@ -528,7 +617,7 @@ fn returns(statement: &Statement) -> bool {
 fn kept_field(local: &str) -> String { format!("{KEPT}{local}") }
 
 fn fields_names(parameters: &[(String, Type)], locals: &[(String, Type)]) -> Vec<String> {
-    parameters.iter().chain(locals).map(|(n, _)| n.clone()).chain(["state".to_string()]).collect()
+    parameters.iter().chain(locals).map(|(n, _)| n.clone()).chain([STOPPED.to_string()]).collect()
 }
 
 /// `for item in container:` with a `yield` in it, as a loop the generator already keeps
@@ -677,7 +766,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     }
     let mut f = f;
     // Locals that hold a generator of numbers: bound from a call of its function, or typed so.
-    let generator_of = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && results.contains_key(&format!("#generator {n}")));
+    let generator_of = |ty: &Type| stepped_generator(ty, results);
     let mut generators = std::collections::BTreeSet::new();
     fn bound(statements: &[Statement], out: &mut Vec<(String, Option<Type>, Expr)>) {
         for statement in statements {
@@ -695,7 +784,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     for (name, ty, value) in bindings {
         let made = match (&ty, &value.kind) {
             (Some(ty), _) => generator_of(ty),
-            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if results.get(fun).cloned().flatten().is_some_and(|t| generator_of(&t))),
+            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if made_by(fun, results).is_some_and(|t| generator_of(&t))),
             _ => false,
         };
         if made { generators.insert(name); }
@@ -725,7 +814,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         sources.insert(name.clone());
     }
     f.body = containers(std::mem::take(&mut f.body), &span, &generators, &sources)?;
-    let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone(), slotted: Vec::new(), entries: Vec::new(), slots: false };
+    let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone(), slotted: Vec::new(), entries: Vec::new(), slots: false, checked: matches!(lowering, Lowering::Checked(..)) };
     // State 0 is the finished one's stand-in: every path that ends goes there.
     let finished = flat.finish();
     let done = flat.block(finished);
@@ -743,9 +832,17 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let start = flat.sequence(body, done, None)?;
     let stand_in = deferred && matches!(lowering, Lowering::Plan);
     // The slotted locals kept in the record, each an `Option` of its type.
-    let kept = match &lowering { Lowering::Checked(facts, _) if deferred => flat.slot(facts)?, _ => Vec::new() };
+    // The stand-in's record has a field for each with its type written, so it is a copy, or an
+    // owner, as the record lowered from the checked body will be (review of the lowering: a
+    // stand-in of numbers was held as a copy by another generator's body, and the record lowered
+    // later holds an owner).
+    let kept = match &lowering {
+        Lowering::Checked(facts, _) if deferred => flat.slot(facts)?,
+        Lowering::Plan if deferred => flat.slotted.iter().filter(|(_, ty, _)| plain_field(ty)).map(|(n, ty, _)| (n.clone(), ty.clone())).collect(),
+        _ => Vec::new(),
+    };
     // next: load, then go round the states.
-    let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field("state"), proof: None }];
+    let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field(STOPPED), proof: None }];
     for (name, ty) in &f.parameters {
         // A sequence stepped where it is kept.
         if sources.contains(name) { continue; }
@@ -797,7 +894,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     locals.extend(kept.iter().rev().map(|(n, ty)| (kept_field(n), Type::Named("Option".into(), vec![ty.clone()]))));
     let mut fields: Vec<(String, Type)> = f.parameters.clone();
     fields.extend(locals.iter().cloned());
-    fields.push(("state".into(), named("U64")));
+    fields.push((STOPPED.into(), named("U64")));
     let mut values: Vec<Expr> = f.parameters.iter().map(|(n, _)| if owned.iter().any(|(o, _)| o == n) { flat.expr(Expression::Unary("move", Box::new(flat.name(n)))) } else { flat.name(n) }).collect();
     let numbers = if stand_in { 0 } else { flat.locals.len() };
     values.extend(flat.locals.iter().take(numbers).map(|(_, ty)| default(ty, &span, results)));
@@ -851,6 +948,19 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         impls.push(Declaration::Impl { generics, lifetimes: Lifetimes::default(), any, bounds, nosuspend, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span: span.clone() });
     }
     Ok(Desugared { record: declaration, constructor, impls, deferred: stand_in })
+}
+
+/// Whether a slotted local's type, as written, is a field of the stand-in record: one that holds
+/// no reference and names no associated type (`I.Item`), so a record holds it wherever the local
+/// may be. Only whether the record is a copy follows from these fields; the rest are left out.
+fn plain_field(ty: &Type) -> bool {
+    match ty {
+        Type::Unit | Type::Borrow { .. } | Type::Slice(_) | Type::Lifetime(_) => false,
+        Type::Named(name, arguments) => !name.contains('.') && arguments.iter().all(plain_field),
+        Type::Array { element, .. } => plain_field(element),
+        Type::Record(fields) => fields.iter().all(|(_, t)| plain_field(t)),
+        Type::Union(variants) => variants.iter().all(|(_, t)| t.as_ref().is_none_or(plain_field)),
+    }
 }
 
 /// How `desugar` lowers a generator: as the parser reads it, or with what checking its body
@@ -951,7 +1061,7 @@ impl Flattener {
         let name = |n: &str| e(Expression::Name(n.to_owned()));
         let field = |n: &str| e(Expression::Field(Box::new(e(Expression::Unary("*", Box::new(name("self"))))), kept_field(n)));
         let option = |ty: &Type| Type::Named("Option".into(), vec![ty.clone()]);
-        let exchange = |local: &str, n: &str| Statement::Expr(e(Expression::Call(Box::new(e(Expression::Field(Box::new(name("memory")), "exchange".into()))),
+        let exchange = |local: &str, n: &str| Statement::Expr(e(Expression::Call(Box::new(e(Expression::Field(Box::new(name(MEMORY)), "exchange".into()))),
             vec![e(Expression::Unary("&mut", Box::new(field(n)))), e(Expression::Unary("&mut", Box::new(name(local))))])));
         let never = || vec![Statement::Unreachable(Site { span: span.clone(), why: Why::Lowered })];
         // Out of the field: `let mut took = None`, the exchange, and the value it held, which a
@@ -1013,7 +1123,7 @@ pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnosti
     let owned: Vec<String> = f.parameters.iter().filter(|(_, ty)| !scalar(ty) && !matches!(ty, Type::Borrow { .. }) && !copied(ty)).map(|(n, _)| n.clone()).collect();
     let iterator = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && f.generics.iter().position(|g| g == n).is_some_and(|i| f.bounds[i].iter().any(|b| b == "Iterator" || b.starts_with("Iterator<"))));
     // The same sequences and generator locals `desugar` finds, so the body is cut alike.
-    let generator_of = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && d.results.contains_key(&format!("#generator {n}")));
+    let generator_of = |ty: &Type| stepped_generator(ty, &d.results);
     let mut generators = std::collections::BTreeSet::new();
     fn bound(statements: &[Statement], out: &mut Vec<(String, Option<Type>, Expr)>) {
         for statement in statements {
@@ -1031,7 +1141,7 @@ pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnosti
     for (name, ty, value) in bindings {
         let made = match (&ty, &value.kind) {
             (Some(ty), _) => generator_of(ty),
-            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if d.results.get(fun).cloned().flatten().is_some_and(|t| generator_of(&t))),
+            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if made_by(fun, &d.results).is_some_and(|t| generator_of(&t))),
             _ => false,
         };
         if made { generators.insert(name); }
@@ -1058,6 +1168,17 @@ pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnosti
         inherited: 0, public: false, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), made: None, lifetimes,
         ..f
     }, next))
+}
+/// Whether a local of this type holds a generator, stepped by its `next` where it is: one of
+/// numbers (`#generator`), or any a `gen fn` makes (`MADE`).
+fn stepped_generator(ty: &Type, results: &std::collections::BTreeMap<String, Option<Type>>) -> bool {
+    matches!(ty, Type::Named(n, a) if a.is_empty() && (results.contains_key(&format!("#generator {n}"))
+        || results.range(crate::parser::MADE.to_string()..).take_while(|(key, _)| key.starts_with(crate::parser::MADE)).any(|(_, made)| matches!(made, Some(Type::Named(m, _)) if m == n))))
+}
+/// The type a call of `function` shows: a plain function's result, or the generator a `gen fn`
+/// makes.
+fn made_by(function: &str, results: &std::collections::BTreeMap<String, Option<Type>>) -> Option<Type> {
+    results.get(function).cloned().flatten().or_else(|| results.get(&format!("{}{function}", crate::parser::MADE)).cloned().flatten())
 }
 fn stepped_anywhere(statements: &[Statement], name: &str) -> bool {
     statements.iter().any(|statement| match statement {

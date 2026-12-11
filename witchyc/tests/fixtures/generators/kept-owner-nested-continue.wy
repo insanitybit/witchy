@@ -1,0 +1,71 @@
+// An owner disposed of in a nested `if` that yields and then `continue`s, kept on the
+// other paths: stopped after each number of steps in a small heap, the heap is whole each time.
+import console
+import vec
+import option
+import iter
+
+type Pile:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Pile:
+    type Item = Vec<U64>
+    fn next(self: &mut Pile) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Pile:
+    fn discard(self: Pile):
+        let Pile(rows) = self
+        rows.discard()
+
+fn mk(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..n:
+        let _ = items.push_mut(allocator, base + i)
+    return items
+
+fn pile(allocator: &Allocator, count: U64, size: U64) -> Pile:
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    for i in 0..count:
+        let _ = rows.push_mut(allocator, mk(allocator, size, i * 100))
+    return Pile(rows)
+
+fn sum(v: &Vec<U64>) -> U64:
+    let mut t: U64 = 0
+    for x in v:
+        t += *x
+    return t
+
+gen fn g<I: Any + Iterator<Item = Vec<U64>>>(source: I) -> U64:
+    for row in source:
+        let a: Vec<U64> = row
+        let s: U64 = sum(&a)
+        if s > 200:
+            yield 1
+        else:
+            if s > 100:
+                yield 2
+                a.discard()
+                yield 22
+                continue
+            else:
+                yield 3
+        yield a.len()
+        a.discard()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for n in g(pile(&allocator, 3, 3)):
+        console.print_int(n)
+    for stop in 0..8:
+        let mut rounds: U64 = 0
+        for round in 0..30:
+            let mut s = g(pile(&allocator, 3, 2000))
+            for step in 0..stop:
+                let _ = s.next()
+            s.discard()
+            rounds += 1
+        console.print_int(rounds)
