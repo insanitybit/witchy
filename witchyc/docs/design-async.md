@@ -57,9 +57,10 @@ record, and everything else is library code the ordinary checker sees.
 
    Small round trips are bound by the Python client. Getting here also fixed two host
    costs: no `TCP_NODELAY`, and a flush (one `write`) before every byte received.
-4. Generators holding owners across a `yield`. **In part**: any number of owned parameters,
-   handed back by `finish`. Owner *locals* across a `yield` need flow facts the parser does
-   not have; they come with the typed lowering of step 7.
+4. Generators holding owners across a `yield`. **Built**: any number of owned parameters,
+   handed back by `finish`, and owner locals, lowered once the body is checked (step 7 and
+   docs/wasm-generators.md, "Locals kept between steps"). A reference into what the
+   generator holds itself, kept past a `yield`, is still refused (OWNERSHIP-DESIGN §8).
 5. The `suspend` effect. **Built** (`src/compiler/effects.rs`, `tests/fixtures/effects/`):
    `-> T suspends` on functions and trait methods, `R: Read nosuspend`, `nosuspend:` blocks.
    Each function gets a summary, "pauses" plus `(type parameter, trait method)` pairs it
@@ -88,6 +89,9 @@ record, and everything else is library code the ordinary checker sees.
    which more stores (threads) would address, not a faster loop. Step 7 makes such a server
    ordinary sequential code per connection; this one is written as an event loop.
 7. Tasks and the lowering that pauses them. **Built** (below, "How a pause works";
+   for generators, the typed lowering: a `gen fn` that keeps a value other than a number
+   between steps is cut into steps from the facts checking its body found, 2026-12-11,
+   docs/wasm-generators.md;
    `tests/fixtures/tasks/`). Sockets have `read` and `write` that pause the task, with a
    wait entry for the socket as the token, and the runtime's `poll` waits on many entries.
    `examples/echo/tasks.wy` is the echo server as one sequential function per connection;

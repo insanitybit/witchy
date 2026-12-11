@@ -194,7 +194,10 @@ fn check_bodies(
         signatures.get(key).and_then(|s| s.params.first()).copied().ok_or_else(|| error("missing checked test reporter"))
     }).transpose()?;
     LATER.with(|later| later.borrow_mut().clear());
-    let checkpoint = crate::compiler::compiler_session::active()
+    // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
+    // checkpoint of a check that is not whole.
+    let collecting = super::generators::collecting();
+    let checkpoint = (crate::compiler::compiler_session::active() && !collecting)
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
         })).flatten();
@@ -249,6 +252,7 @@ fn check_bodies(
         let a::Declaration::Function(f) = declaration else {
             continue;
         };
+        if collecting && !f.name.contains(crate::parser::generator::BODY) { continue; }
         *at = (f.span != (0..0)).then(|| f.span.clone());
         let span = at.clone();
         // One function at a time: a refusal is kept and the rest are still checked, so one
@@ -605,6 +609,7 @@ fn check_bodies(
         }
         if let Err(mut e) = outcome {
             if e.span == (0..0) && let Some(span) = span { e.span = span; }
+            if collecting { super::generators::refused(&f.name, &e); }
             // The same refusal at the same place, made again in another function (a type's
             // invariant outside the clauses' vocabulary is resolved for each function that
             // receives the type), is said once.

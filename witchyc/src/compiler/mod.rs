@@ -208,7 +208,7 @@ pub fn compile_measured(source: &str) -> Result<(Vec<u8>, String, Measurements),
 /// Parsed source as this backend reads it: methods are already functions.
 /// One file's source, with no file bounds: tests and single-file tools.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn parse(source: &str) -> Result<crate::ast::Program, Diagnostic> { methods::lift(crate::parser::parse(source)?) }
+pub(crate) fn parse(source: &str) -> Result<crate::ast::Program, Diagnostic> { methods::lift(lower_generators(crate::parser::parse(source)?)?) }
 /// A test library's declarations as they would be written to be imported: types, traits,
 /// functions and methods (outside trait blocks) marked `pub`.
 #[cfg(test)]
@@ -223,7 +223,87 @@ pub(crate) fn exported(text: &str) -> String {
 }
 pub(crate) const VECTOR_LIBRARY: &str = include_str!("../../library/wasm-vec.wy");
 
-pub(crate) fn parse_modules(source: &str, modules: &[usize]) -> Result<crate::ast::Program, Diagnostic> { methods::lift(crate::parser::parse_modules(source, modules)?) }
+pub(crate) fn parse_modules(source: &str, modules: &[usize]) -> Result<crate::ast::Program, Diagnostic> { methods::lift(lower_generators(crate::parser::parse_modules(source, modules)?)?) }
+
+/// A `gen fn` that keeps a value other than a number between steps is lowered once its body is
+/// checked (docs/wasm-generators.md, "What a `gen fn` keeps"): the parser wrote stand-ins for
+/// its record and steps (parser/generator.rs `Lowering::Plan`); each such body is checked as
+/// written beside them (check/generators.rs), which says what is held where each step may
+/// begin; and the generator is written again from that (`Lowering::Checked`). Nothing of that
+/// check is kept: the program is checked whole afterwards, as any other, so nothing here is
+/// trusted. A program with no such generator is not touched.
+pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate::ast::Program, Diagnostic> {
+    use crate::ast::{Declaration, Expression, Type};
+    use crate::parser::generator;
+    if parsed.deferred_generators.is_empty() { return Ok(parsed); }
+    let mut deferred = std::mem::take(&mut parsed.deferred_generators);
+    // A standard library generator nothing names keeps its stand-in, which nothing calls: its
+    // body is not checked again for a program that does not use it.
+    let wanted: std::collections::BTreeSet<String> = deferred.iter().map(|d| d.function.name.clone()).collect();
+    let mut named = std::collections::BTreeSet::new();
+    for declaration in parsed.declarations.iter_mut() {
+        let functions: Vec<&mut crate::ast::Function> = match declaration {
+            Declaration::Function(f) => vec![f],
+            Declaration::Impl { methods, .. } => methods.iter_mut().map(|(f, _)| f).collect(),
+            _ => Vec::new(),
+        };
+        for f in functions {
+            for statement in f.body.iter_mut() {
+                statement.visit_exprs_mut(&mut |e| { e.visit_mut(&mut |e| {
+                    if let Expression::Name(n) | Expression::Field(_, n) = &e.kind && wanted.contains(n) { named.insert(n.clone()); }
+                    false
+                }); true });
+            }
+        }
+    }
+    let standard = |module: u32| parsed.packages.get(module as usize).is_some_and(|(_, standard)| *standard);
+    deferred.retain(|d| named.contains(&d.function.name) || !standard(d.function.module));
+    if deferred.is_empty() { return Ok(parsed); }
+    let mut first = parsed.clone();
+    let mut next = 0;
+    for d in &mut deferred {
+        d.first_mark = next;
+        let (body, end) = generator::shadow(d)?;
+        next = end;
+        first.declarations.push(Declaration::Function(body));
+    }
+    let lifted = methods::lift(first)?;
+    let (collected, checked) = check::generators::collect(&lifted);
+    for d in &deferred {
+        if let Some(refusal) = collected.refused.get(&format!("{}{}", d.record, generator::BODY)) { return Err(refusal.clone()); }
+    }
+    checked?;
+    for d in deferred {
+        let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&collected.facts, d.first_mark))?;
+        let ours = |target: &Type, span: &std::ops::Range<usize>| matches!(target, Type::Named(n, _) if *n == d.record) && *span == d.at;
+        let mut impls = Some(lowered.impls);
+        let mut out = Vec::with_capacity(parsed.declarations.len());
+        for declaration in std::mem::take(&mut parsed.declarations) {
+            match declaration {
+                Declaration::Record { ref name, .. } if *name == d.record => out.push(lowered.record.clone()),
+                Declaration::Impl { ref target, ref span, .. } if ours(target, span) => if let Some(impls) = impls.take() { out.extend(impls); },
+                Declaration::Function(mut f) if d.method.is_none() && f.name == d.function.name && f.span == d.function.span && f.module == d.function.module => {
+                    f.body = lowered.constructor.body.clone();
+                    out.push(Declaration::Function(f));
+                }
+                Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, mut methods, span } if d.method.is_some() => {
+                    for (f, _) in &mut methods {
+                        if f.name != d.function.name || f.span != d.function.span || f.module != d.function.module { continue; }
+                        // The method's own receiver is held under a name no source writes (parser.rs).
+                        f.body = lowered.constructor.body.clone();
+                        for statement in f.body.iter_mut() {
+                            statement.visit_exprs_mut(&mut |e| { e.visit_mut(&mut |e| { if let Expression::Name(n) = &mut e.kind && n == "self#held" { *n = "self".into(); } false }); true });
+                        }
+                    }
+                    out.push(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
+                }
+                other => out.push(other),
+            }
+        }
+        parsed.declarations = out;
+    }
+    Ok(parsed)
+}
 /// What a build checks of the program once it is typed, before proving: the policy kept beside
 /// it (files.rs), given the parsed and checked program the build itself made.
 type Gate<'a> = &'a dyn Fn(&crate::ast::Program, &logical_body::Program) -> Result<(), String>;
@@ -713,3 +793,4 @@ mod record_ownership_tests;
 pub(crate) fn resident_analysis_active() -> bool {
     compiler_session::active()
 }
+

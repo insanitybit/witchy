@@ -146,6 +146,9 @@ impl Walk<'_> {
         match statement {
             a::Statement::Return(value, _) => { self.exit(|_| true, value.as_ref(), false, out); out.push(statement.clone()); }
             a::Statement::Break(_) | a::Statement::Continue(_) => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, false, out); out.push(statement.clone()); }
+            // A deferred generator's places and steps, in its body checked as written
+            // (check/generators.rs): nothing leaves there.
+            a::Statement::Yield { name, .. } if crate::parser::generator::placed(name) => out.push(statement.clone()),
             a::Statement::Yield { name: choice, value } => {
                 // The value leaves every block inside the `let x = match` it is for.
                 let inside = self.chosen.iter().rposition(|name| name == choice).map_or(0, |at| at + 1);
@@ -254,7 +257,8 @@ fn dispose(name: &str, at: &a::Expr, method: &str) -> a::Statement {
 /// value of a `let x = match` outside the block (one inside it is a whole `Choose`), so it leaves.
 fn leaves(body: &[a::Statement]) -> bool {
     match body.last() {
-        Some(a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_) | a::Statement::Yield { .. }) => true,
+        Some(a::Statement::Yield { name, .. }) => !crate::parser::generator::placed(name),
+        Some(a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_)) => true,
         Some(a::Statement::If { yes, no, .. }) => !no.is_empty() && leaves(yes) && leaves(no),
         Some(a::Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| leaves(&arm.body)),
         Some(a::Statement::Block(inner)) => leaves(inner),
@@ -305,7 +309,7 @@ fn one(statement: &a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &
                 }
             }
             a::Statement::Break(_) | a::Statement::Continue(_) if loops == 0 => { out.push(dispose(name, at)); out.push(statement.clone()); }
-            a::Statement::Yield { name: choice, value } if !chosen.contains(choice) => {
+            a::Statement::Yield { name: choice, value } if !chosen.contains(choice) && !crate::parser::generator::placed(choice) => {
                 if moves(value, name) {
                     out.push(statement.clone());
                 } else if super::lending::mentions(value, name) && asked == Asked::Scope {

@@ -77,14 +77,18 @@ impl Checker<'_> {
         }
         // Through a `&mut` to a view, only what holds no reference changes: a callee
         // could otherwise plant a reference that lives shorter than the caller's view.
-        if place.pointer && self.layouts.lends(place.ty) && matches!(self.locals[place.root as usize].ty, Ty::Borrow { mutable: true, pointee } if self.layouts.lends(pointee.ty())) {
+        // A generator's step puts a local it keeps back in its field (`KEPT`), which no program
+        // names: checking the body as written found that what it borrows is outside the
+        // generator, given by its caller for as long as the generator lives (OWNERSHIP-DESIGN §8).
+        let kept = matches!(&target.kind, a::Expression::Field(_, field) if field.starts_with(crate::parser::generator::KEPT));
+        if place.pointer && !kept && self.layouts.lends(place.ty) && matches!(self.locals[place.root as usize].ty, Ty::Borrow { mutable: true, pointee } if self.layouts.lends(pointee.ty())) {
             return Err(error("through a `&mut` to a value that holds a reference, only its fields that hold none are changed"));
         }
         // A whole local that holds `&` references is given new loans in place of its old ones
         // (`rebind`, above). One whose disposal reads what it borrows, or one in a function
         // with a contract, is not: it may be given a new value only one that borrows from what
         // it already borrows, so its loans never change.
-        let rebound = self.layouts.lends(place.ty);
+        let rebound = self.layouts.lends(place.ty) && !kept;
         if rebound && !(matches!(place.ty, Ty::Aggregate(_)) && place.projections.is_empty() && !place.pointer
             && !self.layouts.lends_unique(place.ty) && operation == "=" && !self.modelled()) {
             // A value of a generic associated type (`I.Item` of a `LendingIterator`) may be a
@@ -100,7 +104,7 @@ impl Checker<'_> {
         let value = self.expect(value, place.ty)?;
         // A value of a type parameter (or a record of one) assigned another: the name keeps
         // what either borrowed.
-        if !rebound && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
+        if !rebound && !kept && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
             let added: Vec<u32> = self.carried[mark..].to_vec();
             self.lend_again(&added);
             let held = self.holds.entry(place.root).or_default();

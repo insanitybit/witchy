@@ -1,6 +1,5 @@
-// Pending (LIFETIMES-DESIGN §5, stage L3): `flatten` written in the library (`import iter`):
-// an inner item borrows from what the outer iterator's item borrows, not from the outer
-// iterator, so it outlives the step that gave it.
+// `flatten` written in the library (`import iter`): the row it walks is a reference kept
+// between steps, which points where the outer sequence's item does (docs/wasm-generators.md).
 import console
 import vec
 import iter

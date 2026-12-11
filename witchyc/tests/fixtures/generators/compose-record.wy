@@ -1,0 +1,20 @@
+// A record of the program's own, which a function makes, is kept by a generator between
+// steps: checked as the body is written, then kept in the generator's record.
+import console
+
+type Pair:
+    a: U64
+    b: U64
+
+fn make_pair(n: U64) -> Pair:
+    return Pair(n, n * 10)
+
+gen fn pairs(n: U64) -> U64:
+    let mut p: Pair = make_pair(0)
+    while p.a < n:
+        yield p.a + p.b
+        p = Pair(p.a + 1, p.b + 10)
+
+fn main(console: Console<Write>):
+    for v in pairs(3):
+        console.print_int(v)

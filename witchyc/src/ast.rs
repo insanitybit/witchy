@@ -524,6 +524,44 @@ pub struct Program {
     /// The library types the key law trusted (wasm/key_law.rs), with the file declaring each:
     /// a build refuses one not declared in a standard file (wasm/files.rs).
     pub key_roots: Vec<(String, u32)>,
+    /// `gen fn`s that keep a value other than a number between steps: lowered once their body
+    /// has been checked, from what the checker found at each place a step can stop
+    /// (parser/generator.rs `lower`, compiler/mod.rs `lower_generators`). Empty once lowered.
+    pub deferred_generators: Vec<DeferredGenerator>,
+}
+
+/// A `gen fn` whose record is written after its body is checked: the function as the parser
+/// read it (a method's with its impl's type parameters), where its `gen` is, the record's name,
+/// what plain functions' calls showed as their result types there, and for a method, the type
+/// parameters its own function keeps (the impl's are the impl's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeferredGenerator {
+    pub function: Function,
+    pub at: Range<usize>,
+    pub record: String,
+    pub results: std::collections::BTreeMap<String, Option<Type>>,
+    pub method: Option<(Vec<String>, Vec<bool>, Vec<Vec<String>>)>,
+    /// The first number its stopping places are counted from (`GeneratorFacts`).
+    pub first_mark: u32,
+}
+
+/// What checking a deferred generator's body found at each place a step may begin, by
+/// number: each local of the body in scope there that is not a number or a Bool, and whether
+/// it is held there.
+pub type GeneratorFacts = std::collections::BTreeMap<u32, Vec<(String, Kept)>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// A copied value (a reference, a view): in scope, so it has a value.
+    Copied,
+    /// An owner held on every path here.
+    Held,
+    /// An owner that holds a reference (`Counted<'a>`), held on every path here: not kept
+    /// between steps yet.
+    Lending,
+    /// An owner moved away on every path here.
+    Gone,
+    /// An owner moved away on some paths here and not on others.
+    Maybe,
 }
 
 // A new AST field requires an explicit equality decision.
@@ -543,7 +581,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -554,11 +592,11 @@ impl Program {
             && *packages == other.packages && *language == other.language
             && *capabilities == other.capabilities && *grantable == other.grantable
             && *generators == other.generators && *inline_generators == other.inline_generators
-            && *key_roots == other.key_roots
+            && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
     }
 
     pub(crate) fn same_except_body(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots)
+        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators)
             || self.declarations.len() != other.declarations.len()
         {
             return false;

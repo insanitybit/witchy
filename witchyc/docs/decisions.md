@@ -6096,3 +6096,43 @@ stricter than Rust where a call gives back a part of a referent with several lif
 written in the body is accepted. A shared result (`&'r Slot1<&'b U64>` from `&'r Slot1<&'c
 U64>`) is covariant and not checked here; its callers hold `x`'s loans as before.
 
+
+## Generator locals are lowered after their body is checked (2026-12-11)
+
+A `gen fn` was cut into steps by the parser, before checking, so a local kept between steps
+had to be a number or a Bool: which owners hold a value at each `yield` is a flow fact. Now a
+generator that keeps any other local is lowered in two passes (OWNERSHIP-DESIGN §8 case 2,
+the first half; docs/wasm-generators.md, "Locals kept between steps"). The parser writes a
+stand-in (the record of its parameters, a `next` that gives `None`) and keeps the function as
+written. `compiler::lower_generators` checks each one's body as a function of its own, with a
+marker before each statement, and the checker notes at each marker the locals in scope and
+whether each owner is held. The parser then cuts the body again; each local kept is a field
+`Option<T>`, taken out where a step begins with it held and put back on each way out to a step
+that begins with it held. Where a generator stops, its fields hold exactly the owners the body
+holds there, so its disposal is exact.
+
+- **Two checks, one truth.** The body as written is what is checked for loans and moves;
+  the lowered `next` is checked again, as before, and a refusal there is a bug in the
+  lowering. The kept fields are written only by the lowering, under names no program spells
+  (`gen#kept#x`), and the lowering's put-back of a copy that holds a reference is the one
+  write through `&mut` to a value that holds a reference that the second check lets by
+  (`assignments.rs`): the first check found that what it borrows is outside the generator,
+  which its caller lends for as long as the generator lives. A generator's record may for the
+  same reason hold a field `Option<&T>` (a sum of a copy that lends only `&`), which other
+  records may not. A generator's type is no longer known only after the declarations are
+  read: `Types::new` takes the generator names from the program, so a concrete record is read
+  with them.
+- **What stays refused.** A reference kept past a `yield` into an owner local or an owned
+  parameter, which moves with the generator (the second half of case 2). An owner that holds
+  a reference (`Tagged<'a>`) kept past a `yield`: its field would be an `Option` of a value
+  that holds a reference, which `memory.exchange` does not move; refused by name. An owner
+  moved on some paths to a step's start and not on others: the checker's own disposal at the
+  join makes it gone on every path, so this is not met in practice; it is refused if it is.
+- **Verdicts that changed.** `generators/owner-local.refused.wy` (an array local) and
+  `compose-record.refused.wy` (a record of numbers) were refused only for their locals'
+  types; both are kept now (`local-array.wy`, `compose-record.wy`). `flatten`, pending on
+  references kept between steps, is in `import iter`, over any `Walk` container (`iterators/flatten.wy`). Its items
+  borrow the generator, as `map`'s do, so two are not held at once: that is LIFETIMES-DESIGN
+  §5, not this.
+- **Cost.** A generator nothing names is not checked twice: a library's keeps its stand-in.
+  A program with no generator that keeps such a local is lowered and checked as before.
