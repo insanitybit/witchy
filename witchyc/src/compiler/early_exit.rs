@@ -4,6 +4,18 @@ use crate::{ast as a, diagnostic::Diagnostic};
 /// The name of the error a `?` hands back. No source name can spell it.
 pub(super) const ERROR: &str = "?error";
 
+thread_local! {
+    /// Where the value matched by each `match` that a refutable `let` or a `?` became begins
+    /// and ends, in the function being checked: its success arm holds the rest of the block,
+    /// though what its statement borrowed with no name is gone where the `let` ends.
+    static GUARDS: std::cell::RefCell<std::collections::BTreeSet<(usize, usize)>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+/// A new function is checked: the spans of the last one's are forgotten.
+pub(super) fn forget_guards() { GUARDS.with(|g| g.borrow_mut().clear()); }
+/// Whether the `match` of the value at this span is one a refutable `let` or a `?` became.
+pub(super) fn guarded(span: &std::ops::Range<usize>) -> bool { GUARDS.with(|g| g.borrow().contains(&(span.start, span.end))) }
+fn guard(value: &a::Expr) { GUARDS.with(|g| g.borrow_mut().insert((value.span.start, value.span.end))); }
+
 fn refuse(at: &a::Expr, message: &'static str) -> Diagnostic { Diagnostic::new("W0401", at.span.clone(), message) }
 
 /// Reading it runs nothing: a name, a literal, a field, a borrow or a move of one.
@@ -172,6 +184,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Result<Option<Vec<a::Statement>>
                 inner.extend(rest);
                 let success = a::MatchArm { variant: variant.clone(), binding: Some(hidden), body: inner, nested: None, open: vec![] };
                 let mut out = body[..at].to_vec();
+                guard(value);
                 out.push(a::Statement::Match { value: value.clone(), arms: vec![success, failure.clone()] });
                 return Ok(Some(out));
             }
@@ -255,6 +268,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Result<Option<Vec<a::Statement>>
     };
     let mut out = body[..at].to_vec();
     out.extend(spilled);
+    guard(&value);
     out.push(a::Statement::Match { value, arms: vec![success, failure] });
     Ok(Some(out))
 }

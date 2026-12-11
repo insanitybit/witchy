@@ -1,0 +1,31 @@
+// A `while` condition writes references into `v` into `all`; the loop ends by its condition
+// or by `break`, and `all` is read and closed before `v` is
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn add<'a>(all: &mut Vec<&'a U64>, allocator: &Allocator, x: &'a U64) -> Bool:
+    let _ = all.push_mut(allocator, x)
+    return all.len() < 3
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut all: Vec<&U64> = Vec.new()
+    let v = fill(&allocator, 40)
+    while add(&mut all, &allocator, &v[1]):
+        continue
+    let mut i: U64 = 0
+    while add(&mut all, &allocator, &v[2]):
+        i += 1
+        break
+    let first = all[0]
+    let last = all[all.len() - 1]
+    console.print_int(*first)
+    console.print_int(*last)
+    console.print_int(all.len())
+    all.close()
+    v.close()

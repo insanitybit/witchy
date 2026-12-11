@@ -1,0 +1,38 @@
+// `c.update(W(&v[1]))` writes into the cell a reference into `v`, and a call on its result
+// reads it (`.is_ok()`); the cell is emptied and its reference read before `v` is closed
+import console
+import vec
+import shared
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+type Slot1<T>:
+    x: T
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+type W<'a>:
+    x: &'a U64
+
+impl<'a> fn(&mut Slot1<&'a U64>) -> U64 for W<'a>:
+    fn call(self: &W<'a>, p: &mut Slot1<&'a U64>) -> U64:
+        put(p, (*self).x)
+        return 0
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let d: U64 = 7
+    let made = Shared.new(&allocator, Slot1(&d))
+    match made:
+        Ok(c):
+            let ok = c.update(W(&v[1])).is_ok()
+            let Slot1(x) = c.into_inner()
+            console.print_int(*x)
+            v.close()
+        Err(e):
+            v.close()

@@ -88,6 +88,10 @@ its statement ends, as Rust's temporary is: a reference the call hands back is g
 then (`double(pick(&77))`), and one kept past it, by a `let`, an assignment or a value
 written into a container, is refused ("a value with no name is still borrowed where its
 statement ends", `references/temporary-kept-*.refused.wy`). Bind the value with `let` first.
+A refutable `let` (`let Some(r) = optref(&Point(n, 3)) else ...`) and `?` (`let r =
+resref(&Point(n, 3))?`, or `f(resref(&Point(n, 3))?)`) end theirs where the `let` or the
+statement ends too, so a name they bind may not keep a reference to one
+(`flow/let-else-keeps-unnamed*.refused.wy`, `flow/try-keeps-unnamed*.refused.wy`).
 
 `&mut 3` is refused (the change would be lost). A function with a contract borrows named
 values only. Fixture: `tests/fixtures/references/temporary.wy`.

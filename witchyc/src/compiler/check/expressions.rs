@@ -497,9 +497,9 @@ impl Checker<'_> {
                 let Some(Ty::Borrow { pointee, .. }) = self.hint(field) else { unreachable!() };
                 let mutable = *op == "&mut";
                 let ty = Ty::Borrow { mutable, pointee };
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let reborrow = self.reborrow_field(field, ty, mutable);
-                if reborrow.is_err() { self.loans = saved.clone(); }
+                if reborrow.is_err() { self.loans = saved.loans.clone(); }
                 let reborrow = reborrow?;
                 if mutable && let Value::ReadPlace(place) = &reborrow.kind { self.lasting(place, false)?; }
                 self.keep(saved, mark, ty);
@@ -510,9 +510,9 @@ impl Checker<'_> {
                 // the place is reached through a reference, whatever that reference borrows.
                 let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: false, pointee };
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
-                if address.is_err() { self.loans = saved.clone(); }
+                if address.is_err() { self.loans = saved.loans.clone(); }
                 let address = address?;
                 self.keep(saved, mark, ty);
                 (ty, address.kind)
@@ -521,9 +521,9 @@ impl Checker<'_> {
                 // A unique reference to a place, kept as a value.
                 let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: true, pointee };
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
-                if address.is_err() { self.loans = saved.clone(); }
+                if address.is_err() { self.loans = saved.loans.clone(); }
                 let address = address?;
                 if let Value::Address(place) = &address.kind { self.lasting(place, false)?; }
                 self.keep(saved, mark, ty);

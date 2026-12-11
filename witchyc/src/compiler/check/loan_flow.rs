@@ -399,17 +399,34 @@ impl Checker<'_> {
     /// loans without their entries let the statement's end release them a second time, and
     /// the view's own count with them (until 2026-12-09: the source of a view could then be
     /// closed while the view was in use).
-    pub(super) fn unlend(&mut self, (loans, unsettled): (BTreeMap<u32, (usize, usize)>, usize)) {
+    pub(super) fn unlend(&mut self, (lent, unsettled): (Lent, usize)) {
         let _loan_time = crate::compiler::loan_time::span();
-        self.loans = loans;
+        self.put_back(lent);
         self.carried.truncate(unsettled);
+    }
+    /// The loans before an operation's operands are read: `keep` and `unlend` put them back.
+    pub(super) fn lent(&self) -> Lent { Lent { loans: self.loans.clone(), joined: self.joined.len() } }
+    /// The loans as they were, with those the operands joined to a holder since (`join_held`).
+    pub(super) fn put_back(&mut self, lent: Lent) {
+        self.loans = lent.loans;
+        if self.joined.len() > lent.joined {
+            let joined = self.joined[lent.joined..].to_vec();
+            self.lend_again(&joined);
+        }
     }
     /// After a call: a result that holds a reference keeps every loan its arguments took;
     /// any other result ends them.
-    pub(super) fn keep(&mut self, saved: BTreeMap<u32, (usize, usize)>, mark: usize, result: Ty) {
+    pub(super) fn keep(&mut self, saved: Lent, mark: usize, result: Ty) {
         let _loan_time = crate::compiler::loan_time::span();
-        if !self.layouts.lends(result) { self.loans = saved; self.carried.truncate(mark); return; }
+        if !self.layouts.lends(result) { self.put_back(saved); self.carried.truncate(mark); return; }
         self.carried.truncate(mark);
+        // A loan joined to a holder is the holder's, not the result's.
+        let mut before = saved.loans;
+        for loan in &self.joined[saved.joined..] {
+            let count = before.entry(loan & !UNIQUE).or_default();
+            if loan & UNIQUE != 0 { count.1 += 1; } else { count.0 += 1; }
+        }
+        let saved = before;
         let taken = self.loans.iter().flat_map(|(root, (shared, unique))| {
             let before = saved.get(root).copied().unwrap_or_default();
             std::iter::repeat_n(*root, shared.saturating_sub(before.0)).chain(std::iter::repeat_n(*root | UNIQUE, unique.saturating_sub(before.1)))
@@ -496,6 +513,7 @@ impl Checker<'_> {
         let Some(held) = self.holds.get_mut(&local) else { return };
         if held.loans.contains(&loan) { return; }
         self.joins += 1;
+        self.joined.push(loan);
         held.loans.push(loan);
         for position in held.positions.iter_mut().flatten() { position.push(loan); }
         for variant in held.variants.iter_mut().flatten() { variant.push(loan); }

@@ -60,7 +60,7 @@ impl Checker<'_> {
                     .map(|pair| match pair { (Projection::Field { ordinal: one }, Projection::Field { ordinal: other }) => Some(one != other), _ => None })
                     .find(|step| *step != Some(false)) == Some(Some(true));
                 if !(places[0].identity == places[1].identity && parted) {
-                    let saved = (self.loans.clone(), self.carried.len());
+                    let saved = (self.lent(), self.carried.len());
                     let both = self.loan(places[0].identity, true).and_then(|()| self.loan(places[1].identity, true));
                     self.unlend(saved);
                     both?;
@@ -196,7 +196,7 @@ impl Checker<'_> {
             a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
                 // As for a call: a result that holds no reference (`len`, `s[i]`) ends the loan
                 // reading the slice took, so `s[0] + s[1]` reads a unique slice twice.
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let slice = self.expr(receiver)?;
                 let Ty::Borrow { pointee: Pointee::Slice(id), mutable } = slice.ty else { unreachable!("checked above") };
                 let utf8 = self.layouts.is_str(id);
@@ -386,7 +386,7 @@ impl Checker<'_> {
                     self.borrowed_place(receiver)?
                 } else { self.place(receiver)? };
                 self.available(&place)?;
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let lent = self.loan(place.identity, false);
                 self.unlend(saved);
                 lent?;
@@ -406,7 +406,7 @@ impl Checker<'_> {
                 }
                 self.available(&place)?;
                 let [arg] = args else { return Err(error(match method.as_str() { "print_byte" => "print_byte takes one U8", "print_word" => "print_word takes one U64: eight bytes, the lowest first", _ => "print_int takes one U64" })); };
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 self.loan(place.identity, false)?;
                 let value = self.expect(arg, wanted);
                 self.unlend(saved);
@@ -425,7 +425,7 @@ impl Checker<'_> {
                 // (`fn() -> (): serve(socket)`). Its function is the closure record's own
                 // `call_once`, a named non-generic function whose input is the record.
                 if let [allocator, bytes, work] = args {
-                    let saved = (self.loans.clone(), self.carried.len());
+                    let saved = (self.lent(), self.carried.len());
                     let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                     self.unlend(saved);
                     let allocator = allocator?;
@@ -477,7 +477,7 @@ impl Checker<'_> {
                 if matches!(&work.kind, a::Expression::Name(name) if self.signatures.get(&self.function_named(name)).is_some_and(|sig| sig.requires)) {
                     return Err(error("a task's function has no `requires`: nothing shows it when the task starts; check the input in the function instead"));
                 }
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                 self.unlend(saved);
                 let allocator = allocator?;
@@ -506,7 +506,7 @@ impl Checker<'_> {
                 && !self.scope.contains_key("provider") && !self.signatures.contains_key("provider") && !self.layouts.has_record("provider") => {
                 let Some((op, slices)) = crate::compiler::host::HostOp::public(method) else { return Err(error("unknown public crypto operation: use `import crypto`")) };
                 if args.len() != slices.len() { return Err(error("a public crypto operation takes one slice per input and output")); }
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let mut given = Vec::new();
                 for (arg, mutable) in args.iter().zip(slices.iter()) {
                     let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
@@ -531,7 +531,7 @@ impl Checker<'_> {
                 let wanted = match operand { crate::compiler::host::Operand::Slices(slices) => slices.len(), _ => usize::from(matches!(operand, crate::compiler::host::Operand::Given(_) | crate::compiler::host::Operand::Bytes(_) | crate::compiler::host::Operand::Words | crate::compiler::host::Operand::Handle(_))) };
                 if args.len() != wanted { return Err(error("a raw host operation takes one number, slice or handle, or nothing (a signer's `raw_sign`, two slices)")); }
                 let result = match out { Out::Nothing => Ty::Unit, Out::Number => Ty::U64, Out::Handle(h) => Ty::Host(h) };
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let (receiver_place, receiver_value) = if op.consumes() {
                     if by_reference { return Err(error("this host operation consumes the handle itself")); }
                     let moved = a::Expr { kind: a::Expression::Unary("move", receiver.clone()), span: receiver.span.clone() };

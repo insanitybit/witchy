@@ -257,6 +257,7 @@ fn check_bodies(
         let mut one = || -> Result<()> {
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
+            crate::compiler::early_exit::forget_guards();
             let mut checker = Checker {
                 test_edges: &program.test_edges, assertion_result,
                 signatures: &signatures,
@@ -338,11 +339,13 @@ fn check_bodies(
                 dropping: false,
                 temporaries: Vec::new(),
                 lent_copies: Vec::new(),
+                guard_match: None,
                 hoisting: false,
                 loop_starts: Vec::new(),
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),
                 joins: 0,
+                joined: Vec::new(),
                 rebind_here: false,
                 killed: Vec::new(),
                 try_exit: None,

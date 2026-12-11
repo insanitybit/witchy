@@ -59,7 +59,7 @@ impl Checker<'_> {
         self.sites.push((edge.clone(),(call_span.start,call_span.end)));
         if !self.calls.contains(&edge){self.calls.push(edge);}
         // Inference changes no ownership. Evaluate/check actual arguments ONCE in source order.
-        let (saved, mark) = (self.loans.clone(), self.carried.len());
+        let (saved, mark) = (self.lent(), self.carried.len());
         // A reference to a place that is there whatever the other arguments do is taken
         // last: `items.push_mut(allocator, items.len())` reads `items` before lending it.
         // The emitted order is the written one; taking the address runs nothing, so no
@@ -117,7 +117,7 @@ impl Checker<'_> {
             for value in checked { match value { Some(Ok(value)) => values.push(value), Some(Err(e)) => { refusal.get_or_insert(e); } None => {} } }
             match refusal { Some(e) => Err(e), None => Ok(values) }
         } else { args.iter().zip(&params).enumerate().map(|(index,(arg,t))|lent(self,index,arg,*t)).collect::<Result<Vec<_>>>() };
-        if args.is_err() { self.loans = saved.clone(); }
+        if args.is_err() { self.loans = saved.loans.clone(); }
         let args=args?;
         // From here to the result: which loans the result keeps (the loan check, measured).
         let loan_time = crate::compiler::loan_time::span();

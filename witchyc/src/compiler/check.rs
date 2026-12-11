@@ -275,6 +275,14 @@ fn standard_import(reach: &Reach, home: u32, module: Option<String>) -> String {
 }
 use crate::compiler::impls::{Associated, Impl, Impls, Own, IMPL};
 type Local = LogicalLocal;
+/// The loans before an operation's operands are read, and how many joins (`Checker::joined`)
+/// there had been.
+#[derive(Clone)]
+struct Lent {
+    loans: BTreeMap<u32, (usize, usize)>,
+    joined: usize,
+}
+
 /// A loop's ways back to its head and out of it, for the pass being checked (`Checker::edges`).
 #[derive(Default)]
 struct LoopEdges {
@@ -460,6 +468,11 @@ struct Checker<'a> {
     /// local: gone where the statement that made them ends, so nothing may still hold a
     /// reference to one there.
     lent_copies: Vec<u32>,
+    /// The `match` that a refutable `let` or a `?` is checked as (`early_exit`), with where
+    /// its statement's values borrowed with no name begin in `lent_copies`: those are gone where
+    /// the `let` ends, so the name it binds may not hold a reference to one (Rust E0716; review
+    /// of B1, `y7`).
+    guard_match: Option<(usize, usize)>,
     /// Checking the statements a leaving statement was written out as (statements.rs).
     hoisting: bool,
     /// For each loop being checked, how many locals there were when it began.
@@ -474,6 +487,11 @@ struct Checker<'a> {
     /// assigned to a local holder (`rebind`): while none has, branches and blocks have nothing
     /// of that kind to merge or check.
     joins: u32,
+    /// Each loan `join_held` gave a holder, in order. An operation whose result holds no
+    /// reference puts the loans back as they were before its operands were read (`keep`,
+    /// `unlend`); a loan an operand joined to a holder is the holder's and stays (review of
+    /// B1, `q11`: `c.update(W(&v[1])).is_ok()` ended the loan `c` was given).
+    joined: Vec<u32>,
     /// The assignment being checked writes a local the block being checked holds (`rebind`).
     rebind_here: bool,
     /// Loans ended because the reference they were taken through was assigned or went out of

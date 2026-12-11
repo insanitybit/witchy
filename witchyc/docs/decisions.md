@@ -6096,3 +6096,36 @@ stricter than Rust where a call gives back a part of a referent with several lif
 written in the body is accepted. A shared result (`&'r Slot1<&'b U64>` from `&'r Slot1<&'c
 U64>`) is covariant and not checked here; its callers hold `x`'s loans as before.
 
+
+## Review of B1: a `while` condition's loans, chained calls, and `let`-else temporaries (2026-12-11)
+
+**A `while` condition is part of every pass.** A condition that gives an outer holder a loan
+(`while add(&mut all, &allocator, &v[1]): break`) lost it at the loop's exit: the head was
+taken before the condition, but the loop's edges counted joins from after it, so a body that
+only left by `break` or `continue` recorded nothing, and the exit went back to the head as it
+was before the condition ran. `v.close()` then freed what `all` still read (the review's `d1`,
+`d3`, `d5`, `d7`, `d9`, `r7`, `f8`, 40 of the 45 generated `h_*` and, with no heap, `e2`, `f12`,
+`x10`; all printed 901). Now the head for the fixpoint is the state before the condition, the
+edges count joins from there, and the condition-false exit takes the state after the condition.
+Loans only grow, so the fixpoint still ends (`flow/while-condition-loan-*.refused.wy`;
+`while-condition-loan-kept.wy` runs).
+
+**A loan joined to a holder outlives the call that read it.** An operation whose result holds
+no reference puts the loans back as they were before its operands were read (`keep`,
+`unlend`). A loan an operand wrote into a holder (`join_held`) was put back with them: in
+`c.update(W(&v[1])).is_ok()` the `Shared` cell kept a reference into `v` that nothing held
+lent (`q11`, 901; `let _ = c.update(..)` was refused, the chained call was not). The snapshot
+those put back (`Lent`) now carries how many joins there had been, and the joins made since are
+lent again; a result that holds a reference does not take them as its own
+(`flow/shared-update-loan-kept-by-chained-call.refused.wy`, `shared-update-loan-chained-kept.wy`).
+
+**A refutable `let` and `?` end their temporaries where the `let` ends.** Both are checked as a
+`match` whose success arm holds the rest of the block, so a value the statement borrowed with
+no name (`let Some(r) = optref(&Point(n, 3)) else None:`, `let r = resref(&Point(n, 3))?`) lived
+to the block's end, and the name kept a reference to a frame cell the next pass wrote (Rust
+refuses this, E0716). The `match`es the rewrite makes are noted (`early_exit::guarded`); in one,
+a binder whose payload holds a reference, where the matched value borrows such a value, is
+refused with the words a `let` already had (`y7`, `y10`, `y12`, `y16`;
+`flow/let-else-keeps-unnamed*.refused.wy`, `try-keeps-unnamed*.refused.wy`). A `?` inside a
+larger expression (`f(resref(&Point(1, 2))?)`) is refused too, where Rust would let the
+temporary last to the end of `f(..)`: the rest of the block is in the same arm.

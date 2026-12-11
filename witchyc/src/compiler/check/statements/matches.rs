@@ -12,6 +12,7 @@ impl Checker<'_> {
     ) -> Result<(Stmt, bool)> {
         let matched_at = value.span.clone();
         let try_site = value.span.clone();
+        let guarded = self.guard_match.take().map(|(_, copies)| copies).filter(|_| crate::compiler::early_exit::guarded(&matched_at));
         self.split = None;
         self.parted = None;
         // `let name: Type = value?`: the written type says what `value` is a Result of.
@@ -117,6 +118,17 @@ impl Checker<'_> {
             }
         }
         if handed_back && self.layouts.result_sum(matched).is_none() { return Err(error("`?` follows a Result value")); }
+        // A refutable `let` or a `?`: the values its statement borrowed with no name are gone
+        // where the `let` ends, before the rest of the block that the success arm holds. A
+        // binder that may borrow one is refused, as a `let` that keeps such a reference is.
+        if let Some(copies) = guarded && through.is_none() {
+            let made: Vec<u32> = self.lent_copies.get(copies..).map(<[u32]>::to_vec).unwrap_or_default();
+            let success = arms.first().and_then(|arm| self.layouts.sum(matched).and_then(|sum| sum.names.iter().position(|n| *n == arm.variant)));
+            let lends = success.map_or(true, |k| self.layouts.lends(payloads[k]));
+            if lends && lent.iter().any(|root| made.contains(&self.decode(*root).0)) {
+                return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
+            }
+        }
         let mut converting: Option<String> = None;
         if handed_back {
             // The error leaves as it is, so it must already be the function's own error type.

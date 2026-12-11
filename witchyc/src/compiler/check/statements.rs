@@ -851,6 +851,7 @@ impl Checker<'_> {
                     out.push(Stmt::Set(local.id, value));
                 }
                 a::Statement::Match { value, arms } => {
+                    self.guard_match = Some((index, lent_copies));
                     let (matched, all_return) = self.match_statement(value, arms, &mut watch, index, body)?;
                     returns |= all_return;
                     out.push(matched);
@@ -1067,9 +1068,12 @@ impl Checker<'_> {
                     let joins_at_entry = self.joins;
                     let outer = self.locals.len() as u32;
                     let mut passes = 0u32;
-                    let (condition, body, body_returns, before, exit, head, breaks) = loop {
+                    let (condition, body, body_returns, before, exit, tested, breaks) = loop {
                         passes += 1;
+                        // The head is before the condition: the condition runs every time round,
+                        // and a loan it gives a holder is one the pass gave it.
                         let head = (self.loans.clone(), self.holds.clone());
+                        let joins_at_head = self.joins;
                         let before = self.flow.clone();
                         let unnamed = self.temporaries.len();
                         let condition_span = condition.span.clone();
@@ -1081,8 +1085,13 @@ impl Checker<'_> {
                         }
                         let ended = std::mem::take(&mut self.carried); self.release(&ended);
                         let exit = self.flow.clone(); // includes condition effects even at zero iterations
+                        // Where the condition is found false: what it gave a holder is held there.
+                        let tested = (self.loans.clone(), self.holds.clone());
                         self.loops.push((before.clone(), exit.clone(), self.scope.values().map(|local| local.id).collect()));
-                        self.edges.push(LoopEdges { joins: self.joins, ..LoopEdges::default() });
+                        // A join in the condition counts for the pass: a `break` or `continue`
+                        // after it keeps what it gave (review of B1: a condition's loan was lost
+                        // at the exit when the body only broke out).
+                        self.edges.push(LoopEdges { joins: joins_at_head, ..LoopEdges::default() });
                         let checked = self.block(body);
                         self.loops.pop();
                         let edges = self.edges.pop().expect("the loop being checked");
@@ -1094,7 +1103,7 @@ impl Checker<'_> {
                             let ends = (!body_returns).then_some(&self.holds).into_iter().chain(edges.continues.iter());
                             ends.fold(Vec::new(), |grown, holds| merge_grown(grown, grown_between(&head.1, holds, outer)))
                         };
-                        if grown.is_empty() { break (condition, body, body_returns, before, exit, head, edges.breaks); }
+                        if grown.is_empty() { break (condition, body, body_returns, before, exit, tested, edges.breaks); }
                         if passes == LOOP_PASSES {
                             let (local, _, _) = &grown[0];
                             let name = self.local_name(*local).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
@@ -1107,11 +1116,11 @@ impl Checker<'_> {
                         self.widen(&grown);
                     };
                     crate::compiler::loan_time::loop_passes(passes);
-                    // Leaving, the loop is at its head (its condition found false) or at a
-                    // `break`: what any pass round it gave a holder is held after it, as on the
-                    // way in, and so is what any `break` left a holder holding.
+                    // Leaving, the loop is at its condition found false (the head, then the
+                    // condition) or at a `break`: what any pass round it gave a holder is held
+                    // after it, as on the way in, and so is what any `break` left a holder holding.
                     if self.joins != joins_at_entry {
-                        (self.loans, self.holds) = head;
+                        (self.loans, self.holds) = tested;
                         let grown = breaks.iter().fold(Vec::new(), |grown, holds| merge_grown(grown, grown_between(&self.holds, holds, outer)));
                         self.widen(&grown);
                     }
