@@ -474,6 +474,13 @@ theorem Inv.tokStep {env ext stk L st fr} {m m' : Mem} (hI : Inv env ext stk L s
     (fun F hF => (hI.outer F hF).tokStep h fun a ha =>
       List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, ha⟩))
     hI.las hI.ground hI.sground hI.adts ht (hI.refs.tokStep h) (hI.hinv.tokStep h hI.tok.heap hI.mem.loans)
+    (hI.w.step (FramesLE.refl _) (by rw [ActLE, h.loans]; exact ActLE.refl m) fun F hF x hx _ _ => by
+      have hmF : F.fr.la.length = F.env.N ∧ ∀ i (hi : i < F.fr.la.length), F.fr.la[i] < m.nextA := by
+        rcases List.mem_cons.mp hF with rfl | hF
+        · exact ⟨hI.mem.la_len, hI.mem.la_lt⟩
+        · exact ⟨(hI.outer F hF).mem.la_len, (hI.outer F hF).mem.la_lt⟩
+      have hx' : x < F.fr.la.length := by rw [hmF.1]; exact hx
+      exact h.cells _ (by rw [addr_aid hx']; exact hmF.2 x hx'))
 
 /-! The operations, one at a time. -/
 

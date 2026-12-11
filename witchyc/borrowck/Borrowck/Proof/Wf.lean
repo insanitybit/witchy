@@ -76,11 +76,11 @@ theorem checkWrite_wf {st live p o st'} (hw : StWF env st) (h : checkWrite env s
     obtain ⟨-, pi, -, av, st1, cs, he, -, -, -, -, -, -, rfl⟩ := checkWrite_field h hd
     exact ((evalOperand_wf hw he).setSlots (by simp [writeSlots_length])).killThrough _ _
 
-theorem bindFields_wf {fields args src live} :
-    ∀ {bs : List (Nat × Nat)} {st st'}, StWF env st →
+theorem bindFields_wf {fields args live} :
+    ∀ {src : List LSet} {bs : List (Nat × Nat)} {st st'}, StWF env st →
       bindFields env fields args src live st bs = .ok st' → StWF env st'
-  | [], st, st', hw, h => by simp only [bindFields, ex_pure_ok] at h; subst h; exact hw
-  | (b, i) :: rest, st, st', hw, h => by
+  | _, [], st, st', hw, h => by simp only [bindFields, ex_pure_ok] at h; subst h; exact hw
+  | _, (b, i) :: rest, st, st', hw, h => by
     simp only [bindFields] at h
     split at h
     · rename_i f hf

@@ -71,6 +71,11 @@ theorem getH_killThrough {st : AState} {x y : Nat} {pf : Option Nat} (hy : y < s
       { getH st y with slots := (getH st y).slots.map fun s => s.filter fun l => !deadThrough env x pf l } := by
   simp [killThrough, getH, List.getD_eq_getElem?_getD, hy]
 
+theorem setSubW_filter (S : Lt → LSet) (x : Nat) (pf : Option Nat) :
+    SetSubW env S (fun lt => (S lt).filter fun l => !deadThrough env x pf l) := by
+  refine ⟨fun lt n si hn hsi hd => List.mem_filter.mpr ⟨hn, ?_⟩, fun lt i hn => List.mem_filter.mpr ⟨hn, by simp [deadThrough]⟩⟩
+  simp [deadThrough, hsi, hd]
+
 theorem setSubW_killThrough (h : Holder) (x : Nat) (pf : Option Nat) :
     SetSubW env h.set ({ h with slots := h.slots.map fun s => s.filter fun l => !deadThrough env x pf l } : Holder).set := by
   have hsym : ∀ lt i, Loan.sym i ∈ h.set lt → Loan.sym i ∈
@@ -214,6 +219,407 @@ theorem setHomes_toks (m : Mem) (v : Val) (aid : Nat) :
       ∃ r', (setHomes m v aid).toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind :=
   (Frozen.setHomes [] m v aid).toks
 
+/-! `InvW` across the loan-set filter of an overwrite (`killThrough`) and across a store. -/
+
+theorem WInc.filter {env' : Env} {fr' : Frame} {ext' : Ext} {S S' : LSet} {g g' : Loan → Bool}
+    {D : Addr → Prop} (h : WInc env fr ext S env' fr' ext' S')
+    (hA : ∀ L' ∈ S', g' L' = false → (∀ k a pt, ¬ Wit env' fr' ext' L' k a pt) ∧
+      ∀ rp rd pos, PinW env' fr' ext' L' rp rd pos → D pos)
+    (hB : ∀ L ∈ S, g L = true → ∀ rp rd pos, PinW env fr ext L rp rd pos → ¬ D pos) :
+    WInc env fr ext (S.filter g) env' fr' ext' (S'.filter g') := by
+  refine ⟨fun L hL k a pt hw => ?_, fun L hL rp rd pos hp => ?_⟩
+  · obtain ⟨hL, hg⟩ := List.mem_filter.mp hL
+    obtain ⟨L', hL', hw'⟩ := h.1 L hL k a pt hw
+    refine ⟨L', List.mem_filter.mpr ⟨hL', ?_⟩, hw'⟩
+    cases hg' : g' L'
+    · exact absurd hw' ((hA L' hL' hg').1 k a pt)
+    · rfl
+  · obtain ⟨hL, hg⟩ := List.mem_filter.mp hL
+    obtain ⟨L', hL', hp'⟩ := h.2 L hL rp rd pos hp
+    refine ⟨L', List.mem_filter.mpr ⟨hL', ?_⟩, hp'⟩
+    cases hg' : g' L'
+    · exact absurd ((hA L' hL' hg').2 rp rd pos hp') (hB L hL hg rp rd pos hp)
+    · rfl
+
+theorem WInc.filter_right {env' : Env} {fr' : Frame} {ext' : Ext} {S S' : LSet} {g' : Loan → Bool}
+    {D : Addr → Prop} (h : WInc env fr ext S env' fr' ext' S')
+    (hA : ∀ L' ∈ S', g' L' = false → (∀ k a pt, ¬ Wit env' fr' ext' L' k a pt) ∧
+      ∀ rp rd pos, PinW env' fr' ext' L' rp rd pos → D pos)
+    (hB : ∀ L ∈ S, ∀ rp rd pos, PinW env fr ext L rp rd pos → ¬ D pos) :
+    WInc env fr ext S env' fr' ext' (S'.filter g') := by
+  have := h.filter (g := fun _ => true) hA fun L hL _ => hB L hL
+  have he : S.filter (fun _ => true) = S := List.filter_eq_self.mpr fun _ _ => rfl
+  rwa [he] at this
+
+theorem WInc.filter_left {env' : Env} {fr' : Frame} {ext' : Ext} {S S' : LSet} {g : Loan → Bool}
+    (h : WInc env fr ext S env' fr' ext' S') : WInc env fr ext (S.filter g) env' fr' ext' S' :=
+  h.mono (fun _ hn => (List.mem_filter.mp hn).1) fun _ hn => hn
+
+theorem set_killH (h : Holder) (x : Nat) (pf : Option Nat) (lt : Lt) :
+    ({ h with slots := h.slots.map fun s => s.filter fun l => !deadThrough env x pf l } : Holder).set lt =
+      (h.set lt).filter fun l => !deadThrough env x pf l := by
+  cases lt with
+  | static => simp [Holder.set]
+  | v j =>
+    simp only [Holder.set, List.getD_eq_getElem?_getD, List.getElem?_map]
+    cases h.slots[j]? <;> simp
+
+theorem getH_killThrough' (st : AState) (x y : Nat) (pf : Option Nat) :
+    getH (killThrough env st x pf) y =
+      { getH st y with slots := (getH st y).slots.map fun s => s.filter fun l => !deadThrough env x pf l } := by
+  by_cases hy : y < st.length
+  · exact getH_killThrough hy
+  · have h1 : getH st y = default := by
+      simp [getH, List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hy)]
+    have h2 : getH (killThrough env st x pf) y = default := by
+      simp [getH, killThrough, List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hy)]
+    rw [h1, h2]; rfl
+
+theorem addr_inj {x y : Nat} {pf pf' : Option Nat} (hn : fr.la.Nodup) (hx : x < fr.la.length)
+    (hy : y < fr.la.length) (h : fr.addr y pf' = fr.addr x pf) : y = x ∧ pf' = pf := by
+  have h1 := congrArg Addr.aid h
+  have h2 := congrArg Addr.fld h
+  rw [addr_aid hy, addr_aid hx] at h1
+  exact ⟨(List.Nodup.getElem_inj hn).mp h1, h2⟩
+
+/-- What a filtered-out member witnesses: nothing, and it pins only at the overwritten place. -/
+theorem dead_facts {x : Nat} {pf : Option Nat} {L : Loan} (hd : (!deadThrough env x pf L) = false) :
+    (∀ k a pt, ¬ Wit env fr ext L k a pt) ∧
+    ∀ rp rd pos, PinW env fr ext L rp rd pos → ∃ pf', pos = fr.addr x pf' ∧ (pf = none ∨ pf' = pf) := by
+  simp only [Bool.not_eq_false'] at hd
+  cases L with
+  | sym i => simp [deadThrough] at hd
+  | site n =>
+    cases hsi : env.site n with
+    | none => simp [deadThrough, hsi] at hd
+    | some si =>
+      simp only [deadThrough, hsi, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Option.isNone_iff_eq_none] at hd
+      refine ⟨fun k a pt hw => ?_, fun rp rd pos hp => ?_⟩
+      · obtain ⟨si', pi, hsi', -, hdr, -⟩ := hw
+        rw [hsi] at hsi'; cases hsi'
+        rw [hd.1.2] at hdr; cases hdr
+      · obtain ⟨si', hsi', -, -, hpos, -, -⟩ := hp
+        rw [hsi] at hsi'; cases hsi'
+        exact ⟨si.place.pf, by rw [hpos, hd.1.1], hd.2.imp id fun h => h⟩
+
+/-- A member the filter keeps does not pin at the overwritten place. -/
+theorem kept_nopin {x : Nat} {pf : Option Nat} {L : Loan} (hx : x < env.N) (hla : fr.la.length = env.N)
+    (hn : fr.la.Nodup) (hd : (!deadThrough env x pf L) = true) {rp rd pos}
+    (hp : PinW env fr ext L rp rd pos) : ¬ ∃ pf', pos = fr.addr x pf' ∧ (pf = none ∨ pf' = pf) := by
+  rintro ⟨pf', rfl, hpf⟩
+  have hx' : x < fr.la.length := by rw [hla]; exact hx
+  cases L with
+  | sym i =>
+    exact hp.2 (by rw [addr_aid hx']; exact List.getElem_mem hx')
+  | site n =>
+    obtain ⟨si, hsi, hdr, hr, hpos, -, -⟩ := hp
+    have hr' : si.place.root < fr.la.length := by rw [hla]; exact hr
+    obtain ⟨h1, h2⟩ := addr_inj hn hx' hr' hpos.symm
+    simp only [deadThrough, hsi, h1, hdr, beq_self_eq_true, Bool.true_and, Bool.not_eq_true',
+      Bool.or_eq_false_iff, Option.isNone_iff_eq_none] at hd
+    rcases hpf with rfl | rfl
+    · simp at hd
+    · simp [h2] at hd
+
+theorem stack_nopin {stk : List SFrame} (hlas : (allLa fr stk).Nodup) (hsg : StackGround stk)
+    (hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N) {x : Nat} (hx : x < fr.la.length) {pf : Option Nat}
+    {F : SFrame} (hF : F ∈ stk) {L rp rd pos} (hp : PinW F.env F.fr F.ext L rp rd pos) :
+    ¬ ∃ pf', pos = fr.addr x pf' ∧ (pf = none ∨ pf' = pf) := by
+  rintro ⟨pf', rfl, -⟩
+  have := stack_pin hsg hmF F hF L rp rd _ hp
+  rw [addr_aid hx] at this
+  exact nodup_append_disj hlas (List.getElem_mem hx) this
+
+theorem InvW.killThrough {stk L st m} (h : InvW (⟨env, ext, L, st, fr⟩ :: stk) m) {x : Nat}
+    (hx : x < env.N) (pf : Option Nat) (hla : fr.la.length = env.N) (hlas : (allLa fr stk).Nodup)
+    (hsg : StackGround stk) (hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N) :
+    InvW (⟨env, ext, L, killThrough env st x pf, fr⟩ :: stk) m := by
+  have hn : fr.la.Nodup := (List.nodup_append.mp hlas).1
+  have hx' : x < fr.la.length := by rw [hla]; exact hx
+  have hA : ∀ (S : LSet), ∀ L' ∈ S, (!deadThrough env x pf L') = false →
+      (∀ k a pt, ¬ Wit env fr ext L' k a pt) ∧
+      ∀ rp rd pos, PinW env fr ext L' rp rd pos → ∃ pf', pos = fr.addr x pf' ∧ (pf = none ∨ pf' = pf) :=
+    fun _ _ _ hd => dead_facts hd
+  have hB : ∀ (S : LSet), ∀ L' ∈ S, (!deadThrough env x pf L') = true → ∀ rp rd pos,
+      PinW env fr ext L' rp rd pos → ¬ ∃ pf', pos = fr.addr x pf' ∧ (pf = none ∨ pf' = pf) :=
+    fun _ _ _ hd _ _ _ hp => kept_nopin hx hla hn hd hp
+  intro H hH y hy hyl hyi v hv
+  rcases List.mem_cons.mp hH with rfl | hH
+  · simp only [getH_killThrough'] at hyi
+    have hv0 := h _ List.mem_cons_self y hy hyl hyi v hv
+    intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+    simp only [getH_killThrough', set_killH]
+    rcases List.mem_cons.mp hZ with rfl | hZ
+    · simp only [getH_killThrough'] at hzi
+      obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza hzl hzi i lh lz h1 h2
+      simp only [getH_killThrough', set_killH]
+      exact ⟨hf.filter (hA _) (hB _), fun j hj hinv => (hb j hj hinv).filter (hA _) (hB _)⟩
+    · obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+      exact ⟨hf.filter_left, fun j hj hinv => (hb j hj hinv).filter_right (hA _)
+        fun _ _ _ _ _ hp => stack_nopin hlas hsg hmF hx' hZ hp⟩
+  · have hv0 := h H (List.mem_cons_of_mem _ hH) y hy hyl hyi v hv
+    intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+    rcases List.mem_cons.mp hZ with rfl | hZ
+    · simp only [getH_killThrough'] at hzi
+      obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza hzl hzi i lh lz h1 h2
+      simp only [getH_killThrough', set_killH]
+      exact ⟨hf.filter_right (hA _) fun _ _ _ _ _ hp => stack_nopin hlas hsg hmF hx' hH hp,
+        fun j hj hinv => (hb j hj hinv).filter_left⟩
+    · exact hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+
+/-- A value in flight across the store into `x` and the kill of the loans taken through `x`'s
+old value, its own sets losing those loans too. -/
+theorem ValW.storeKill {stk L L' st m m' x slots S ty w}
+    (h : ValW (⟨env, ext, L, st, fr⟩ :: stk) m env fr ext S ty w)
+    (hx : x < env.N) (hla : fr.la.length = env.N) (hlas : (allLa fr stk).Nodup)
+    (hsg : StackGround stk) (hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N) (hL' : ∀ y ∈ L', y ≠ x → y ∈ L)
+    (hl : ∀ l r', m'.loans l = some r' → r'.active = true →
+      r'.addr ≠ fr.addr x none ∧ ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = r'.addr) :
+    ValW (⟨env, ext, L', killThrough env (setH st x { init := .yes, slots }) x none, fr⟩ :: stk) m' env fr ext
+      (fun lt => (S lt).filter fun l => !deadThrough env x none l) ty w := by
+  have hn : fr.la.Nodup := (List.nodup_append.mp hlas).1
+  have hx' : x < fr.la.length := by rw [hla]; exact hx
+  have hA : ∀ (S : LSet), ∀ L' ∈ S, (!deadThrough env x none L') = false →
+      (∀ k a pt, ¬ Wit env fr ext L' k a pt) ∧
+      ∀ rp rd pos, PinW env fr ext L' rp rd pos → ∃ pf', pos = fr.addr x pf' ∧ ((none : Option Nat) = none ∨ pf' = none) :=
+    fun _ _ _ hd => dead_facts hd
+  have hB : ∀ (S : LSet), ∀ L' ∈ S, (!deadThrough env x none L') = true → ∀ rp rd pos,
+      PinW env fr ext L' rp rd pos → ¬ ∃ pf', pos = fr.addr x pf' ∧ ((none : Option Nat) = none ∨ pf' = none) :=
+    fun _ _ _ hd _ _ _ hp => kept_nopin hx hla hn hd hp
+  intro pt a l r' hmut hr' ha' hra' Z hZ z hz hza hzl hzi i lh lz h1 h2
+  obtain ⟨hne, r, hr, ha, hra⟩ := hl l r' hr' ha'
+  rcases List.mem_cons.mp hZ with rfl | hZ
+  · dsimp only at hz hza hzl hzi h2 ⊢
+    have hzx : z ≠ x := fun e => hne (by rw [hra', hza, e])
+    simp only [getH_killThrough', getH_setH_other hzx] at hzi ⊢
+    obtain ⟨hf, hb⟩ := h pt a l r hmut hr ha (hra.trans hra') _ List.mem_cons_self z hz hza (hL' z hzl hzx) hzi
+      i lh lz h1 h2
+    simp only [set_killH]
+    exact ⟨hf.filter (hA _) (hB _), fun j hj hinv => (hb j hj hinv).filter (hA _) (hB _)⟩
+  · obtain ⟨hf, hb⟩ := h pt a l r hmut hr ha (hra.trans hra') Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi
+      i lh lz h1 h2
+    exact ⟨hf.filter_left, fun j hj hinv => (hb j hj hinv).filter_right (hA _)
+      fun _ _ _ _ _ hp => stack_nopin hlas hsg hmF hx' hZ hp⟩
+
+/-- After the owner stores `v` into `x` (every loan on `x` ended), with sets `slots` for `x`. -/
+theorem InvW.store {stk L L' st m m' v x slots}
+    (h : InvW (⟨env, ext, L, st, fr⟩ :: stk) m)
+    (hvw : ValW (⟨env, ext, L, st, fr⟩ :: stk) m env fr ext (slotSet slots) (env.local x).ty v)
+    (hx : x < env.N) (hxs : x < st.length) (hla : fr.la.length = env.N) (hlas : (allLa fr stk).Nodup)
+    (hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N) (hL' : ∀ y ∈ L', y ≠ x → y ∈ L)
+    (hl : ∀ l r', m'.loans l = some r' → r'.active = true →
+      r'.addr ≠ fr.addr x none ∧ ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = r'.addr)
+    (hc : ∀ b : Addr, b.aid ≠ (fr.addr x none).aid → cellAt m' b = cellAt m b)
+    (hcx : cellAt m' (fr.addr x none) = some v) :
+    InvW (⟨env, ext, L', setH st x { init := .yes, slots }, fr⟩ :: stk) m' := by
+  have hn : fr.la.Nodup := (List.nodup_append.mp hlas).1
+  have hx' : x < fr.la.length := by rw [hla]; exact hx
+  have hF : ∀ Z' ∈ (⟨env, ext, L', setH st x { init := .yes, slots }, fr⟩ :: stk), ∀ z,
+      z < Z'.fr.la.length → z ∈ Z'.live → (getH Z'.st z).init = .yes →
+      ¬ (Z'.fr.addr z none = fr.addr x none) → ∃ Z ∈ (⟨env, ext, L, st, fr⟩ :: stk), Z'.env = Z.env ∧
+        Z'.ext = Z.ext ∧ Z'.fr = Z.fr ∧ z ∈ Z.live ∧ (getH Z.st z).init = .yes ∧
+        (getH Z'.st z).slots = (getH Z.st z).slots := by
+    intro Z' hZ' z hz hzl hzi hne
+    rcases List.mem_cons.mp hZ' with rfl | hZ'
+    · have hzx : z ≠ x := fun e => hne (by rw [e])
+      simp only [getH_setH_other hzx] at hzi ⊢
+      exact ⟨_, List.mem_cons_self, rfl, rfl, rfl, hL' z hzl hzx, hzi, rfl⟩
+    · exact ⟨Z', List.mem_cons_of_mem _ hZ', rfl, rfl, rfl, hzl, hzi, rfl⟩
+  have hl' : ∀ (w : Val), ∀ l ∈ w.loans, ∀ r', m'.loans l = some r' → r'.active = true →
+      ¬ (r'.addr = fr.addr x none) ∧ ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = r'.addr :=
+    fun _ l _ r' h1 h2 => hl l r' h1 h2
+  intro H hH y hy hyl hyi w hw
+  rcases List.mem_cons.mp hH with rfl | hH
+  · by_cases hyx : y = x
+    · subst hyx
+      rw [hcx, Option.some.injEq] at hw
+      rw [← hw]
+      simp only [getH_setH_same hxs, holder_set]
+      exact hvw.reframe (Ex := fun a => a = fr.addr y none) hF (hl' _)
+    · have hy' : y < fr.la.length := by rw [hla]; exact hy
+      have hne : (fr.addr y none).aid ≠ (fr.addr x none).aid := by
+        rw [addr_aid hy', addr_aid hx']
+        intro h; exact hyx ((List.Nodup.getElem_inj hn).mp h)
+      simp only [getH_setH_other hyx] at hyi ⊢
+      rw [hc _ hne] at hw
+      exact (h _ List.mem_cons_self y hy (hL' y hyl hyx) hyi w hw).reframe (Ex := fun a => a = fr.addr x none) hF (hl' _)
+  · have hy' : y < H.fr.la.length := by rw [hmF H hH]; exact hy
+    have hne : (H.fr.addr y none).aid ≠ (fr.addr x none).aid := by
+      rw [addr_aid hy', addr_aid hx']
+      intro h
+      exact nodup_append_disj hlas (List.getElem_mem hx') (h ▸ keepLa_frame hH y hy')
+    rw [hc _ hne] at hw
+    exact (h H (List.mem_cons_of_mem _ hH) y hy hyl hyi w hw).reframe (Ex := fun a => a = fr.addr x none) hF (hl' _)
+
+theorem revoke_owner_active {m : Mem} {a : Addr} {l : Nat} {r' : LoanR}
+    (h : (revoke m none a true).loans l = some r') (ha : r'.active = true) :
+    m.loans l = some r' ∧ r'.addr.overlap a = false := by
+  have h0 := revoke_active h ha
+  refine ⟨h0, ?_⟩
+  rw [revoke_loans, h0] at h
+  simp only [Option.map_some, Option.some.injEq] at h
+  split at h
+  · rw [← h] at ha; simp at ha
+  · rename_i hn
+    simp only [revokes, ha, Bool.true_and, Bool.true_or, Bool.and_true, List.contains_nil,
+      Bool.not_false] at hn
+    simpa using hn
+
+/-! `ValW` along a transfer between types equal up to lifetimes. -/
+
+theorem zip_mem_getElem {α β} {l1 : List α} {l2 : List β} {i : Nat} (h1 : i < l1.length) (h2 : i < l2.length) :
+    (l1[i], l2[i]) ∈ l1.zip l2 := by
+  rw [List.mem_iff_getElem]
+  exact ⟨i, by simp [h1, h2]; omega, by simp⟩
+
+theorem lt_subst_pair {das sas : List Lt} (hl : das.length = sas.length) (lt0 : Lt) :
+    (lt0.subst das, lt0.subst sas) ∈ das.zip sas ∨ (lt0.subst das = .static ∧ lt0.subst sas = .static) := by
+  cases lt0 with
+  | static => exact Or.inr ⟨rfl, rfl⟩
+  | v j =>
+    simp only [Lt.subst, List.getD_eq_getElem?_getD]
+    by_cases hj : j < das.length
+    · left
+      rw [List.getElem?_eq_getElem hj, List.getElem?_eq_getElem (hl ▸ hj)]
+      exact zip_mem_getElem hj (hl ▸ hj)
+    · right
+      rw [List.getElem?_eq_none (Nat.le_of_not_lt hj), List.getElem?_eq_none (hl ▸ Nat.le_of_not_lt hj)]
+      exact ⟨rfl, rfl⟩
+
+/-- A `&mut` leaf of a value at a type equal up to lifetimes to another: the same leaf there, its
+pointee lifetimes at the same positions of the two types. -/
+theorem MutAt_transfer {adts : List AdtDecl} {td ts : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hm : MutAt adts td v pt a l) (he : td.erase = ts.erase) :
+    ∃ pt' : Pointee, MutAt adts ts v pt' a l ∧ ∀ (i : Nat) dl, pt.lts[i]? = some dl → ∃ sl, pt'.lts[i]? = some sl ∧
+      ((dl, sl) ∈ td.lts.zip ts.lts ∨ (dl = .static ∧ sl = .static)) := by
+  cases td with
+  | leaf t =>
+    cases ts with
+    | adt _ _ => simp [Ty.erase] at he
+    | leaf t' =>
+      cases t with
+      | base b => exact hm.elim
+      | ref k ld pd =>
+        cases k
+        · exact hm.elim
+        · obtain ⟨rfl, rfl⟩ := hm
+          cases t' with
+          | base b => simp [Ty.erase, Leaf.erase] at he
+          | ref k' ls ps =>
+            simp only [Ty.erase, Leaf.erase, Ty.leaf.injEq, Leaf.ref.injEq, true_and] at he
+            obtain ⟨rfl, hpe⟩ := he
+            refine ⟨ps, ⟨rfl, rfl⟩, fun i dl hi => ?_⟩
+            cases pt with
+            | base b => simp [Pointee.lts] at hi
+            | adt a1 as1 =>
+              cases ps with
+              | base b => simp [Pointee.erase] at hpe
+              | adt a2 as2 =>
+                simp only [Pointee.erase, Pointee.adt.injEq] at hpe
+                have hlen : as1.length = as2.length := by simpa using congrArg List.length hpe.2
+                simp only [Pointee.lts] at hi ⊢
+                obtain ⟨hi1, rfl⟩ := List.getElem?_eq_some_iff.mp hi
+                refine ⟨as2[i], List.getElem?_eq_getElem (hlen ▸ hi1), Or.inl ?_⟩
+                simp only [Ty.lts, Leaf.lts, Pointee.lts, List.zip_cons_cons]
+                exact List.mem_cons_of_mem _ (zip_mem_getElem hi1 (hlen ▸ hi1))
+  | adt b das =>
+    cases ts with
+    | leaf _ => simp [Ty.erase] at he
+    | adt b' sas =>
+      simp only [Ty.erase, Ty.adt.injEq] at he
+      obtain ⟨rfl, hle⟩ := he
+      have hlen : das.length = sas.length := by simpa using congrArg List.length hle
+      obtain ⟨tag, fs, d, vr, i', lt, p, hd, hvr, hv, hf, rfl, hfs⟩ := hm
+      refine ⟨p.subst sas, ⟨tag, fs, d, vr, i', lt, p, hd, hvr, hv, hf, rfl, hfs⟩, fun i dl hi => ?_⟩
+      cases p with
+      | base bb => simp [Pointee.subst, Pointee.lts] at hi
+      | adt a' as' =>
+        simp only [Pointee.subst, Pointee.lts, List.getElem?_map] at hi ⊢
+        cases h0 : as'[i]? with
+        | none => simp [h0] at hi
+        | some lt0 =>
+          simp only [h0, Option.map_some, Option.some.injEq] at hi ⊢
+          subst hi
+          exact ⟨_, rfl, lt_subst_pair hlen lt0⟩
+
+theorem ValW.transfer {Fs m S S'} {td ts : Ty} {v : Val} (he : td.erase = ts.erase)
+    (hS : ∀ n, n ∉ S .static) (hS' : ∀ n, n ∉ S' .static)
+    (hmap : ∀ dl sl, (dl, sl) ∈ td.lts.zip ts.lts → (dl = .static ∨ ∃ j, dl = .v j ∧
+      ∃ (pt : Pointee) (a : Addr) (l i : Nat), MutAt env.adts td v pt a l ∧ pt.lts[i]? = some (Lt.v j)) →
+      ∀ n, n ∈ S' dl ↔ n ∈ S sl)
+    (h : ValW Fs m env fr ext S ts v) : ValW Fs m env fr ext S' td v := by
+  intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+  obtain ⟨pt', hmut', hidx⟩ := MutAt_transfer hmut he
+  obtain ⟨sl, hsl, hpair⟩ := hidx i lh h1
+  obtain ⟨hf, hb⟩ := h pt' a l r hmut' hr ha hra Z hZ z hz hza hzl hzi i sl lz hsl h2
+  rcases hpair with hp | ⟨rfl, rfl⟩
+  · have hiff := hmap lh sl hp (by
+      cases lh with
+      | static => exact Or.inl rfl
+      | v j => exact Or.inr ⟨j, rfl, pt, a, l, i, hmut, h1⟩)
+    exact ⟨hf.mono (fun n hn => (hiff n).mp hn) (fun _ hn => hn),
+      fun j hj hinv => (hb j hj hinv).mono (fun _ hn => hn) fun n hn => (hiff n).mpr hn⟩
+  · exact ⟨hf.mono (fun n hn => absurd hn (hS' n)) (fun _ hn => hn),
+      fun j hj hinv => (hb j hj hinv).mono (fun _ hn => hn) fun n hn => absurd hn (hS n)⟩
+
+/-- At an invariant slot (or `'static`), the built set is each contribution's set. -/
+theorem buildSlots_partW {what dst nslots parts slots}
+    (hb : buildSlots env what dst nslots parts = .ok slots) {dty av}
+    (hp : (dty, av) ∈ parts) (hlts : ∀ lt ∈ dty.lts, ltOK nslots lt = true)
+    {v : Val} (hinv : ∀ (pt : Pointee) (a : Addr) (l i j : Nat), MutAt env.adts dty v pt a l → pt.lts[i]? = some (Lt.v j) →
+      dst.slotInv env.adts j = true)
+    {Fs m} (hv : ValW Fs m env fr ext av.set av.ty v) : ValW Fs m env fr ext (slotSet slots) dty v := by
+  unfold buildSlots at hb
+  split at hb
+  · simp at hb
+  · rename_i css hcss
+    dsimp only at hb
+    split at hb
+    · simp only [ex_pure_ok] at hb
+      rename_i hok
+      subst hb
+      obtain ⟨cs, hcs, hmem⟩ := mapM_some_mem hcss _ hp
+      simp only [contribs] at hcs
+      cases ht : transfer dty av.ty with
+      | none => simp [ht] at hcs
+      | some pairs =>
+        simp only [ht, Option.map_some, Option.some.injEq] at hcs
+        unfold transfer at ht
+        split at ht
+        · rename_i he
+          simp only [Option.some.injEq] at ht
+          subst ht hcs
+          refine ValW.transfer he (fun n h => by simp [AV.set] at h) (fun n h => by simp [slotSet] at h) ?_ hv
+          intro dl sl hds hdl n
+          have hc : ({ dl, set := av.set sl } : Contrib) ∈ css.flatten :=
+            List.mem_flatten.mpr ⟨_, hmem, List.mem_map.mpr ⟨(dl, sl), hds, rfl⟩⟩
+          have hok' := List.all_eq_true.mp hok _ hc
+          cases dl with
+          | static =>
+            simp at hok'
+            have h0 : av.set sl = [] := by rw [av_set]; exact hok'
+            rw [h0]; simp [slotSet]
+          | v j =>
+            have hj : j < nslots := by
+              have := hlts (.v j) (List.of_mem_zip hds).1
+              simpa [ltOK] using this
+            have hinvj : dst.slotInv env.adts j = true := by
+              rcases hdl with h | ⟨j', h, pt, a, l, i, hm, hi⟩
+              · cases h
+              · cases h; exact hinv pt a l i _ hm hi
+            simp only [hinvj, Bool.not_true, Bool.false_or, List.all_eq_true] at hok'
+            simp only [slotSet]
+            constructor
+            · intro hn
+              obtain ⟨-, c, hc', hcd, hn'⟩ := mem_slotsOf.mp hn
+              have := hok' c hc'
+              simp only [hcd, bne_self_eq_false, Bool.false_or, LSet.eqv_iff] at this
+              exact this.1 n hn'
+            · intro hn
+              exact mem_slotsOf.mpr ⟨hj, _, hc, rfl, by simpa using hn⟩
+        · simp at ht
+    · split at hb <;> simp at hb
+
 /-- What a store of `v` into local `x` does to memory: loans only end, only `v`'s references
 are new, and only `x`'s cell changes, to `v`. -/
 def StoreMem (fr : Frame) (x : Nat) (v : Val) (m m' : Mem) : Prop :=
@@ -229,6 +635,7 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
     (ha : assignLocal env st live x slots = .ok st')
     (hex : (extra.all fun s => s.all (loanOK env { root := x } .shallow)) = true)
     (hv : ValOK env fr ext m (slotSet slots) (env.local x).ty v)
+    (hvw : ValW (⟨env, ext, L, st, fr⟩ :: stk) m env fr ext (slotSet slots) (env.local x).ty v)
     (hfl : Flight (allLa fr stk) m v.toks) (hU : Unpinned env stk fr L st m [v]) :
     Safe (storeLocal fr m x v) fun m' =>
       (∀ L', (∀ y ∈ L', y ≠ x → y ∈ L ∧ y ∈ live) → Inv env ext stk L' st' fr m') ∧
@@ -237,7 +644,12 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
       (∀ t r, m.toks t = some r → r.alive = true →
         ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind) ∧
       (∀ t, InCells (allLa fr stk) m' t → InCells (allLa fr stk) m t ∨ t ∈ v.toks) ∧
-      StoreMem fr x v m m' := by
+      StoreMem fr x v m m' ∧
+      (∀ (S : Lt → LSet) t w, (∀ lt n, Loan.site n ∈ S lt → ∃ s ∈ extra, Loan.site n ∈ s) →
+        (∀ l ∈ w.loans, ∀ p ∈ v.loans, MutL m p → NoEdge m (· = l) p) → ValOK env fr ext m S t w →
+        ValOK env fr ext m' (fun lt => (S lt).filter fun l => !deadThrough env x none l) t w) ∧
+      (∀ l r', m'.loans l = some r' → r'.active = true →
+        r'.addr ≠ fr.addr x none ∧ ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = r'.addr) := by
   obtain ⟨hacc, hall, rfl⟩ := assignLocal_ok ha
   have hm := hI.mem
   have hlen := hI.wf.len
@@ -343,8 +755,30 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
         simp [cellAt, setHomes_allocs, Frame.addr]
     have hhi : HeapInv (setHomes m2 v (fr.addr x none).aid) :=
       (hI.hinv.owner_write hm.loans (hm.haid_local hx none) hs).setHomes _ _
-    refine ⟨fun L' hL' => hI.lift ⟨hm2'.congr rfl rfl rfl rfl, ?_, ?_⟩ hz ?_ htok hrefs hhi, hkeepN,
-      fun t r h ha => htk t r h ha, hback, hsm⟩
+    have hact : ∀ l r', (setHomes m2 v (fr.addr x none).aid).loans l = some r' → r'.active = true →
+        r'.addr ≠ fr.addr x none ∧ ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = r'.addr := by
+      intro l r' h1 h2
+      rw [setHomes_loans, hlo2] at h1
+      obtain ⟨h0, hov⟩ := revoke_owner_active h1 h2
+      refine ⟨fun he => ?_, r', h0, h2, rfl⟩
+      rw [he] at hov; simp [Addr.overlap, ovlF, Frame.addr] at hov
+    have hW : ∀ L', (∀ y ∈ L', y ≠ x → y ∈ L ∧ y ∈ live) →
+        InvW (⟨env, ext, L', killThrough env (setH st x { init := .yes, slots }) x none, fr⟩ :: stk)
+          (setHomes m2 v (fr.addr x none).aid) := by
+      intro L' hL'
+      have hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI.outer F hF).mem.la_len
+      exact (InvW.store hI.w hvw hx hxs hm.la_len hI.las hmF (fun y hy hyx => (hL' y hy hyx).1) hact
+        hsm.2.2.1 hsm.2.2.2).killThrough hx none hm.la_len hI.las hI.sground hmF
+    refine ⟨fun L' hL' => hI.lift ⟨hm2'.congr rfl rfl rfl rfl, ?_, ?_⟩ hz ?_ htok hrefs hhi (hW L' hL'), hkeepN,
+      fun t r h ha => htk t r h ha, hback, hsm, fun S t w hS hno hw => ?_, hact⟩
+    rotate_right
+    · refine hkp _ _ _ _ (fun lt n hn => Or.inr (Or.inr (hS lt n hn))) (setSubW_filter S x none)
+        (fun lt L hL hL' rp rd pos hpw => ?_) hno hw
+      have hd : (!deadThrough env x none L) = false := by
+        cases hg : (!deadThrough env x none L)
+        · rfl
+        · exact absurd (List.mem_filter.mpr ⟨hL, hg⟩) hL'
+      exact (dead_facts (fr := fr) (ext := ext) hd).2 rp rd pos hpw
     · -- the abstract state stays well formed
       refine ⟨by rw [killThrough_length]; simp [hlen], fun y hy => ?_⟩
       have hys : y < (setH st x { init := .yes, slots }).length := by simp; omega

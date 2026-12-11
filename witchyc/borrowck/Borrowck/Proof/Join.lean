@@ -25,9 +25,117 @@ theorem FInv.weaker {L st st' m} (hI : FInv env ext L st fr m) (hw : Weaker env 
     obtain ⟨v, h1, h2⟩ := hI.held x hx hxl ((hw x hx).1 hy)
     exact ⟨v, h1, ValOK_mono (fun lt n h => (hw x hx).2 lt n h) h2⟩
 
+/-- At a live local initialized in `st'`, an invariant slot's set is no larger than in `st`. -/
+def WeakerW (env : Env) (L : List Nat) (st st' : AState) : Prop :=
+  ∀ x, x < env.N → x ∈ L → (getH st' x).init = .yes → ∀ j, (env.local x).ty.slotInv env.adts j = true →
+    ∀ n, n ∈ (getH st' x).set (.v j) → n ∈ (getH st x).set (.v j)
+
+theorem WeakerW.refl (L : List Nat) (st : AState) : WeakerW env L st st := fun _ _ _ _ _ _ _ h => h
+
+theorem WeakerW.trans {L : List Nat} {a b c : AState} (h1 : WeakerW env L a b) (h2 : WeakerW env L b c)
+    (hw : Weaker env b c) : WeakerW env L a c :=
+  fun x hx hxl hi j hj n hn => h1 x hx hxl ((hw x hx).1 hi) j hj n (h2 x hx hxl hi j hj n hn)
+
+theorem WeakerW.anti {L L' : List Nat} {a b : AState} (h : WeakerW env L a b) (hl : ∀ x ∈ L', x ∈ L) :
+    WeakerW env L' a b :=
+  fun x hx hxl => h x hx (hl x hxl)
+
+theorem WInc.mono {env' : Env} {fr' : Frame} {ext' : Ext} {S S' T T' : LSet}
+    (h : WInc env fr ext S env' fr' ext' S') (hS : ∀ n ∈ T, n ∈ S) (hS' : ∀ n ∈ S', n ∈ T') :
+    WInc env fr ext T env' fr' ext' T' :=
+  ⟨fun L hL k a pt hw => let ⟨L', h1, h2⟩ := h.1 L (hS L hL) k a pt hw; ⟨L', hS' L' h1, h2⟩,
+   fun L hL rp rd pos hp => let ⟨L', h1, h2⟩ := h.2 L (hS L hL) rp rd pos hp; ⟨L', hS' L' h1, h2⟩⟩
+
+theorem mem_enumL {α} {l : List α} {i : Nat} (h : i < l.length) : (i, l[i]) ∈ enumL l := by
+  unfold enumL
+  rw [List.mem_iff_getElem]
+  exact ⟨i, by simp [h], by simp⟩
+
+/-- A pointee lifetime of a `&mut` leaf is an invariant slot of the holder's type. -/
+theorem MutAt_slotInv {adts : List AdtDecl} {ty : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hm : MutAt adts ty v pt a l) {i j : Nat} (hi : pt.lts[i]? = some (.v j)) : ty.slotInv adts j = true := by
+  cases ty with
+  | leaf t =>
+    cases t with
+    | base b => exact hm.elim
+    | ref k lt p =>
+      cases k
+      · exact hm.elim
+      · obtain ⟨rfl, -⟩ := hm
+        cases pt with
+        | base b => simp [Pointee.lts] at hi
+        | adt a as =>
+          simp only [Pointee.lts] at hi
+          obtain ⟨hi1, hi2⟩ := List.getElem?_eq_some_iff.mp hi
+          simp only [Ty.slotInv, Ty.occ, List.any_eq_true]
+          refine ⟨(.v j, true), ?_, by simp⟩
+          refine List.mem_cons_of_mem _ (List.mem_map.mpr ⟨(i, as[i]), mem_enumL hi1, ?_⟩)
+          simp [hi2]
+  | adt b as =>
+    obtain ⟨tag, fs, d, vr, f, lt, p, hd, hvr, -, hf, rfl, -⟩ := hm
+    cases p with
+    | base bb => simp [Pointee.subst, Pointee.lts] at hi
+    | adt a' as' =>
+      simp only [Pointee.subst, Pointee.lts, List.getElem?_map] at hi
+      cases h0 : as'[i]? with
+      | none => simp [h0] at hi
+      | some lt0 =>
+        rw [h0] at hi
+        simp only [Option.map_some, Option.some.injEq] at hi
+        cases lt0 with
+        | static => simp [Lt.subst] at hi
+        | v j' =>
+          simp only [Lt.subst, List.getD_eq_getElem?_getD] at hi
+          cases h1 : as[j']? with
+          | none => simp [h1] at hi
+          | some lj =>
+            rw [h1] at hi
+            simp only [Option.getD_some] at hi
+            subst hi
+            obtain ⟨hj1, hj2⟩ := List.getElem?_eq_some_iff.mp h1
+            have hinv : adtInv adts (adts.length + 1) b j' = true := by
+              simp only [adtInv, List.any_eq_true]
+              refine ⟨.ref .mut lt (.adt a' as'),
+                mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf), ?_⟩
+              simp only [Pointee.lts, List.contains_iff_mem]
+              exact List.mem_of_getElem? h0
+            simp only [Ty.slotInv, Ty.occ, List.any_eq_true]
+            refine ⟨(.v j, true), List.mem_map.mpr ⟨(j', as[j']), mem_enumL hj1, ?_⟩, by simp⟩
+            simp [hj2, hinv]
+
+theorem InvW.weaker {stk L st st' m} (h : InvW (⟨env, ext, L, st, fr⟩ :: stk) m) (hw : Weaker env st st')
+    (hww : WeakerW env L st st') (hla : fr.la.length = env.N) :
+    InvW (⟨env, ext, L, st', fr⟩ :: stk) m := by
+  intro H hH x hx hxl hxi v hv
+  rcases List.mem_cons.mp hH with rfl | hH
+  · have hxi0 := (hw x hx).1 hxi
+    have hv0 := h _ List.mem_cons_self x hx hxl hxi0 v hv
+    intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+    have hxs : ∀ n ∈ (getH st' x).set lh, n ∈ (getH st x).set lh := by
+      cases lh with
+      | static => intro n hn; simp [Holder.set] at hn
+      | v j => exact hww x hx hxl hxi j (MutAt_slotInv hmut h1)
+    have hxs' : ∀ n ∈ (getH st x).set lh, n ∈ (getH st' x).set lh := fun n hn => (hw x hx).2 lh n hn
+    rcases List.mem_cons.mp hZ with rfl | hZ
+    · have hz' : z < env.N := hla ▸ hz
+      obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza hzl ((hw z hz').1 hzi) i lh lz h1 h2
+      refine ⟨hf.mono hxs fun n hn => (hw z hz').2 lz n hn, fun j hj hinv => (hb j hj hinv).mono ?_ hxs'⟩
+      subst hj; exact hww z hz' hzl hzi j hinv
+    · obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+      exact ⟨hf.mono hxs fun n hn => hn, fun j hj hinv => (hb j hj hinv).mono (fun n hn => hn) hxs'⟩
+  · have hv0 := h H (List.mem_cons_of_mem _ hH) x hx hxl hxi v hv
+    intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+    rcases List.mem_cons.mp hZ with rfl | hZ
+    · have hz' : z < env.N := hla ▸ hz
+      obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza hzl ((hw z hz').1 hzi) i lh lz h1 h2
+      refine ⟨hf.mono (fun n hn => hn) fun n hn => (hw z hz').2 lz n hn,
+        fun j hj hinv => (hb j hj hinv).mono ?_ (fun n hn => hn)⟩
+      subst hj; exact hww z hz' hzl hzi j hinv
+    · exact hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+
 theorem Inv.weaker {stk L st st' m} (hI : Inv env ext stk L st fr m) (hw : Weaker env st st')
-    (hwf : StWF env st') : Inv env ext stk L st' fr m :=
-  { hI with toFInv := hI.toFInv.weaker hw hwf }
+    (hww : WeakerW env L st st') (hwf : StWF env st') : Inv env ext stk L st' fr m :=
+  { hI with toFInv := hI.toFInv.weaker hw hwf, w := hI.w.weaker hw hww hI.mem.la_len }
 
 theorem getElem?_enumL_map {α β} (a : List α) (f : Nat × α → β) (x : Nat) :
     ((enumL a).map f)[x]? = if h : x < a.length then some (f (x, a[x])) else none := by
@@ -191,5 +299,96 @@ theorem stateEqv_symm {a b : AState} (h : stateEqv a b = true) : stateEqv b a = 
   simp only [List.getElem_zip]
   simp only [LSet.eqv_iff] at this ⊢
   exact ⟨this.2, this.1⟩
+
+/-! `WeakerW` across joins and the loop's fixed point. -/
+
+/-- Weaker, and no larger at the invariant slots of the live locals `L`. -/
+def WLE (env : Env) (L : List Nat) (st st' : AState) : Prop := Weaker env st st' ∧ WeakerW env L st st'
+
+theorem WLE.refl (L : List Nat) (st : AState) : WLE env L st st := ⟨Weaker.refl st, WeakerW.refl L st⟩
+
+theorem WLE.trans {L : List Nat} {a b c : AState} (h1 : WLE env L a b) (h2 : WLE env L b c) : WLE env L a c :=
+  ⟨h1.1.trans h2.1, h1.2.trans h2.2 h2.1⟩
+
+theorem stateEqv_weakerW {L : List Nat} {a b : AState} (h : stateEqv a b = true) : WeakerW env L a b :=
+  fun x hx _ _ j _ n hn => ((stateEqv_weaker (env := env) (stateEqv_symm h)) x hx).2 _ n hn
+
+theorem stateEqv_wle {L : List Nat} {a b : AState} (h : stateEqv a b = true) : WLE env L a b :=
+  ⟨stateEqv_weaker h, stateEqv_weakerW h⟩
+
+theorem joinStates_check {live a b c} (h : joinStates env live a b = .ok c) :
+    ∀ x (hx : x < a.length), joinHolderOK ((env.local x).ty.slotInv env.adts) (live.contains x) a[x]
+      (b.getD x a[x]) = true := by
+  unfold joinStates at h
+  dsimp only at h
+  split at h
+  · rename_i hok
+    intro x hx
+    exact List.all_eq_true.mp hok (x, a[x]) (mem_enumL hx)
+  · split at h <;> simp at h
+
+theorem joinHolder_W {inv : Nat → Bool} {ha hb : Holder} (hok : joinHolderOK inv true ha hb = true)
+    (hi : (joinHolder ha hb).init = .yes) {j : Nat} (hj : inv j = true) {n : Loan}
+    (hn : n ∈ (joinHolder ha hb).set (.v j)) : n ∈ ha.set (.v j) ∧ n ∈ hb.set (.v j) := by
+  obtain ⟨h1, h2⟩ := Init.join_yes hi
+  simp only [joinHolderOK, h1, h2] at hok
+  simp only [Holder.set, joinHolder, List.getD_eq_getElem?_getD] at hn ⊢
+  by_cases hjm : j < max ha.slots.length hb.slots.length
+  · rw [List.getElem?_map, List.getElem?_range hjm] at hn
+    simp only [Option.map_some, Option.getD_some, LSet.mem_union] at hn
+    have hok' : ∀ (x : Nat), x < max ha.slots.length hb.slots.length →
+        inv x = false ∨ (ha.slots[x]?.getD []).eqv (hb.slots[x]?.getD []) = true := by simpa using hok
+    have := (hok' j hjm).resolve_left (by rw [hj]; simp)
+    rw [LSet.eqv_iff] at this
+    rcases hn with hn | hn
+    · exact ⟨hn, this.1 _ hn⟩
+    · exact ⟨this.2 _ hn, hn⟩
+  · rw [List.getElem?_eq_none (by simp; omega)] at hn
+    simp at hn
+
+theorem joinStates_wle {live a b c} (h : joinStates env live a b = .ok c) (ha : a.length = env.N)
+    (hb : b.length = env.N) : WLE env live a c ∧ WLE env live b c := by
+  obtain ⟨w1, w2⟩ := joinStates_weaker h ha hb
+  have hk := joinStates_check h
+  have key : ∀ x, x < env.N → x ∈ live → (getH c x).init = .yes → ∀ j,
+      (env.local x).ty.slotInv env.adts j = true → ∀ n, n ∈ (getH c x).set (.v j) →
+        n ∈ (getH a x).set (.v j) ∧ n ∈ (getH b x).set (.v j) := by
+    intro x hx hxl hi j hj n hn
+    have hxa : x < a.length := by omega
+    have hxb : x < b.length := by omega
+    have hk' := hk x hxa
+    rw [joinStates_ok h, getH_enumL_map _ _ _ hxa] at hi hn
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hxb, Option.getD_some] at hi hn hk'
+    have hc : live.contains x = true := List.contains_iff_mem.mpr hxl
+    rw [hc] at hk'
+    rw [getH_eq hxa, getH_eq hxb]
+    exact joinHolder_W hk' hi hj hn
+  exact ⟨⟨w1, fun x hx hxl hi j hj n hn => (key x hx hxl hi j hj n hn).1⟩,
+    ⟨w2, fun x hx hxl hi j hj n hn => (key x hx hxl hi j hj n hn).2⟩⟩
+
+theorem joinOpt_okW {live a b c} (h : joinOpt env live a b = .ok c) (hwa : ∀ s, a = some s → StWF env s)
+    (hwb : ∀ s, b = some s → StWF env s) :
+    (∀ s, a = some s → ∃ t, c = some t ∧ WLE env live s t) ∧
+    (∀ s, b = some s → ∃ t, c = some t ∧ WLE env live s t) ∧
+    (∀ t, c = some t → StWF env t) := by
+  cases a with
+  | none =>
+    simp only [joinOpt, ex_pure_ok] at h; subst h
+    exact ⟨by simp, fun s hs => ⟨s, hs, WLE.refl _ s⟩, hwb⟩
+  | some sa =>
+    cases b with
+    | none =>
+      simp only [joinOpt, ex_pure_ok] at h; subst h
+      exact ⟨fun s hs => ⟨s, hs, WLE.refl _ s⟩, by simp, hwa⟩
+    | some sb =>
+      simp only [joinOpt] at h
+      obtain ⟨sc, hsc, rfl⟩ := ex_map_ok.mp h
+      have wa := hwa sa rfl
+      have wb := hwb sb rfl
+      obtain ⟨h1, h2⟩ := joinStates_wle hsc wa.len wb.len
+      refine ⟨fun s hs => ?_, fun s hs => ?_, fun t ht => ?_⟩
+      · cases hs; exact ⟨sc, rfl, h1⟩
+      · cases hs; exact ⟨sc, rfl, h2⟩
+      · cases ht; exact joinStates_wf hsc wa
 
 end Borrowck.Proof

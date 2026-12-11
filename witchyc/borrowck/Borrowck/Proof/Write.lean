@@ -126,6 +126,47 @@ theorem written_ok {inv : Nat → Bool} {slots : List LSet} {cs : List Contrib} 
     · exact Or.inl ((LSet.eqv_iff.mp hq).1 _ hn)
 
 
+theorem writeSlots_inv {inv : Nat → Bool} {slots : List LSet} {cs : List Contrib} {j : Nat}
+    (hj : inv j = true) : ∀ x, x ∈ (writeSlots inv slots cs).getD j [] ↔ x ∈ slots.getD j [] := by
+  intro x
+  rw [mem_writeSlots, hj]
+  constructor
+  · rintro ⟨-, h | ⟨h, -⟩⟩
+    · exact h
+    · cases h
+  · intro h
+    refine ⟨?_, Or.inl h⟩
+    by_cases hn : j < slots.length
+    · exact hn
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at h; simp at h
+
+/-- `ValW` of the value written to a field, with the root's new slots. -/
+theorem written_okW {inv : Nat → Bool} {slots : List LSet} {cs : List Contrib} {dty : Ty} {av : AV}
+    (hcs : contribs dty av = some cs) (hf : fieldWriteOK inv slots cs = true) {v : Val}
+    (hinv : ∀ (pt : Pointee) (a : Addr) (l i j : Nat), MutAt env.adts dty v pt a l → pt.lts[i]? = some (Lt.v j) →
+      inv j = true)
+    {Fs m} (hv : ValW Fs m env fr ext av.set av.ty v) :
+    ValW Fs m env fr ext (slotSet (writeSlots inv slots cs)) dty v := by
+  obtain ⟨he, hmem⟩ := contribs_mem hcs
+  refine ValW.transfer he (fun n h => by simp [AV.set] at h) (fun n h => by simp [slotSet] at h) ?_ hv
+  intro dl sl hds hdl n
+  have hc := hmem dl sl hds
+  have hok := List.all_eq_true.mp hf _ hc
+  cases dl with
+  | static =>
+    simp at hok
+    have h0 : av.set sl = [] := by rw [av_set]; exact hok
+    rw [h0]; simp [slotSet]
+  | v j =>
+    have hij : inv j = true := by
+      rcases hdl with h | ⟨j', h, pt, a, l, i, hm, hi⟩
+      · cases h
+      · cases h; exact hinv pt a l i _ hm hi
+    simp only [hij, Bool.not_true, Bool.false_or, LSet.eqv_iff] at hok
+    simp only [slotSet]
+    rw [writeSlots_inv hij]
+    exact ⟨fun h => hok.2 n h, fun h => hok.1 n h⟩
+
 theorem getH_init_killThrough {st : AState} {x y : Nat} {pf : Option Nat} (hy : y < st.length) :
     (getH (killThrough env st x pf) y).init = (getH st y).init := by
   rw [getH_killThrough hy]
@@ -157,11 +198,11 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
   obtain ⟨hinit, pi, hpi, av, st1, cs, he, hcs, hinit1, hpf, hnt, hacc, hfw, rfl⟩ := checkWrite_field hc hd
   clear hc
-  generalize (env.local p.root).ty.slotInv env.adts = inv at hfw ⊢
+  generalize hinvE : (env.local p.root).ty.slotInv env.adts = inv at hfw ⊢
   rw [exec_write]
   refine Safe.bind (evalOperand_sound hI (fun y hy => hy) (fun y hy => by simp [hy]) hok he) ?_
-  rintro ⟨m1, v⟩ ⟨hI1, hv, hS, hsame, hk1, htk1, -, hun, -⟩
-  simp only at hI1 hv hk1 hun ⊢
+  rintro ⟨m1, v⟩ ⟨hI1, hv, hS, hsame, hk1, htk1, -, hun, -, hvw⟩
+  simp only at hI1 hv hk1 hun hvw ⊢
   have hq := placeInfo_qf hpi hd
   obtain ⟨i, hi⟩ : ∃ i, p.pf = some i := by
     cases h : p.pf with
@@ -309,7 +350,60 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
   -- the invariant after the write
   have hwf1 := hI1.wf
   have hslen : (env.local p.root).nslots ≤ (getH st1 p.root).slots.length := hwf1.slen _ hp
-  refine hI1.lift ⟨?_, ?_, ?_⟩ hz ?_ htok hrefs hhi
+  have hW : InvW (⟨env, ext, after, killThrough env
+      (setH st1 p.root { init := (getH st1 p.root).init, slots := writeSlots inv (getH st1 p.root).slots cs })
+      p.root p.pf, fr⟩ :: stk) M3 := by
+    have hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI1.outer F hF).mem.la_len
+    rw [hinit1]
+    refine (InvW.store (L' := after) (v := .con 0 (fs.set i x)) hI1.w ?_ hp (by rw [hwf1.len]; exact hp) hm1.la_len hI1.las hmF
+      (fun y hy _ => by simp [hy]) ?_ ?_ ?_).killThrough hp p.pf hm1.la_len hI1.las hI1.sground hmF
+    · -- the root's new value
+      have hrw := hI1.w _ List.mem_cons_self p.root hp hrl hinit1 _ (cellAt_local hal)
+      intro pt a' l r hmut hr ha hra Z hZ z hz' hza hzl hzi j lh lz h1 h2
+      have hmut0 := hmut
+      rw [hrt] at hmut hmut0
+      obtain ⟨tag', fs', d', vr', i', lt, q, hd2', hvr2, hv2, hf2, hpt2, hfs2⟩ := hmut
+      rw [hd'] at hd2'; cases hd2'
+      simp only [Val.con.injEq] at hv2; obtain ⟨rfl, rfl⟩ := hv2
+      rw [hvr] at hvr2; simp at hvr2; subst hvr2
+      have hlh : ∀ jj, lh = .v jj → inv jj = true := by
+        intro jj hjj; rw [← hinvE, hrt]; exact MutAt_slotInv hmut0 (hjj ▸ h1)
+      by_cases hij : i' = i
+      · subst hij
+        have hxv : x = .ref a' l := by simpa [List.getElem?_set, hil] using hfs2
+        subst hxv
+        have hdty : pi.ty = .leaf (vr.fields[i'].subst args) := by rw [hpty, hfg, ← hgi]
+        have hf2' : vr.fields[i'] = .ref .mut lt q := by
+          rw [List.getElem?_eq_some_iff.mpr ⟨hi1, rfl⟩] at hf2; simpa using hf2
+        have hw2 := written_okW (inv := inv) (slots := (getH st1 p.root).slots) hcs hfw (v := .lf (.ref a' l)) ?_ hvw
+        · rw [hdty, hf2'] at hw2
+          exact hw2 pt a' l r ⟨hpt2, rfl⟩ hr ha hra Z hZ z hz' hza hzl hzi j lh lz h1 h2
+        · intro pt0 a0 l0 i0 j0 hm0 hi0
+          rw [hdty, hf2'] at hm0
+          obtain ⟨rfl, -⟩ := hm0
+          rw [← hinvE, hrt]; exact MutAt_slotInv hmut0 (hpt2 ▸ hi0)
+      · have hfs3 : fs[i']? = some (.ref a' l) := by
+          rw [List.getElem?_set_ne (Ne.symm hij)] at hfs2; exact hfs2
+        rw [hrt] at hrw
+        obtain ⟨hF1, hB1⟩ := hrw pt a' l r ⟨0, fs, d, vr, i', lt, q, hd', by simp [hvr], rfl, hf2, hpt2, hfs3⟩
+          hr ha hra Z hZ z hz' hza hzl hzi j lh lz h1 h2
+        have hsame' : ∀ n, n ∈ slotSet (writeSlots inv (getH st1 p.root).slots cs) lh ↔
+            n ∈ (getH st1 p.root).set lh := by
+          intro n
+          cases lh with
+          | static => simp [slotSet, Holder.set]
+          | v jj => simp only [slotSet, holder_set]; exact writeSlots_inv (hlh jj rfl) n
+        exact ⟨hF1.mono (fun n hn => (hsame' n).mp hn) (fun _ h => h),
+          fun jj hjj hinvz => (hB1 jj hjj hinvz).mono (fun _ h => h) fun n hn => (hsame' n).mpr hn⟩
+    · intro l r' h1 h2
+      rw [hlo3, hM2] at h1
+      obtain ⟨h0, hov⟩ := revoke_owner_active h1 h2
+      refine ⟨fun he => ?_, r', h0, h2, rfl⟩
+      rw [he] at hov; simp [Addr.overlap, ovlF, Frame.addr] at hov
+    · intro b hb
+      rw [hM3', cellAt_other hb, hM2, cellAt_revoke]
+    · rw [hM3']; exact cellAt_local (by simp; rfl)
+  refine hI1.lift ⟨?_, ?_, ?_⟩ hz ?_ htok hrefs hhi hW
   · rw [hM3']
     refine hm2.update hp ?_
     intro l r hl hact hroot haid

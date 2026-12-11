@@ -24,7 +24,7 @@ def LPost (env : Env) (ext : Ext) (stk : List SFrame) (b : Option AState) (after
 
 def LoopSound (P : Program) (env : Env) (n : Nat) : Prop :=
   ∀ (ext : Ext) (stk : List SFrame) (body : Stmt) h after stK o' fr m, Good env body → checkStmt env env.N body stK h after h = .ok o' →
-    (∀ t, o'.fall = some t → Weaker env t stK) → (∀ t, o'.cont = some t → Weaker env t stK) →
+    (∀ t, o'.fall = some t → WLE env h t stK) → (∀ t, o'.cont = some t → WLE env h t stK) →
     (∀ y ∈ liveBefore env.N body h after h, y ∈ h) → Inv env ext stk h stK fr m →
     Safe (exec P n fr m (.loop body)) (LPost env ext stk o'.brk after)
 
@@ -41,10 +41,10 @@ theorem loop_step {P : Program} {n : Nat} (hS : StmtSound P env n) (hL : LoopSou
   case
 normal =>
     obtain ⟨t, ht, hIt⟩ := hp
-    exact hL ext stk body h after stK o' fr1 m1 hg hc hfall hcont hlive (hIt.weaker (hfall t ht) hI.wf)
+    exact hL ext stk body h after stK o' fr1 m1 hg hc hfall hcont hlive (hIt.weaker (hfall t ht).1 (hfall t ht).2 hI.wf)
   case cont =>
     obtain ⟨t, ht, hIt⟩ := hp
-    exact hL ext stk body h after stK o' fr1 m1 hg hc hfall hcont hlive (hIt.weaker (hcont t ht) hI.wf)
+    exact hL ext stk body h after stK o' fr1 m1 hg hc hfall hcont hlive (hIt.weaker (hcont t ht).1 (hcont t ht).2 hI.wf)
   case brk =>
     obtain ⟨t, ht, hIt⟩ := hp
     exact ⟨t, ht, hIt⟩
@@ -102,14 +102,17 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hU, -⟩
-  have hpre := call_pre hI1 henvP.1 (hsigs fd (List.mem_of_getElem? hfd)) hl hcs hokc hvs hmv.2.1 hU
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hU, -, -, hvw⟩
+  have hsig := hsigs fd (List.mem_of_getElem? hfd)
+  have hpre := call_pre hI1 henvP.1 hsig hl hcs hokc hvs hmv.2.1 hU hvw
   refine Safe.bind (hC i fd _ _ m1 vs hfd hpre) ?_
   rintro ⟨m3, v⟩ hpost
-  obtain ⟨hI3, hv, hfl, hun⟩ := call_post hI1 henvP.1 hokc hpost
+  obtain ⟨hI3, hv, hfl, hun, hvw3⟩ := call_post hI1 henvP.1 hsig hl hcs hokc hpost
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
+  have hvw' := buildSlots_partW hb (List.mem_singleton_self _) (tyOK_lts (henv x hx))
+    (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi) hvw3
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    hfl hun) ?_
+    hvw' hfl hun) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -155,8 +158,14 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
     obtain ⟨lt, hc⟩ := ValOK.chain h0 hp
     obtain ⟨rd, hrd, -⟩ := hc p (mem_chainOf_self _ p)
     simp at hrd
+  have hnone : ∀ p ∈ v.loans, False := by
+    intro p hp
+    have h0 := hres env fr ext { m3 with loans := fun _ => none } (fun _ => []) rfl (henvP.1 ▸ hbA)
+    obtain ⟨lt, hc⟩ := ValOK.chain h0 hp
+    obtain ⟨rd, hrd, -⟩ := hc p (mem_chainOf_self _ p)
+    simp at hrd
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    hfl (Unpinned.nil (mutLoans_nil hnol))) ?_
+    (ValW.of_none fun _ _ _ hm => hnone _ (MutAt_loans hm)) hfl (Unpinned.nil (mutLoans_nil hnol))) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -173,7 +182,7 @@ theorem sound_seq (hS : StmtSound P env n) {a b : Stmt} (hg : Good env (.seq a b
   obtain ⟨oa, ha, hc⟩ := hc
   rw [liveBefore] at hI
   have wa := checkStmt_wf a hs.1 hI.wf ha
-  have hle : OptLE env oa.brk o.brk ∧ OptLE env oa.cont o.cont := by
+  have hle : OptLE env brk oa.brk o.brk ∧ OptLE env cnt oa.cont o.cont := by
     cases hf : oa.fall with
     | none =>
       rw [hf] at hc; simp only [ex_pure_ok] at hc; subst hc
@@ -197,11 +206,11 @@ theorem sound_seq (hS : StmtSound P env n) {a b : Stmt} (hg : Good env (.seq a b
   case brk =>
     obtain ⟨t, ht, hIt⟩ := hp
     obtain ⟨t', ht', hw, hwf⟩ := hle.1 t ht
-    exact ⟨t', ht', hIt.weaker hw hwf⟩
+    exact ⟨t', ht', hIt.weaker hw.1 hw.2 hwf⟩
   case cont =>
     obtain ⟨t, ht, hIt⟩ := hp
     obtain ⟨t', ht', hw, hwf⟩ := hle.2 t ht
-    exact ⟨t', ht', hIt.weaker hw hwf⟩
+    exact ⟨t', ht', hIt.weaker hw.1 hw.2 hwf⟩
   case ret v => trivial
 
 theorem sound_ite (hS : StmtSound P env n) {c : Operand} {a b : Stmt} (hg : Good env (.ite c a b))
@@ -248,13 +257,30 @@ theorem sound_loop (hL : LoopSound P env (n + 1)) {body : Stmt} (hg : Good env (
   rw [hh] at hI
   obtain ⟨stK, o', hw, hwfK, hb, hf, hcn, rfl⟩ := checkLoop_cert rfl hs 8 hI.wf hc
   refine Safe.mono (hL ext stk body _ after stK o' fr m gb hb hf hcn (lsub_iff.mp (by simpa using hsub))
-    (hI.weaker hw hwfK)) ?_
+    (hI.weaker hw.1 hw.2 hwfK)) ?_
   rintro ⟨fr1, m1, out⟩ hp
   cases out with
   | normal => exact hp
   | brk => exact hp.elim
   | cont => exact hp.elim
   | ret v => exact hp
+
+/-- A field of a record value keeps the record's `ValW`: a `&mut` leaf of the field is one of
+the record, with the same pointee. -/
+theorem ValW.field {Fs : List SFrame} {m : Mem} {S : Lt → LSet} {a : Nat} {args : List Lt} {tag : Nat}
+    {fs : List LV} {d : AdtDecl} {vr : Variant} (hd : env.adts[a]? = some d) (hvr : d.variants[tag]? = some vr)
+    (h : ValW Fs m env fr ext S (.adt a args) (.con tag fs)) {i : Nat} (hi : i < fs.length) {f : Leaf}
+    (hf : vr.fields[i]? = some f) : ValW Fs m env fr ext S (.leaf (f.subst args)) (.lf fs[i]) := by
+  intro pt a' l r hmut hr ha hra
+  refine h pt a' l r ?_ hr ha hra
+  cases f with
+  | base b => exact hmut.elim
+  | ref k lt p =>
+    cases k
+    · exact hmut.elim
+    · obtain ⟨rfl, hv⟩ := hmut
+      simp only [Val.lf.injEq] at hv
+      exact ⟨tag, fs, d, vr, i, lt, p, hd, hvr, rfl, hf, rfl, by rw [List.getElem?_eq_getElem hi, hv]⟩
 
 theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms : Arms}
     (hg : Good env (.mtch x arms))
@@ -287,9 +313,9 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
       rw [exec]
       refine Safe.bind (evalOperand_sound hI (fun y hy => by rw [mem_lunion] at hy ⊢; exact hy.symm) (by simp [Operand.uses])
         (by simpa [opOK] using hs.1) heval) ?_
-      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -⟩
-      simp only at hv hI1 hmv hun
-      rw [hty] at hv
+      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -, hvw⟩
+      simp only at hv hI1 hmv hun hvw
+      rw [hty] at hv hvw
       obtain ⟨tag, fs, d', vr, hd', hvr, rfl, hlenfs, hfs⟩ := hv
       rw [hd] at hd'; cases hd'
       dsimp only
@@ -312,13 +338,16 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
           List.any_eq_false, beq_iff_eq] at hy
         have := liveArms_get hget y hy.1 (fun h => hy.2 y h rfl)
         simp [this]
-      refine Safe.bind (bindAll_sound henv bs 0 fs (hI1.anti hsub) hbs hbf (by omega) ?_ ?_
+      refine Safe.bind (bindAll_sound henv _ bs 0 fs (hI1.anti hsub) hbs hbf (by omega) ?_ ?_
         ((hun.congr (by simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil,
           loans_con_leaves])).anti hsub)) ?_
       · intro i hi
-        refine ⟨vr.fields[i], by simp [List.getElem?_eq_getElem (by omega : i < vr.fields.length)], ?_⟩
-        have := hfs i (by omega) hi
-        simpa using this
+        have hfi : vr.fields[i]? = some vr.fields[i] := List.getElem?_eq_getElem (by omega)
+        refine ⟨vr.fields[i], by simp [hfi], ?_, ?_⟩
+        · have := hfs i (by omega) hi
+          simpa using this
+        · have := (hvw.field hd hvr hi hfi).step (FramesLE.cons_live hsub) (ActLE.refl _)
+          simpa using this
       · rw [← toks_con]; exact hmv.2.1
       · intro m2 hI2
         exact Safe.mono (hS ext stk body st2 after brk cnt o1 fr m2 gbody hbody hI2) (fun r hr => SPost.le hle hr)

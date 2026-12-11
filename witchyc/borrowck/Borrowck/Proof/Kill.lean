@@ -63,6 +63,57 @@ theorem PinW_frame {x a L rp rd pos} (hp1 : pos.aid ≠ (fr.addr x none).aid) (h
     · exact hn h
     · exact hp2 h
 
+/-- A member of a loan set witnesses and pins the same in two frames. -/
+def SameW (env : Env) (fr fr' : Frame) (ext : Ext) (L : Loan) : Prop :=
+  (∀ k a pt, Wit env fr ext L k a pt ↔ Wit env fr' ext L k a pt) ∧
+  ∀ rp rd pos, PinW env fr ext L rp rd pos ↔ PinW env fr' ext L rp rd pos
+
+theorem SameW.refl (L : Loan) : SameW env fr fr ext L :=
+  ⟨fun _ _ _ => Iff.rfl, fun _ _ _ => Iff.rfl⟩
+
+theorem WInc.reframe2 {e2 : Env} {f1 f1' f2 f2' : Frame} {x1 x2 : Ext} {S S' : LSet}
+    (h : WInc env f1 x1 S e2 f2 x2 S') (h1 : ∀ L ∈ S, SameW env f1 f1' x1 L)
+    (h2 : ∀ L ∈ S', SameW e2 f2 f2' x2 L) : WInc env f1' x1 S e2 f2' x2 S' :=
+  ⟨fun L hL k a pt hw =>
+    let ⟨L', hL', hw'⟩ := h.1 L hL k a pt (((h1 L hL).1 k a pt).mpr hw)
+    ⟨L', hL', ((h2 L' hL').1 k a pt).mp hw'⟩,
+   fun L hL rp rd pos hp =>
+    let ⟨L', hL', hp'⟩ := h.2 L hL rp rd pos (((h1 L hL).2 rp rd pos).mpr hp)
+    ⟨L', hL', ((h2 L' hL').2 rp rd pos).mp hp'⟩⟩
+
+/-- A member not rooted at `x` means the same after `x` moves to `A`, when the caller's
+witnesses and pins are off this frame's storage and off `A`. -/
+theorem kill_same {x A : Nat} {L : Loan}
+    (hW : ∀ i k a pt, ext.wit i k a pt → a.aid ∉ fr.la ∧ a.aid ≠ A)
+    (hP : ∀ i rp rd pos, ext.pin i rp rd pos → pos.aid ∉ fr.la ∧ pos.aid ≠ A)
+    (hNR : ∀ n si, L = .site n → env.site n = some si → si.place.root ≠ x) :
+    SameW env fr (killFrame fr x A) ext L := by
+  cases L with
+  | site n =>
+    refine ⟨fun k a pt => ⟨fun h => ?_, fun h => ?_⟩, fun rp rd pos => ⟨fun h => ?_, fun h => ?_⟩⟩
+    · obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
+      exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, by rw [killFrame_addr (hNR n si rfl hsi)]; exact haddr⟩
+    · obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
+      exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, by rw [← killFrame_addr (hNR n si rfl hsi)]; exact haddr⟩
+    · obtain ⟨si, hsi, hd, hroot, hpos, hk, ht⟩ := h
+      exact ⟨si, hsi, hd, hroot, by rw [killFrame_addr (hNR n si rfl hsi)]; exact hpos, hk, ht⟩
+    · obtain ⟨si, hsi, hd, hroot, hpos, hk, ht⟩ := h
+      exact ⟨si, hsi, hd, hroot, by rw [← killFrame_addr (hNR n si rfl hsi)]; exact hpos, hk, ht⟩
+  | sym i =>
+    refine ⟨fun k a pt => ⟨fun h => ?_, fun h => ?_⟩, fun rp rd pos => ⟨fun h => ?_, fun h => ?_⟩⟩
+    · obtain ⟨he, -, hok⟩ := h
+      refine ⟨he, fun hin => ?_, hok⟩
+      rcases List.mem_or_eq_of_mem_set hin with h | h
+      · exact (hW i k a pt he).1 h
+      · exact (hW i k a pt he).2 h
+    · exact ⟨h.1, (hW i k a pt h.1).1, h.2.2⟩
+    · obtain ⟨he, -⟩ := h
+      refine ⟨he, fun hin => ?_⟩
+      rcases List.mem_or_eq_of_mem_set hin with h | h
+      · exact (hP i rp rd pos he).1 h
+      · exact (hP i rp rd pos he).2 h
+    · exact ⟨h.1, (hP i rp rd pos h.1).1⟩
+
 theorem ChainOK_frame {m x a} {W : Loan → Prop} {l}
     (hS : ∀ n si, W (.site n) → env.site n = some si → si.place.deref = false → si.place.root ≠ x)
     (hfr : ∀ l r, m.loans l = some r → r.addr.aid ≠ a)
@@ -299,7 +350,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
         hm.haid d rd q rq h1 h2 h3 hw (by rw [h]; exact List.getElem_mem hx')
       exact ⟨hcell _ hq1 hq2, Or.inl (hcell _ hd1 hd2)⟩
   refine Inv.mk ⟨hM, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz (OuterFree.none _ _) hM.global) ?_ hI.ground
-    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) (fun l r h => ⟨r, h, rfl⟩) fun _ h => h.congr (by rfl)) hhi
+    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) (fun l r h => ⟨r, h, rfl⟩) fun _ h => h.congr (by rfl)) hhi ?_
   · exact (hI.wf.set (by simp)).killThrough _ _
   · intro y hy hyl hyi
     have hys : y < (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }).length := by
@@ -348,5 +399,80 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
     rcases List.mem_or_eq_of_mem_set hb with h | h
     · exact nodup_append_disj hI.las h hc
     · subst h; have := hKlt _ hc; omega
+  · -- `InvW`: the filter first, then the move of `x`'s storage, which no live set names
+    have hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI.outer F hF).mem.la_len
+    have hW1 := InvW.killThrough hI.w hx none hm.la_len hI.las hI.sground hmF
+    have hgs : ∀ y, y ≠ x → getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y =
+        getH (killThrough env st x none) y := by
+      intro y hy; rw [getH_killThrough', getH_killThrough', getH_setH_other hy]
+    have hxi : ∀ y, (getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y).init = .yes → y ≠ x := by
+      intro y hyi h; subst h
+      rw [getH_killThrough', getH_setH_same (by rw [hI.wf.len]; exact hx)] at hyi; cases hyi
+    have hsame : ∀ y ∈ after, ∀ lt, ∀ L ∈ (getH (killThrough env st x none) y).set lt,
+        SameW env fr (killFrame fr x m.nextA) ext L := by
+      intro y hyl lt L hL
+      rw [getH_killThrough', set_killH] at hL
+      obtain ⟨hL, hg⟩ := List.mem_filter.mp hL
+      refine kill_same (fun i k a pt he => ?_) (fun i rp rd pos he => ?_) fun n si hn hsi => ?_
+      · have hk := hI.ground.aid_mem hmF he
+        exact ⟨fun hin => nodup_append_disj hI.las hin hk, by have := hKlt _ hk; omega⟩
+      · have hk := hI.ground.pin_mem hmF he
+        exact ⟨fun hin => nodup_append_disj hI.las hin hk, by have := hKlt _ hk; omega⟩
+      · subst hn
+        cases hd : si.place.deref
+        · have hka := List.all_eq_true.mp hk y hyl
+          cases lt with
+          | static => simp [Holder.set] at hL
+          | v j =>
+            simp only [Holder.set, List.getD_eq_getElem?_getD] at hL
+            cases hs : (getH st y).slots[j]? with
+            | none => simp [hs] at hL
+            | some s =>
+              simp only [hs, Option.getD_some] at hL
+              have := List.all_eq_true.mp (List.all_eq_true.mp hka s (List.mem_of_getElem? hs)) _ hL
+              simp only [hsi, hd, Bool.not_false, Bool.and_true, Bool.not_eq_true', beq_eq_false_iff_ne] at this
+              exact this
+        · intro hr
+          simp [deadThrough, hsi, hd, hr] at hg
+    have hlx : ∀ y ∈ after, y ≠ x → y ∈ lerase after x := by
+      intro y hyl hyx; simp [hyl, hyx]
+    intro H hH y hy hyl hyi v hv
+    rcases List.mem_cons.mp hH with rfl | hH
+    · dsimp only at hy hyl hyi hv ⊢
+      have hyx := hxi y hyi
+      rw [hgs y hyx] at hyi ⊢
+      have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+      rw [killFrame_addr hyx, hcell _ (by rw [addr_aid hy']; have := hm.la_lt y hy'; omega)
+        (by rw [addr_aid hy']; exact hne y hy' hyx)] at hv
+      have hv0 := hW1 _ List.mem_cons_self y hy (hlx y hyl hyx) hyi v hv
+      intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+      rcases List.mem_cons.mp hZ with rfl | hZ
+      · dsimp only at hz hza hzl hzi h2 ⊢
+        have hzx := hxi z hzi
+        rw [hgs z hzx] at hzi ⊢
+        rw [killFrame_addr hzx] at hza
+        rw [hlen] at hz
+        obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza (hlx z hzl hzx) hzi i lh lz h1 h2
+        exact ⟨hf.reframe2 (hsame y hyl _) (hsame z hzl _),
+          fun j hj hinv => (hb j hj hinv).reframe2 (hsame z hzl _) (hsame y hyl _)⟩
+      · obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+        exact ⟨hf.reframe2 (hsame y hyl _) fun L _ => SameW.refl L,
+          fun j hj hinv => (hb j hj hinv).reframe2 (fun L _ => SameW.refl L) (hsame y hyl _)⟩
+    · have hy' : y < H.fr.la.length := by rw [hmF H hH]; exact hy
+      have hk := keepLa_frame hH y hy'
+      rw [hcell _ (by rw [addr_aid hy']; have := hKlt _ hk; omega)
+        (by rw [addr_aid hy']; intro he; rw [he] at hk; exact nodup_append_disj hI.las (List.getElem_mem hx') hk)] at hv
+      have hv0 := hW1 H (List.mem_cons_of_mem _ hH) y hy hyl hyi v hv
+      intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+      rcases List.mem_cons.mp hZ with rfl | hZ
+      · dsimp only at hz hza hzl hzi h2 ⊢
+        have hzx := hxi z hzi
+        rw [hgs z hzx] at hzi ⊢
+        rw [killFrame_addr hzx] at hza
+        rw [hlen] at hz
+        obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza (hlx z hzl hzx) hzi i lh lz h1 h2
+        exact ⟨hf.reframe2 (fun L _ => SameW.refl L) (hsame z hzl _),
+          fun j hj hinv => (hb j hj hinv).reframe2 (hsame z hzl _) fun L _ => SameW.refl L⟩
+      · exact hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
 
 end Borrowck.Proof

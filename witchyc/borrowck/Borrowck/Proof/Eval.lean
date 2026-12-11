@@ -70,7 +70,32 @@ def OpPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (st : AState
   Inv env ext stk live st1 fr m1 ∧ ValOK env fr ext m1 av.set av.ty v ∧
     SitesIn av.set (Covd st live) ∧ SameSlots st st1 ∧ KeepFor env fr ext (Covd st live) m m1 ∧
     m1.toks = m.toks ∧ TokMove (allLa fr stk) m m1 v.toks ∧ Unpinned env stk fr live st1 m1 [v] ∧
-    OpMore env ext stk fr st live m st1 m1 [v]
+    OpMore env ext stk fr st live m st1 m1 [v] ∧
+    ValW (⟨env, ext, live, st1, fr⟩ :: stk) m1 env fr ext av.set av.ty v
+
+theorem MutAt_copy {adts : List AdtDecl} {ty : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hc : ty.isCopy adts = true) : ¬ MutAt adts ty v pt a l := by
+  intro h
+  cases ty with
+  | leaf t =>
+    cases t with
+    | base b => exact h
+    | ref k lt p =>
+      cases k
+      · exact h
+      · simp [Ty.isCopy, Leaf.isCopy] at hc
+  | adt b as =>
+    obtain ⟨tag, fs, d, vr, i, lt, p, hd, hvr, -, hf, -⟩ := h
+    simp only [Ty.isCopy, List.all_eq_true] at hc
+    have := hc _ (mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf))
+    simp [Leaf.isCopy] at this
+
+theorem ValW.of_none {Fs m S ty v} (h : ∀ pt a l, ¬ MutAt env.adts ty v pt a l) :
+    ValW Fs m env fr ext S ty v :=
+  fun pt a l _ hm => absurd hm (h pt a l)
+
+theorem ValW.of_copy {Fs m S ty v} (h : ty.isCopy env.adts = true) : ValW Fs m env fr ext S ty v :=
+  ValW.of_none fun _ _ _ => MutAt_copy h
 
 theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
     (hlas : (allLa fr stk).Nodup) (ht : t.aid ∈ fr.la) (hs : setCell m t v = some m2) :
@@ -367,7 +392,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
     obtain ⟨rfl, rfl⟩ := evalOperand_const hc
     refine ⟨hI.anti hlive, ⟨.int n, rfl, n, rfl⟩, ?_, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil,
       Unpinned.nil (by simp [mutLoans, Val.loans]), OpMore.none (Deact.refl _) (by simp [Val.loans])
-        (fun _ h => h) (fun _ _ _ h => h)⟩
+        (fun _ h => h) (fun _ _ _ h => h), ValW.of_copy rfl⟩
     intro lt n h; cases lt <;> simp [AV.set] at h
   | move x =>
     obtain ⟨hinit, hacc, rfl, rfl⟩ := evalOperand_move hc
@@ -535,9 +560,15 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
       simp only [hfld, List.set_cons_zero, List.set_nil] at hunp hvok2 hrefs htok hmove hz hk2 hhi ⊢
       have hM1 := hI1.mem
       have hno := no_active_after_overwrite hm hx
+      have hFle : FramesLE (⟨env, ext, live, setH st x { getH st x with init := .no }, fr⟩ :: stk)
+          (⟨env, ext, live, st, fr⟩ :: stk) := by
+        refine FramesLE.cons (fun _ h => h) sameSlots_setInit fun y hy => ?_
+        by_cases hxy : y = x
+        · subst hxy; rw [getH_setH_same (by rw [hI.wf.len]; exact hx)] at hy; cases hy
+        · rwa [getH_setH_other hxy] at hy
       refine ⟨hI1.lift ⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_⟩
-        hz (fun F _ p hp => absurd hp.1 (by simp [Val.loans])) htok hrefs hhi, hvok2, sitesIn_holder hxl,
-        sameSlots_setInit, hk.trans hm.loans (hk2 _), rfl, hmove, hunp, hmore⟩
+        hz (fun F _ p hp => absurd hp.1 (by simp [Val.loans])) htok hrefs hhi ?_, hvok2, sitesIn_holder hxl,
+        sameSlots_setInit, hk.trans hm.loans (hk2 _), rfl, hmove, hunp, hmore, ?_⟩
       intro y hy hyl hyi
       have hxy : y ≠ x := by
         intro h; subst h
@@ -551,6 +582,25 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         rw [addr_aid hy', addr_aid hx']
         intro h; exact hxy ((List.Nodup.getElem_inj hm.la_nodup).mp h)
       rw [cellAt_other hne]; exact hw
+      · refine hI1.w.step hFle (ActLE.refl _) fun F hF y hy hyl hyi => ?_
+        have hne : (F.fr.addr y none).aid ≠ (fr.addr x none).aid := by
+          rcases List.mem_cons.mp hF with rfl | hF
+          · have hxy : y ≠ x := by
+              intro h; subst h
+              rw [getH_setH_same (by rw [hI.wf.len]; exact hy)] at hyi; cases hyi
+            have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+            have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+            rw [addr_aid hy', addr_aid hx']
+            intro h; exact hxy ((List.Nodup.getElem_inj hm.la_nodup).mp h)
+          · have hy' : y < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hy
+            intro h
+            exact nodup_append_disj hI.las (local_mem hm hx none) (h ▸ by rw [addr_aid hy']; exact keepLa_frame hF y hy')
+        exact cellAt_other hne
+      · have hw0 := hI.w _ List.mem_cons_self x hx (hlive x hxl) hinit v0 (cellAt_local hal)
+        exact (hw0.step (FramesLE.cons hlive sameSlots_setInit fun y hy => by
+          by_cases hxy : y = x
+          · subst hxy; rw [getH_setH_same (by rw [hI.wf.len]; exact hx)] at hy; cases hy
+          · rwa [getH_setH_other hxy] at hy) (ActLE.of_deact (deact_revoke m none (fr.addr x none) true)))
   | copy p =>
     obtain ⟨hinit, pi, hpi, hcopy, hacc, rfl, hst⟩ := evalOperand_copy hc
     subst st1
@@ -585,7 +635,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         ⟨deact_revoke _ _ _ _, fun l hl => ⟨p.root, hrl, hroot, hinit, v0, cellAt_local hal,
           loans_of_cell hal hw l (by simpa using hl)⟩, fun _ h => h.of_cells fun _ => rfl,
           fun _ _ _ h => h.of_cells fun _ => rfl, by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp,
-          by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp⟩⟩
+          by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp⟩, ValW.of_copy hcopy⟩
     | true =>
       obtain ⟨loc, k, l, pt, hloc, hty, hdk, hdl, hqf⟩ := placeInfo_deref hpi hd
       rw [← local_eq hloc] at hty
@@ -638,7 +688,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
           OpMore.none (by rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _))
             (by simp [PtVal_loans hpw (hpty ▸ hnr)]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)
-            (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl)⟩
+            (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl), ValW.of_copy hcopy⟩
       · simp only [refTarget, hq]
         cases hfa : a.fld with
         | some _ => simp [hfa]; exact Safe.stuck
@@ -699,6 +749,6 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
                 TokMove.congr (by rw [hM1def]; rfl), Unpinned.nil (by simp [mutLoans, Val.loans]),
                 OpMore.none (by rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _))
                   (by simp [Val.loans]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)
-                  (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl)⟩
+                  (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl), ValW.of_copy hcopy⟩
 
 end Borrowck.Proof

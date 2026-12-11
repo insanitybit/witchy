@@ -308,6 +308,41 @@ def StackGround : List SFrame → Prop
   | [] => True
   | F :: stk => Ground F.ext stk ∧ StackGround stk
 
+/-! Writes through `&mut`. A value written through a `&mut` is typed by the holder's loan sets for
+the pointee's lifetimes; the target local is typed by its own. `InvW` relates the two. -/
+
+/-- What the members of `S` witness and pin, members of `S'` (in another view) do too. -/
+def WInc (env : Env) (fr : Frame) (ext : Ext) (S : LSet) (env' : Env) (fr' : Frame) (ext' : Ext)
+    (S' : LSet) : Prop :=
+  (∀ L ∈ S, ∀ k a pt, Wit env fr ext L k a pt → ∃ L' ∈ S', Wit env' fr' ext' L' k a pt) ∧
+  (∀ L ∈ S, ∀ rp rd pos, PinW env fr ext L rp rd pos → ∃ L' ∈ S', PinW env' fr' ext' L' rp rd pos)
+
+/-- A `&mut` leaf of a value of type `ty`: to `a` under loan `l`, of pointee `pt` (lifetimes in
+the value's space). -/
+def MutAt (adts : List AdtDecl) : Ty → Val → Pointee → Addr → Nat → Prop
+  | .leaf (.ref .mut _ p), v, pt, a, l => pt = p ∧ v = .lf (.ref a l)
+  | .leaf _, _, _, _, _ => False
+  | .adt b as, v, pt, a, l => ∃ (tag : Nat) (fs : List LV) (d : AdtDecl) (vr : Variant) (i : Nat) (lt : Lt) (p : Pointee), adts[b]? = some d ∧ d.variants[tag]? = some vr ∧
+      v = .con tag fs ∧ vr.fields[i]? = some (Leaf.ref .mut lt p) ∧ pt = Pointee.subst as p ∧ fs[i]? = some (LV.ref a l)
+
+/-- Each active `&mut` leaf of a value to a live, initialized local `z` of a frame of `Fs`: the
+value's set for each pointee lifetime is witnessed by `z`'s set at the same position, and the
+other way round at an invariant slot of `z`. -/
+def ValW (Fs : List SFrame) (m : Mem) (env : Env) (fr : Frame) (ext : Ext) (S : Lt → LSet) (ty : Ty)
+    (v : Val) : Prop :=
+  ∀ pt a l r, MutAt env.adts ty v pt a l → m.loans l = some r → r.active = true → r.addr = a →
+  ∀ Z ∈ Fs, ∀ z, z < Z.fr.la.length → a = Z.fr.addr z none → z ∈ Z.live → (getH Z.st z).init = .yes →
+  ∀ (i : Nat) lh lz, pt.lts[i]? = some lh → (Z.env.local z).ty.lts[i]? = some lz →
+    WInc env fr ext (S lh) Z.env Z.fr Z.ext ((getH Z.st z).set lz) ∧
+    ∀ j, lz = .v j → (Z.env.local z).ty.slotInv Z.env.adts j = true →
+      WInc Z.env Z.fr Z.ext ((getH Z.st z).set lz) env fr ext (S lh)
+
+/-- Every live, initialized local of every frame satisfies `ValW`. -/
+def InvW (Fs : List SFrame) (m : Mem) : Prop :=
+  ∀ H ∈ Fs, ∀ h, h < H.env.N → h ∈ H.live → (getH H.st h).init = .yes → ∀ v,
+    cellAt m (H.fr.addr h none) = some v →
+    ValW Fs m H.env H.fr H.ext (getH H.st h).set (H.env.local h).ty v
+
 /-- The storage of every frame. -/
 def allLa (fr : Frame) (stk : List SFrame) : List Nat := fr.la ++ (stk.map fun F => F.fr.la).flatten
 
@@ -388,6 +423,7 @@ structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : A
   tok : TokInv (allLa fr stk) m
   refs : RefInv m
   hinv : HeapInv m
+  w : InvW (⟨env, ext, L, st, fr⟩ :: stk) m
 
 /-! The abstract order: a weaker state promises less. -/
 

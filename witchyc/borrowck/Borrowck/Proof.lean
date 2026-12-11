@@ -35,7 +35,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
   unfold runFn
   by_cases hlen : args.length = f.sig.params.length
   · refine soundness P hfrag hcheck fuel main f [] ⟨fun _ _ _ _ => False, fun _ _ _ _ => False⟩ {} _ hmain
-      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
+      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
     · simp
     · exact ⟨fun _ _ => rfl, fun _ _ => rfl, { wf := fun _ _ h => (by cases h), tree := fun _ _ _ _ _ h => (by cases h), heap := fun _ _ h => (by cases h) }⟩
     · simp [keepLa]
@@ -66,6 +66,8 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
       rw [mutLoans, List.filter_eq_nil_iff]; intro p hp; simp only [List.mem_flatMap, List.mem_map] at hp
       obtain ⟨_, ⟨n, -, rfl⟩, hp⟩ := hp; simp [Val.loans] at hp
     · intro _ _ _ _ h; cases h
+    · intro _ h; cases h
+    · intro _ _ _ _ _ _ _ _ _ _ _ Z hZ; cases hZ
   · cases fuel with
     | zero => rw [callFn]; simp
     | succ n =>

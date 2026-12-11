@@ -5604,3 +5604,28 @@ and only Lean's three standard axioms.
   value's holders as live. Loans behind the reference are left out of the check, so a
   record that stores a reborrow through one of its fields and reborrows through that field
   again stays accepted (`reborrow_own`).
+
+## Invariant result positions in the loan checker (2026-12-11)
+
+The loan checker's model (`witchyc/borrowck`) let a returned value carry, at each result
+position, any lifetime the position's lifetime allowed: the lifetime itself or one that
+outlives it. At a position behind `&mut` (invariant) that is unsound. With
+`widen<'r, 'c: 'b, 'b>(x: &'r mut Slot<'c>, y: &'b i32) -> &'r mut Slot<'b>` returning `x`, a
+caller can write a borrow of `b` through the result into a slot whose own set records only
+the caller's `'c` loans, then overwrite `b` while the slot still reads it. Rust refuses
+`widen`, since `&mut T` is invariant in `T`.
+
+- **Decision:** at an invariant result position with lifetime `'a`, a return requires the
+  returned set to contain `'a` and to hold nothing else but loans taken through a reference
+  a local held. The proof needs the first half as well: what the caller instantiates `'a`
+  with must equal, not only include, what the returned position borrows.
+- **Also:** after a match binder is written, the matched value's remaining sets drop the
+  loans taken through the binder's old value, as every holder's sets already did.
+- **Evidence:** `return-widen.core` (the probe refused at `widen`, and the same caller
+  refused at the call when the signature has one lifetime). No other corpus verdict changed.
+- **Proof:** `CallPre` now carries the suspended frames' `InvW` and each argument's `ValW` at
+  the callee's own loans, and `CallPost` and a return hand them back for the result. The
+  proven fragment also requires a lifetime behind `&mut` in a result to be behind `&mut` in
+  some parameter (`sigOK`): the caller then instantiates it with exactly the `&mut`
+  argument's set, which is what a returned `&mut` may be written through. No accepted corpus
+  body is left out by it; `widen` is. 59 of the corpus's 66 bodies are in the fragment.

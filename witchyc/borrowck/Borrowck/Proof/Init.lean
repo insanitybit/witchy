@@ -50,8 +50,7 @@ theorem ProgOK.body {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fn
     have hx' : x < fd.locals.length := hx
     have := htys fd.locals[x] (List.getElem_mem hx')
     simpa [Borrowck.Env.local, mkEnv, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx'] using this
-  · simp only [sigOK, Bool.and_eq_true] at hsig
-    exact tyOK_lts hsig.2
+  · exact tyOK_lts (sigOK_result hsig)
 
 theorem checkFn_ok {P : Program} {fd : FnDecl} {body : Stmt} (h : checkFn P fd = .ok ())
     (hb : fd.body = some body) :

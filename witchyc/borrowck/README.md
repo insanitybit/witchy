@@ -234,6 +234,17 @@ the result's instantiation for each lifetime the result's lifetime allows (`upCl
 A return hands back a value whose references are witnessed only by such symbolic loans
 (`retSets`), so freeing the callee's storage leaves them valid.
 
+`CallPre` also carries the suspended frames' `InvW` (each `&mut` a local holds to a local of
+a frame is typed, at each pointee lifetime, by sets that witness the same as the target's,
+both ways where the target's slot is invariant) and each argument's `ValW` at the callee's
+own loans (`initSets`, lifetime `'i` holding the loan `'i`). A `&mut` argument's pointee
+lifetime is invariant, so its base set is the argument's set (`instOK` makes the invariant
+contributions equal), and the callee's `'i` witnesses exactly what the caller's set does.
+`CallPost` and a return hand the same back for the result (`ret_W`, `call_post`). That needs
+the return rule of the findings below (an invariant result position borrows its own
+lifetime), and, in the fragment, a lifetime behind `&mut` in the result behind `&mut` in a
+parameter too (`sigOK`), so that the caller instantiates it with the `&mut` argument's set.
+
 **The proven fragment** (`inFragment`, a computable test):
 
 - **Types.** Numbers, addresses, permission tokens, references, and records or sums of
@@ -257,6 +268,8 @@ A return hands back a value whose references are witnessed only by such symbolic
 - **Borrows** name a place of a local or a place behind a reference a local holds (a
   reborrow, `&*r` or `&mut *r.f`).
 - **The started function** takes any parameter types of the fragment, given `CallPre`.
+- **Signatures.** A lifetime behind `&mut` in the result is behind `&mut` in a parameter
+  (`sigOK`).
 
 Covered: calls and recursion, lifetime instantiation at covariant positions, the return
 check across frames, `'a: 'b`, references passed down several frames and written through
@@ -275,9 +288,11 @@ written through, and `init` and `take` through a `&mut pt`.
   them needs the targets of a holder's references typed deeply under the holder's sets,
   and, for writes, the holder's pointee sets kept included in the target owner's.
 
-58 of the corpus's 63 function bodies are in the fragment; the five left read or write a
-reference through a reference (`put`, `put_other` and `join_two` in `invariance.core`,
-`reach_self` and `reach_self_shared` in `self-borrow.core`).
+59 of the corpus's 66 function bodies are in the fragment. Six read or write a reference
+through a reference (`put`, `put_other` and `join_two` in `invariance.core`, `reach_self`
+and `reach_self_shared` in `self-borrow.core`, `attack` in `return-widen.core`), and
+`widen` (`return-widen.core`, refused) has a result lifetime behind `&mut` that no
+parameter has behind `&mut`.
 
 ## Corpus
 
@@ -296,6 +311,7 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `arena.core` | Arena claim-and-park: two `&mut` results live at once; consuming the arena while one is live (refused) |
 | `tokens.core` | Token round trips at capacity zero and four; double restore at capacity zero (refused); release with a cell missing; consuming a token while its reference is live; copy, overwrite, leak |
 | `self-reference.core` | A record holding a loan through its own reference, returned (refused) |
+| `return-widen.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'c: 'b` (refused); the same caller refused at the call with one lifetime |
 | `moves.core`, `heap-uninit.core`, `match-bind.core`, `write-operand.core`, `self-borrow.core` | The slips the proof found (below) |
 | `basics.core` | Liveness, disjoint fields, strong update, moves, loops with a loan carried across the back edge |
 
@@ -379,6 +395,26 @@ that reached a bad state. Each is now refused or fixed, with a corpus case:
   (let z (copy (* y)))               ; revoked
   ```
 
+The proof of writes through references to references found one more rule unsound, this
+time in the design: a return let a position behind `&mut` in the result carry any lifetime
+that outlives the result's. `widen` below returns `&mut (Slot c)` as `&mut (Slot b)` using
+`c: b`. A caller passes `&mut s` with `s.item` borrowing `a`, writes a borrow of `b` through
+the result, overwrites `b` and reads `*s.item`: revoked, since `s`'s set records only `a`.
+Rust refuses `widen` (`&mut T` is invariant in `T`). The fix: at an invariant result
+position with lifetime `'a`, the returned set must contain `'a` and nothing else of the
+caller's (loans taken through a reference a local held stay allowed). The same caller is
+refused at the call when the signature has only `'b` (`return-widen.core`).
+
+```
+(fn widen (lt r c b) (outlives (c b)) (params (x (&mut r (Slot c))) (y (& b int)))
+  (result (&mut r (Slot b))) (body (return (move x))))
+```
+
+Matching a value also lost a filter: after a binder `b` is written, every holder's sets drop
+the loans taken through `b`'s old value, and the matched value's remaining fields now do
+too. Without it a later field holding `&mut z` kept a loan through `b` that `z`'s own set
+had lost. No corpus verdict changed.
+
 A related tightening has no corpus program behind it: a write through `&mut` now needs
 equal sets, not a subset, at a position invariant in the written place's type, as a field
 write already does (Rust requires the lifetimes to be equal there too). The sets the
@@ -401,7 +437,7 @@ are not checked, so `reborrow_own` (`self-borrow.core`), which stores a reborrow
 ```
 export PATH=<lean 4.36.0 toolchain>/bin:$PATH
 cd witchyc/borrowck
-lake build                      # checker, semantics and proof (about 20 s from clean)
+lake build                      # checker, semantics and proof (about 30 s from clean)
 ./run-tests.sh                  # corpus
 ./check-proof.sh                # no sorry, only the standard axioms
 ./.lake/build/bin/witchy-borrowck --run tests/tokens.core

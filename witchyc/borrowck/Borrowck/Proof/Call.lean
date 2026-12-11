@@ -45,12 +45,154 @@ theorem ValOK_rewit {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2} (hadts : e
     obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
     exact ⟨tag, fs, d, vr, hadts ▸ h1, h2, h3, h4, fun i h1 h2 => LVOK_rewit hadts h hp (h5 i h1 h2)⟩
 
+/-! `ValW` between two views and two types equal up to lifetimes. -/
+
+/-- A `&mut` leaf of a value at a type equal up to lifetimes to another: the same leaf there,
+each pointee lifetime at a position of the two types that is invariant in the first. -/
+theorem MutAt_transfer_occ {adts : List AdtDecl} {td ts : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hm : MutAt adts td v pt a l) (he : td.erase = ts.erase) :
+    ∃ pt' : Pointee, MutAt adts ts v pt' a l ∧ ∀ (i : Nat) dl, pt.lts[i]? = some dl → ∃ sl, pt'.lts[i]? = some sl ∧
+      ((∃ k : Nat, td.lts[k]? = some dl ∧ ts.lts[k]? = some sl ∧ (td.occ adts)[k]? = some (dl, true)) ∨
+        (dl = .static ∧ sl = .static)) := by
+  cases td with
+  | leaf t =>
+    cases ts with
+    | adt _ _ => simp [Ty.erase] at he
+    | leaf t' =>
+      cases t with
+      | base b => exact hm.elim
+      | ref k ld pd =>
+        cases k
+        · exact hm.elim
+        · obtain ⟨rfl, rfl⟩ := hm
+          cases t' with
+          | base b => simp [Ty.erase, Leaf.erase] at he
+          | ref k' ls ps =>
+            simp only [Ty.erase, Leaf.erase, Ty.leaf.injEq, Leaf.ref.injEq, true_and] at he
+            obtain ⟨rfl, hpe⟩ := he
+            refine ⟨ps, ⟨rfl, rfl⟩, fun i dl hi => ?_⟩
+            cases pt with
+            | base b => simp [Pointee.lts] at hi
+            | adt a1 as1 =>
+              cases ps with
+              | base b => simp [Pointee.erase] at hpe
+              | adt a2 as2 =>
+                simp only [Pointee.erase, Pointee.adt.injEq] at hpe
+                have hlen : as1.length = as2.length := by simpa using congrArg List.length hpe.2
+                simp only [Pointee.lts] at hi ⊢
+                obtain ⟨hi1, rfl⟩ := List.getElem?_eq_some_iff.mp hi
+                refine ⟨as2[i], List.getElem?_eq_getElem (hlen ▸ hi1), Or.inl ⟨i + 1, ?_, ?_, ?_⟩⟩
+                · simp [Ty.lts, Leaf.lts, Pointee.lts, hi1]
+                · simp [Ty.lts, Leaf.lts, Pointee.lts, hlen ▸ hi1]
+                · simp only [Ty.occ, List.getElem?_cons_succ, getElem?_enumL_map, hi1, dite_true]
+                  simp
+  | adt b das =>
+    cases ts with
+    | leaf _ => simp [Ty.erase] at he
+    | adt b' sas =>
+      simp only [Ty.erase, Ty.adt.injEq] at he
+      obtain ⟨rfl, hle⟩ := he
+      have hlen : das.length = sas.length := by simpa using congrArg List.length hle
+      obtain ⟨tag, fs, d, vr, i', lt, p, hd, hvr, hv, hf, rfl, hfs⟩ := hm
+      refine ⟨p.subst sas, ⟨tag, fs, d, vr, i', lt, p, hd, hvr, hv, hf, rfl, hfs⟩, fun i dl hi => ?_⟩
+      cases p with
+      | base bb => simp [Pointee.subst, Pointee.lts] at hi
+      | adt a' as' =>
+        simp only [Pointee.subst, Pointee.lts, List.getElem?_map] at hi ⊢
+        cases h0 : as'[i]? with
+        | none => simp [h0] at hi
+        | some lt0 =>
+          simp only [h0, Option.map_some, Option.some.injEq] at hi ⊢
+          subst hi
+          refine ⟨_, rfl, ?_⟩
+          cases lt0 with
+          | static => exact Or.inr ⟨rfl, rfl⟩
+          | v j =>
+            simp only [Lt.subst, List.getD_eq_getElem?_getD]
+            by_cases hj : j < das.length
+            · left
+              rw [List.getElem?_eq_getElem hj, List.getElem?_eq_getElem (hlen ▸ hj)]
+              refine ⟨j, by simp [Ty.lts, hj], by simp [Ty.lts, hlen ▸ hj], ?_⟩
+              simp only [Ty.occ, getElem?_enumL_map, hj, dite_true, Option.getD_some, Option.some.injEq,
+                Prod.mk.injEq, true_and]
+              simp only [adtInv, List.any_eq_true]
+              refine ⟨_, mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf), ?_⟩
+              simp only [Pointee.lts, List.contains_iff_mem]
+              exact List.mem_of_getElem? h0
+            · right
+              rw [List.getElem?_eq_none (Nat.le_of_not_lt hj), List.getElem?_eq_none (hlen ▸ Nat.le_of_not_lt hj)]
+              exact ⟨rfl, rfl⟩
+
+/-- `WInc` for the pins at positions `Ok` only. -/
+def WIncOn (Ok : Addr → Prop) (env : Env) (fr : Frame) (ext : Ext) (S : LSet) (env' : Env) (fr' : Frame)
+    (ext' : Ext) (S' : LSet) : Prop :=
+  (∀ L ∈ S, ∀ k a pt, Wit env fr ext L k a pt → ∃ L' ∈ S', Wit env' fr' ext' L' k a pt) ∧
+  (∀ L ∈ S, ∀ rp rd pos, Ok pos → PinW env fr ext L rp rd pos → ∃ L' ∈ S', PinW env' fr' ext' L' rp rd pos)
+
+theorem WInc.on {env' : Env} {fr' : Frame} {ext' : Ext} {S S' : LSet} (Ok : Addr → Prop)
+    (h : WInc env fr ext S env' fr' ext' S') : WIncOn Ok env fr ext S env' fr' ext' S' :=
+  ⟨h.1, fun L hL rp rd pos _ hp => h.2 L hL rp rd pos hp⟩
+
+/-- `ValW` moved to another view and a type equal up to lifetimes: at each invariant position,
+the sets include each other's witnesses (the pins only where the frames' sets can pin). -/
+theorem ValW.conv {Fs m S ts v} {e2 : Env} {f2 : Frame} {x2 : Ext} {S' : Lt → LSet} {td : Ty}
+    (Ok : Addr → Prop) (hadts : e2.adts = env.adts) (he : td.erase = ts.erase)
+    (hOk : ∀ Z ∈ Fs, ∀ z lt L, L ∈ (getH Z.st z).set lt → ∀ rp rd pos,
+      PinW Z.env Z.fr Z.ext L rp rd pos → Ok pos)
+    (hmap : ∀ (k : Nat) dl sl, td.lts[k]? = some dl → ts.lts[k]? = some sl → (td.occ e2.adts)[k]? = some (dl, true) →
+      WInc e2 f2 x2 (S' dl) env fr ext (S sl) ∧ WIncOn Ok env fr ext (S sl) e2 f2 x2 (S' dl))
+    (hst : WInc e2 f2 x2 (S' .static) env fr ext (S .static) ∧
+      WIncOn Ok env fr ext (S .static) e2 f2 x2 (S' .static))
+    (h : ValW Fs m env fr ext S ts v) : ValW Fs m e2 f2 x2 S' td v := by
+  intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+  rw [hadts] at hmut
+  obtain ⟨pt', hmut', hidx⟩ := MutAt_transfer_occ hmut he
+  obtain ⟨sl, hsl, hpair⟩ := hidx i lh h1
+  obtain ⟨hf, hb⟩ := h pt' a l r hmut' hr ha hra Z hZ z hz hza hzl hzi i sl lz hsl h2
+  have key : WInc e2 f2 x2 (S' lh) env fr ext (S sl) ∧ WIncOn Ok env fr ext (S sl) e2 f2 x2 (S' lh) := by
+    rcases hpair with ⟨k, hk1, hk2, hk3⟩ | ⟨rfl, rfl⟩
+    · exact hmap k lh sl hk1 hk2 (hadts ▸ hk3)
+    · exact hst
+  refine ⟨key.1.trans hf, fun j hj hinv => ?_⟩
+  have hb' := hb j hj hinv
+  exact ⟨fun L hL k a pt hw => let ⟨L2, h2L, hw2⟩ := hb'.1 L hL k a pt hw; key.2.1 L2 h2L k a pt hw2,
+    fun L hL rp rd pos hp => let ⟨L2, h2L, hp2⟩ := hb'.2 L hL rp rd pos hp
+      key.2.2 L2 h2L rp rd pos (hOk Z hZ z lz L hL rp rd pos hp) hp2⟩
+
+theorem ValW.sub {Fs Fs' : List SFrame} {m S ty v} (h : ValW Fs m env fr ext S ty v) (hs : ∀ Z ∈ Fs', Z ∈ Fs) :
+    ValW Fs' m env fr ext S ty v :=
+  fun pt a l r h1 h2 h3 h4 Z hZ => h pt a l r h1 h2 h3 h4 Z (hs Z hZ)
+
+theorem InvW.tail {F : SFrame} {Fs : List SFrame} {m : Mem} (h : InvW (F :: Fs) m) : InvW Fs m :=
+  fun H hH x hx hxl hxi v hv => (h H (List.mem_cons_of_mem _ hH) x hx hxl hxi v hv).sub
+    fun Z hZ => List.mem_cons_of_mem _ hZ
+
+/-- A set of symbolic loans witnesses and pins the same in any environment with the same records. -/
+theorem WInc.syms {e2 : Env} {S : LSet} (hS : ∀ L ∈ S, ∃ i, L = .sym i) (hadts : env.adts = e2.adts) :
+    WInc env fr ext S e2 fr ext S := by
+  refine ⟨fun L hL k a pt hw => ⟨L, hL, ?_⟩, fun L hL rp rd pos hp => ⟨L, hL, ?_⟩⟩
+  · obtain ⟨i, rfl⟩ := hS L hL
+    exact ⟨hw.1, hw.2.1, hadts ▸ hw.2.2⟩
+  · obtain ⟨i, rfl⟩ := hS L hL
+    exact hp
+
+theorem mem_initSets {sig : Sig} {lt : Lt} : ∀ L ∈ initSets sig lt, ∃ i, L = .sym i := by
+  intro L hL
+  cases lt with
+  | static => simp [initSets] at hL
+  | v j =>
+    simp only [initSets] at hL
+    split at hL
+    · simp only [List.mem_singleton] at hL; exact ⟨j, hL⟩
+    · cases hL
+
 /-! Returns. -/
 
 theorem checkReturn_ok {st : AState} {o : Operand} (h : checkReturn env st o = .ok ()) :
     ∃ av st1 pairs, evalOperand env st o.uses o = .ok (av, st1) ∧
       transfer env.fn.sig.result av.ty = some pairs ∧
-      ∀ p ∈ pairs, ∀ L ∈ av.set p.2, retLoanOK env env.fn.sig p.1 L = true := by
+      (∀ p ∈ pairs, ∀ L ∈ av.set p.2, retLoanOK env env.fn.sig p.1 L = true) ∧
+      retInvOK env env.fn.sig.result av pairs = true := by
   simp only [checkReturn] at h
   exsimp at h
   obtain ⟨⟨av, st1⟩, he, h⟩ := h
@@ -61,9 +203,12 @@ theorem checkReturn_ok {st : AState} {o : Operand} (h : checkReturn env st o = .
     simp only [ht] at h
     split at h
     · rename_i hall
-      refine ⟨pairs, he, rfl, fun p hp L hL => ?_⟩
-      have := List.all_eq_true.mp hall p hp
-      exact List.all_eq_true.mp this L hL
+      split at h
+      · rename_i hinv
+        refine ⟨pairs, he, rfl, fun p hp L hL => ?_, hinv⟩
+        have := List.all_eq_true.mp hall p hp
+        exact List.all_eq_true.mp this L hL
+      · simp [throw, throwThe, MonadExceptOf.throw] at h
     · split at h <;> simp [throw, throwThe, MonadExceptOf.throw] at h
 
 /-- Only loans that can witness a reference: a site not taken through a reference, or a
@@ -201,20 +346,117 @@ theorem allLa_lt {stk L st m} (hI : Inv env ext stk L st fr m) : ∀ b ∈ allLa
     obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hbF
     exact (hI.outer F hF).mem.la_lt i hi
 
+theorem keepLa_cons (F : SFrame) (stk : List SFrame) : keepLa (F :: stk) = F.fr.la ++ keepLa stk := by
+  simp [keepLa]
+
+theorem StackGround.pin_mem : ∀ {stk : List SFrame}, StackGround stk → (∀ F ∈ stk, F.fr.la.length = F.env.N) →
+    ∀ Z ∈ stk, ∀ {i rp rd pos}, Z.ext.pin i rp rd pos → pos.aid ∈ keepLa stk
+  | [], _, _, Z, hZ, _, _, _, _, _ => by cases hZ
+  | F :: stk, hs, hm, Z, hZ, i, rp, rd, pos, hp => by
+    rw [keepLa_cons]
+    rcases List.mem_cons.mp hZ with rfl | hZ
+    · exact List.mem_append_right _ (hs.1.pin_mem (fun F hF => hm F (List.mem_cons_of_mem _ hF)) hp)
+    · exact List.mem_append_right _
+        (StackGround.pin_mem hs.2 (fun F hF => hm F (List.mem_cons_of_mem _ hF)) Z hZ hp)
+
+/-- A member of a suspended frame's set pins only cells of the suspended frames. -/
+theorem stk_pin_mem {stk : List SFrame} (hs : StackGround stk) (hm : ∀ F ∈ stk, F.fr.la.length = F.env.N)
+    {Z : SFrame} (hZ : Z ∈ stk) {L : Loan} {rp rd pos} (hp : PinW Z.env Z.fr Z.ext L rp rd pos) :
+    pos.aid ∈ keepLa stk := by
+  cases L with
+  | site n => exact mem_keepLa.mpr ⟨Z, hZ, hp.aid_mem (hm Z hZ)⟩
+  | sym i => exact StackGround.pin_mem hs hm Z hZ hp.1
+
+theorem holder_noWit {n : Nat} (hh : isHolderSite env (.site n) = true) {k a pt} :
+    ¬ Wit env fr ext (.site n) k a pt := by
+  rintro ⟨si, pi, hsi, -, hd, -⟩
+  simp [isHolderSite, hsi, hd] at hh
+
+/-- The returned value's `&mut` leaves, in the caller's view: each pointee lifetime's own loan. -/
+theorem ret_W {stk L st1 m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hI : Inv env ext stk L st1 fr m)
+    (hsig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true)
+    (hw : ValW (⟨env, ext, L, st1, fr⟩ :: stk) m env fr ext av.set av.ty v)
+    (ht : transfer env.fn.sig.result av.ty = some pairs)
+    (hall : ∀ p ∈ pairs, ∀ L ∈ av.set p.2, retLoanOK env env.fn.sig p.1 L = true)
+    (hinv : retInvOK env env.fn.sig.result av pairs = true) :
+    ValW stk m env noFrame ext (initSets env.fn.sig) env.fn.sig.result v := by
+  have hmlen : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI.outer F hF).mem.la_len
+  have hdisj : ∀ b ∈ keepLa stk, b ∉ fr.la := fun b hb hf => nodup_append_disj hI.las hf hb
+  unfold transfer at ht
+  split at ht
+  case isFalse => cases ht
+  rename_i he
+  simp only [Option.some.injEq] at ht
+  subst ht
+  have hlt : ∀ (k : Nat) a, env.fn.sig.result.lts[k]? = some (.v a) → a < env.fn.sig.nlts := by
+    intro k a hk
+    have := hsig _ (List.mem_of_getElem? hk)
+    simpa [ltOK] using this
+  have hfwd : ∀ a, a < env.fn.sig.nlts → ∀ (S : LSet), Loan.sym a ∈ S →
+      WInc env noFrame ext (initSets env.fn.sig (.v a)) env fr ext S := by
+    intro a ha S hS
+    refine ⟨fun L hL k b pt hwt => ?_, fun L hL rp rd pos hp => ?_⟩
+    · simp only [initSets, ha, ite_true, List.mem_singleton] at hL
+      subst hL
+      exact ⟨_, hS, hwt.1, fun h => hdisj _ (hI.ground.aid_mem hmlen hwt.1) h, hwt.2.2⟩
+    · simp only [initSets, ha, ite_true, List.mem_singleton] at hL
+      subst hL
+      exact ⟨_, hS, hp.1, fun h => hdisj _ (hI.ground.pin_mem hmlen hp.1) h⟩
+  have back : ∀ (S : LSet) (dl : Lt), (∀ a, dl = .v a → a < env.fn.sig.nlts) →
+      (∀ L ∈ S, (∃ a, dl = .v a ∧ L = .sym a) ∨ ∃ n, L = .site n ∧ isHolderSite env (.site n) = true) →
+      WIncOn (fun pos => pos.aid ∉ fr.la) env fr ext S env noFrame ext (initSets env.fn.sig dl) := by
+    intro S dl hdl hS
+    refine ⟨fun L hL k a pt hwt => ?_, fun L hL rp rd pos hok hp => ?_⟩
+    · rcases hS L hL with ⟨b, rfl, rfl⟩ | ⟨n, rfl, hh⟩
+      · exact ⟨Loan.sym b, by simp [initSets, hdl b rfl], hwt.1, by simp [noFrame], hwt.2.2⟩
+      · exact absurd hwt (holder_noWit hh)
+    · rcases hS L hL with ⟨b, rfl, rfl⟩ | ⟨n, rfl, hh⟩
+      · exact ⟨Loan.sym b, by simp [initSets, hdl b rfl], hp.1, by simp [noFrame]⟩
+      · exact absurd (hp.aid_mem hI.mem.la_len) hok
+  refine ((hw.sub fun Z hZ => List.mem_cons_of_mem _ hZ).conv (fun pos => pos.aid ∉ fr.la) rfl he
+    (fun Z hZ z lt L hL rp rd pos hp h => hdisj _ (stk_pin_mem hI.sground hmlen hZ hp) h) ?_ ?_)
+  · intro k dl sl hk1 hk2 hk3
+    have hz : (env.fn.sig.result.lts.zip av.ty.lts)[k]? = some (dl, sl) :=
+      List.getElem?_zip_eq_some.mpr ⟨hk1, hk2⟩
+    have hallk := hall _ (List.mem_of_getElem? hz)
+    have hinvk := List.all_eq_true.mp hinv _ (List.mem_of_getElem?
+      (List.getElem?_zip_eq_some.mpr ⟨hz, hk3⟩ : (((env.fn.sig.result.lts.zip av.ty.lts).zip
+        (env.fn.sig.result.occ env.adts))[k]? = some ((dl, sl), (dl, true)))))
+    cases dl with
+    | static =>
+      refine ⟨⟨fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩,
+        back _ _ (fun a h => by cases h) fun L hL => ?_⟩
+      have := hallk L hL
+      cases L with
+      | sym i => simp [retLoanOK] at this
+      | site n => exact Or.inr ⟨n, rfl, this⟩
+    | v a =>
+      have ha := hlt k a hk1
+      simp only [Bool.and_eq_true, List.contains_iff_mem, List.all_eq_true, Bool.or_eq_true,
+        beq_iff_eq] at hinvk
+      refine ⟨hfwd a ha _ hinvk.1, back _ _ (fun b h => by cases h; exact ha) fun L hL => ?_⟩
+      rcases hinvk.2 L hL with rfl | hh
+      · exact Or.inl ⟨a, rfl, rfl⟩
+      · cases L with
+        | sym i => simp [isHolderSite] at hh
+        | site n => exact Or.inr ⟨n, rfl, hh⟩
+  · exact ⟨⟨fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩,
+      ⟨fun L hL => by simp [AV.set] at hL, fun L hL => by simp [AV.set] at hL⟩⟩
+
 theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
     (hsig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true)
     (hok : opOK env.adts env.locals env.N o = true) (hu : ∀ y ∈ o.uses, y ∈ L)
     (hret : checkReturn env st o = .ok ()) :
     Safe (Sem.evalOperand fr m o) fun r => RetPost env ext stk fr r.1 r.2 := by
-  obtain ⟨av, st1, pairs, he, ht, hall⟩ := checkReturn_ok hret
+  obtain ⟨av, st1, pairs, he, ht, hall, hinv⟩ := checkReturn_ok hret
   refine Safe.mono (evalOperand_sound hI hu (fun y hy => hy) hok he) ?_
-  rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -⟩
+  rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -, hvw⟩
   obtain ⟨f1, -, -, f4, -⟩ := freeAll_spec fr.la m1
   have hv' := ValOK_tokmap (m := m1) (m' := freeAll m1 fr.la) f1 (fun pos p h => (RefAt_freeAll _ h).1)
     (fun x _ r h ha => ⟨r, by rw [f4]; exact h, ha, rfl⟩) hv
   exact ⟨hI1.outer, hI1.mem.global, hI1.las, hI1.mem.la_lt,
     ret_value hI1.mem.la_len (fun pos p h => (RefAt_freeAll _ h).2) hsig hv' ht hall, hI1.tok, hmv.2.1, hI1.refs,
-    hun.freeAll fr.la, hI1.hinv⟩
+    hun.freeAll fr.la, hI1.hinv, hI1.w.tail, ret_W hI1 hsig hvw ht hall hinv⟩
 
 /-! Instantiation: the checker's side of a call. -/
 
@@ -341,6 +583,152 @@ theorem baseSet_sub_inst {sig : Sig} {cs} (hok : instOK sig cs = true) {a i : Na
     simp only [Bool.and_eq_true, List.all_eq_true, LSet.sub_iff] at ha'
     exact ha'.2 i hi L hL
   · exact mem_unionAll'.mpr ⟨_, List.mem_map.mpr ⟨i, hi, rfl⟩, hL⟩
+
+theorem occ_get {adts : List AdtDecl} {t : Ty} {k : Nat} {dl : Lt} {b : Bool}
+    (h : (t.occ adts)[k]? = some (dl, b)) : t.lts[k]? = some dl := by
+  cases t with
+  | leaf l =>
+    cases l with
+    | base bb => simp [Ty.occ] at h
+    | ref kk lt p =>
+      cases k with
+      | zero => simp [Ty.occ] at h; simp [Ty.lts, Leaf.lts, h.1]
+      | succ k =>
+        cases p with
+        | base bb => simp [Ty.occ] at h
+        | adt a as =>
+          simp only [Ty.occ, List.getElem?_cons_succ, getElem?_enumL_map] at h
+          split at h
+          · rename_i hk; simp only [Option.some.injEq, Prod.mk.injEq] at h
+            simp [Ty.lts, Leaf.lts, Pointee.lts, hk, h.1]
+          · cases h
+  | adt a as =>
+    simp only [Ty.occ, getElem?_enumL_map] at h
+    split at h
+    · rename_i hk; simp only [Option.some.injEq, Prod.mk.injEq] at h
+      simp [Ty.lts, hk, h.1]
+    · cases h
+
+theorem lts_length_of_erase {t u : Ty} (h : t.erase = u.erase) : t.lts.length = u.lts.length := by
+  cases t with
+  | leaf l =>
+    cases u with
+    | adt _ _ => simp [Ty.erase] at h
+    | leaf l' =>
+      cases l with
+      | base b => cases l' <;> simp [Ty.erase, Leaf.erase] at h ⊢; simp [Ty.lts, Leaf.lts]
+      | ref k lt p =>
+        cases l' with
+        | base b => simp [Ty.erase, Leaf.erase] at h
+        | ref k' lt' p' =>
+          simp only [Ty.erase, Leaf.erase, Ty.leaf.injEq, Leaf.ref.injEq] at h
+          simp only [Ty.lts, Leaf.lts, List.length_cons, Nat.add_right_cancel_iff]
+          cases p <;> cases p' <;> simp [Pointee.erase] at h <;> simp [Pointee.lts]
+          simpa using congrArg List.length h.2.2
+  | adt a as =>
+    cases u with
+    | leaf _ => simp [Ty.erase] at h
+    | adt a' as' =>
+      simp only [Ty.erase, Ty.adt.injEq] at h
+      simpa [Ty.lts] using congrArg List.length h.2
+
+/-- An argument's contribution at one position of its parameter's type, with that position's
+variance. -/
+theorem argContribs_mem_at {sig : Sig} {avs : List AV} {cs} (h : argContribs env.adts sig avs = some cs)
+    {i : Nat} (h1 : i < sig.params.length) (h2 : i < avs.length) {j : Nat} {dl sl : Lt} {inv : Bool}
+    (hd : sig.params[i].lts[j]? = some dl) (hs : avs[i].ty.lts[j]? = some sl)
+    (ho : (sig.params[i].occ env.adts)[j]? = some (dl, inv)) : (dl, avs[i].set sl, inv) ∈ cs := by
+  simp only [argContribs, Option.map_eq_some_iff] at h
+  obtain ⟨parts, hparts, rfl⟩ := h
+  have hmem : (sig.params[i], avs[i]) ∈ sig.params.zip avs := by
+    rw [List.mem_iff_getElem]; exact ⟨i, by simp; omega, by simp⟩
+  obtain ⟨y, hfy, hy⟩ := mapM_some_mem hparts _ hmem
+  simp only [Option.map_eq_some_iff, transfer] at hfy
+  obtain ⟨pairs, hp, rfl⟩ := hfy
+  split at hp
+  · simp only [Option.some.injEq] at hp
+    subst hp
+    refine List.mem_flatten.mpr ⟨_, hy, List.mem_map.mpr ⟨((dl, sl), (dl, inv)), ?_, rfl⟩⟩
+    exact List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨List.getElem?_zip_eq_some.mpr ⟨hd, hs⟩, ho⟩)
+  · cases hp
+
+theorem mem_upClosure_self (sig : Sig) (b : Nat) : b ∈ upClosure sig b := by
+  unfold upClosure
+  suffices h : ∀ (l : List Nat) (acc : List Nat), b ∈ acc → b ∈ l.foldl (fun acc _ =>
+      sig.outlives.foldl (fun acc (a, c) => if acc.contains c && !acc.contains a then acc ++ [a] else acc) acc) acc from
+    h _ _ (List.mem_singleton_self b)
+  intro l
+  induction l with
+  | nil => intro acc h; exact h
+  | cons x l ih =>
+    intro acc h
+    refine ih _ ?_
+    clear ih
+    generalize sig.outlives = os
+    induction os generalizing acc with
+    | nil => exact h
+    | cons p os ih2 =>
+      simp only [List.foldl_cons]
+      refine ih2 _ ?_
+      split
+      · exact List.mem_append_left _ h
+      · exact h
+
+/-- At an invariant contribution, the argument's set and the base set hold the same loans. -/
+theorem inv_baseSet {sig : Sig} {cs} (hok : instOK sig cs = true) {j : Nat} {s : LSet}
+    (hc : (.v j, s, true) ∈ cs) (hj : j < sig.nlts) : ∀ L, L ∈ s ↔ L ∈ baseSet cs j := by
+  intro L
+  refine ⟨contrib_sub_baseSet hok hc hj L, fun hL => ?_⟩
+  simp only [instOK, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hok
+  have hj' := hok.2 j hj
+  have hs := mem_invSets hc
+  unfold baseSet at hL
+  split at hL
+  · rename_i s0 rest hinv
+    rw [hinv] at hj' hs
+    simp only [Bool.and_eq_true, List.all_eq_true] at hj'
+    rcases List.mem_cons.mp hs with rfl | hs
+    · exact hL
+    · exact (LSet.eqv_iff.mp (hj'.1.1 s hs)).2 L hL
+  · rename_i hinv; rw [hinv] at hs; cases hs
+
+/-- A lifetime with an invariant contribution is instantiated with its base set. -/
+theorem inst_eq_base {sig : Sig} {cs} {a : Nat} {s : LSet} (hc : (.v a, s, true) ∈ cs) (ha : a < sig.nlts) :
+    (instOf sig cs).getD a [] = baseSet cs a := by
+  have hs := mem_invSets hc
+  simp only [instOf, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range ha,
+    Option.map_some, Option.getD_some]
+  unfold baseSet
+  split
+  · rfl
+  · rename_i hinv; rw [hinv] at hs; cases hs
+
+/-- A lifetime behind `&mut` in the result has an invariant contribution, by `sigOK`. -/
+theorem sigOK_result {adts : List AdtDecl} {sig : Sig} (h : sigOK adts sig = true) :
+    tyOK adts sig.nlts sig.result = true := by
+  simp only [sigOK, Bool.and_eq_true] at h; exact h.1.2
+
+theorem result_inv_contrib {P : Program} {fd : FnDecl} {avs : List AV} {cs}
+    (hsig : sigOK P.adts fd.sig = true) (henvP : env.adts = P.adts) (hl : avs.length = fd.sig.params.length)
+    (hcs : argContribs env.adts fd.sig avs = some cs) {a : Nat} (ha : a < fd.sig.nlts)
+    (hinv : fd.sig.result.slotInv P.adts a = true) : ∃ s, (.v a, s, true) ∈ cs := by
+  simp only [sigOK, Bool.and_eq_true, List.all_eq_true, List.mem_range, Bool.or_eq_true, Bool.not_eq_true',
+    List.any_eq_true] at hsig
+  rcases hsig.2 a ha with h | ⟨p, hp, hpi⟩
+  · rw [hinv] at h; cases h
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hp
+  simp only [Ty.slotInv, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hpi
+  obtain ⟨⟨lt, iv⟩, hmem, hiv, rfl⟩ := hpi
+  simp only at hiv; subst hiv
+  obtain ⟨k, hk, hke⟩ := List.getElem_of_mem hmem
+  have hia : i < avs.length := by omega
+  obtain ⟨he, -⟩ := argContribs_mem hcs hi hia
+  have hke' : (fd.sig.params[i].occ P.adts)[k]? = some (.v a, true) := by
+    rw [List.getElem?_eq_getElem hk, hke]
+  have hd := occ_get hke'
+  have hk1 : k < fd.sig.params[i].lts.length := by rw [← occ_length P.adts]; exact hk
+  have hk2 : k < avs[i].ty.lts.length := by rw [← lts_length_of_erase he]; exact hk1
+  exact ⟨_, argContribs_mem_at hcs hi hia hd (List.getElem?_eq_getElem hk2) (by rw [henvP]; exact hke')⟩
 
 /-! Calls: the semantics' side. -/
 
@@ -644,12 +1032,6 @@ theorem RefAt_allocLocals {vals : List Val} {m : Mem} {pos p} (h : RefAt (allocL
 /-- The callee's view of its signature, before it has storage. -/
 def sigEnv (P : Program) (fd : FnDecl) : Env := { adts := P.adts, fns := P.fns, fn := fd, sites := [] }
 
-def noFrame : Frame := { fn := 0, la := [] }
-
-/-- The loan sets of the parameters at entry: lifetime parameter `j` holds the loan `j`. -/
-def initSets (sig : Sig) : Lt → LSet
-  | .v j => if j < sig.nlts then [.sym j] else []
-  | .static => []
 
 /-- What a call needs: the suspended frames' invariants, symbolic loans that stand for their
 sites, and arguments of the parameter types. -/
@@ -672,6 +1054,11 @@ structure CallPre (P : Program) (fd : FnDecl) (stk : List SFrame) (ext : Ext) (m
   arguments or a suspended frame was taken through one of them. -/
   unp : Unpinned (sigEnv P fd) stk noFrame [] [] m vs
   hinv : HeapInv m
+  /-- The suspended frames' locals, and each argument's `&mut` leaves to them, at each
+  pointee lifetime's own loan. -/
+  w : InvW stk m
+  vw : ∀ i (h1 : i < vs.length) (h2 : i < fd.sig.params.length),
+    ValW stk m (sigEnv P fd) noFrame ext (initSets fd.sig) fd.sig.params[i] vs[i]
 
 /-- What a call gives back: the suspended frames' invariants, and a result that borrows only
 what the parameters allowed. -/
@@ -679,7 +1066,8 @@ def CallPost (P : Program) (fd : FnDecl) (stk : List SFrame) (ext : Ext) (m : Me
   (∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m) ∧ GMem m ∧ (∀ b ∈ keepLa stk, b < m.nextA) ∧
     ValOK (sigEnv P fd) noFrame ext m (retSets fd.sig) fd.sig.result v ∧
     TokInv (keepLa stk) m ∧ Flight (keepLa stk) m v.toks ∧ RefInv m ∧
-    Unpinned (sigEnv P fd) stk noFrame [] [] m [v] ∧ HeapInv m
+    Unpinned (sigEnv P fd) stk noFrame [] [] m [v] ∧ HeapInv m ∧ InvW stk m ∧
+    ValW stk m (sigEnv P fd) noFrame ext (initSets fd.sig) fd.sig.result v
 
 theorem paramsOK_get {fd : FnDecl} (h : paramsOK fd = true) {i : Nat} (hi : i < fd.sig.params.length) :
     ∃ loc, fd.locals[i]? = some loc ∧ loc.ty = fd.sig.params[i] ∧ loc.nslots = fd.sig.nlts := by
@@ -846,7 +1234,89 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
     · rw [h3] at h1 h3'
       exact ⟨hcl _ (hG.aid_lt q rq h3'), Or.inl (hcl _ (hG.aid_lt d rd h1))⟩
   refine Inv.mk ⟨hM, ⟨?_, ?_⟩, ?_⟩ (outer_frozen hpre.outer hpre.sground hz hpre.unp.outer hM.global) ?_ hpre.ground
-    hpre.sground (fun F hF => (hpre.adts F hF).trans rfl) htok hrefs hhi
+    hpre.sground (fun F hF => (hpre.adts F hF).trans rfl) htok hrefs hhi ?w
+  case w =>
+    have hcl : ∀ b : Addr, b.aid < m.nextA → cellAt (allocLocals m vals).1 b = cellAt m b := fun b hb => by
+      simp only [cellAt, h6 _ (Or.inl hb)]
+    have hnew : ∀ z (hz : z < ((allocLocals m vals).2).length),
+        m.nextA ≤ (({ fn := f, la := (allocLocals m vals).2 } : Frame).addr z none).aid := fun z hz => by
+      rw [addr_aid hz]; exact hfresh _ (List.getElem_mem hz)
+    have hre : ∀ {e : Env} {fr' : Frame} {x : Ext} {S : Lt → LSet} {ty : Ty} {w : Val},
+        ValW stk m e fr' x S ty w →
+        ValW (⟨mkEnv P fd body, ext, L, initialState fd, { fn := f, la := (allocLocals m vals).2 }⟩ :: stk)
+          (allocLocals m vals).1 e fr' x S ty w := by
+      intro e fr' x S ty w h
+      refine h.reframe (Ex := fun a => m.nextA ≤ a.aid) (fun Z' hZ' z hz _ _ hex => ?_) fun l _ r' h1 _ => ?_
+      · rcases List.mem_cons.mp hZ' with rfl | hZ'
+        · exact absurd (hnew z hz) hex
+        · exact ⟨Z', hZ', rfl, rfl, rfl, ‹_›, ‹_›, rfl⟩
+      · rw [h3] at h1
+        exact ⟨Nat.not_le.mpr (hG.aid_lt l r' h1), r', h1, ‹_›, rfl⟩
+    have hsym : ∀ (S : LSet), (∀ L ∈ S, ∃ i, L = .sym i) →
+        WInc (sigEnv P fd) noFrame ext S (mkEnv P fd body) { fn := f, la := (allocLocals m vals).2 } ext S ∧
+        WInc (mkEnv P fd body) { fn := f, la := (allocLocals m vals).2 } ext S (sigEnv P fd) noFrame ext S := by
+      intro S hS
+      refine ⟨⟨fun L hL k a pt hw => ⟨L, hL, ?_⟩, fun L hL rp rd pos hp => ⟨L, hL, ?_⟩⟩,
+        ⟨fun L hL k a pt hw => ⟨L, hL, ?_⟩, fun L hL rp rd pos hp => ⟨L, hL, ?_⟩⟩⟩
+      all_goals obtain ⟨i, rfl⟩ := hS L hL
+      · refine ⟨hw.1, fun hin => ?_, hw.2.2⟩
+        have := ground_lt hpre.ground hmlen hpre.lt hw.1
+        have := hfresh _ hin; omega
+      · refine ⟨hp.1, fun hin => ?_⟩
+        have := hpre.lt _ (hpre.ground.pin_mem hmlen hp.1)
+        have := hfresh _ hin; omega
+      · exact ⟨hw.1, by simp [noFrame], hw.2.2⟩
+      · exact ⟨hp.1, by simp [noFrame]⟩
+    intro H hH x hx hxl hxi v hv
+    rcases List.mem_cons.mp hH with rfl | hH
+    · dsimp only at hx hxl hxi hv ⊢
+      rw [hN] at hx
+      simp only [getH, initialState, List.getD_eq_getElem?_getD, getElem?_enumL_map, hx, dite_true,
+        Option.getD_some] at hxi
+      split at hxi
+      · rename_i hxp
+        obtain ⟨loc, hloc, hty, hns⟩ := paramsOK_get hpar hxp
+        have hxv : x < vs.length := by rw [hpre.len]; exact hxp
+        have hval : vals[x]'(by omega) = vs[x] := by
+          simp [← hvals, List.getElem_append_left hxv]
+        have hcv : cellAt (allocLocals m vals).1 (({ fn := f, la := (allocLocals m vals).2 } : Frame).addr x none) =
+            some vs[x] := by
+          have hal := h5 x (by omega)
+          rw [hval] at hal
+          have haddr : ({ fn := f, la := (allocLocals m vals).2 } : Frame).addr x none =
+              { aid := m.nextA + x, idx := 0, fld := none } := by
+            simp only [Frame.addr, List.getD_eq_getElem?_getD]
+            rw [List.getElem?_eq_getElem (by rw [h1]; simp; omega), hla x hx]; rfl
+          rw [haddr]; exact cellAt_one_none hal
+        rw [hcv] at hv; cases hv
+        have hloc' : (mkEnv P fd body).local x = loc := by
+          simp [Borrowck.Env.local, mkEnv, List.getD_eq_getElem?_getD, hloc]
+        have hset : ∀ lt, (getH (initialState fd) x).set lt = initSets fd.sig lt := by
+          have hloc2 : fd.locals[x] = loc := by
+            rw [List.getElem?_eq_getElem hx] at hloc; cases hloc; rfl
+          intro lt
+          cases lt with
+          | static => rfl
+          | v j =>
+            simp only [getH, initialState, List.getD_eq_getElem?_getD, getElem?_enumL_map, hx, dite_true,
+              Option.getD_some, hxp, ite_true, Holder.set, hloc2, hns, initSets]
+            by_cases hj : j < fd.sig.nlts
+            · simp [hj, List.getElem?_range hj]
+            · simp [hj]
+        have hfun : (getH (initialState fd) x).set = initSets fd.sig := funext hset
+        rw [hfun, hloc', hty]
+        refine ValW.conv (env := sigEnv P fd) (e2 := mkEnv P fd body) (fun _ => True) rfl rfl
+          (fun _ _ _ _ _ _ _ _ _ _ => trivial) (fun k dl sl hk1 hk2 _ => ?_) ?_ (hre (hpre.vw x hxv hxp))
+        · rw [hk1] at hk2; cases hk2
+          have := hsym _ (mem_initSets (sig := fd.sig) (lt := dl))
+          exact ⟨this.2, this.1.on _⟩
+        · have := hsym _ (mem_initSets (sig := fd.sig) (lt := .static))
+          exact ⟨this.2, this.1.on _⟩
+      · cases hxi
+    · have hmlen' := hmlen H hH
+      have hxl' : x < H.fr.la.length := by rw [hmlen']; exact hx
+      rw [hcl _ (by rw [addr_aid hxl']; exact (hpre.outer H hH).mem.la_lt x hxl')] at hv
+      exact hre (hpre.w H hH x hx hxl hxi v hv)
   · simp [initialState, enumL, hN]
   · intro x hx
     rw [hN] at hx
@@ -933,8 +1403,6 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
 
 /-! Leaving the callee. -/
 
-theorem keepLa_cons (F : SFrame) (stk : List SFrame) : keepLa (F :: stk) = F.fr.la ++ keepLa stk := by
-  simp [keepLa]
 
 theorem exit_common {stk : List SFrame} {fr2 : Frame} {m2 : Mem}
     (hout : ∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m2) (hG : GMem m2) (hlas : (allLa fr2 stk).Nodup) :
@@ -956,9 +1424,21 @@ theorem exit_common {stk : List SFrame} {fr2 : Frame} {m2 : Mem}
 theorem exit_ret {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} {ext : Ext} {fr2 : Frame}
     {m2 : Mem} {v : Val} (hR : RetPost (mkEnv P fd body) ext stk fr2 m2 v) :
     CallPost P fd stk ext (freeAll m2 fr2.la) v := by
-  obtain ⟨hout, hG, hlas, -, hv, htok, hfl, hrefs, hun, hhi⟩ := hR
+  obtain ⟨hout, hG, hlas, -, hv, htok, hfl, hrefs, hun, hhi, hw, hvw⟩ := hR
   obtain ⟨c1, c2, c3⟩ := exit_common hout hG hlas
-  refine ⟨c1, c2, c3, ?_, htok.freeAll hlas, hfl.freeAll hlas, hrefs.freeAll, hun.reframe, hhi.freeAll _⟩
+  obtain ⟨f1, -⟩ := freeAll_spec fr2.la m2
+  have hact : ActLE (freeAll m2 fr2.la) m2 := by rw [ActLE, f1]; exact ActLE.refl m2
+  refine ⟨c1, c2, c3, ?_, htok.freeAll hlas, hfl.freeAll hlas, hrefs.freeAll, hun.reframe, hhi.freeAll _,
+    hw.step (FramesLE.refl _) hact fun _ _ _ _ _ _ => cellAt_freeAll _ _ _, ?vw⟩
+  case vw =>
+    have hs : ∀ {lt : Lt}, WInc (sigEnv P fd) noFrame ext (initSets fd.sig lt) (mkEnv P fd body) noFrame ext
+        (initSets fd.sig lt) ∧ WIncOn (fun _ => True) (mkEnv P fd body) noFrame ext (initSets fd.sig lt)
+        (sigEnv P fd) noFrame ext (initSets fd.sig lt) :=
+      ⟨WInc.syms mem_initSets rfl, WInc.on _ (WInc.syms (env := mkEnv P fd body) (e2 := sigEnv P fd) mem_initSets rfl)⟩
+    refine ValW.conv (env := mkEnv P fd body) (e2 := sigEnv P fd) (fun _ => True) rfl rfl
+      (fun _ _ _ _ _ _ _ _ _ _ => trivial) (fun k dl sl hk1 hk2 _ => ?_) hs ?_
+    · rw [hk1] at hk2; cases hk2; exact hs
+    · exact hvw.step (FramesLE.refl _) hact
   refine ValOK_rewit (env := mkEnv P fd body) (by rfl) ?_ ?_ hv
   rotate_right
   · intro lt L rp rd pos q hL hr hpw
@@ -985,8 +1465,20 @@ theorem exit_normal {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame
     (hres : fd.sig.result.erase = tInt) :
     CallPost P fd stk ext (freeAll m2 fr2.la) (.lf (.int 0)) := by
   obtain ⟨c1, c2, c3⟩ := exit_common hI.outer hI.mem.global hI.las
+  obtain ⟨f1, -⟩ := freeAll_spec fr2.la m2
+  have hact : ActLE (freeAll m2 fr2.la) m2 := by rw [ActLE, f1]; exact ActLE.refl m2
   refine ⟨c1, c2, c3, ?_, hI.tok.freeAll hI.las, Flight.nil, hI.refs.freeAll,
-    Unpinned.nil (by simp [mutLoans, Val.loans]), hI.hinv.freeAll _⟩
+    Unpinned.nil (by simp [mutLoans, Val.loans]), hI.hinv.freeAll _,
+    hI.w.tail.step (FramesLE.refl _) hact fun _ _ _ _ _ _ => cellAt_freeAll _ _ _, ?vw⟩
+  case vw =>
+    refine ValW.of_none fun pt a l h => ?_
+    cases ht : fd.sig.result with
+    | adt a as => rw [ht] at hres; simp [Ty.erase, tInt] at hres
+    | leaf l =>
+      rw [ht] at h hres
+      cases l with
+      | ref k l p => simp [Ty.erase, Leaf.erase, tInt] at hres
+      | base b => exact h
   cases ht : fd.sig.result with
   | adt a as => rw [ht] at hres; simp [Ty.erase, tInt] at hres
   | leaf l =>
@@ -1012,7 +1504,8 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     (hsig : sigOK P.adts fd.sig = true) (hl : avs.length = fd.sig.params.length)
     (hcs : argContribs env.adts fd.sig avs = some cs) (hok : instOK fd.sig cs = true)
     (hvs : All2 (fun (av : AV) v => ValOK env fr ext m1 av.set av.ty v) avs vs)
-    (hfl : Flight (allLa fr stk) m1 (vs.flatMap Val.toks)) (hU : Unpinned env stk fr L st1 m1 vs) :
+    (hfl : Flight (allLa fr stk) m1 (vs.flatMap Val.toks)) (hU : Unpinned env stk fr L st1 m1 vs)
+    (hvw : All2 (fun (av : AV) v => ValW (⟨env, ext, L, st1, fr⟩ :: stk) m1 env fr ext av.set av.ty v) avs vs) :
     CallPre P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext cs) m1 vs := by
   obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
   simp only [sigOK, Bool.and_eq_true, List.all_eq_true] at hsig
@@ -1022,7 +1515,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     ⟨hU.nodup, hU.free, hU.self, fun p _ l ⟨x, hx, _⟩ => by simp at hx, fun F hF p hp => by
       rcases List.mem_cons.mp hF with rfl | hF
       · exact hU.held p hp
-      · exact hU.outer F hF p hp, hU.heap⟩, hI.hinv⟩
+      · exact hU.outer F hF p hp, hU.heap⟩, hI.hinv, hI.w, ?_⟩
   · intro F hF
     rcases List.mem_cons.mp hF with rfl | hF
     · exact hI.toFInv
@@ -1046,7 +1539,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     have hia : i < avs.length := by omega
     have hv := hvall i hia
     obtain ⟨he, hmem⟩ := argContribs_mem hcs h2 hia
-    have hlts := tyOK_lts (hsig.1 _ (List.getElem_mem h2))
+    have hlts := tyOK_lts (hsig.1.1 _ (List.getElem_mem h2))
     let Sb : Lt → LSet := fun lt => match lt with
       | .v j => if j < fd.sig.nlts then baseSet cs j else []
       | .static => []
@@ -1083,20 +1576,90 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
         have := Wit.ptOK hw
         rw [henvP] at this; exact this
       · cases hL
+  · intro i h1 h2
+    have hia : i < avs.length := by omega
+    have hw := (All2_iff.mp hvw).2 i hia
+    obtain ⟨he, -⟩ := argContribs_mem hcs h2 hia
+    have hlts := tyOK_lts (hsig.1.1 _ (List.getElem_mem h2))
+    refine ValW.conv (env := env) (e2 := sigEnv P fd) (fun _ => True) henvP.symm he
+      (fun _ _ _ _ _ _ _ _ _ _ => trivial) ?_ ?_ hw
+    · intro k dl sl hk1 hk2 hk3
+      have hc := argContribs_mem_at hcs h2 hia hk1 hk2 (by rw [henvP]; exact hk3)
+      cases dl with
+      | static =>
+        rw [contrib_static hok hc]
+        exact ⟨⟨fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩,
+          fun L hL => by simp at hL, fun L hL => by simp at hL⟩
+      | v j =>
+        have hj := hlts _ (List.mem_of_getElem? hk1)
+        simp only [ltOK, decide_eq_true_eq] at hj
+        have hiff := inv_baseSet hok hc hj
+        refine ⟨⟨fun L hL k a pt hw => ?_, fun L hL rp rd pos hp => ?_⟩, fun L hL k a pt hw => ?_,
+          fun L hL rp rd pos _ hp => ?_⟩
+        · simp only [initSets, hj, ite_true, List.mem_singleton] at hL; subst hL
+          obtain ⟨⟨L', hL', hw'⟩, -, -⟩ := hw
+          exact ⟨L', (hiff L').mpr hL', hw'⟩
+        · simp only [initSets, hj, ite_true, List.mem_singleton] at hL; subst hL
+          obtain ⟨⟨L', hL', hp'⟩, -⟩ := hp
+          exact ⟨L', (hiff L').mpr hL', hp'⟩
+        · refine ⟨Loan.sym j, by simp [initSets, hj], ⟨⟨L, (hiff L).mp hL, hw⟩, by simp [noFrame], ?_⟩⟩
+          have := Wit.ptOK hw; rw [henvP] at this; exact this
+        · exact ⟨Loan.sym j, by simp [initSets, hj], ⟨L, (hiff L).mp hL, hp⟩, by simp [noFrame]⟩
+    · exact ⟨⟨fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩,
+        fun L hL => by simp [AV.set] at hL, fun L hL => by simp [AV.set] at hL⟩
 
 theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr m1)
-    (henvP : env.adts = P.adts) {fd : FnDecl} {cs} {v : Val}
-    (hok : instOK fd.sig cs = true)
+    (henvP : env.adts = P.adts) {fd : FnDecl} {avs : List AV} {cs} {v : Val}
+    (hsig : sigOK P.adts fd.sig = true) (hl : avs.length = fd.sig.params.length)
+    (hcs : argContribs env.adts fd.sig avs = some cs) (hok : instOK fd.sig cs = true)
     (hpost : CallPost P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext cs) m3 v) :
     Inv env ext stk L st1 fr m3 ∧
       ValOK env fr ext m3 ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set
-        fd.sig.result v ∧ Flight (allLa fr stk) m3 v.toks ∧ Unpinned env stk fr L st1 m3 [v] := by
-  obtain ⟨hout, -, -, hv, htok, hfl, hrefs, hun, hhi⟩ := hpost
+        fd.sig.result v ∧ Flight (allLa fr stk) m3 v.toks ∧ Unpinned env stk fr L st1 m3 [v] ∧
+      ValW (⟨env, ext, L, st1, fr⟩ :: stk) m3 env fr ext ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set
+        fd.sig.result v := by
+  obtain ⟨hout, -, -, hv, htok, hfl, hrefs, hun, hhi, hw, hvw⟩ := hpost
   rw [keepLa_cons] at htok hfl
   refine ⟨Inv.mk (hout _ List.mem_cons_self) (fun F hF => hout F (List.mem_cons_of_mem _ hF)) hI.las
-    hI.ground hI.sground hI.adts htok hrefs hhi, ?_, hfl,
+    hI.ground hI.sground hI.adts htok hrefs hhi hw, ?_, hfl,
     ⟨hun.nodup, hun.free, hun.self, fun p hp => hun.outer _ List.mem_cons_self p hp,
-      fun F hF p hp => hun.outer F (List.mem_cons_of_mem _ hF) p hp, hun.heap⟩⟩
+      fun F hF p hp => hun.outer F (List.mem_cons_of_mem _ hF) p hp, hun.heap⟩, ?vw⟩
+  case vw =>
+    have hlts := tyOK_lts (sigOK_result hsig)
+    refine ValW.conv (env := sigEnv P fd) (e2 := env) (fun _ => True) henvP rfl
+      (fun _ _ _ _ _ _ _ _ _ _ => trivial) ?_ ?_ hvw
+    · intro k dl sl hk1 hk2 hk3
+      rw [hk1] at hk2; cases hk2
+      cases dl with
+      | static =>
+        exact ⟨⟨fun L hL => by simp [AV.set] at hL, fun L hL => by simp [AV.set] at hL⟩,
+          fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩
+      | v a =>
+        have ha := hlts _ (List.mem_of_getElem? hk1)
+        simp only [ltOK, decide_eq_true_eq] at ha
+        have hinv : fd.sig.result.slotInv P.adts a = true := by
+          rw [← henvP]
+          exact List.any_eq_true.mpr ⟨_, List.mem_of_getElem? hk3, by simp⟩
+        obtain ⟨s, hc⟩ := result_inv_contrib hsig henvP hl hcs ha hinv
+        have heq := inst_eq_base hc ha
+        have hset : ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set (.v a) =
+            (instOf fd.sig cs).getD a [] := rfl
+        rw [hset]
+        refine ⟨⟨fun L hL k b pt hw => ?_, fun L hL rp rd pos hp => ?_⟩, fun L hL k b pt hw => ?_,
+          fun L hL rp rd pos _ hp => ?_⟩
+        · rw [heq] at hL
+          refine ⟨Loan.sym a, by simp [initSets, ha], ⟨⟨L, hL, hw⟩, by simp [noFrame], ?_⟩⟩
+          have := Wit.ptOK hw; rw [henvP] at this; exact this
+        · rw [heq] at hL
+          exact ⟨Loan.sym a, by simp [initSets, ha], ⟨L, hL, hp⟩, by simp [noFrame]⟩
+        · simp only [initSets, ha, ite_true, List.mem_singleton] at hL; subst hL
+          obtain ⟨⟨L', hL', hw'⟩, -, -⟩ := hw
+          exact ⟨L', baseSet_sub_inst hok ha (mem_upClosure_self _ a) L' hL', hw'⟩
+        · simp only [initSets, ha, ite_true, List.mem_singleton] at hL; subst hL
+          obtain ⟨⟨L', hL', hp'⟩, -⟩ := hp
+          exact ⟨L', baseSet_sub_inst hok ha (mem_upClosure_self _ a) L' hL', hp'⟩
+    · exact ⟨⟨fun L hL => by simp [AV.set] at hL, fun L hL => by simp [AV.set] at hL⟩,
+        fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩
   refine ValOK_rewit (env := sigEnv P fd) henvP.symm ?_ ?_ hv
   rotate_right
   · intro lt L rp rd pos q hL hr hpw

@@ -259,5 +259,6 @@ theorem Inv.heapop {env ext stk L st fr m vs} (hI : Inv env ext stk L st fr m)
     h0 hv0 hw ha hc htr hk
   exact hI.lift hF hzo (fun F hF p (hpm : p = l0 ∧ r0.kind = .mut) => hpm.1 ▸ hU.outer F hF l0 (hmut hpm.2))
     (hI.tok.congr rfl rfl rfl rfl) (RefInv.revoke (RefInv.revoke hI.refs)) (hI.hinv.deact rfl rfl hd)
+    (hI.w.step (FramesLE.refl _) (ActLE.of_deact hd) fun _ _ _ _ _ _ => rfl)
 
 end Borrowck.Proof

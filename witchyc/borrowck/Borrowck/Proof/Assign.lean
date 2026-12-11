@@ -180,6 +180,23 @@ theorem OpMore.cons {stk live st st2 st3 m m1 m2 v1 vs}
         hc.keep hm (hk1.1 W hW l hc) fun _ _ _ p _ _ hmp pos hr => hk1.2.1 pos p hmp hr
       exact (M2.pins p hp W l (fun n hn => (hW n hn).same hsame) hc1).undeact M1.deact
 
+theorem evalOperand_init {st live o av st1} (h : Borrowck.evalOperand env st live o = .ok (av, st1)) :
+    ∀ y, (getH st1 y).init = .yes → (getH st y).init = .yes := by
+  cases o with
+  | const n => obtain ⟨-, rfl⟩ := evalOperand_const h; exact fun _ h => h
+  | copy p => obtain ⟨-, -, -, -, -, -, rfl⟩ := evalOperand_copy h; exact fun _ h => h
+  | move x =>
+    obtain ⟨-, -, -, rfl⟩ := evalOperand_move h
+    intro y hy
+    by_cases hyx : y = x
+    · subst hyx
+      by_cases hxs : y < st.length
+      · rw [getH_setH_same hxs] at hy; cases hy
+      · rw [show setH st y { getH st y with init := .no } = st from
+          List.set_eq_of_length_le (Nat.le_of_not_lt hxs)] at hy
+        exact hy
+    · rwa [getH_setH_other hyx] at hy
+
 theorem evalOperands_sound {stk live} :
     ∀ {os : List Operand} {L st avs st1 m}, Inv env ext stk L st fr m → (∀ y ∈ live, y ∈ L) →
     (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.adts env.locals env.N o = true) →
@@ -190,26 +207,30 @@ theorem evalOperands_sound {stk live} :
       (∀ av ∈ avs, SitesIn av.set (Covd st live)) ∧ SameSlots st st1 ∧
       KeepFor env fr ext (Covd st live) m r.1 ∧ r.1.toks = m.toks ∧
       TokMove (allLa fr stk) m r.1 (r.2.flatMap Val.toks) ∧ Unpinned env stk fr live st1 r.1 r.2 ∧
-      OpMore env ext stk fr st live m st1 r.1 r.2
+      OpMore env ext stk fr st live m st1 r.1 r.2 ∧
+      (∀ y, (getH st1 y).init = .yes → (getH st y).init = .yes) ∧
+      All2 (fun (av : AV) v => ValW (⟨env, ext, live, st1, fr⟩ :: stk) r.1 env fr ext av.set av.ty v) avs r.2
   | [], L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands, ex_pure_ok, Prod.mk.injEq] at hc
     obtain ⟨rfl, rfl⟩ := hc
     exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil,
       Unpinned.nil (by simp [mutLoans]), OpMore.none (Deact.refl _) (by simp) (fun _ h => h)
-        (fun _ _ _ h => h)⟩
+        (fun _ _ _ h => h), fun _ h => h, .nil⟩
   | o :: os, L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands] at hc
     exsimp at hc
     obtain ⟨⟨av, st2⟩, h1, ⟨avs', st3⟩, h2, rfl, rfl⟩ := hc
     simp only [Sem.evalOperands]
     refine Safe.bind (evalOperand_sound hI hl (hu o (by simp)) (hok o (by simp)) h1) ?_
-    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1, hun1, hmo1⟩
+    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1, hun1, hmo1, hw1⟩
     refine Safe.bind (evalOperands_sound hI1 (fun y hy => hy) (fun o' ho' => hu o' (by simp [ho']))
       (fun o' ho' => hok o' (by simp [ho'])) h2) ?_
-    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2, hun2, hmo2⟩
+    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2, hun2, hmo2, hin2, hws⟩
     refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2,
       hk1.trans hI.mem.loans (hk2.weaken fun n h => h.same hsame1), ht2.trans ht1, ?_,
-      hun1.cons hun2 hmo2 hk2.2.1 (fun l hl => ?_), hmo1.cons hmo2 hI.mem.loans hk1 hsame1⟩
+      hun1.cons hun2 hmo2 hk2.2.1 (fun l hl => ?_), hmo1.cons hmo2 hI.mem.loans hk1 hsame1,
+      fun y hy => evalOperand_init h1 y (hin2 y hy),
+      .cons (hw1.step (FramesLE.cons (fun _ h => h) hsame2 hin2) (ActLE.of_deact hmo2.deact)) hws⟩
     · exact ValOK_keep hI1.mem.loans hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1 (TokKeep.of_eq ht2)
     · intro av' hav'
       rcases List.mem_cons.mp hav' with rfl | hav'

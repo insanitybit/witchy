@@ -55,6 +55,50 @@ theorem SubAt.deref {adts : List AdtDecl} {a' a : Addr} {pt' pt0 : Pointee} (hs 
         exact Or.inr ⟨hfa, j, _, rfl, field_base_erase he.symm hf, rfl⟩
       · simp at hfa
 
+/-- A `&mut` holder's whole value holds the reference as a `&mut` leaf, whose pointee's lifetimes are slots. -/
+theorem holder_mutAt {m : Mem} {x : Nat} {pf : Option Nat} {l pt} {M S} {v : Val} {a l0}
+    (henv : EnvOK env) (hx : x < env.N)
+    (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
+    (hv : ValOK env fr ext M S (env.local x).ty v)
+    (hty : (pf = none ∧ (env.local x).ty = .leaf (.ref .mut l pt)) ∨
+      (∃ i, pf = some i ∧ (env.local x).ty.field env.adts i = some (.ref .mut l pt)))
+    (hc : cellAt m (fr.addr x pf) = some (.lf (.ref a l0))) :
+    MutAt env.adts (env.local x).ty v pt a l0 ∧ ∀ lt ∈ pt.lts, ltOK (env.local x).nslots lt = true := by
+  have htok := henv x hx
+  rcases hty with ⟨rfl, hty⟩ | ⟨i, rfl, hf⟩
+  · rw [cellAt_local hal, Option.some.injEq] at hc
+    subst hc
+    rw [hty] at htok ⊢
+    refine ⟨⟨rfl, rfl⟩, fun lt hlt => tyOK_lts htok lt (by simp [Ty.lts, Leaf.lts, hlt])⟩
+  · cases hlt : (env.local x).ty with
+    | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
+    | adt b args =>
+      rw [hlt] at hf hv htok
+      simp only [tyOK, Bool.and_eq_true, List.all_eq_true] at htok
+      obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
+      obtain ⟨tag, fs, d', vr', h1, h2, h3, h4, h5⟩ := hv
+      rw [hd] at h1; cases h1
+      rw [hvr] at h2
+      have htag : tag = 0 := by
+        cases tag with
+        | zero => rfl
+        | succ n => simp at h2
+      subst htag
+      simp at h2; subst h2; subst h3
+      obtain ⟨hi, hgi⟩ := List.getElem?_eq_some_iff.mp hg
+      have hif : i < fs.length := h4 ▸ hi
+      rw [cellAt_local_fld hal hif, Option.some.injEq, Val.lf.injEq] at hc
+      have hlts := fieldTy_lts (adtOK_field htok.2 hd (by simp [hvr]) (List.mem_of_getElem? hg)) htok.1
+      rw [← hfg] at hlts
+      cases g with
+      | base bb => simp [Leaf.subst] at hfg
+      | ref k' lt' p' =>
+        simp only [Leaf.subst, Leaf.ref.injEq] at hfg
+        obtain ⟨rfl, -, rfl⟩ := hfg
+        refine ⟨⟨0, fs, d, vr, i, lt', p', hd, by simp [hvr], rfl, hg, rfl, by simp [hif, hc]⟩, ?_⟩
+        intro lt hlt
+        exact hlts lt (by simp [Ty.lts, Leaf.lts, Leaf.subst, hlt])
+
 theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK env)
     (hsite : env.site site = some { place := p, kind := k })
     (hI : Inv env ext stk (lunion (lerase after x) [p.root]) st fr m) (hx : x < env.N) (hp : p.root < env.N)
@@ -180,6 +224,7 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
             simp only [Option.some.injEq] at hq; subst hq; exact ⟨newLoan_lt hm2.loans_fresh h0', r0, h0', hwi0⟩) h)
         (hI2.hinv.newLoan hm2.loans hm2.loans_fresh fun q rq hq hrq => by
           simp only [Option.some.injEq] at hq; subst hq; rw [h0'] at hrq; cases hrq; exact hwi0)
+        (InvW.newLoan hI2)
     have hl2lt : l0 < M2.nextL := newLoan_lt hm2.loans_fresh h0'
     have hnew : (Sem.newLoan M2 k t (some l0)).1.loans M2.nextL =
         some { kind := k, addr := t, parent := some l0, active := true } := by
@@ -225,8 +270,69 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
           (by rw [chainOf_newLoan hm2.loans hm2.loans_fresh hl2lt]; exact hd)
         exact this
     have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hval
+    have hvalW : ValW (⟨env, ext, lerase after x, st, fr⟩ :: stk) (Sem.newLoan M2 k t (some l0)).1 env fr ext
+        (borrowAV st (env.local p.root).nslots site k pt ((getH st p.root).set l) p.root).set
+        (borrowAV st (env.local p.root).nslots site k pt ((getH st p.root).set l) p.root).ty
+        (.lf (.ref t (Sem.newLoan M2 k t (some l0)).2)) := by
+      intro pt' a' l' r hmut hr hra' hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+      simp only [borrowAV] at hmut
+      cases k
+      · exact hmut.elim
+      obtain ⟨hpt', hv⟩ := hmut
+      simp only [Val.lf.injEq, LV.ref.injEq] at hv
+      obtain ⟨hta', -⟩ := hv
+      have htf : t.fld = none := by rw [hta', hza]; rfl
+      have hqn : p.qf = none := by
+        cases hq : p.qf with
+        | none => rfl
+        | some j =>
+          rw [hq] at hrt; simp only [refTarget] at hrt
+          split at hrt
+          · simp only [Res.ok.injEq] at hrt; rw [← hrt] at htf; simp at htf
+          · cases hrt
+      rw [hqn] at hrt; simp only [refTarget, Res.ok.injEq] at hrt
+      have hta : a = Z.fr.addr z none := by rw [← hadr, hrt, hta', hza]
+      have hpp : pt = pt0 := by
+        rcases hqf with ⟨-, hpty⟩ | ⟨j, f, hq, -⟩
+        · rw [hpty, toTy_toPointee, Option.some.injEq] at hpt; exact hpt.symm
+        · rw [hqn] at hq; cases hq
+      rw [hpt', hpp] at h1
+      have hk0 : k0 = .mut := hkk rfl
+      subst hk0
+      obtain ⟨hmutH, hlok⟩ := holder_mutAt henv hp hal hv0ok hty hcell
+      have hc1 : cellAt M1 (fr.addr p.root none) = some v1 := by
+        rw [hM1def, cellAt_revoke]; exact cellAt_local hal
+      have hHW := hI1.w _ List.mem_cons_self p.root hp hrl hinit v1 hc1
+      have hset : ∀ n, n ∈ (borrowAV st (env.local p.root).nslots site .mut pt ((getH st p.root).set l) p.root).set lh ↔
+          n ∈ (getH st p.root).set lh := by
+        intro n
+        cases lh with
+        | static => simp [AV.set, Holder.set]
+        | v j =>
+          have hj := hlok _ (List.mem_of_getElem? h1)
+          simp only [ltOK, decide_eq_true_eq] at hj
+          rw [borrowAV_set_lt hj]
+      have key : ∀ Z' ∈ (⟨env, ext, lunion (lerase after x) [p.root], st, fr⟩ :: stk : List SFrame),
+          Z'.env = Z.env → Z'.fr = Z.fr → Z'.ext = Z.ext → Z'.st = Z.st → z ∈ Z'.live →
+          WInc env fr ext ((borrowAV st (env.local p.root).nslots site .mut pt ((getH st p.root).set l) p.root).set lh)
+            Z.env Z.fr Z.ext ((getH Z.st z).set lz) ∧
+          ∀ j, lz = .v j → (Z.env.local z).ty.slotInv Z.env.adts j = true →
+            WInc Z.env Z.fr Z.ext ((getH Z.st z).set lz) env fr ext
+              ((borrowAV st (env.local p.root).nslots site .mut pt ((getH st p.root).set l) p.root).set lh) := by
+        intro Z' hZ' he hf hx' hs hzl'
+        obtain ⟨e', x', l'', s', f'⟩ := Z'
+        dsimp only at he hf hx' hs hzl'
+        subst he hf hx' hs
+        obtain ⟨hF1, hB1⟩ := hHW pt0 a l0 r0 hmutH h0 ha0 hadr _ hZ' z hz hta hzl' hzi i lh lz h1 h2
+        exact ⟨hF1.mono (fun n hn => (hset n).mp hn) (fun _ h => h),
+          fun j hj hinv => (hB1 j hj hinv).mono (fun _ h => h) fun n hn => (hset n).mpr hn⟩
+      rcases List.mem_cons.mp hZ with rfl | hZ
+      · exact key _ List.mem_cons_self rfl rfl rfl rfl (by simp at hzl ⊢; exact Or.inl hzl)
+      · exact key _ (List.mem_cons_of_mem _ hZ) rfl rfl rfl rfl hzl
+    have hvw' := buildSlots_partW hb (List.mem_singleton_self _) (tyOK_lts (henv x hx))
+      (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi) hvalW
     refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-      Flight.nil (by rw [newLoan_snd]; exact unpinned_newLoan hm2 hI2.refs (fun q hq => by cases hq; exact hl2lt))) ?_
+      hvw' Flight.nil (by rw [newLoan_snd]; exact unpinned_newLoan hm2 hI2.refs (fun q hq => by cases hq; exact hl2lt))) ?_
     rintro m3 ⟨hI4, -⟩
     exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
   rw [exec_assign]

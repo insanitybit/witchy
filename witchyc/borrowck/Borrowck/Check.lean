@@ -463,6 +463,17 @@ def retLoanOK (env : Env) (sig : Sig) (rl : Lt) : Loan → Bool
     | .v a => (upClosure sig a).contains i
     | .static => false
 
+/-- At a result position that is invariant (behind `&mut`) with lifetime `'a`, the returned
+set holds `'a` and nothing else of the caller's: a lifetime that merely outlives `'a` would let
+the caller write through the result a value borrowing only `'a` into a place that records the
+longer lifetime. Rust refuses this too (`&mut T` is invariant in `T`). -/
+def retInvOK (env : Env) (rty : Ty) (av : AV) (pairs : List (Lt × Lt)) : Bool :=
+  (pairs.zip (rty.occ env.adts)).all fun ((rl, sl), (_, inv)) =>
+    match rl, inv with
+    | .v a, true => (av.set sl).contains (.sym a) &&
+        (av.set sl).all fun l => l == .sym a || isHolderSite env l
+    | _, _ => true
+
 /-- Check a return. The returned operand's own locals count as live while it is moved:
 a value that also carries a loan taken through a reference it holds itself would otherwise
 leave with that loan dropped. -/
@@ -472,7 +483,10 @@ def checkReturn (env : Env) (st : AState) (o : Operand) : Except String Unit := 
   let some pairs := transfer sig.result av.ty
     | throw "returned value does not have the result type"
   if pairs.all fun (rl, sl) => (av.set sl).all (retLoanOK env sig rl) then
-    checkNoTokens env st1
+    if retInvOK env sig.result av pairs then checkNoTokens env st1
+    else throw "lifetime may not live long enough: a position behind `&mut` in the result must \
+      borrow exactly its own lifetime: the caller may write through it a value that borrows \
+      only that lifetime"
   else
     match pairs.findSome? (fun (rl, sl) => ((av.set sl).find? fun l => !retLoanOK env sig rl l).map (rl, ·) : Lt × Lt → Option (Lt × Loan)) with
     | some (_, .site n) =>
@@ -616,7 +630,8 @@ def bindFields (env : Env) (fields : List Leaf) (args : List Lt) (src : List LSe
     if !(src.all fun s => s.all (loanOK env { root := b } .shallow)) then
       throw s!"cannot assign to `{loc.name}` because it is borrowed by the value being matched"
     let st1 ← assignLocal env st live b slots
-    bindFields env fields args src live st1 rest
+    -- Like every holder's sets, the matched value's lose the loans taken through `b`'s old value.
+    bindFields env fields args (src.map fun s => s.filter fun l => !deadThrough env b none l) live st1 rest
 
 def killOK (env : Env) (st : AState) (after : List Nat) (x : Nat) : Bool :=
   after.all fun h => (getH st h).slots.all fun s => s.all fun l =>

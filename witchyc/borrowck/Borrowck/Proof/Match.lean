@@ -84,31 +84,40 @@ theorem Unpinned.store {stk L L' st st' m m' x v vs} (hI : Inv env ext stk L st 
     rw [hcell _ hne] at hw
     exact h.outer F hF p (hsub p hp') l ⟨y, hyL, hy, hyi, w, hw, hlw⟩
 
+theorem slotSet_map_filter (src : List LSet) (g : Loan → Bool) (lt : Lt) :
+    slotSet (src.map fun s => s.filter g) lt = (slotSet src lt).filter g := by
+  cases lt with
+  | static => rfl
+  | v j =>
+    simp only [slotSet, List.getD_eq_getElem?_getD, List.getElem?_map]
+    cases src[j]? <;> simp
+
 /-- Binding the fields of a matched value, from field `k` on. The fields not yet bound are in
-flight: their loans are spared by each store. -/
-theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {src : List LSet}
-    {live : List Nat} :
-    ∀ (bs : List Nat) (k : Nat) {st st' m} (fs : List LV),
+flight: their loans are spared by each store, and their sets lose the loans each store kills. -/
+theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {live : List Nat} :
+    ∀ (src : List LSet) (bs : List Nat) (k : Nat) {st st' m} (fs : List LV),
       Inv env ext stk (live.filter fun y => !bs.contains y) st fr m → (∀ b ∈ bs, b < env.N) →
       bindFields env fields args src live st (bs.zip (List.range' k bs.length)) = .ok st' →
       bs.length ≤ fs.length →
       (∀ i (h : i < fs.length), ∃ f, fields[k + i]? = some f ∧
-        LVOK env fr ext m (slotSet src) (f.subst args) fs[i]) →
+        LVOK env fr ext m (slotSet src) (f.subst args) fs[i] ∧
+        ValW (⟨env, ext, live.filter fun y => !bs.contains y, st, fr⟩ :: stk) m env fr ext (slotSet src)
+          (.leaf (f.subst args)) (.lf fs[i])) →
       Flight (allLa fr stk) m (fs.filterMap tokOf) →
       Unpinned env stk fr (live.filter fun y => !bs.contains y) st m (fs.map .lf) →
       Safe (bindAll fr m (bs.zip fs)) fun m' => Inv env ext stk live st' fr m'
-  | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl, hU => by
+  | src, [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl, hU => by
     simp only [List.zip_nil_left, List.length_nil, List.range'_zero] at hb ⊢
     simp only [bindFields, ex_pure_ok] at hb; subst hb
     simp only [bindAll]
     exact hI.anti (fun y hy => by simp [hy])
-  | b :: bs, k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl, hU => by
+  | src, b :: bs, k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl, hU => by
     cases fs with
     | nil => simp at hlen
     | cons v fs =>
     simp only [List.length_cons, List.range'_succ, List.zip_cons_cons] at hb ⊢
-    obtain ⟨f, hf, hlv⟩ := hfs 0 (by simp)
-    simp only [Nat.add_zero, List.getElem_cons_zero] at hf hlv
+    obtain ⟨f, hf, hlv, hlw⟩ := hfs 0 (by simp)
+    simp only [Nat.add_zero, List.getElem_cons_zero] at hf hlv hlw
     simp only [bindFields, hf] at hb
     simp only [bind, Except.bind] at hb
     split at hb
@@ -125,10 +134,14 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
     have hval : ValOK env fr ext m (slotSet slots) (env.local b).ty (.lf v) :=
       buildSlots_part hsl (List.mem_singleton_self _) (tyOK_lts (henv b hb0))
         (by exact ⟨v, rfl, hlv⟩)
+    have hvw : ValW (⟨env, ext, live.filter fun y => !(b :: bs).contains y, st, fr⟩ :: stk) m env fr ext
+        (slotSet slots) (env.local b).ty (.lf v) :=
+      buildSlots_partW hsl (List.mem_singleton_self _) (tyOK_lts (henv b hb0))
+        (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi) (by exact hlw)
     simp only [bindAll]
     refine Safe.bind (storeLocal_sound (extra := src) hI hb0 (by rw [buildSlots_len hsl]; exact Nat.le_refl _) ha
-      (by simpa using hsrc) hval (by rw [filterMap_tokOf_cons] at hfl; exact hfl.head) hU.head) ?_
-    rintro m1 ⟨hI1, hk1, htk1, hback, hsm⟩
+      (by simpa using hsrc) hval hvw (by rw [filterMap_tokOf_cons] at hfl; exact hfl.head) hU.head) ?_
+    rintro m1 ⟨hI1, hk1, htk1, hback, hsm, hflt, hact⟩
     have hLL : ∀ y ∈ live.filter (fun y => !bs.contains y), y ≠ b →
         y ∈ live.filter (fun y => !(b :: bs).contains y) := by
       intro y hy hyb
@@ -140,7 +153,20 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       · exact hyb
       · exact hy.2 z hz
     obtain ⟨-, -, hst1⟩ := assignLocal_ok ha
-    refine bindAll_sound henv bs (k + 1) fs (hI1 _ ?_) (fun b' hb' => hbs b' (by simp [hb'])) hb
+    have hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI.outer F hF).mem.la_len
+    have hS : ∀ lt n, Loan.site n ∈ slotSet src lt → ∃ s ∈ src, Loan.site n ∈ s := by
+      intro lt n hn
+      cases lt with
+      | static => simp [slotSet] at hn
+      | v j =>
+        simp only [slotSet, List.getD_eq_getElem?_getD] at hn
+        cases hj : src[j]? with
+        | none => simp [hj] at hn
+        | some s => simp only [hj, Option.getD_some] at hn; exact ⟨s, List.mem_of_getElem? hj, hn⟩
+    have hsf : (fun lt => (slotSet src lt).filter fun l => !deadThrough env b none l) =
+        slotSet (src.map fun s => s.filter fun l => !deadThrough env b none l) :=
+      funext fun lt => (slotSet_map_filter src _ lt).symm
+    refine bindAll_sound henv _ bs (k + 1) fs (hI1 _ ?_) (fun b' hb' => hbs b' (by simp [hb'])) hb
       (by simpa using hlen) ?_ (by rw [filterMap_tokOf_cons] at hfl; exact hfl.tail hback)
       (hU.store hI hsm hb0 fun y hy hyN hyi hyb => by
         have hys : y < (setH st b { init := .yes, slots }).length := by simp [hI.wf.len]; exact hyN
@@ -155,23 +181,23 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       · exact hyb
       · exact hy.2 z hz
     · intro i hi
-      obtain ⟨f', hf', hlv'⟩ := hfs (i + 1) (by simp; omega)
-      refine ⟨f', by rw [show k + 1 + i = k + (i + 1) by omega]; exact hf', ?_⟩
-      simp only [List.getElem_cons_succ] at hlv'
-      refine LVOK_keep' hI.mem.loans (fun a l he => hk1.keeps ?_ fun p hp => ?_) hlv' htk1
-      rotate_left
-      · refine (hU.self p (mem_mutLoans_one.mpr hp |> fun h => mem_mutLoans_cons.mpr (Or.inl h))).mono ?_
-        intro l' hl'; subst hl'
-        simp only [List.map_cons, List.flatMap_cons, List.mem_append, List.mem_flatMap, List.mem_map]
-        refine Or.inr ⟨.lf fs[i], ⟨fs[i], List.getElem_mem _, rfl⟩, by simp [he, Val.loans]⟩
-      intro lt n hn
-      refine Or.inr ?_
-      cases lt with
-      | static => simp [slotSet] at hn
-      | v j =>
-        simp only [slotSet, List.getD_eq_getElem?_getD] at hn
-        cases hj : src[j]? with
-        | none => simp [hj] at hn
-        | some s => simp only [hj, Option.getD_some] at hn; exact ⟨s, List.mem_of_getElem? hj, hn⟩
+      obtain ⟨f', hf', hlv', hlw'⟩ := hfs (i + 1) (by simp; omega)
+      refine ⟨f', by rw [show k + 1 + i = k + (i + 1) by omega]; exact hf', ?_, ?_⟩
+      · simp only [List.getElem_cons_succ] at hlv'
+        have hno : ∀ l ∈ (Val.lf fs[i]).loans, ∀ p ∈ (Val.lf v).loans, MutL m p → NoEdge m (· = l) p := by
+          intro l hl p hp hmp
+          refine (hU.self p (mem_mutLoans_cons.mpr (Or.inl (mem_mutLoans_one.mpr ⟨hp, hmp⟩)))).mono ?_
+          intro l' hl'; subst hl'
+          simp only [List.map_cons, List.flatMap_cons, List.mem_append, List.mem_flatMap, List.mem_map]
+          exact Or.inr ⟨.lf fs[i], ⟨fs[i], List.getElem_mem _, rfl⟩, hl⟩
+        have h1 := hflt (slotSet src) (.leaf (f'.subst args)) (.lf fs[i]) hS hno ⟨_, rfl, hlv'⟩
+        rw [hsf] at h1
+        obtain ⟨lv, he, h2⟩ := h1
+        cases he; exact h2
+      · simp only [List.getElem_cons_succ] at hlw'
+        have h1 := ValW.storeKill (L' := live.filter fun y => !bs.contains y) (slots := slots) hlw' hb0
+          hI.mem.la_len hI.las hI.sground hmF (fun y hy hyb => hLL y hy hyb) hact
+        rw [hsf, ← hst1] at h1
+        exact h1
 
 end Borrowck.Proof
