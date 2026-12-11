@@ -6548,6 +6548,8 @@ numbers in net fixtures' logs).
 
 ## A place inside a parameter given by value (review of the previous entry, 2026-12-11)
 
+*Its rule is replaced by variance: see "Places read by variance" below.*
+
 **The hole.** The previous entry let a record, a sum, a tuple or a `Vec` hold a `&mut`, or a
 `&` to a `GhostCell` or an `Arena`, and pass it by value. A parameter was an invariant place
 only where its type was itself a reference (`Reading::invariant` was read for `&mut T` and
@@ -6630,3 +6632,121 @@ port numbers); compile time is within noise.
   less.
 - *A type parameter given behind `&` in a generic caller* is not looked into at the call (it
   is a place of that caller's own signature, which its callers read).
+
+## Places read by variance (supersedes the previous entry, 2026-12-11)
+
+**Why.** The previous entry decided which parameters are places from a list of cases: a
+`&mut` or a `&` to an `INTERIOR` type (`GhostCell`, `Arena`, by name) inside a value given by
+value (`Reading::instanced`, `writes_through`, `Types::lends_writable`,
+`Types::changes_through_ref`), plus families for type parameters beside one (`shared_generic`,
+`beside`). Each case left the next open. The review found five classes still accepted and
+observed (901):
+
+- *H1* a `&Vec<GhostCell<..>>` given inside an `Option`: the cells are held by value, so the
+  list never matched;
+- *H2* a `&[GhostCell<..>]` slice in a record: `writes_through` did not walk slices;
+- *H3* a `&R` of a trait-bounded `R`, and a `&F` of a callable `F` holding a `&GhostCell`: a
+  type parameter behind `&` was not looked into;
+- *H4* `&Shared<T>`: `Shared` changes through `&` and was not in the list;
+- *H5* `&Job<'a, G>` holding both the `&GhostCell` and the value written into it: a parameter
+  behind `&` was never among its own others.
+
+**The rule.** Rust's: variance, and a call whose invariant lifetimes join.
+
+- *Variance per declared type* (`Shapes::read_variance`), in each lifetime and type
+  parameter, read from fields and variants to a fixed point (`Var`: bivariant, covariant,
+  contravariant, invariant). `&'a T` is covariant in both; `&'a mut T` invariant in `T`; a
+  function type contravariant in its arguments; `*mut T`, `GhostPool`, `GhostChunks`
+  invariant. A type not declared in Witchy (`Box`, `Allocation`, `Result`) owns what it holds
+  and is covariant.
+- *Changed through `&` is read from the library, not from names.* A sealed type is interior
+  (invariant in every parameter, as Rust's `UnsafeCell<T>`) where a function of its own file
+  takes it `&` and calls a memory primitive that changes memory behind a shared reference
+  (`cell_set`, `ghost_mut`, `claim`, `pool_add`, `chunk_push`, `chunk_claim`,
+  `box_from_word`: `semantic_types::changed_through_shared`). The library gives `Cell`,
+  `GhostCell`, `Arena` and `Shared`; no user program can add one, since the primitives are
+  refused outside the library (`primitive-outside`). `Types::interior` and
+  `Types::reaches_invariant` read it on the types given at a call.
+- *A type parameter the body can act on* (a bound other than a brand, or named by a bound's
+  arguments) is invariant wherever it is named, with its bound's family: it may be given a
+  type changed through `&` and its methods may write. A family with a function-type bound
+  makes every parameter another. A function type's own `call` is not read so (as before).
+- *Places.* A parameter is a place (`Reading::invariant`) where its type names a non-static
+  lifetime or such a type parameter at an invariant position, at any depth. Its others are
+  every parameter that names one of those lifetimes or type parameters, or carries a loan of
+  one, and itself. A parameter whose type names no lifetime is left out (`generic_only`).
+- *At the call* (`named_call`), a place given a type that reaches no invariant position is
+  skipped. Otherwise what is written into is the roots of its unique loans, and of its shared
+  loans on values that reach an invariant position behind `&` (`written_root`); behind a `&`
+  or a `&mut` to a value that reaches one (`j: &Job<'a, G>`, `&mut Job<'a, G>`), the roots of
+  what that reference borrows. What the others carry, and what the place carries itself
+  (what its start values hold, past the values written into), joins every value reached and
+  every holder of one. A parameter of the caller reached so is held to `places_all`, unless
+  the caller's own signature lists the written value's parameter among that place's others
+  (`joined_by_caller`): its callers join.
+- *`places_all`* of a place is the intersection over the lifetimes and type parameters at its
+  invariant positions only, not every name in its type: `h: H2<'x, 'a>` with `m: &'x mut
+  W<'a>` may be written a `&'a V<'a>` by the signature. (The write itself is still refused by
+  the positional rule for records with several lifetime parameters, below.)
+
+*A slice's elements carry what they hold* (`Types::carries` walks `[T]`'s element). Before,
+a `&[Job<'a, G>]` parameter was read as holding nothing: a call given `js.as_slice()` joined
+nothing into the cells its elements reach (printed 901), and a body could write a reference
+to its own local into a cell reached through the slice's elements, a dangling reference after
+the return (`variance-slice-local.refused.wy`). Now the body is held to the parameter's
+`places_all` there. A value read out of a slice by index carries the slice's own loan (`Own`),
+not what its elements hold, so a body that writes an element's `&'a` value into an element's
+`&'a GhostCell` is refused ("this writes a value that borrows `js` into what `js` points
+at"), where Rust accepts it. That over-refusal was there before for a `&[&'a V<'a>]` beside
+a cell; lifting it needs an index read to carry `Inner` as a read through `*` does.
+
+Deleted outright: `Reading::instanced`, `writes_through`, `written_through`, `writers`,
+`Types::lends_writable`, `Types::changes_through_ref`, the `INTERIOR` list and `interior_in`,
+`shared_generic` and `beside`. `tied` (a returned `&mut`) and `bound_ties` read variance
+instead.
+
+**Fixtures.** Refused, each printing 901 or accepted unobserved before:
+`references/variance-ghost-in-vec` (H1), `variance-ghost-slice` (H2),
+`variance-trait-reference` and `variance-callable-reference` (H3), `variance-shared` (H4),
+`variance-record-carries-both` (H5), and found while probing: `variance-trait-unique`
+(`&mut R`), `variance-record-pointer` (`let jr = &j`), `variance-record-temporary`
+(`&Job(..)` built in the argument), `variance-record-forwarded`, `variance-recursive`,
+`variance-method` (`&self`), `variance-shared-function`, `variance-slice-local`. Accepted, run on Wasm, native and
+native-checked: `variance-callable-written`, `variance-record-pointer-written`,
+`variance-ghost-slice-written`, `variance-unique-record-written`, `variance-recursive-read`.
+The 21 `by-value-*.refused.wy` and both accepted companions keep their verdicts; no existing
+fixture changed verdict.
+
+**Verdicts that changed elsewhere.** In the review probe sets, accepted to refused: the
+H1–H5 witnesses; `j04` and `l08`, which forward a local into the caller's place (Rust refuses
+both: the local does not live for the place's lifetime); `m10`, `Arena` reached through `&Job`
+(accepted unobserved before; Rust refuses, the arena is invariant). Refused to accepted, each
+sound because the only refusal lifted is one Rust does not make and the loans still join where
+a write can land:
+
+- `variance-ghost-slice-written`: the slice's cells reach the written value only through the
+  cell's invariant `T`; the caller joins `u` into the cells and reads them while `u`'s loan is
+  alive. Before, the callee was refused because every name in the parameter's type took part
+  in `places_all`.
+- `variance-unique-record-written`: `&mut Job<'a, G>` writing its own value into its own
+  cell; the caller joins what `j` carries into the cell, as for `&Job`. Before, the token's
+  unique loan joined the cell too (a reference to a value that holds no reference was skipped
+  only beside a place given by value) and the cell's read was refused; a `&mut
+  GhostToken<G>` holds nothing that can be written anywhere.
+- `variance-recursive-read`: `Rec<'a>` with `next: Option<&'a Rec<'a>>` is covariant, so a
+  `&Rec` beside a shorter-lived value is no place; nothing can be written through it.
+
+**Kept, recorded.**
+- *Two lifetimes in a wrapper* (`z16`: `H2<'x, 'a>`, `(*h.m).f = u`) passes `places_all` now
+  but is refused by the rule that a record with several lifetime parameters, whose loans are
+  kept by position, is written only a value that borrows what it already borrows at each.
+  Rust accepts it. Lifting it needs the write to join at the position written; the refusal is
+  sound.
+- *A type parameter the body can act on is invariant even where Rust's would not be* (a
+  bound whose methods only read): a caller joins more than Rust would, never less.
+- `invariants.rs` still names `Cell` for its proof obligations (`holds_cell`): that is what the
+  proof models, not which places a call writes.
+- *The Lean model* must follow: item 4 of the earlier entry's list ("interior-mutable
+  referents behind `&`") becomes "variance per declared type, with sealed types changed
+  through `&` invariant in every parameter", and the call's others are the parameters naming
+  an invariant lifetime, the place itself included.

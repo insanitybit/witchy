@@ -1,0 +1,62 @@
+// Refused: H5's record lent through a named reference (`let jr = &j`): what the reference
+// carries joins what it reaches (found probing variance, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type Job<'a, G>:
+    c: &'a GhostCell<G, O<'a>>
+    x: &'a V<'a>
+
+fn poke3<'a, G: Brand>(j: &Job<'a, G>, t: &mut GhostToken<G>):
+    let c = (*j).c
+    let x = (*j).x
+    let m = c.borrow_mut(t)
+    *m = O(Some(x))
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = V(&x)
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    if true:
+        let v1 = fill(allocator, 50)
+        let u = V(&v1[1])
+        let j = Job(&cell, &u)
+        let jr = &j
+        poke3(jr, token)
+        v1.close()
+    junk(allocator)
+    let p = cell.borrow(token)
+    match p.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

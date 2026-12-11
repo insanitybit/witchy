@@ -92,7 +92,7 @@ The values in an arena may hold references, to each other too: `alloc` gives `&'
 and `Node<'a>` may hold `Option<&'a Node<'a>>` (`arena/derived-node.wy`). The arena holds
 what its values borrow: the memory its `GhostChunks` stands for holds them, as an
 allocation holds its element. `alloc` takes the arena `&`, and an `Arena` is changed
-through `&` (`INTERIOR` in `check/lifetimes.rs`), so `alloc`'s `value` is written into the
+through `&` (its own file's `alloc` claims chunk memory through `&self`: `Types::interior`), so `alloc`'s `value` is written into the
 arena: the arena takes on what the value borrows, and a value that points at another of
 the arena's values makes the arena hold a loan on itself. Cycles go through `GhostCell`s:
 the arena holds `GhostCell<G, Node<'a, G>>` and each node's link is set through the brand's

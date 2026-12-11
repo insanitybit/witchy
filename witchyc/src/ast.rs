@@ -638,7 +638,46 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// Whether `found` holds of this expression or one inside it, at any depth (as `visit_mut`
+    /// reaches them).
+    pub fn any(&self, found: &dyn Fn(&Expr) -> bool) -> bool {
+        if found(self) { return true; }
+        match &self.kind {
+            Expression::Forall { lower, upper, body, .. } => lower.any(found) || upper.any(found) || body.any(found),
+            Expression::SpecCase { value, arms, .. } => value.any(found) || arms.iter().any(|(_, _, e)| e.any(found)),
+            Expression::Array(items) => items.iter().any(|item| item.any(found)),
+            Expression::Repeat(inner, _) | Expression::Unary(_, inner) | Expression::Field(inner, _) | Expression::Try(inner) | Expression::Labelled(_, inner) | Expression::Matches(inner, _) => inner.any(found),
+            Expression::Binary(_, a, b) | Expression::Index(a, b) => a.any(found) || b.any(found),
+            Expression::Call(callee, arguments) => callee.any(found) || arguments.iter().any(|a| a.any(found)),
+            Expression::Conditional(c, a, b) => c.any(found) || a.any(found) || b.any(found),
+            Expression::Record(fields) => fields.iter().any(|(_, value)| value.any(found)),
+            Expression::Inject(_, Some(inner)) => inner.any(found),
+            _ => false,
+        }
+    }
+}
+
 impl Statement {
+    /// `Expr::any` over every expression of this statement, at any depth (as `visit_exprs_mut`
+    /// reaches them).
+    pub fn any_expr(&self, found: &dyn Fn(&Expr) -> bool) -> bool {
+        let all = |statements: &Vec<Statement>| statements.iter().any(|s| s.any_expr(found));
+        match self {
+            Statement::Expr(e) | Statement::Assert(e) | Statement::Return(Some(e), _) | Statement::Yield { value: e, .. } => e.any(found),
+            Statement::Bind { value, .. } | Statement::Open { value, .. } | Statement::OpenFields { value, .. } => value.any(found),
+            Statement::Assign { target, value, .. } => target.any(found) || value.any(found),
+            Statement::Guard { value, failure, .. } => value.any(found) || all(&failure.body),
+            Statement::If { condition, yes, no } => condition.any(found) || all(yes) || all(no),
+            Statement::While { condition, body, .. } => condition.any(found) || all(body),
+            Statement::For { start, end, body, .. } => start.any(found) || end.as_ref().is_some_and(|end| end.any(found)) || all(body),
+            Statement::Match { value, arms } => value.any(found) || arms.iter().any(|arm| all(&arm.body)),
+            Statement::Using { value, body, .. } => value.any(found) || all(body),
+            Statement::Block(body) => all(body),
+            Statement::Choose { inner, .. } => inner.any_expr(found),
+            _ => false,
+        }
+    }
     /// `Expr::visit_mut` over every expression of this statement, at any depth.
     pub fn visit_exprs_mut(&mut self, visit: &mut dyn FnMut(&mut Expr) -> bool) {
         let all = |statements: &mut Vec<Statement>, visit: &mut dyn FnMut(&mut Expr) -> bool| for s in statements { s.visit_exprs_mut(visit); };

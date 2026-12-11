@@ -83,7 +83,7 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
 /// `unique`: the standard library's `GhostToken<G>` or `GhostCell<G, T>` (`import ghost`), never
 /// copied whatever its fields: one token exists per brand, and a cell's value is read only
 /// through the token (OWNERSHIP-DESIGN §6). Each is dropped as its fields would be.
-struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool }
+struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool, interior: bool }
 #[derive(Clone, Copy)]
 struct Role { leaves: usize, owners: usize }
 
@@ -196,6 +196,30 @@ fn only_takes_apart(body: &[a::Statement]) -> bool {
         _ => false,
     })
 }
+/// The memory primitives that change a value through a shared reference to it: `Cell<T>`'s
+/// `cell_set`, `GhostCell<G, T>`'s `ghost_mut`, a pool's `claim` and `pool_add`, an arena's
+/// `chunk_push` and `chunk_claim`, and `box_from_word`, which makes an owner of what an
+/// address names (`Shared<T>`'s `update`). A pool and an arena's chunks are such values
+/// themselves (`GhostPool<T>`, `GhostChunks<H>`).
+pub(super) const CHANGES_THROUGH_SHARED: [&str; 7] = ["cell_set", "ghost_mut", "claim", "pool_add", "chunk_push", "chunk_claim", "box_from_word"];
+/// The sealed records whose own file changes a value of them through a shared reference: a
+/// function given one `&` (`self: &Cell<T>`) whose body calls one of `CHANGES_THROUGH_SHARED`.
+/// Such a type is invariant in every parameter it has (Rust's `UnsafeCell<T>`), and so is any
+/// type that holds one (check/lifetimes.rs, `Shapes::variance`). Read from the program, not
+/// from a list of names.
+pub(super) fn changed_through_shared(program: &a::Program) -> BTreeSet<String> {
+    let sealed: BTreeSet<&str> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { name, sealed: true, .. } => Some(name.as_str()), _ => None }).collect();
+    let primitive = |e: &a::Expr| matches!(&e.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(receiver, method)
+        if CHANGES_THROUGH_SHARED.contains(&method.as_str()) && matches!(&receiver.kind, a::Expression::Name(name) if name == "memory")));
+    let mut out = BTreeSet::new();
+    for d in &program.declarations {
+        let a::Declaration::Function(f) = d else { continue };
+        let given: Vec<&str> = f.parameters.iter().filter_map(|(_, t)| match t { a::Type::Borrow { mutable: false, inner, .. } => match inner.as_ref() { a::Type::Named(name, _) if sealed.contains(name.as_str()) && !out.contains(name) => Some(name.as_str()), _ => None }, _ => None }).collect();
+        if given.is_empty() || !f.body.iter().any(|s| s.any_expr(&primitive)) { continue; }
+        out.extend(given.into_iter().map(str::to_string));
+    }
+    out
+}
 impl Types {
     pub fn unsigned(&self, name: &str) -> Option<Scalar> {
         if name == "Usize" {
@@ -270,6 +294,7 @@ impl Types {
         }
         // Borrowed UTF-8 exists in every program: a literal is one.
         types.str_borrow();
+        let interior = changed_through_shared(program);
         for d in &program.declarations {
             if let a::Declaration::Record { name, generics, conditions, sealed, module, span, .. } = d {
                 *at = place(span);
@@ -278,7 +303,7 @@ impl Types {
                     return Err(error("duplicate or reserved record name"));
                 }
                 let unique = matches!(name.as_str(), "GhostToken" | "GhostCell") && *sealed && program.packages.get(*module as usize).is_some_and(|package| package.1);
-                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique });
+                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name) });
             }
         }
         for d in &program.declarations {
@@ -1057,37 +1082,38 @@ impl Types {
         self.remember(t, Walk::Unique, answer, settled);
         answer
     }
-    /// Whether a value of this type is changed through a `&` to it: a `GhostCell` (through its
-    /// brand's token), or one that holds a pool or an arena's chunks.
-    pub fn changes_through_ref(&self, t: Ty) -> bool {
-        (self.unique(t) && self.record_name(t) == Some("GhostCell")) || self.holds_pool(t)
+    /// Whether a value of this type is changed through a `&` to it, itself: one of a type whose
+    /// own file does so (`changed_through_shared`), or a pool or an arena's chunks.
+    pub fn interior(&self, t: Ty) -> bool {
+        match t {
+            Ty::Token(super::logical_body::Ghost::Pool | super::logical_body::Ghost::Chunks, _) => true,
+            Ty::Aggregate(_) => self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id, _)| self.definitions[*id].interior),
+            _ => false,
+        }
     }
-    /// Whether a value of this type, given by value, reaches a place a callee may write through
-    /// it: a `&mut` at any depth, a `&` to a value changed through `&` (a `GhostCell`, an
-    /// arena's chunks, a pool), or, where `generic`, a type parameter's value, which may be
-    /// either.
-    pub fn lends_writable(&self, t: Ty, generic: bool) -> bool {
+    /// Whether a value reached through a reference of this type (`behind`) or held by value
+    /// reaches a place a callee may write through it: an invariant position (Rust's variance,
+    /// check/lifetimes.rs `Var`). That is a `&mut` or a `*mut` at any depth, a value changed
+    /// through `&` (`interior`) behind a reference, or, where `generic`, a type parameter's
+    /// value, which may be either.
+    pub fn reaches_invariant(&self, t: Ty, behind: bool, generic: bool) -> bool {
         if self.lends_unique(t) { return true; }
         let _loan_time = super::loan_time::span();
-        let mut pending = vec![(t, false)];
+        let mut pending = vec![(t, behind)];
         let mut seen = Vec::new();
         while let Some((t, behind)) = pending.pop() {
             if seen.contains(&(t, behind)) { continue; }
             seen.push((t, behind));
+            if behind && self.interior(t) { return true; }
             match t {
                 Ty::Param { .. } => if generic { return true; },
-                Ty::Borrow { mutable: true, .. } => return true,
+                Ty::Borrow { mutable: true, .. } | Ty::Pointer(PointerKind::Mut, _) => return true,
                 Ty::Borrow { pointee, .. } => pending.push((pointee.ty(), true)),
-                Ty::Aggregate(i) => {
-                    if behind && self.changes_through_ref(t) { return true; }
-                    pending.extend(self.aggregates[i as usize].fields.iter().map(|f| (f.ty, behind)));
-                }
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| (f.ty, behind))),
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().map(|a| (*a, behind))),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push((self.element_layouts[i as usize].element, behind)),
-                Ty::Token(_, i) => {
-                    if behind && self.holds_pool(t) { return true; }
-                    pending.extend(self.token_holds(i).into_iter().map(|t| (t, behind)));
-                }
+                Ty::Slice(i) => if let SliceType::Elements(element) = self.slices[i as usize] { pending.push((element, behind)); },
+                Ty::Token(_, i) => pending.extend(self.token_holds(i).into_iter().map(|t| (t, behind))),
                 _ => {}
             }
         }
@@ -1141,7 +1167,7 @@ impl Types {
     fn lends_by(&self, t: Ty, generic: bool) -> bool {
         let parameter = |t: Ty| if generic { self.lending_parameter(t) } else { self.borrowed_parameter(t) };
         // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) => {}, _ => return false }
+        match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) | Ty::Slice(_) => {}, _ => return false }
         let question = if generic { Walk::Carries } else { Walk::Lends };
         if let Some(answer) = self.recalled(t, question) { return answer; }
         let _loan_time = super::loan_time::span();
@@ -1160,6 +1186,8 @@ impl Types {
                     Ty::Param { .. } => if parameter(t) { break 'walk true; },
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                     Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    // A slice's elements (`&[Job<'a, G>]`): what each holds, it holds.
+                    Ty::Slice(i) => if let SliceType::Elements(element) = self.slices[i as usize] { pending.push(element); },
                     // What an allocation holds is a stored value. Of a type parameter, it is a value
                     // the generic body was given (it makes a `T` of nothing else, §4.6), whose loans the
                     // caller holds to the signature: the body need not follow them into its own

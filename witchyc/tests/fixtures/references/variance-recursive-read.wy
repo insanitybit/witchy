@@ -1,0 +1,54 @@
+// Accepted: a covariant recursive record (`next: Option<&'a Rec<'a>>`) read beside a value of
+// a shorter scope: not a place. Refused before variance.
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type Rec<'a>:
+    v: &'a V<'a>
+    next: Option<&'a Rec<'a>>
+
+fn count<'a>(r: &Rec<'a>, extra: &'a V<'a>) -> U64:
+    let v = (*r).v
+    let n = v.r
+    match (*r).next:
+        Some(rest):
+            return *n + count(rest, extra)
+        None:
+            let e = extra.r
+            return *n + *e
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 7
+    let v = V(&x)
+    let n = Rec(&v, None)
+    let l = Rec(&v, Some(&n))
+    if true:
+        let v1 = fill(&allocator, 50)
+        let u = V(&v1[1])
+        console.print_int(count(&l, &u))
+        v1.close()
+    console.print_int(count(&l, &v))

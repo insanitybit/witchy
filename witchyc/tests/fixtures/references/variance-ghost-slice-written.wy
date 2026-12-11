@@ -1,0 +1,56 @@
+// Accepted: a slice of `&GhostCell`s given to a function that writes `u` into a cell, read
+// while what `u` borrows is still there. Refused before variance ("an invariant position").
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+fn put<'a, 'b, G: Brand>(h: &'b [&'a GhostCell<G, O<'a>>], t: &mut GhostToken<G>, x: &'a V<'a>):
+    let c = h[0]
+    let m = c.borrow_mut(t)
+    *m = O(Some(x))
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = V(&x)
+    let v1 = fill(allocator, 50)
+    let u = V(&v1[1])
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    let mut cs: Vec<&GhostCell<G, O>> = Vec.new()
+    let _ = cs.push_mut(allocator, &cell)
+    put(cs.as_slice(), token, &u)
+    cs.close()
+    let p = cell.borrow(token)
+    match p.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+    v1.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

@@ -1,0 +1,62 @@
+// Refused: `&Shared<OV<'a>>` is changed through `&` (`update`): `Shared<T>` is invariant in
+// `T`, read from its own file's use of `memory.box_from_word` on `&self` (H4, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+import replace
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+
+type DV<'a> derive(Discard):
+    r: &'a U64
+
+type OV<'a> derive(Discard):
+    v: DV<'a>
+
+type Setter<'a>:
+    u: &'a DV<'a>
+
+impl<'a> fn(&mut OV<'a>) -> U64 for Setter<'a>:
+    fn call(self: &Setter<'a>, w: &mut OV<'a>) -> U64:
+        let uu = (*self).u
+        (*w).v = *uu
+        return 1
+
+fn put<'a>(s: &'a Shared<OV<'a>>, u: &'a DV<'a>):
+    let _ = s.update(Setter(u))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 7
+    let Ok(s) = Shared.new(&allocator, OV(DV(&x))) else Err(e):
+        return
+    if true:
+        let v1 = fill(&allocator, 50)
+        let u = DV(&v1[1])
+        put(&s, &u)
+        v1.close()
+    junk(&allocator)
+    let o = s.into_inner()
+    let r = o.v.r
+    console.print_int(*r)

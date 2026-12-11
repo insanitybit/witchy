@@ -101,10 +101,12 @@ reads a value through any number of levels as carrying all of them.
   local that holds a loan on one of them, takes on the written value's loans
   (`write_into`). Where a reached value is what a parameter points at, the written value must
   borrow only at lifetimes that place already holds (`places_all`: invariance), and never a
-  local of the function. A parameter given by value that holds a `&mut`, or a `&` to a
-  `GhostCell` or an `Arena`, at any depth, is a place as a `&mut` parameter is
-  (`Reading::instanced`): at the call, what the other arguments and the value itself carry
-  joins every value it reaches.
+  local of the function. Which parameters are such places is read by variance, as Rust
+  does: a parameter whose type names a lifetime or a type parameter at an invariant position
+  (under `&mut`, in a type changed through `&`, at any depth, by the declared types'
+  variance) is a place, and every parameter that names that lifetime is among its others
+  (`Reading::invariant`); at the call, what they and the value itself carry joins every
+  value it reaches.
 - **Disposal.** A value that holds a loan on itself (an arena whose values point at each
   other) is disposed of only where its disposal cannot follow one of those references
   (`Types::disposal_follows`), [library-arena.md](library-arena.md#values-that-point-at-each-other).

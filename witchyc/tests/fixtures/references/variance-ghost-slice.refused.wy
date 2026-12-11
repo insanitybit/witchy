@@ -1,0 +1,66 @@
+// Refused: a record holding a `&[GhostCell<G, O<'a>>]` slice, given by value: `GhostCell` is
+// invariant in what it holds, at any depth, a slice's elements too (H2, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+import replace
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+
+type DV<'a> derive(Discard):
+    r: &'a U64
+
+type Sl<'a, G>:
+    s: &'a [GhostCell<G, O<'a>>]
+
+fn put<'a, G: Brand>(h: Sl<'a, G>, t: &mut GhostToken<G>, x: O<'a>):
+    let Sl(s) = h
+    let c = &s[0]
+    let m = c.borrow_mut(t)
+    *m = x
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = V(&x)
+    let mut cells: Vec<GhostCell<G, O>> = Vec.new()
+    let _ = cells.push_mut(allocator, GhostCell.new(token, O(Some(&v))))
+    if true:
+        let v1 = fill(allocator, 50)
+        let u = V(&v1[1])
+        put(Sl(cells.as_slice()), token, O(Some(&u)))
+        v1.close()
+    junk(allocator)
+    let c = &cells[0]
+    let p = c.borrow(token)
+    match p.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            return
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

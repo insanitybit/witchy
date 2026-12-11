@@ -152,13 +152,14 @@ impl Checker<'_> {
             let generic = sig.reading.generic_only.contains(place);
             // A place given by value (`Some(&mut w)`, `H(&mut w)`, `CellRef(&cell)`, a value of a
             // type parameter): what is written through it lands in what it borrows, so what the
-            // others and it itself carry joins every value it reaches (review of 2026-12-11). Of
-            // a type that holds no `&mut` and no `&` to what changes through `&`, nothing.
+            // others and it itself carry joins every value it reaches (review of 2026-12-11).
             let by_value = !matches!(sig.params[*place], Ty::Borrow { .. });
-            // Behind `&` (`value: &T`), a type parameter of this function's given there is not
-            // looked into: this function's own signature reads its parameter as such a place,
+            // Of a type given here that reaches no invariant position (no `&mut`, no `&` to what
+            // changes through `&`: `set(None, ..)` of a `U64`, a `&R` given a `&U64`), nothing is
+            // written. Behind `&` (`value: &T`), a type parameter of this function's given there
+            // is not looked into: this function's own signature reads its parameter as a place,
             // which its callers hold to the rule.
-            if sig.reading.instanced.contains(place) && !self.layouts.lends_writable(params[*place], by_value) { continue; }
+            if !self.layouts.reaches_invariant(params[*place], false, by_value) { continue; }
             // A place whose type parameter is given here a type that holds no reference has
             // nothing to keep apart.
             // One that is a type parameter of this function's caller is not known to hold nothing,
@@ -190,34 +191,37 @@ impl Checker<'_> {
                 _ => None,
             };
             // A place behind a value that holds references to others (`&a` of `a: GhostCell<G,
-            // Node<'a, G>>` whose node links to `b`), or one changed through `&` (`INTERIOR`):
+            // Node<'a, G>>` whose node links to `b`), or one changed through `&` (`Types::interior`):
             // what is written may land in any value the place reaches (`write_targets`), so each
             // of those, and each holder that reads one, takes the loans on (`write_readers`). One
             // that reaches what a parameter points at is its caller's: held to its signature.
+            // So is a `&mut` to a value that holds such a place itself (`j: &mut Job<'a, G>`
+            // holding a `&GhostCell`): what is written may land past the value it points at.
             let shared_place = matches!(sig.params[*place], Ty::Borrow { mutable: false, .. });
-            let reached: Option<(Vec<u32>, Vec<usize>, Vec<u32>)> = if !(by_value || shared_place || (!itself && pointee.is_some_and(|t| self.layouts.carries(t)))) { None } else {
+            let reaches_past = pointee.is_some_and(|t| self.layouts.reaches_invariant(t, false, false));
+            let reached: Option<(Vec<u32>, Vec<usize>, Vec<u32>, Vec<u32>)> = if !(by_value || shared_place || reaches_past || (!itself && pointee.is_some_and(|t| self.layouts.carries(t)))) { None } else {
                 let start: Option<Vec<u32>> = match &args[*place].kind {
                     // Given by value: what its `&mut`s point at, what its `&`s point at that
                     // changes through `&`, and a parameter of this function it hands on that
                     // holds either; and so for each value given beside it that may be written
                     // through as well (`value: &T` given a `&GhostCell`).
-                    _ if by_value => Some(std::iter::once(place).chain(others.iter()).filter(|q| **q == *place || self.layouts.lends_writable(params[**q], true))
+                    _ if by_value => Some(std::iter::once(place).chain(others.iter()).filter(|q| **q == *place || self.layouts.reaches_invariant(params[**q], false, true))
                         .flat_map(|q| borrowed[*q].iter()).map(|loan| (*loan, self.decode(*loan & !UNIQUE).0))
-                        .filter(|(loan, root)| *loan & UNIQUE != 0 || self.layouts.changes_through_ref(self.locals[*root as usize].ty) || (*root < self.parameters && match self.locals[*root as usize].ty {
-                            Ty::Borrow { mutable: true, .. } => false,
-                            t @ Ty::Borrow { .. } => self.layouts.lends_writable(t, false),
-                            t => self.layouts.lends_writable(t, true),
-                        }))
+                        .filter(|(loan, root)| *loan & UNIQUE != 0 || self.written_root(*root))
                         .map(|(_, root)| root).collect()),
                     Value::Address(at) if !at.pointer && at.root >= self.parameters => Some(vec![at.root]),
                     Value::Address(at) | Value::ReadPlace(at) if at.pointer && self.holds.contains_key(&at.root) => Some(self.holds[&at.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect()),
+                    // Any other value given there (a reference read out of a local, `poke(jr, t)`
+                    // of `let jr = &j`): what it borrows is what it points at.
+                    Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => None,
+                    _ if shared_place || reaches_past => Some(borrowed[*place].iter().map(|loan| self.decode(loan & !UNIQUE).0).collect()),
                     _ => None,
                 };
                 start.map(|start| {
-                    let targets = self.write_targets(start);
+                    let targets = self.write_targets(start.clone());
                     let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters).map(|t| t as usize)
                         .filter(|p| match self.locals[*p].ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }).collect();
-                    (self.write_readers(&targets), parameters, targets)
+                    (self.write_readers(&targets), parameters, targets, start)
                 })
             };
             let (already, allowed): (Vec<u32>, Vec<Lifetime>) = match &args[*place].kind {
@@ -231,13 +235,20 @@ impl Checker<'_> {
                 _ => (Vec::new(), own_kinds(self)),
             };
             for other in others {
-                // The place itself, given by value: what it carries besides the places it
-                // reaches (`H(&mut w, &u)` writes `u` into `w`).
+                // The place itself: what it carries besides the places it reaches (`H(&mut w,
+                // &u)` writes `u` into `w`). Behind a reference whose place is what it points at
+                // (not `reached`), what that holds is already there.
                 let itself_other = other == place;
+                if itself_other && !by_value && reached.is_none() { continue; }
                 // A reference given beside it (`from: &T`, `hand: &mut T`) is not written there
                 // itself: what it points at may be, so that is what is held to the place.
+                // Behind a reference, what its referent holds, but the places it reaches itself
+                // (`j: &Job<'a, G>` holds the cell written and the value written there).
                 let inner: Vec<u32> = match (&sig.params[*other], &args[*other].kind) {
-                    _ if itself_other => borrowed[*place].iter().copied().filter(|loan| reached.as_ref().is_some_and(|(_, _, targets)| !targets.contains(&self.decode(*loan & !UNIQUE).0))).collect(),
+                    _ if itself_other && by_value => borrowed[*place].iter().copied().filter(|loan| reached.as_ref().is_some_and(|(_, _, targets, _)| !targets.contains(&self.decode(*loan & !UNIQUE).0))).collect(),
+                    _ if itself_other => reached.as_ref().map(|(_, _, _, start)| start.iter().flat_map(|root| self.holds.get(root).map(|held| held.loans.as_slice()).unwrap_or(&[])).chain(&borrowed[*place])
+                        .copied().filter(|loan| *loan & UNIQUE == 0 && !self.written_root(self.decode(*loan).0))
+                        .fold(Vec::new(), |mut all, loan| { if !all.contains(&loan) { all.push(loan); } all })).unwrap_or_default(),
                     (Ty::Borrow { .. }, Value::Address(at)) if !at.pointer => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     _ => borrowed[*other].clone(),
@@ -249,21 +260,17 @@ impl Checker<'_> {
                 let own_written = !itself_other && matches!(sig.params[*other], Ty::Borrow { .. }) && sig.reading.places.get(*place).is_some_and(|set| set.contains(&Lifetime::Own(*other)));
                 let mut inner = inner;
                 if own_written { for loan in &borrowed[*other] { if !inner.contains(loan) { inner.push(*loan); } } }
-                let pointed = !itself_other && matches!(sig.params[*other], Ty::Borrow { .. }) && !own_written;
-                // Beside a place given by value, a reference to a value that holds none (`t:
-                // &mut GhostToken<G>`) gives nothing to write there.
-                if by_value && pointed && matches!(params[*other], Ty::Borrow { pointee, .. } if !self.layouts.carries(pointee.ty()) && !matches!(pointee.ty(), Ty::Param { .. })) { continue; }
+                let pointed = matches!(sig.params[*other], Ty::Borrow { .. }) && !own_written;
+                // A reference to a value that holds none (`t: &mut GhostToken<G>`) gives nothing
+                // to write there.
+                if pointed && matches!(params[*other], Ty::Borrow { pointee, .. } if !self.layouts.carries(pointee.ty()) && !matches!(pointee.ty(), Ty::Param { .. })) { continue; }
                 for loan in &inner {
                     let root = *loan & !UNIQUE;
-                    if let Some((readers, parameters, _)) = &reached {
+                    if let Some((readers, parameters, _, _)) = &reached {
                         let place_name = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) => self.local_name(at.root), _ => None }.unwrap_or_else(|| sig.names[*place].clone());
                         let lifetime = self.lifetime_of(root).map(|l| match l { Lifetime::Own(q) if pointed => Lifetime::Inner(q), l => l });
                         for p in parameters {
-                            // A parameter this function's own signature reads as a place where
-                            // its type makes one (`Reading::instanced`), beside the one this loan
-                            // is of: its caller joins what that one carries into it.
-                            let joined_by_caller = lifetime.is_some_and(|l| self.own.instanced.contains(p) && self.own.invariant.iter().any(|(q, others)| q == p && others.contains(&l.parameter())));
-                            let fits = joined_by_caller || lifetime.is_some_and(|l| self.own.statics.contains(&l) || l.within(self.own.places_all.get(*p).map(Vec::as_slice).unwrap_or(&[])));
+                            let fits = lifetime.is_some_and(|l| self.joined_by_caller(*p, l) || self.own.statics.contains(&l) || l.within(self.own.places_all.get(*p).map(Vec::as_slice).unwrap_or(&[])));
                             if fits { continue; }
                             let name = self.parameter_names.get(*p).cloned().unwrap_or_default();
                             let what = match lifetime { Some(l) => { let given = self.parameter_names.get(l.parameter()).cloned().unwrap_or_default(); if matches!(l, Lifetime::Own(_)) { format!("`{given}`") } else { format!("what `{given}` holds") } }, None => self.local_name(self.decode(root).0).map_or_else(|| "a value of this function".to_string(), |n| format!("`{n}`")) };
@@ -278,6 +285,10 @@ impl Checker<'_> {
                         Some(lifetime) => {
                             let lifetime = match lifetime { Lifetime::Own(q) if pointed => Lifetime::Inner(q), l => l };
                             if self.own.statics.contains(&lifetime) || lifetime.within(&allowed) { continue; }
+                            // A place that is a parameter of this function's beside one its own
+                            // signature lists among the place's others: its caller holds it.
+                            let given_place = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => Some(at.root as usize), Value::Address(at) | Value::ReadPlace(at) if at.projections.is_empty() => self.reborrowed_parameter(at.root), _ => None };
+                            if given_place.is_some_and(|q| self.joined_by_caller(q, lifetime)) { continue; }
                             // A loan of what this function was given joins a local whose type
                             // shows what it holds (`Vec<&U64>`): handed back, it is held to the
                             // result's lifetimes. A local of a type parameter's type is not read
@@ -531,6 +542,26 @@ impl Checker<'_> {
             }
         }
         Ok(())
+    }
+    /// Whether a value lent to a call shared may be written through that loan: one of a type
+    /// with an invariant position a `&` reaches (it holds a `GhostCell`, an arena, a `&mut`, at
+    /// any depth: `Vec<GhostCell<G, T>>`, a `CellRef` holding a `&GhostCell`); of a parameter
+    /// of this function's, what its type reaches so (a value of a type parameter by value may
+    /// be either; a `&mut` parameter's referent is its caller's place, read by the signature).
+    fn written_root(&self, root: u32) -> bool {
+        match self.locals[root as usize].ty {
+            Ty::Borrow { mutable: true, .. } if root < self.parameters => false,
+            t @ Ty::Borrow { .. } if root < self.parameters => self.layouts.reaches_invariant(t, false, false),
+            t => self.layouts.reaches_invariant(t, true, root < self.parameters),
+        }
+    }
+    /// Whether this function's own signature lists, among the others of its parameter `place`
+    /// (`Reading::invariant`), the parameter a loan of `lifetime` is of: its caller joins what
+    /// that one carries into what `place` reaches, or holds it there, so a write of it here is
+    /// accounted for. A reference's own loan is so only where the place's set names it.
+    fn joined_by_caller(&self, place: usize, lifetime: Lifetime) -> bool {
+        if matches!(lifetime, Lifetime::Own(_)) && !self.own.places.get(place).is_some_and(|set| set.contains(&lifetime)) { return false; }
+        self.own.invariant.iter().any(|(q, others)| *q == place && others.contains(&lifetime.parameter()))
     }
     /// The `&mut` parameter a local `&mut` reference holds a whole reborrow of, and nothing else.
     fn reborrowed_parameter(&self, local: u32) -> Option<usize> {

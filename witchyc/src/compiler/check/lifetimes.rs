@@ -43,6 +43,36 @@ impl Lifetime {
     }
 }
 
+/// Rust's variance (the Rustonomicon's "Subtyping and Variance"): how a type's lifetime or type
+/// parameter may change where a value of the type is used. `Bi`: not used at all. `Co`: a
+/// longer lifetime may stand for a shorter one (`&'a T` in `'a` and `T`). `Contra`: the other
+/// way (a function type's arguments). `Inv`: neither, a place that may be written (`&'a mut T`
+/// in `T`; `GhostCell<G, T>`, `Cell<T>`, `Shared<T>`, `Arena<T>` in `T`; `*mut T`). What is
+/// written at an invariant position must already be what it holds: the call rule
+/// (`Reading::invariant`) is read from these alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Var { Bi, Co, Contra, Inv }
+impl Var {
+    /// A position of variance `inner` inside one of variance `self`.
+    fn then(self, inner: Var) -> Var {
+        match (self, inner) {
+            (Var::Bi, _) | (_, Var::Bi) => Var::Bi,
+            (Var::Inv, _) | (_, Var::Inv) => Var::Inv,
+            (Var::Co, v) => v,
+            (Var::Contra, Var::Co) => Var::Contra,
+            (Var::Contra, Var::Contra) => Var::Co,
+        }
+    }
+    /// A parameter used at both.
+    fn join(self, other: Var) -> Var {
+        match (self, other) {
+            (Var::Bi, v) | (v, Var::Bi) => v,
+            (a, b) if a == b => a,
+            _ => Var::Inv,
+        }
+    }
+}
+
 /// A signature's lifetimes (see the module's comment).
 #[derive(Clone, PartialEq, Default, Debug)]
 pub(super) struct Reading {
@@ -62,20 +92,18 @@ pub(super) struct Reading {
     pub(super) inner_names: Vec<Vec<String>>,
     /// How a refusal names each position: the lifetimes written there.
     pub(super) spoken: Vec<Vec<String>>,
-    /// `&mut` parameters whose referent names a lifetime another parameter is given at:
-    /// (the `&mut` one, the others). An argument there may carry only what the place it
-    /// writes through already borrows (§4.2, invariance).
+    /// The places: each parameter whose type names a lifetime or type parameter at an
+    /// invariant position (`Var::Inv`, at any depth, behind a reference or by value), with the
+    /// parameters that name one of those (or are tied to one by an outlives or a bound): (the
+    /// place, the others, itself among them for what it carries besides the place). An
+    /// argument of one of those may carry only what the place it is written into already
+    /// borrows, or its caller joins what it carries into every value the place reaches (§4.2,
+    /// invariance; calls/named.rs).
     pub(super) invariant: Vec<(usize, Vec<usize>)>,
-    /// Of those, the `&mut` parameters that are invariant only through a type parameter
-    /// (`slot: &mut Holder<T>`): the body's own parameters there carry what its caller gave,
-    /// which that caller held to this rule, so only what the body made is held to it.
+    /// Of those, the places invariant only through a type parameter (`slot: &mut Holder<T>`):
+    /// the body's own parameters there carry what its caller gave, which that caller held to
+    /// this rule, so only what the body made is held to it.
     pub(super) generic_only: Vec<usize>,
-    /// Of the places, the parameters given by value (`h: Option<&'a mut W<'a>>`, `c: R` of `R:
-    /// Poke<X, G>`), and those behind `&` to a value of a type parameter one of them may write
-    /// (`value: &T` beside `work: F` of `F: once fn(&T) -> U64`): a place only where the type
-    /// given there reaches a `&mut`, or a `&` to what changes through `&` (`lends_writable`).
-    /// Each is among its own others, for what it carries itself.
-    pub(super) instanced: Vec<usize>,
     /// Of `statics`, those a type parameter's `T: 'static` asks for. An impl's own
     /// `impl<R: 'static>` says which types implement the trait, so a generic caller's type
     /// argument met it where the impl was chosen (`satisfies`): no stricter requirement.
@@ -185,7 +213,9 @@ const CAPTURED: &str = "'#captured";
 
 /// Every declared type's shape, by the name the checker knows it by.
 #[derive(Default)]
-pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>>, ties: BTreeMap<String, Ties> }
+pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>>, ties: BTreeMap<String, Ties>,
+    /// Each type's variance in its lifetime parameters, then its type parameters (`read_variance`).
+    variance: BTreeMap<String, Vec<Var>> }
 
 /// What a trait's methods may make of what: its type parameters, in order, and pairs `(from,
 /// to)` of its names (`Self`, a type parameter, `Self.Item`) where some method is given a value
@@ -254,6 +284,7 @@ impl Shapes {
             }
             if !grown { break; }
         }
+        shapes.read_variance(&crate::compiler::semantic_types::changed_through_shared(program));
         for (name, shape) in &shapes.types {
             if shape.made { continue; }
             let span = spans.get(name).cloned().unwrap_or(0..0);
@@ -265,6 +296,101 @@ impl Shapes {
             }
         }
         Ok(shapes)
+    }
+    /// Each type's variance (`Var`), read from what it is made of to a fixed point (a type may
+    /// hold itself): a sealed type its own file changes through `&` (`interior`,
+    /// `changed_through_shared`) is invariant in every parameter, as Rust's `UnsafeCell<T>` is.
+    fn read_variance(&mut self, interior: &BTreeSet<String>) {
+        let mut variance: BTreeMap<String, Vec<Var>> = self.types.iter().map(|(name, shape)| {
+            let each = if interior.contains(name) { Var::Inv } else { Var::Bi };
+            (name.clone(), vec![each; shape.lifetimes.len() + shape.generics.len()])
+        }).collect();
+        for _ in 0..64 {
+            let mut grown = false;
+            for (name, shape) in &self.types {
+                if interior.contains(name) { continue; }
+                let mut each = variance[name].clone();
+                for part in shape.parts() { self.vary(&part, Var::Co, shape, &variance, &mut each, false, 0); }
+                if each != variance[name] { variance.insert(name.clone(), each); grown = true; }
+            }
+            if !grown { break; }
+        }
+        self.variance = variance;
+    }
+    /// `read_variance`: what one part of `shape` makes of its parameters, at variance `v`.
+    /// `call`: inside a function type, whose lifetimes are each call's.
+    #[allow(clippy::too_many_arguments)]
+    fn vary(&self, t: &a::Type, v: Var, shape: &Shape, variance: &BTreeMap<String, Vec<Var>>, each: &mut [Var], call: bool, depth: usize) {
+        if v == Var::Bi || depth > 32 { return; }
+        let lifetime = |l: Option<&String>, each: &mut [Var], v: Var| {
+            if call { return; }
+            let at = if shape.made { (!shape.lifetimes.is_empty()).then_some(0) } else { l.and_then(|l| shape.lifetimes.iter().position(|own| own == l)) };
+            if let Some(k) = at { each[k] = each[k].join(v); }
+        };
+        match t {
+            a::Type::Borrow { mutable, inner, lifetime: l } => {
+                lifetime(l.as_ref(), each, v);
+                self.vary(inner, if *mutable { v.then(Var::Inv) } else { v }, shape, variance, each, call, depth + 1);
+            }
+            a::Type::Named(name, arguments) => {
+                let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+                if let Some(k) = shape.generics.iter().position(|g| g == name || g == root) {
+                    let k = shape.lifetimes.len() + k;
+                    each[k] = each[k].join(v);
+                    return;
+                }
+                let types: Vec<&a::Type> = arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).collect();
+                if name == "#Fn" || name == "#Once" {
+                    for (j, t) in types.iter().enumerate() { self.vary(t, if j + 1 == types.len() { v } else { v.then(Var::Contra) }, shape, variance, each, true, depth + 1); }
+                    return;
+                }
+                let Some(declared) = variance.get(name) else {
+                    let inner = if builtin_invariant(name) { v.then(Var::Inv) } else { v };
+                    for t in types { self.vary(t, inner, shape, variance, each, call, depth + 1); }
+                    return;
+                };
+                let count = self.types.get(name).map_or(0, |s| s.lifetimes.len());
+                let given: Vec<&String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l), _ => None }).collect();
+                for k in 0..count {
+                    let at = v.then(declared.get(k).copied().unwrap_or(Var::Inv));
+                    if shape.made { lifetime(None, each, at); } else if let Some(l) = given.get(k) { lifetime(Some(l), each, at); }
+                }
+                for (j, t) in types.iter().enumerate() { self.vary(t, v.then(declared.get(count + j).copied().unwrap_or(Var::Inv)), shape, variance, each, call, depth + 1); }
+            }
+            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => self.vary(inner, v, shape, variance, each, call, depth + 1),
+            a::Type::Record(fields) => for (_, t) in fields { self.vary(t, v, shape, variance, each, call, depth + 1); },
+            a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { self.vary(t, v, shape, variance, each, call, depth + 1); },
+            a::Type::Lifetime(l) => lifetime(Some(l), each, v),
+            a::Type::Unit => {}
+        }
+    }
+    /// A declared type's variance in its `k`th parameter (lifetimes first): a type not declared
+    /// (`Box<T>`, `Allocation<T>`, `Result<T, E>`) owns what it holds, and is covariant, unless it
+    /// is one that is written through (`builtin_invariant`).
+    fn var(&self, name: &str, k: usize) -> Var {
+        match self.variance.get(name) { Some(each) => each.get(k).copied().unwrap_or(Var::Inv), None if builtin_invariant(name) => Var::Inv, None => Var::Co }
+    }
+    /// Whether a written type names, at an invariant position, a lifetime (written or elided) or
+    /// a type parameter among `generics`; or, at any position, one for which `acted` holds (a
+    /// type parameter whose bounds give the body something to do with its value, which may be
+    /// given a type that is written through `&`).
+    fn has_invariant(&self, t: &a::Type, v: Var, generics: &[String], acted: &dyn Fn(&str) -> bool, depth: usize) -> bool {
+        if v == Var::Bi || depth > 32 { return false; }
+        match t {
+            a::Type::Borrow { mutable, inner, .. } => v == Var::Inv || self.has_invariant(inner, if *mutable { v.then(Var::Inv) } else { v }, generics, acted, depth + 1),
+            a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => false,
+            a::Type::Named(name, arguments) => {
+                let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+                if let Some(g) = generics.iter().find(|g| *g == name || *g == root) { return v == Var::Inv || acted(g); }
+                let count = self.types.get(name).map_or(0, |s| s.lifetimes.len());
+                if (0..count).any(|k| v.then(self.var(name, k)) == Var::Inv) { return true; }
+                arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).enumerate().any(|(j, t)| self.has_invariant(t, v.then(self.var(name, count + j)), generics, acted, depth + 1))
+            }
+            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => self.has_invariant(inner, v, generics, acted, depth + 1),
+            a::Type::Record(fields) => fields.iter().any(|(_, t)| self.has_invariant(t, v, generics, acted, depth + 1)),
+            a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| self.has_invariant(t, v, generics, acted, depth + 1)),
+            a::Type::Unit | a::Type::Lifetime(_) => false,
+        }
     }
     /// Whether a type written in a compiler-made type holds a reference, by what is known so far.
     fn borrows(&self, t: &a::Type) -> bool {
@@ -428,13 +554,17 @@ fn substitute(t: &a::Type, lifetimes: &BTreeMap<String, String>, types: &BTreeMa
 /// What one written type names: each lifetime (with whether it is a parameter's outermost
 /// reference), each type parameter, and what outlives what by the type's own shape.
 #[derive(Default)]
-struct Named { lifetimes: Vec<(String, bool)>, parts: Vec<Option<usize>>, parameters: Vec<String>, implied: Vec<(String, String)>, spelled: Vec<String> }
+struct Named { lifetimes: Vec<(String, bool)>, parts: Vec<Option<usize>>, parameters: Vec<String>, implied: Vec<(String, String)>, spelled: Vec<String>,
+    /// The variance of each lifetime, and of each type parameter, where it is written (`Var`).
+    vars: Vec<Var>, parameter_vars: Vec<Var> }
 impl Named {
-    fn push(&mut self, lifetime: String, top: bool, part: Option<usize>) { self.lifetimes.push((lifetime, top)); self.parts.push(part); }
+    fn push(&mut self, lifetime: String, top: bool, part: Option<usize>, v: Var) { self.lifetimes.push((lifetime, top)); self.parts.push(part); self.vars.push(v); }
 }
 
 /// A signature being read: its type parameters and how elided lifetimes are named.
-struct Walk<'s> { shapes: &'s Shapes, generics: &'s [String], counter: usize, result: bool }
+struct Walk<'s> { shapes: &'s Shapes, generics: &'s [String], counter: usize, result: bool,
+    /// The variance of the position being walked.
+    v: Var }
 impl Walk<'_> {
     fn fresh(&mut self) -> String {
         if self.result { return ELIDED.to_string(); }
@@ -445,17 +575,22 @@ impl Walk<'_> {
     fn walk(&mut self, t: &a::Type, top: bool, out: &mut Named, depth: usize) {
         if depth > 32 { return; }
         match t {
-            a::Type::Borrow { inner, lifetime, .. } => {
+            a::Type::Borrow { mutable, inner, lifetime } => {
                 let name = match lifetime { Some(l) if l != "'_" => l.clone(), _ => self.fresh() };
-                out.push(name.clone(), top, None);
+                out.push(name.clone(), top, None, self.v);
                 let mut within = Named::default();
+                let around = self.v;
+                if *mutable { self.v = around.then(Var::Inv); }
                 self.walk(inner, false, &mut within, depth + 1);
+                self.v = around;
                 // `&'b T`: everything `T` names outlives `'b`.
                 for (l, _) in &within.lifetimes { if *l != name { out.implied.push((l.clone(), name.clone())); } }
                 for p in &within.parameters { out.implied.push((format!("#{p}"), name.clone())); }
                 out.lifetimes.extend(within.lifetimes);
                 out.parts.extend(within.parts);
+                out.vars.extend(within.vars);
                 out.parameters.extend(within.parameters);
+                out.parameter_vars.extend(within.parameter_vars);
                 out.spelled.extend(within.spelled);
                 out.implied.extend(within.implied);
             }
@@ -465,9 +600,10 @@ impl Walk<'_> {
                 // A type parameter, or one's associated type; `Self.Item<'a>` names `'a` too.
                 if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && (self.generics.iter().any(|g| g == name) || self.generics.iter().any(|g| g == root)) {
                     out.parameters.push(root.to_string());
+                    out.parameter_vars.push(self.v);
                     out.spelled.push(name.clone());
                     for argument in arguments {
-                        if let a::Type::Lifetime(l) = argument { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, None); }
+                        if let a::Type::Lifetime(l) = argument { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, None, self.v); }
                     }
                     return;
                 }
@@ -486,14 +622,20 @@ impl Walk<'_> {
                     let part = |k: usize| (top && !shape.made && shape.lifetimes.len() >= 2).then_some(k);
                     if shape.made && !shape.lifetimes.is_empty() {
                         let l = if self.result { CAPTURED.to_string() } else { self.fresh() };
-                        out.push(l, false, None);
+                        out.push(l, false, None, self.v.then(self.shapes.var(name, 0)));
                     } else if given.len() == shape.lifetimes.len() {
-                        for (k, l) in given.into_iter().enumerate() { let l = if l == "'_" { self.fresh() } else { l }; out.push(l, false, part(k)); }
+                        for (k, l) in given.into_iter().enumerate() { let l = if l == "'_" { self.fresh() } else { l }; out.push(l, false, part(k), self.v.then(self.shapes.var(name, k))); }
                     } else {
-                        for k in 0..shape.lifetimes.len() { let l = self.fresh(); out.push(l, false, part(k)); }
+                        for k in 0..shape.lifetimes.len() { let l = self.fresh(); out.push(l, false, part(k), self.v.then(self.shapes.var(name, k))); }
                     }
                 }
-                for argument in arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))) { self.walk(argument, false, out, depth + 1); }
+                let count = self.shapes.types.get(name).map_or(0, |s| s.lifetimes.len());
+                let around = self.v;
+                for (j, argument) in arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).enumerate() {
+                    self.v = around.then(self.shapes.var(name, count + j));
+                    self.walk(argument, false, out, depth + 1);
+                }
+                self.v = around;
             }
             a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => self.walk(inner, false, out, depth + 1),
             a::Type::Record(fields) => for (_, t) in fields { self.walk(t, false, out, depth + 1); },
@@ -578,9 +720,8 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     let ties = bound_ties(f, shapes);
     // The written tests come first: the walk of the result's type is the dearest.
     if !f.required && ties.is_empty() && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
-        && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || matches!(t, a::Type::Borrow { mutable: true, inner, .. } if shapes.borrows(inner) || names_generic(inner, &f.generics))
-            || (!f.bounds.iter().all(Vec::is_empty) && names_generic(t, &f.generics))
-            || (!matches!(t, a::Type::Borrow { .. }) && writes_through(t, shapes, &mut Vec::new(), 0)))
+        && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || (!f.bounds.iter().all(Vec::is_empty) && names_generic(t, &f.generics))
+            || shapes.has_invariant(t, Var::Co, &f.generics, &|_| false, 0))
         && !layouts.lends(result) && !layouts.mentions_lending_parameter(result) {
         for t in f.parameters.iter().map(|(_, t)| t).chain(std::iter::once(&f.result)) { arities(shapes, t, &at)?; }
         let n = params.len();
@@ -589,7 +730,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let places: Vec<Vec<Lifetime>> = f.parameters.iter().map(|(_, t)| f.generics.iter().filter(|g| names_generic(t, std::slice::from_ref(*g))).flat_map(|g| f.parameters.iter().enumerate().filter(move |(_, (_, u))| names_generic(u, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p))).collect::<BTreeSet<_>>().into_iter().collect()).collect();
         return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], kinds, places_all: places.clone(), places, ..Reading::default() });
     }
-    let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false };
+    let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false, v: Var::Co };
     // Each parameter's lifetimes.
     let mut named: Vec<Named> = Vec::new();
     for (_, t) in &f.parameters {
@@ -808,106 +949,59 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         }
         body = (each != positions).then_some(each);
     }
-    // Invariance: a `&mut` parameter's referent and another parameter at one lifetime.
-    // Behind `&`, a value of a type parameter that a function-type bound takes `&mut`
-    // (`update<F: fn(&mut T) -> R>(self: &Shared<T>, f: F)`) is a place too: the function is
-    // given that state to change (review of stage 5, `j1`).
-    // The type parameters bounded so (`F`), whose values write what they hold there.
-    let (written_through, writers): (BTreeSet<String>, BTreeSet<&String>) = {
-        let (mut out, mut writers) = (BTreeSet::new(), BTreeSet::new());
-        for (g, bounds) in f.generics.iter().zip(&f.bounds) {
-            for bound in bounds.iter().filter(|b| crate::compiler::methods::call_bound(crate::compiler::methods::bound_name(b)) || crate::compiler::methods::once_bound(crate::compiler::methods::bound_name(b))) {
-                let arguments = arguments_of(bound);
-                for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
-                    if let Ok(a::Type::Borrow { mutable: true, inner, .. }) = crate::parser::parse_type(argument) { generics_in(&inner, &f.generics, &mut out); writers.insert(g); }
-                }
-            }
-        }
-        (out, writers)
-    };
-    // A parameter given by value that holds such a place (`h: Option<&'a mut W<'a>>`, a record
-    // with a `&mut` field, `c: CellRef<'a, G>` holding a `&GhostCell`, by-value `self`) is one
-    // too: what is written through it lands in what its caller lent it. So is one of a type
-    // parameter the function can do something with (a bound, or one named by a bound's
-    // arguments): its type may be given such a type (`c: R` of `R: Poke<X, G>`), which the
-    // caller reads (calls/named.rs). It writes there what it holds itself as well, so it is
-    // among its own others.
-    // Each bound's family: the type parameter it bounds and those its arguments name, whose
-    // values its methods are given together (`R: Poke<X, G>`: a value of `R` may write into one
-    // of `X`).
-    let families: Vec<BTreeSet<&String>> = f.generics.iter().zip(&f.bounds).flat_map(|(g, bounds)| bounds.iter().map(move |b| (g, b))).map(|(g, b)| {
-        let mut named = BTreeSet::new();
-        for argument in arguments_of(b) { if let Ok(t) = crate::parser::parse_type(&argument) { generics_in(&t, &f.generics, &mut named); } }
-        f.generics.iter().filter(|h| (*h == g || named.contains(*h)) && !branded(f, h)).collect()
-    }).collect();
-    let acted: BTreeSet<&String> = families.iter().flatten().copied().collect();
-    // A function type's own `call` (`WitchyFn1.call`, `WitchyOnce1.call_once`) has none: its
-    // arguments' lifetimes are each call's, so a function value given for a bound writes none
-    // of them into another or into what it holds (an impl that would is refused where it is
-    // chosen, "implementation is not general enough"); what its caller gave it is held where
-    // it was given (`called`, below).
+    // Invariance, by Rust's variance (`Var`): a parameter whose type names a lifetime or a type
+    // parameter at an invariant position, at any depth (`&'x mut W<'a>` names `'a` so;
+    // `&'a GhostCell<G, O<'a>>`, `&Shared<T>`, `Option<&'a mut W<'a>>`, `Sl<'a, G>` holding
+    // `&'a [GhostCell<G, O<'a>>]`, by-value `self`), is a place: what is written there lands in
+    // what its caller lent it. The parameters that name one of those, or are tied to one, are
+    // its others, and so is itself (`H(&mut w, &u)`, `j: &Job<'a, G>` holding the cell and the
+    // value, write what they carry into what they reach).
+    // A type parameter the body can do something with is not known not to be written through
+    // `&` (a `CellRef` given for `R` of `R: Poke<X, G>`, a closure given for `F`): read as
+    // invariant wherever it is named, with the type parameters its bounds' arguments name (a
+    // bound's family: Rust's trait parameters are invariant). A brand names no loans.
+    // A function type's own `call` and `call_once` (`WitchyFn1.call`, `WitchyOnce1.call_once`)
+    // have none: their arguments' lifetimes are each call's, so a function value given for a
+    // bound writes none of them into another or into what it holds (an impl that would is
+    // refused where it is chosen, "implementation is not general enough"). Reading them so
+    // refused `fn g<R, W: once fn(&Vec<U64>) -> R>(w: W)` calling `w(&v)` of a local `v`, which
+    // Rust accepts; the caller of `g` is the one that joins what `g` was given into what `w` holds.
     let call_trait = f.required && f.name.split_once('.').is_some_and(|(owner, _)| crate::compiler::methods::call_bound(owner) || crate::compiler::methods::once_bound(owner));
-    let by_value: Vec<bool> = named.iter().zip(&f.parameters).map(|(out, (_, t))| !call_trait && !matches!(t, a::Type::Borrow { .. })
-        && (writes_through(t, shapes, &mut Vec::new(), 0) || out.parameters.iter().any(|g| acted.contains(g)))).collect();
-    // The type parameters a place's type names, with the families of their bounds.
-    fn generic_of<'n>(f: &'n a::Function, families: &[BTreeSet<&'n String>], out: &'n Named) -> BTreeSet<&'n String> {
-        let mut generic: BTreeSet<&String> = out.parameters.iter().filter(|t| !branded(f, t)).collect();
-        let joined: Vec<&String> = families.iter().filter(|family| family.iter().any(|g| generic.contains(g))).flatten().copied().collect();
-        generic.extend(joined);
-        generic
-    }
-    // Behind `&`, a value of a type parameter of such a place's family (`value: &T` beside
-    // `work: F` of `F: once fn(&T) -> U64`) may be one changed through `&` (a `&GhostCell` given
-    // for `T`), which the place's value may write: a place where the type given is one.
-    let beside: BTreeSet<&String> = named.iter().zip(&by_value).filter(|(_, v)| **v).flat_map(|(out, _)| generic_of(f, &families, out)).collect();
-    let (mut invariant, mut generic_only, mut instanced) = (Vec::new(), Vec::new(), Vec::new());
+    let function_bound = |b: &String| crate::compiler::methods::call_bound(crate::compiler::methods::bound_name(b)) || crate::compiler::methods::once_bound(crate::compiler::methods::bound_name(b));
+    let families: Vec<BTreeSet<&String>> = if call_trait { Vec::new() } else {
+        f.generics.iter().zip(&f.bounds).flat_map(|(g, bounds)| bounds.iter().map(move |b| (g, b))).map(|(g, b)| {
+            let mut named = BTreeSet::new();
+            for argument in arguments_of(b) { if let Ok(t) = crate::parser::parse_type(&argument) { generics_in(&t, &f.generics, &mut named); } }
+            f.generics.iter().filter(|h| (*h == g || named.contains(*h)) && !branded(f, h)).collect()
+        }).collect()
+    };
+    let acted: BTreeSet<&String> = families.iter().flatten().copied().collect();
+    // A function value (`F: fn(&U64) -> U64`) is given its arguments at lifetimes its bound
+    // leaves to each call, which may be any one its type holds: what is written through it may
+    // come from any parameter.
+    let callable: BTreeSet<&String> = if call_trait { BTreeSet::new() } else { f.generics.iter().zip(&f.bounds).filter(|(_, bounds)| bounds.iter().any(function_bound)).map(|(g, _)| g).collect() };
+    let (mut invariant, mut generic_only) = (Vec::new(), Vec::new());
+    // Per parameter, the lifetimes and type parameters named at an invariant position.
+    let mut invariant_names: Vec<(BTreeSet<&String>, BTreeSet<&String>)> = Vec::new();
     for (p, out) in named.iter().enumerate() {
-        let shared_generic = !by_value[p] && !beside.is_empty() && matches!(f.parameters[p].1, a::Type::Borrow { mutable: false, .. })
-            && !interior_in(&f.parameters[p].1, shapes, 0) && !out.parameters.iter().any(|t| written_through.contains(t)) && out.parameters.iter().any(|t| beside.contains(t));
-        if by_value[p] || shared_generic {
-            let inside: BTreeSet<&String> = out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect();
-            let generic = generic_of(f, &families, out);
-            // A function value (`F: fn(&U64) -> U64`) is given its arguments at lifetimes its
-            // bound leaves to each call, which may be any one its type holds: what is written
-            // through it may come from any parameter.
-            let called = f.generics.iter().zip(&f.bounds).any(|(g, bounds)| generic.contains(g) && bounds.iter().any(|b| crate::compiler::methods::call_bound(crate::compiler::methods::bound_name(b)) || crate::compiler::methods::once_bound(crate::compiler::methods::bound_name(b))));
-            let tied: BTreeSet<String> = generic.iter().map(|g| format!("#{g}")).collect();
-            let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| called || *q == p || other.lifetimes.iter().any(|(l, _)| inside.contains(l))
-                || inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q)))
-                || other.parameters.iter().any(|t| generic.contains(t))
-                || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q))))).map(|(q, _)| q).collect();
-            invariant.push((p, others));
-            instanced.push(p);
-            continue;
-        }
-        let unique = matches!(f.parameters[p].1, a::Type::Borrow { mutable: true, .. });
-        // Behind `&`, a value changed through `&` (`GhostCell`, `Arena`: `INTERIOR`) is a place
-        // as the referent of a `&mut` is: every lifetime and type parameter named below the
-        // reference is invariant (Rust's `UnsafeCell<T>`, invariant in `T`).
-        let cell = !unique && matches!(f.parameters[p].1, a::Type::Borrow { .. }) && interior_in(&f.parameters[p].1, shapes, 0);
-        let interior = !unique && (cell || (!written_through.is_empty() && matches!(f.parameters[p].1, a::Type::Borrow { .. }) && out.parameters.iter().any(|t| written_through.contains(t))));
-        if !unique && !interior { continue; }
-        let inside: BTreeSet<&String> = if unique || cell { out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect() } else { BTreeSet::new() };
-        // A type parameter behind the `&mut` (`slot: &mut Holder<T>`) is an invariant position
-        // too: a value of `T` given beside it may be written there, so it may carry only what
-        // the place's `T` already does (any `T` may be given a reference, LIFETIMES-DESIGN.md
-        // §3.2; this is Rust's invariance of `&mut T` in `T`).
-        // A brand (`G: Brand`) names no loans: nothing is written at it.
-        let generic: BTreeSet<&String> = out.parameters.iter().filter(|t| unique || (cell && !branded(f, t)) || written_through.contains(*t)).collect();
-        if inside.is_empty() && generic.is_empty() { continue; }
+        let lifetimes: BTreeSet<&String> = out.lifetimes.iter().zip(&out.vars).filter(|((l, _), v)| **v == Var::Inv && !static_names.contains(l)).map(|((l, _), _)| l).collect();
+        let mut generic: BTreeSet<&String> = out.parameters.iter().zip(&out.parameter_vars).filter(|(g, v)| !branded(f, g) && (**v == Var::Inv || (**v != Var::Bi && acted.contains(*g)))).map(|(g, _)| g).collect();
+        let family: Vec<&String> = families.iter().filter(|family| family.iter().any(|g| generic.contains(g))).flatten().copied().collect();
+        generic.extend(family);
+        invariant_names.push((lifetimes.clone(), generic.clone()));
+        if lifetimes.is_empty() && generic.is_empty() { continue; }
+        let called = generic.iter().any(|g| callable.contains(g));
         // A parameter tied to one of them through a bound (`u: U` with `U: Conv<T>` beside
-        // `slot: &mut Slot<T>`) is one too: `u.conv()` may be written there (review of stage
-        // 3, `f2`).
+        // `slot: &mut Slot<T>`) is one too: `u.conv()` may be written there (review of stage 3,
+        // `f2`).
         let tied: BTreeSet<String> = generic.iter().map(|g| format!("#{g}")).collect();
-        let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| *q != p && (other.lifetimes.iter().any(|(l, _)| inside.contains(l)
-            || inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q))))
+        let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| called || *q == p
+            || other.lifetimes.iter().any(|(l, _)| lifetimes.contains(l))
+            || lifetimes.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q)))
             || other.parameters.iter().any(|t| generic.contains(t))
-            || (other.parameters.iter().any(|t| writers.contains(t)) && inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.contains(&Lifetime::Inner(*q)))))
-            || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q)))))).map(|(q, _)| q).collect();
-        if !others.is_empty() {
-            if inside.is_empty() { generic_only.push(p); }
-            invariant.push((p, others));
-        }
+            || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q))))).map(|(q, _)| q).collect();
+        if lifetimes.is_empty() { generic_only.push(p); }
+        invariant.push((p, others));
     }
     // The result part by part, where its parts name different lifetimes below the top.
     let nest = {
@@ -970,15 +1064,19 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
         set.into_iter().collect()
     }).collect();
-    let places_all = named.iter().map(|out| {
+    // A value written through a reference read out of the parameter lands at one of its
+    // invariant positions, the only ones written through: where it has any, what every one of
+    // those allows (`H2<'x, 'a>` holding `&'x mut W<'a>` is written at `'a`, not `'x`).
+    let places_all = named.iter().zip(&invariant_names).map(|(out, (lifetimes, generic))| {
         let mut each: Vec<BTreeSet<Lifetime>> = Vec::new();
-        for (l, top) in &out.lifetimes { if !*top { each.push(if static_names.contains(l) { BTreeSet::new() } else { sets.get(l).cloned().unwrap_or_default() }); } }
-        for t in out.parameters.iter().filter(|t| !branded(f, t)) { each.push(sets.get(&format!("#{t}")).cloned().unwrap_or_default()); }
+        let some = !lifetimes.is_empty() || !generic.is_empty();
+        for (l, top) in out.lifetimes.iter().filter(|(l, _)| !some || lifetimes.contains(l)) { if !*top || some { each.push(if static_names.contains(l) { BTreeSet::new() } else { sets.get(l).cloned().unwrap_or_default() }); } }
+        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { each.push(sets.get(&format!("#{t}")).cloned().unwrap_or_default()); }
         let first = each.first().cloned().unwrap_or_default();
         each.iter().skip(1).fold(first, |all, one| all.intersection(one).copied().collect()).into_iter().collect()
     }).collect();
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, instanced, bounded, body, through, made, kinds, nest, places, places_all, referent, tied })
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied })
 }
 
 /// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
@@ -993,7 +1091,7 @@ fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], sam
             a::Type::Borrow { mutable, inner, .. } => { if *mutable && shapes.borrows(inner) { out.push((**inner).clone()); } unique(inner, shapes, out, depth + 1); }
             a::Type::Named(name, arguments) => {
                 for argument in arguments { unique(argument, shapes, out, depth + 1); }
-                if shapes.types.get(name).is_some_and(|shape| !shape.made) && writes_through(t, shapes, &mut Vec::new(), 0)
+                if shapes.types.get(name).is_some_and(|shape| !shape.made) && shapes.has_invariant(t, Var::Co, &[], &|_| false, 0)
                     && let Some((body, _)) = shapes.applied(name, arguments, &mut || ELIDED.to_string()) {
                     let parts = match body { Body::Fields(fields) => fields.into_iter().map(|(_, t)| t).collect(), Body::Variants(variants) => variants.into_iter().filter_map(|(_, t)| t).collect(), Body::Alias(t) => vec![t] };
                     for part in &parts { unique(part, shapes, out, depth + 1); }
@@ -1104,44 +1202,10 @@ fn trait_ties(program: &a::Program) -> BTreeMap<String, Ties> {
 fn branded(f: &a::Function, t: &str) -> bool {
     f.generics.iter().zip(&f.bounds).any(|(g, bounds)| g == t && bounds.iter().any(|b| b == "Brand" || b == "Fresh"))
 }
-/// The library types whose value is changed through a `&` to it: a `GhostCell`'s value through
-/// its brand's token, an `Arena`'s elements by `alloc`. (A `Cell` holds only `'static` values; a
-/// `Shared` is changed only by a function given its value `&mut`, `written_through`.)
-const INTERIOR: [&str; 2] = ["GhostCell", "Arena"];
-/// Whether a type holds, at any depth (through references, fields and variants of the
-/// program's types too), a value of an `INTERIOR` type.
-fn interior_in(t: &a::Type, shapes: &Shapes, depth: usize) -> bool {
-    if depth > 16 { return true; }
-    match t {
-        a::Type::Named(name, arguments) => INTERIOR.contains(&name.as_str())
-            || arguments.iter().any(|t| interior_in(t, shapes, depth + 1))
-            || shapes.types.get(name).is_some_and(|shape| match &shape.body {
-                Body::Fields(fields) => fields.iter().any(|(_, t)| interior_in(t, shapes, depth + 1)),
-                Body::Variants(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| interior_in(t, shapes, depth + 1)),
-                Body::Alias(t) => interior_in(t, shapes, depth + 1),
-            }),
-        a::Type::Borrow { inner, .. } | a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => interior_in(inner, shapes, depth + 1),
-        a::Type::Record(fields) => fields.iter().any(|(_, t)| interior_in(t, shapes, depth + 1)),
-        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| interior_in(t, shapes, depth + 1)),
-        a::Type::Unit | a::Type::Lifetime(_) => false,
-    }
-}
-/// Whether a value of this type, held by value, reaches a place written through it: a `&mut`
-/// at any depth (through fields, variants and type arguments), or a `&` to a value changed
-/// through `&` (`INTERIOR`). `seen`: the declared types looked into already.
-fn writes_through(t: &a::Type, shapes: &Shapes, seen: &mut Vec<String>, depth: usize) -> bool {
-    if depth > 32 { return true; }
-    match t {
-        a::Type::Borrow { mutable: true, .. } => true,
-        a::Type::Borrow { inner, .. } => interior_in(inner, shapes, 0) || writes_through(inner, shapes, seen, depth + 1),
-        a::Type::Named(name, arguments) => arguments.iter().any(|t| writes_through(t, shapes, seen, depth + 1))
-            || (!seen.contains(name) && { seen.push(name.clone()); shapes.types.get(name).is_some_and(|shape| shape.parts().iter().any(|t| writes_through(t, shapes, seen, depth + 1))) }),
-        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => writes_through(inner, shapes, seen, depth + 1),
-        a::Type::Record(fields) => fields.iter().any(|(_, t)| writes_through(t, shapes, seen, depth + 1)),
-        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| writes_through(t, shapes, seen, depth + 1)),
-        a::Type::Unit | a::Type::Lifetime(_) => false,
-    }
-}
+/// A type the program does not declare that is written through what holds it: a `*mut T`, and
+/// a pool's or an arena's chunks' token (`GhostPool<T>`, `GhostChunks<H>`), which `memory.claim`
+/// and `memory.chunk_claim` change through `&`.
+fn builtin_invariant(name: &str) -> bool { matches!(name, "*mut" | "GhostPool" | "GhostChunks") }
 fn generics_in(t: &a::Type, generics: &[String], out: &mut BTreeSet<String>) {
     match t {
         a::Type::Named(name, arguments) => {
@@ -1226,7 +1290,7 @@ fn bound_lifetimes(f: &a::Function, shapes: &Shapes) -> Result<()> {
         for t in &projection.arguments { written.push((None, &projection.trait_name, t.clone())); }
     }
     for (projection, bound, t) in written {
-        let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: true };
+        let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: true, v: Var::Co };
         let mut out = Named::default();
         walk.walk(&t, false, &mut out, 0);
         if out.lifetimes.iter().any(|(l, _)| l == ELIDED || l == CAPTURED) {
@@ -1261,13 +1325,13 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
             // stage 5, `j4`: a written call impl putting what it holds into its argument).
             if crate::compiler::methods::call_bound(name) || crate::compiler::methods::once_bound(name) {
                 let arguments = arguments_of(bound);
-                // So may one that takes `&` to a value changed through `&` (`GhostCell`,
-                // `Arena`), or to a value of a type parameter, which may be given one: `F: once
-                // fn(&T, &Allocator)` may put what it holds into an arena given for `T`, which
-                // the body may hand back as a `T` (review of 2026-12-11).
+                // So may one that takes `&` to a value with an invariant position (`GhostCell`,
+                // `Arena`: `Var`), or to a value of a type parameter, which may be given one: `F:
+                // once fn(&T, &Allocator)` may put what it holds into an arena given for `T`,
+                // which the body may hand back as a `T` (review of 2026-12-11).
                 for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
                     let Ok(a::Type::Borrow { mutable, inner, .. }) = crate::parser::parse_type(argument) else { continue };
-                    if !mutable && !interior_in(&inner, shapes, 0) && !names_generic(&inner, &f.generics) { continue; }
+                    if !mutable && !shapes.has_invariant(&inner, Var::Co, &f.generics, &|_| true, 0) { continue; }
                     let mut named = BTreeSet::new();
                     tied_in(f, &inner.render(), &mut named);
                     for b in named { if b != format!("#{g}") { edges.push((format!("#{g}"), b)); } }
@@ -1398,7 +1462,7 @@ pub(super) fn result_names_call_lifetime(bound: &str) -> bool {
     let Some((result, inputs)) = arguments.split_last() else { return false };
     let mut out = Named::default();
     let shapes = Shapes::default();
-    let mut walk = Walk { shapes: &shapes, generics: &[], counter: 0, result: true };
+    let mut walk = Walk { shapes: &shapes, generics: &[], counter: 0, result: true, v: Var::Co };
     walk.walk(result, false, &mut out, 0);
     if !out.lifetimes.iter().any(|(l, _)| l == ELIDED) { return false; }
     let (mut elided, mut named) = (0, 0);
@@ -1496,7 +1560,7 @@ pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signa
             }
         }
         for (name, ty, _, _) in &implements.outputs {
-            let mut walk = Walk { shapes, generics: &[], counter: 0, result: true };
+            let mut walk = Walk { shapes, generics: &[], counter: 0, result: true, v: Var::Co };
             let mut out = Named::default();
             walk.walk(ty, false, &mut out, 0);
             if out.lifetimes.iter().any(|(l, _)| l == ELIDED) {

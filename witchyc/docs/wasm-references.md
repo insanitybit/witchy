@@ -367,8 +367,11 @@ is in use, `references/write-through*.wy`). Where what is reached is what a para
 at, its caller holds it by the signature: what is written must be what that place may hold
 (`*seen = other` of `seen: &mut Seen<'a>` and `other: Seen<'b>` is refused, "an invariant
 position"), and never a reference to the function's own locals. Behind `&`, a value changed
-through `&` (`GhostCell`, `Arena`) is such a place too: its lifetimes are invariant, as Rust's
-`UnsafeCell<T>` is in `T`.
+through `&` is such a place too: its lifetimes are invariant, as Rust's `UnsafeCell<T>` is in
+`T`. Which types those are is read from the library, not from a list of names: a sealed type
+whose own file changes it through `&self` with a memory primitive (`cell_set`, `ghost_mut`,
+`claim`, `pool_add`, `chunk_push`, `chunk_claim`, `box_from_word`) is one (`Cell`,
+`GhostCell`, `Arena`, `Shared`), and so is a type that holds one.
 
 Not yet: a `&mut` reference, or a value that holds one, as a type argument or container
 element (generic code could copy it, and two holders would break the one loan); a field
@@ -657,20 +660,30 @@ it already borrows or what the signature lets it hold: a holder chosen from two 
 carry both sets, and a write through it reach only one ("lifetime may not live long enough (an
 invariant position)", `invariant-holder-*.refused.wy`).
 
-A `&mut`, or a `&` to a value changed through `&` (`GhostCell`, `Arena`), inside a parameter
-given by value is such a place too, at any depth: in an `Option`, a `Result`, a tuple, a
-record's field (`h: H<'a>` with `m: &'a mut W<'a>`), a `Vec`'s elements, by-value `self`. So is
-a value of a type parameter the function can act on (one with a bound, or named by a bound's
-arguments: `c: R` of `R: Poke<X, G>`), and, beside one, a `&` to a value of a type parameter
-of its bound (`value: &T` beside `work: F` of `F: once fn(&T) -> U64`), where the type given
-at the call reaches such a place. At the call, what the other arguments carry, and what the
-value given by value carries itself, joins every value its `&mut`s and those `&`s reach, and
-every holder of one: `set(Some(&mut w), &u)` keeps what `u` borrows lent while `w` is in use
-(`references/by-value-*.refused.wy`, `by-value-written.wy`). A function that hands such a
-parameter on is held as one given the place: what it writes there must be what the
-signature lets the place hold (`by-value-forwarded.refused.wy`). A function type's own
-`call` is not read so: its arguments' lifetimes are each call's, and an implementation that
-would write one into another is refused where it is chosen.
+Which parameters are places is read by variance, as in Rust. Every declared type has a
+variance in each of its lifetime and type parameters (covariant, contravariant, invariant or
+unused), read from its fields and variants to a fixed point: `&'a T` is covariant in `'a` and
+`T`, `&'a mut T` covariant in `'a` and invariant in `T`, a function type contravariant in its
+arguments, `*mut T` and a type changed through `&` invariant in everything. A lifetime at an
+invariant position of any parameter's type, at any depth (behind `&`, in an `Option`, a
+`Result`, a tuple, a record's field, a `Vec`'s or a slice's elements, by-value `self`), makes
+that parameter a place, and every parameter that names the lifetime one of its others, itself
+included (it may carry the value written into what it reaches: a record holding both the
+`&GhostCell` and the value). A type parameter the function can act on (one with a bound, or
+named by a bound's arguments: `c: R` of `R: Poke<X, G>`, `f: &F` of a callable `F`) is read as
+invariant wherever it is named, with its bound's family. At the call, a place given a type that
+reaches no invariant position (`set(None, ..)` of a `U64`, a `&R` given a `&U64`) costs
+nothing; otherwise what the others carry, and what the place carries itself, joins every value
+its `&mut`s and its `&`s to what changes through `&` reach, and every holder of one:
+`set(Some(&mut w), &u)` keeps what `u` borrows lent while `w` is in use
+(`references/by-value-*.refused.wy`, `variance-*.refused.wy`, `by-value-written.wy`,
+`variance-*-written.wy`). A function that hands such a parameter on is held as one given the
+place: what it writes there must be what the signature lets the place hold
+(`by-value-forwarded.refused.wy`, `variance-record-forwarded.refused.wy`), at the lifetimes at
+the place's invariant positions only. A covariant type holding references (`Rec<'a>` with `next: Option<&'a Rec<'a>>`) is no
+place (`variance-recursive-read.wy`). A function type's own `call` is not read so: its
+arguments' lifetimes are each call's, and an implementation that would write one into another
+is refused where it is chosen.
 
 A `&mut` the function returns is invariant in what it points at too. Returned into what a
 parameter points at (`return x`, `&mut (*x).field`, a call given `x`), the lifetimes in the
