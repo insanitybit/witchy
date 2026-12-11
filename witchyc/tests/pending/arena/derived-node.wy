@@ -1,4 +1,6 @@
-// Pending (OWNERSHIP-DESIGN §7, stage D3): nodes that point at earlier nodes of the same arena,
+// Pending (OWNERSHIP-DESIGN §7; `Arena` is built, stage D3): waits for references to values that
+// hold references (`alloc` gives `&mut Node<'a>`; docs/design-references-to-views.md).
+// Nodes that point at earlier nodes of the same arena,
 // with derived disposal only. Derived disposal never follows a reference, so `Arena<Node>` is
 // accepted; the chain is walked from the newest node back.
 import console

@@ -58,6 +58,7 @@ impl Checker<'_> {
         let Some((found, id)) = token else { return Err(error(match kind {
             Some(Ghost::PointsTo) => "a token operation takes a `PointsTo<T>` here", Some(Ghost::Range) => "a token operation takes a `PointsToRange<T>` here",
             Some(Ghost::Allocation) => "a token operation takes the `AllocationToken<T>` here", Some(Ghost::Pool) => "a token operation takes a `GhostPool<T>` here",
+            Some(Ghost::Chunks) => "a chunk operation takes a `GhostChunks<H>` here",
             None => "a token operation takes a permission token here" })); };
         if kind.is_some_and(|kind| kind != found) || element.is_some_and(|element| element != id) {
             let wanted = kind.map_or("permission token", Ghost::name);
@@ -78,12 +79,146 @@ impl Checker<'_> {
         if mutable && kind != PointerKind::Mut { return Err(error("writing, taking or lending a cell `&mut` needs a `*mut T` pointer")); }
         Ok(pointer)
     }
+    /// The header type of `GhostChunks<H>` and its slots' element: `H` is a record whose
+    /// fields are, in order, the previous chunk's header (`*mut H`, null for the oldest), the
+    /// slots (`*mut T`), their count (`U64`) and how many of them hold values once the chunk is
+    /// not the newest (`U64`). The proof reads these fields of a header (scalar_vc/tokens.rs),
+    /// so the layout is checked where a chunk operation is written.
+    fn chunk_layout(&self, header: u32) -> Result<(Ty, Ty)> {
+        let h = self.layouts.element_layouts()[header as usize].element;
+        let refused = || error("`GhostChunks<H>` holds chunks whose header `H` is a record of four fields: the previous header (`*mut H`), the slots (`*mut T`), their count (`U64`) and how many hold values (`U64`)");
+        let record = self.layouts.get(h).filter(|r| matches!(r.kind, crate::compiler::semantic_types::Kind::Record(_))).ok_or_else(refused)?;
+        let [previous, slots, count, used] = record.fields.as_slice() else { return Err(refused()) };
+        let (Ty::Pointer(PointerKind::Mut, back), Ty::Pointer(PointerKind::Mut, cells), Ty::Unsigned(Scalar::U64), Ty::Unsigned(Scalar::U64)) = (previous.ty, slots.ty, count.ty, used.ty) else { return Err(refused()) };
+        if self.layouts.element_layouts()[back as usize].element != h { return Err(refused()); }
+        Ok((h, self.layouts.element_layouts()[cells as usize].element))
+    }
+    /// A raw pointer operand given by name (a local or a field of one), which a ghost operation
+    /// reads only in its proof: code evaluates nothing for it.
+    fn named_pointer(&mut self, arg: &a::Expr, element: Ty) -> Result<Expr> {
+        let pointer = self.expr(arg)?;
+        let Ty::Pointer(PointerKind::Mut, id) = pointer.ty else { return Err(error("a chunk operation takes the header's `*mut H`, as `into_parts` gave it")); };
+        if self.layouts.element_layouts()[id as usize].element != element { return Err(error("the raw pointer must be to the chunks' header type")); }
+        let named = matches!(&pointer.kind, Value::ReadPlace(place) | Value::Move { place, .. }
+            if place.projections.iter().all(|p| matches!(p, crate::compiler::logical_place::Projection::Field { .. })));
+        if !named { return Err(error("a chunk operation is given the header's raw pointer by name: a local or a field of one")); }
+        Ok(pointer)
+    }
+    /// The operations on an arena's chunks (OWNERSHIP-DESIGN §7). Each is proved, as every
+    /// token operation is (scalar_vc/tokens.rs `token_op`).
+    fn chunk_call(&mut self, method: &str, args: &[a::Expr], expected: Option<Ty>) -> Result<(Ty, Value)> {
+        use crate::compiler::operations::BoxOp;
+        let arity = match method { "chunks" => 0, "chunks_end" | "chunk_pop" => 1, "chunk_header" => 2, "chunk_claim" => 3, _ => 8 };
+        if args.len() != arity { return Err(error(format!("memory.{method} takes {arity} operand{}", if arity == 1 { "" } else { "s" }))); }
+        Ok(match method {
+            "chunks" => {
+                let Some(ty @ Ty::Token(Ghost::Chunks, header)) = expected else { return Err(error("memory.chunks() makes an empty `GhostChunks<H>`: its type comes from where it goes, as a record field's")); };
+                self.chunk_layout(header)?;
+                (ty, Value::BoxOp(BoxOp::ChunksNew, header, Vec::new()))
+            }
+            "chunks_end" => {
+                let chunks = self.token_operand(&args[0], Some(Ghost::Chunks), None, None)?;
+                let Ty::Token(_, header) = chunks.ty else { unreachable!("chunks") };
+                (Ty::Unit, Value::BoxOp(BoxOp::ChunksEnd, header, vec![chunks]))
+            }
+            // A new newest chunk: its header (the allocation, the cell and the empty ranges
+            // `memory.cell` left on either side of it) and its slots (the allocation and a pool
+            // of every slot), through the chunks lent `&`.
+            "chunk_push" => {
+                let (found, header) = self.token_hint(&args[0]).ok_or_else(|| error("memory.chunk_push takes the chunks lent `&`: `memory.chunk_push(&chunks, raw, whole, before, cell, after, slots, pool)`"))?;
+                if found != Ghost::Chunks { return Err(error("memory.chunk_push takes a `GhostChunks<H>` lent `&`")); }
+                self.one_lent_pool()?;
+                let (h, t) = self.chunk_layout(header)?;
+                let Ty::Token(_, cells) = self.layouts.token(Ghost::Range, t)? else { unreachable!("a token") };
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let chunks = self.token_operand(&args[0], Some(Ghost::Chunks), Some(false), Some(header))?;
+                    let raw = self.named_pointer(&args[1], h)?;
+                    let mut operands = vec![chunks, raw];
+                    for (at, kind) in [(2, Ghost::Allocation), (3, Ghost::Range), (4, Ghost::PointsTo), (5, Ghost::Range)] {
+                        operands.push(self.token_operand(&args[at], Some(kind), None, Some(header))?);
+                    }
+                    operands.push(self.token_operand(&args[6], Some(Ghost::Allocation), None, Some(cells))?);
+                    operands.push(self.token_operand(&args[7], Some(Ghost::Pool), None, Some(cells))?);
+                    Ok(operands)
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let operands = checked?;
+                self.unlend((saved, mark));
+                (Ty::Unit, Value::BoxOp(BoxOp::ChunkPush, header, operands))
+            }
+            // The newest chunk's header, lent `&` for as long as the chunks are.
+            "chunk_header" => {
+                let (found, header) = self.token_hint(&args[0]).ok_or_else(|| error("memory.chunk_header takes the chunks lent `&` and the newest header's raw pointer"))?;
+                if found != Ghost::Chunks { return Err(error("memory.chunk_header takes a `GhostChunks<H>` lent `&`")); }
+                self.one_lent_pool()?;
+                let (h, _) = self.chunk_layout(header)?;
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let chunks = self.token_operand(&args[0], Some(Ghost::Chunks), Some(false), Some(header))?;
+                    let raw = self.expr(&args[1])?;
+                    let Ty::Pointer(PointerKind::Mut, id) = raw.ty else { return Err(error("memory.chunk_header takes the header's `*mut H`")); };
+                    if self.layouts.element_layouts()[id as usize].element != h { return Err(error("the raw pointer must be to the chunks' header type")); }
+                    Ok((chunks, raw))
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let (chunks, raw) = checked?;
+                let pointee = Pointee::from_ty(h).ok_or_else(|| error("a header is lent only when it is a storable value"))?;
+                let ty = Ty::Borrow { mutable: false, pointee };
+                // The header is the chunks' loan: it lives while the chunks are lent.
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(BoxOp::ChunkHeader, header, vec![chunks, raw]))
+            }
+            // The newest chunk's next unclaimed slot, given its value and lent `&mut` for as long
+            // as the chunks are lent: its token stays parked in the chunk, full.
+            "chunk_claim" => {
+                let (found, header) = self.token_hint(&args[0]).ok_or_else(|| error("memory.chunk_claim takes the chunks lent `&`, a pointer to the newest chunk's next slot and the value"))?;
+                if found != Ghost::Chunks { return Err(error("memory.chunk_claim takes a `GhostChunks<H>` lent `&`")); }
+                self.one_lent_pool()?;
+                let (_, t) = self.chunk_layout(header)?;
+                let Ty::Token(_, cells) = self.layouts.token(Ghost::Range, t)? else { unreachable!("a token") };
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let chunks = self.token_operand(&args[0], Some(Ghost::Chunks), Some(false), Some(header))?;
+                    let pointer = self.token_pointer(&args[1], cells, true)?;
+                    self.element_limits.push(t);
+                    let value = self.expect(&args[2], t)?;
+                    Ok((chunks, pointer, value))
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let (chunks, pointer, value) = checked?;
+                let pointee = Pointee::from_ty(t).ok_or_else(|| error("a slot is lent only when its element is a storable value"))?;
+                let ty = Ty::Borrow { mutable: true, pointee };
+                // The reference is the chunks' loan: it lives while the chunks are lent.
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(BoxOp::ChunkClaim, cells, vec![chunks, pointer, value]))
+            }
+            // The newest chunk taken off, once no claim's reference is in use: the rest of the
+            // chunks, then the header's allocation token, the empty range before its cell, the
+            // cell, the empty range after it, the slots' allocation token and their pool.
+            _ => {
+                let chunks = self.token_operand(&args[0], Some(Ghost::Chunks), None, None)?;
+                let Ty::Token(_, header) = chunks.ty else { unreachable!("chunks") };
+                let (h, t) = self.chunk_layout(header)?;
+                let mut fields = vec![chunks.ty];
+                for kind in [Ghost::Allocation, Ghost::Range, Ghost::PointsTo, Ghost::Range] { fields.push(self.layouts.token(kind, h)?); }
+                fields.push(self.layouts.token(Ghost::Allocation, t)?);
+                fields.push(self.layouts.token(Ghost::Pool, t)?);
+                let ty = self.layouts.anonymous(fields.into_iter().enumerate().map(|(at, ty)| (at.to_string(), ty)).collect())?;
+                (ty, Value::BoxOp(BoxOp::ChunkPop, header, vec![chunks]))
+            }
+        })
+    }
     /// The permission token operations (OWNERSHIP-DESIGN §5, docs/pointer-memory.md). Each is
     /// proved: only a function with a scalar contract has one, and its proof shows the operation's
     /// `requires` (scalar_vc/tokens.rs).
-    fn token_call(&mut self, method: &str, args: &[a::Expr]) -> Result<(Ty, Value)> {
+    fn token_call(&mut self, method: &str, args: &[a::Expr], expected: Option<Ty>) -> Result<(Ty, Value)> {
         use crate::compiler::operations::BoxOp;
         if !self.scalar_proof { return Err(self.proof_required("a permission token operation is proved: it is allowed only in a function with a scalar contract (`requires`/`ensures`)")); }
+        // An arena's chunks (OWNERSHIP-DESIGN §7, docs/library-arena.md): a stack of chunks,
+        // each a one-cell header allocation and a pool of slots, kept for claiming through a
+        // shared reference. Every chunk below the newest has every slot claimed.
+        if method.starts_with("chunk") { return self.chunk_call(method, args, expected); }
         let arity = match method { "into_parts" | "pool" | "pool_parts" => 1, "split" | "join" | "cell" | "take" | "borrow" | "borrow_mut" | "pool_add" => 2,
             "from_parts" | "unsplit" | "init" | "borrow_slice" | "borrow_slice_mut" | "claim" => 3, _ => 4 };
         if args.len() != arity { return Err(error(format!("memory.{method} takes {arity} operand{}", if arity == 1 { "" } else { "s" }))); }
@@ -543,7 +678,8 @@ impl Checker<'_> {
                 (ty, value)
             }
             "into_parts" | "from_parts" | "release" | "split" | "join" | "cell" | "unsplit" | "init" | "take" | "borrow" | "borrow_mut"
-                | "borrow_slice" | "borrow_slice_mut" | "pool" | "pool_add" | "claim" | "pool_parts" => return self.token_call(method, args),
+                | "borrow_slice" | "borrow_slice_mut" | "pool" | "pool_add" | "claim" | "pool_parts"
+                | "chunks" | "chunks_end" | "chunk_push" | "chunk_header" | "chunk_claim" | "chunk_pop" => return self.token_call(method, args, expected),
             // `Cell<T>` (library/wasm-interior.wy): its value copied out of, or into, a shared
             // reference to it. Only that type's own file in the standard library names these,
             // so nothing else is written through `&` (docs/language.md, "Cell").

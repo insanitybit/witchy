@@ -6336,3 +6336,73 @@ so a cell could be moved, or returned from the frame that owned it, while writte
 fields `Option<&'a GhostCell<G, Node<'a, G>>>`: a sum holding a reference, to a value holding
 references. Records hold neither yet (docs/design-references-to-views.md); that is the lifetimes
 work's, not D2's. Records holding `&'a GhostCell<G, U64>` work (`ghost/aliases.wy`).
+
+## `Arena<T>` and `GhostChunks<H>` (stage D3, 2026-12-11)
+
+**The arena is library code over a new ghost kind; nothing about it is trusted.**
+`library/wasm-arena.wy` (`import arena`) is written in Witchy with permission tokens. What it
+could not say with P1's tokens is "a list of chunks, each a header and a pool of slots, of any
+length", so the compiler gained `GhostChunks<H>` (logical_body `Ghost::Chunks`) with six
+operations: `memory.chunks`, `chunk_push`, `chunk_header`, `chunk_claim`, `chunk_pop` and
+`chunks_end`. Each one's requirements are proved in the scalar proof (scalar_vc/tokens.rs);
+on Wasm and native they are a pool claim, a token borrow or nothing at all.
+
+**The proof keeps a stack, not the map of §7.** The design keys the chunks by each header's
+allocation. The proof keeps the newest chunk exactly (count; header address and allocation;
+slots' allocation, count, claimed and in use) and the one below it by what its header says.
+Two facts make that enough: every chunk below the newest has as many slots claimed as its
+header says are in use, and `chunk_bound` bounds what every older header says. So popping a
+chunk tells the proof what the next one is, and an arena needs only the newest chunk in its
+invariant. A map would need quantifiers that `omega` does not take.
+
+**The header type is the arena's, and the compiler checks its shape.** §7 writes
+`GhostChunks<T>` with an `Option` header pointer. `*mut T` carries no capacity and the proof reads
+the header's fields, so the type is `GhostChunks<H>` with `H` a record of four fields (previous
+header, slots, count, in use), checked where a chunk operation is written
+(`arena/chunk-header-layout.refused.wy`). The previous header is a raw pointer, null for the
+oldest chunk, as `memory.null_ptr()` is elsewhere.
+
+**Discard in two passes, newest first.** The first pass disposes of each chunk's values, last
+first, and turns each header round to name the chunk after it, pushing the emptied chunk on a
+second `GhostChunks`; the second pass gives back each chunk's slots and header, oldest first.
+So no storage is given back until every value has been disposed of, and the tail of the
+newest chunk is never touched. `chunks_end` at the end of each pass is the proof that every
+allocation was given back once (`arena/chunks-left.refused.wy`).
+
+**`Cell` values are followed where a function holds chunks.** The arena's cursors are `Cell`s
+(`alloc` takes `&self`), and the invariant ties them to the chunks: `memory.cell_value(next) ==
+memory.chunk_claimed(chunks)`. So in a function that holds `GhostChunks` (only there, so no
+other function's obligations change), `Cell.new`, `get` and `set` are read as a field's. A
+call given `&` to something holding a cell or chunks forgets it, as for a pool, and a loop
+head forgets it. A cell is followed only in a local the function owns or through its one
+parameter that reaches a cell by reference: two parameters may be one cell
+(`arena/cells-aliased.refused.wy`).
+
+**Invariants on types changed through `&`.** A type whose fields change through `&` (it
+holds a cell or a pool) is shown to keep its invariant at the exit of a function given it `&`,
+as a `&mut` one is. A `&` parameter may be used whole before the first statement that writes
+one of its fields (the arena's `alloc` calls `room(self, ..)` first); a `&mut` one is as
+before.
+
+**Smaller changes.**
+- A recursive record's properties are its fields' (`ChunkHeader<T>` names itself by a raw
+  pointer, so it is copied). Before, any record that reached itself was neither copied nor
+  implicitly discarded, which made `Cell<*mut ChunkHeader<T>>` impossible.
+- A function with a scalar contract may return `&mut` when a parameter lent `&` holds a pool
+  or chunks and no parameter is lent `&mut`: the reference can only be a claimed slot.
+- `chunk_push` is one goal, not eight: each part alone repeated the function's facts and the
+  arena's `empty` went over the statement budget.
+- The token storage message (`tokens/vec-element.refused.expected`) now lists `GhostChunks<H>`.
+
+**Not done: values that hold references, and the transitive disposal check.** `alloc` gives
+`&'a mut T`, and a reference to a value that holds a reference is not a type yet, so an
+arena of views is refused where `alloc` is called. Without such values no `discard` can
+read a reference into the arena, and the check §7 describes has nothing to refuse; it comes
+with references to views, as do `tests/pending/arena/derived-node.wy`,
+`discard-reads-element*.refused.wy` and `tests/pending/ghost/doubly-linked.wy` (the same
+blocker). `tests/pending/arena/teardown-reverse.wy` waits too: a value in an arena cannot hold
+a `Console` or a reference to a log, so a printing `discard` cannot be written;
+`arena/teardown-sizes.wy` checks teardown with values that own boxes instead.
+
+**`Pool<G, T>` was done in D1.** `library/wasm-pool.wy` has §7's branded ids with 32-bit
+generations; D3 changes nothing there.

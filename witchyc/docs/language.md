@@ -331,6 +331,11 @@ reference (`memory.claim`). Every token operation is proved in a function with a
 contract. `memory.from_parts` restores the owner, and `memory.release` frees the
 allocation in token mode. [Permission tokens](pointer-memory.md#permission-tokens)
 
+An `Arena<T>` (`import arena`) holds values for as long as it lives: `arena.alloc(&allocator,
+value)` lends each one `&mut` through `&arena`, so many are in use at once, and `discard`
+disposes of them, newest first, and gives back every chunk. It is written in Witchy over
+`GhostChunks<H>`, the permission tokens of its chunks. [Arenas](library-arena.md)
+
 `Cell<T>` (`import interior`) holds a copied value that changes through a shared reference:
 `Cell.new(value)`, `cell.get()`, `cell.set(value)`, `cell.replace(value)` and
 `cell.into_inner()`. Its value is never lent, so no reference into it outlives a `set`; it holds
@@ -550,6 +555,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
 | Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |
+| Arenas: values lent `&mut` through `&arena`, disposed of together (`import arena`: `Arena<T>`) | [Arenas](library-arena.md), [arena fixtures](../tests/fixtures/arena/) |
 | One aliased structure changed through a single branded token (`import ghost`: `GhostToken<G>`, `GhostCell<G, T>`, `borrow_mut2`) | [GhostToken and GhostCell](library-ghost.md), [ghost fixtures](../tests/fixtures/ghost/) |
 | Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |

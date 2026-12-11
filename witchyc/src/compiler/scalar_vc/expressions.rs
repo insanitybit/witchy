@@ -426,7 +426,7 @@ impl Context<'_> {
     /// A shared reference through which a `GhostPool` may change (only where the function
     /// holds a token, so other functions' goals are unchanged).
     pub(super) fn kept_pool(&self, e: &Expr) -> bool {
-        self.tokens && matches!(e.ty, Ty::Borrow { mutable: false, .. }) && self.types.holds_pool(e.ty)
+        matches!(e.ty, Ty::Borrow { mutable: false, .. }) && self.shared_changes(e.ty)
     }
     /// A reference handed to one operation. What it may change is unknown afterwards; the loan ends with the operation.
     pub(super) fn lend(&mut self, e: &Expr) -> Result<()> {

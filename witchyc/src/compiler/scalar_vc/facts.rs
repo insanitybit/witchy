@@ -101,6 +101,7 @@ impl Context<'_> {
             if *field == BOX_ID && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) { ty = Ty::U64; continue; }
             if *field == BOX_ADDRESS && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) { ty = Ty::U64; continue; }
             if (TOKEN_ID..TOKEN_VALUE).contains(field) && matches!(ty, Ty::Token(..) | Ty::Allocation(_)) { ty = Ty::U64; continue; }
+            if (CHUNK_COUNT..=CHUNK_USED + BELOW).contains(field) && matches!(ty, Ty::Token(crate::compiler::logical_body::Ghost::Chunks, _)) { ty = Ty::U64; continue; }
             if *field == TOKEN_VALUE && let Ty::Token(_, id) = ty { ty = self.types.element_layouts()[id as usize].element; continue; }
             if *field == RAW_INDEX && matches!(ty, Ty::Pointer(..)) { ty = Ty::U64; continue; }
             if *field == SLICE_LENGTH { ty = Ty::Unsigned(crate::compiler::scalar::Scalar::U64); continue; }

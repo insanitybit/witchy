@@ -1,0 +1,17 @@
+// The proof reads a chunk's header by its fields, so `GhostChunks<H>` takes a header of four:
+// the previous header, the slots, their count and how many hold values. This one has three.
+import console
+
+type Header:
+    previous: *mut Header
+    slots: *mut U64
+    capacity: U64
+
+fn make() -> U64:
+    ensures true
+    let chunks: GhostChunks<Header> = memory.chunks()
+    memory.chunks_end(chunks)
+    return 0
+
+fn main(console: Console<Write>):
+    console.print_int(make())

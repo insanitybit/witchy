@@ -167,6 +167,22 @@ pub(super) const TOKEN_LEN: u32 = TOKEN_ID + 2;
 pub(super) const TOKEN_FULL: u32 = TOKEN_ID + 3;
 pub(super) const TOKEN_CAP: u32 = TOKEN_ID + 4;
 pub(super) const TOKEN_VALUE: u32 = TOKEN_ID + 5;
+// An arena's chunks (`GhostChunks<H>`, tokens.rs, OWNERSHIP-DESIGN §7): how many there are,
+// then the newest chunk's header address and allocation, its slots' allocation, their count,
+// how many are claimed and how many its header says are in use, then the same of the chunk
+// below it (whose claimed slots are as many as its header says). A contract names them with
+// `memory.chunk_*`.
+pub(super) const CHUNK_COUNT: u32 = TOKEN_ID + 8;
+pub(super) const CHUNK_ADDRESS: u32 = TOKEN_ID + 9;
+pub(super) const CHUNK_ID: u32 = TOKEN_ID + 10;
+pub(super) const CHUNK_SLOTS: u32 = TOKEN_ID + 11;
+pub(super) const CHUNK_CAP: u32 = TOKEN_ID + 12;
+pub(super) const CHUNK_CLAIMED: u32 = TOKEN_ID + 13;
+pub(super) const CHUNK_USED: u32 = TOKEN_ID + 14;
+// The most any chunk below the newest says is in use (its header's last field): what is known of
+// a chunk exposed by `chunk_pop`.
+pub(super) const CHUNK_BOUND: u32 = TOKEN_ID + 15;
+pub(super) const BELOW: u32 = 8;
 
 fn member_path(path: &[u32], root: bool) -> Option<Vec<u32>> {
     let at = path.iter().position(|s| view::folded(*s))?;
@@ -454,6 +470,9 @@ struct Context<'a> {
     /// The function holds a permission token: what an allocation it makes holds is followed
     /// (tokens.rs). Off everywhere else, so other functions' goals are unchanged.
     tokens: bool,
+    /// The function holds an arena's chunks (`GhostChunks<H>`): the values of `Cell`s and the
+    /// fields of a record a `PointsTo` cell holds are followed too (tokens.rs).
+    chunks: bool,
 }
 /// Locals a loop body may assign, and whether it leaves by `break` or `continue`.
 fn invariant_observes(statements: &[Stmt], out: &mut Vec<Math>) {
@@ -510,7 +529,8 @@ fn function(
     let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: Vec::new(), guards: Vec::new(),
         watched: Vec::new(), declared: Vec::new(), tags: elements::Tags::default(), element_guard: false, excused: false, element_refusal: None, dirty: BTreeSet::new(), stamps: 0,
         member_goals: Vec::new(), obligations: Vec::new(), next: function.locals.len() as u32, nodes: contract.map_or(0, |c| c.nodes), bytes: super::MAX_SOURCE_BYTES,
-        tokens: function.locals.iter().any(|local| types.holds_token(local.ty)) };
+        tokens: function.locals.iter().any(|local| types.holds_token(local.ty)),
+        chunks: types.holds_chunks(function.result) || function.locals.iter().any(|local| types.holds_chunks(local.ty)) };
     for local in function.locals.iter().take(function.params.len()) {
         if local.ty == Ty::I64 { context.state.insert((local.id, Vec::new()), Math::Binding(local.id)); context.integer(local.id); continue; }
         let Some(range) = scalar(local.ty) else { continue };

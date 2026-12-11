@@ -255,7 +255,7 @@ impl Context<'_> {
         // A pool lent `&` changes when a cell is claimed or a range added (tokens.rs): any
         // loop may change one, so a local that holds or reaches one is unknown at the head.
         if self.tokens {
-            for local in &self.function.locals { if self.types.holds_pool(local.ty) { assigned.insert(local.id); } }
+            for local in &self.function.locals { if self.shared_changes(local.ty) { assigned.insert(local.id); } }
         }
         let noted = self.diagnosis.is_some().then(|| invariants.at.map(|at| LoopNote { at, invariants: !invariants.scalar.is_empty(),
             names: assigned.iter().filter_map(|id| self.function.local_names.get(id).cloned()).collect() })).flatten();

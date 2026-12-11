@@ -244,6 +244,13 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     PoolClaim,
     /// `pool_parts(pool)`: the claimed cells, every one full, and the unclaimed ones, empty.
     PoolParts,
+    /// An arena's chunks (OWNERSHIP-DESIGN §7; check/calls/memory.rs `chunk_call`): `chunks()`
+    /// makes none, `chunk_push(&chunks, ..)` adds a newest chunk through a shared reference,
+    /// `chunk_header(&chunks, raw)` lends the newest header, `chunk_claim(&chunks, pointer,
+    /// value)` claims the newest chunk's next slot as `claim` does, `chunk_pop(chunks)` takes the
+    /// newest chunk off, and `chunks_end(chunks)` ends them when there are none. The `id` is the
+    /// header's element layout, and the slots' for `chunk_claim`.
+    ChunksNew, ChunkPush, ChunkHeader, ChunkClaim, ChunkPop, ChunksEnd,
     /// `memory.cell_get(cell)` and `memory.cell_set(cell, value)`: the one value of a `Cell<T>`
     /// (`import interior`), copied out of or into it through a shared reference. Only that
     /// type's own file names them (check/calls/memory.rs); the `id` is its element layout.
@@ -257,5 +264,6 @@ impl BoxOp {
     /// An operation on permission tokens.
     pub fn token(self) -> bool { matches!(self, Self::IntoParts | Self::FromParts | Self::Release | Self::Split | Self::Join | Self::Cell | Self::Unsplit
         | Self::TokenInit | Self::TokenTake | Self::TokenBorrow | Self::TokenBorrowMut | Self::TokenSlice | Self::TokenSliceMut
-        | Self::PoolNew | Self::PoolAdd | Self::PoolClaim | Self::PoolParts) }
+        | Self::PoolNew | Self::PoolAdd | Self::PoolClaim | Self::PoolParts
+        | Self::ChunksNew | Self::ChunkPush | Self::ChunkHeader | Self::ChunkClaim | Self::ChunkPop | Self::ChunksEnd) }
 }

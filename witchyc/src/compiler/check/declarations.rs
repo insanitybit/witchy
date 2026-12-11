@@ -249,7 +249,12 @@ pub(super) fn declarations(
             return Err(error("a function with a contract cannot use a record that holds a reference yet"));
         }
         // Only the memory proof knows what a returned `&mut` reference lets its holder change.
-        if contracted && !memory && layouts.lends_unique(result) {
+        // A slot claimed from a pool or an arena's chunks given `&` is the exception (an
+        // arena's `alloc`): with no parameter lent `&mut`, the reference can only be a claimed
+        // slot, which no proof follows (scalar_vc/tokens.rs).
+        let claims = params.iter().any(|t| matches!(t, Ty::Borrow { mutable: false, .. }) && layouts.holds_pool(*t))
+            && !params.iter().any(|t| layouts.lends_unique(*t));
+        if contracted && !memory && layouts.lends_unique(result) && !claims {
             return Err(error("a function with a contract returns a `&mut` reference only when its proof is about an Allocation"));
         }
         // Any other contract, generic or not, is a claim about numbers (`scalar_vc`).

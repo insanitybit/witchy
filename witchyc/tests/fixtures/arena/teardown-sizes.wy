@@ -1,0 +1,36 @@
+// Arenas of 0, 1, 8, 9, 24 and 25 elements: none, a chunk partly used, the first chunk full, a
+// second chunk begun, two chunks full (8 + 16) and a third begun. Each element owns a box, so
+// consuming the arena runs every element's `discard`, which gives its box back, and then gives
+// back every chunk; the slots past the last element were never given a value and are not
+// touched. Native checked runs see every allocation given back once.
+import console
+import arena
+
+type Owned:
+    n: U64
+    held: Box<U64>
+
+impl Discard for Owned:
+    fn discard(self: Owned):
+        let Owned(n, held) = self
+        let value = memory.unbox(held)
+
+fn fill(allocator: &Allocator, count: U64) -> U64:
+    let arena: Arena<Owned> = Arena.new()
+    let mut total: U64 = 0
+    for i in 0..count:
+        let made_box: Result<Box<U64>, U64> = memory.try_box(allocator, i * 10)
+        let Ok(held) = made_box else Err(n):
+            arena.discard()
+            return 0
+        let Ok(made): &mut Owned = arena.alloc(allocator, Owned(i, held)) else Err(back):
+            back.discard()
+            arena.discard()
+            return 0
+        total += made.n
+    arena.discard()
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for count in [0, 1, 8, 9, 24, 25]:
+        console.print_int(fill(&allocator, *count))

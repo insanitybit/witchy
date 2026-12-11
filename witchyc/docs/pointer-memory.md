@@ -111,7 +111,24 @@ The proof follows the full cells of a range as a count. It does not know which c
 
 At capacity zero, splitting the empty range at 0 gives two empty ranges, and each one covers the whole capacity. The `AllocationToken` is what makes owner mode return only once: `from_parts` and `release` consume it, and there is only one. In code, an allocation in token mode is still one word. `into_parts` and `from_parts` change only its type, and `release` frees it as `memory.release_allocation` does. Tokens are erased on Wasm and native: a token has no lanes, and a token operation lowers to its pointer operations alone. Checked native builds (`WITCHY_NATIVE_CHECKED`) also check each cell's state at run time, as for an owner's cells.
 
-`Cell<T>` (`library/wasm-interior.wy`, `import interior`) is interior mutability by copy: `get` copies the value out and `set` copies one in, through `&Cell<T>`. No reference into the value is lent, so a `set` never invalidates one. Its element is `'static`, it is built only by `Cell.new`, and no other file names its field. The proof treats what `get` returns as unknown.
+`Cell<T>` (`library/wasm-interior.wy`, `import interior`) is interior mutability by copy: `get` copies the value out and `set` copies one in, through `&Cell<T>`. No reference into the value is lent, so a `set` never invalidates one. Its element is `'static`, it is built only by `Cell.new`, and no other file names its field. The proof treats what `get` returns as unknown, except in a function that holds an arena's chunks (below).
+
+### An arena's chunks
+
+`GhostChunks<H>` is the ghost state of an [arena](library-arena.md): the permission tokens of every chunk it has made, newest first. It is a token like the four above (linear, erased, never stored in memory). Each chunk is a header allocation of one cell, which holds an `H`, and a slots allocation whose cells are a pool. `H` is a record of four fields, which the compiler checks where a chunk operation is written: the previous chunk's header (`*mut H`, null for the oldest), the slots (`*mut T`), their count (`U64`) and how many of them hold values once the chunk is not the newest (`U64`).
+
+| Operation | Gives | Requires (proved) |
+|---|---|---|
+| `memory.chunks()` | an empty `GhostChunks<H>` | nothing |
+| `memory.chunk_push(&chunks, raw, whole, before, cell, after, slots, pool)` | `()`: a new newest chunk | `raw` is cell 0 of a one-cell header allocation, `cell` is that cell, full, and `before` and `after` are its empty neighbours; the header names the newest chunk's header (null when there is none), the slots' allocation and their count; `slots` and `pool` cover the slots' whole allocation, at least one cell; the newest chunk has as many slots claimed as its header says are in use |
+| `memory.chunk_header(&chunks, raw)` | `&H`, the newest chunk's header | there is a chunk, and `raw` designates its header |
+| `memory.chunk_claim(&chunks, pointer, value)` | `&mut T`: the newest chunk's next unclaimed slot, given `value` | `pointer` designates that slot, and one is left |
+| `memory.chunk_pop(chunks)` | `(rest, whole, before, cell, after, slots, pool)`: the chunks without the newest, and the newest's tokens | there is a chunk |
+| `memory.chunks_end(chunks)` | `()` | there is no chunk left |
+
+`chunk_push`, `chunk_header` and `chunk_claim` take the chunks lent `&`, as `pool_add` and `claim` take a pool; a header or a claimed slot lives as long as that loan, and the chunks cannot be popped or ended while one is in use. `chunks_end` is the proof that every allocation the chunks held was given back: each chunk was popped, and its tokens are linear.
+
+The proof knows the newest chunk exactly and the one below it by what its header says. Contracts name them with `memory.chunk_count(c)`, `memory.chunk_address(c)` and `memory.chunk_id(c)` (the newest header's address and allocation), `memory.chunk_capacity(c)`, `memory.chunk_claimed(c)` and `memory.chunk_used(c)` (its slots, how many are claimed, and what its header says are in use), and `memory.chunk_bound(c)` (the most any older chunk's header says is in use). Every chunk below the newest has as many slots claimed as its header says are in use, so popping a chunk tells the proof what the next one holds. A function that holds chunks also follows `Cell` values: `memory.cell_value(cell)` names one in a contract or invariant, `Cell.new`, `get` and `set` are read as a field's, and a cell is followed only in a local the function owns or through its one parameter that reaches a cell by reference, so no second name for the same cell can change it unseen (`arena/cells-aliased.refused.wy`).
 
 ## Task stacks
 

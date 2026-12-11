@@ -91,7 +91,8 @@ impl Body<'_, '_> {
                 Ok(vec![pointer])
             }
             IntoParts | FromParts | Release | Split | Join | Cell | Unsplit | TokenInit | TokenTake | TokenBorrow | TokenBorrowMut
-            | TokenSlice | TokenSliceMut | PoolNew | PoolAdd | PoolClaim | PoolParts => unreachable!("lowered by token_operation"),
+            | TokenSlice | TokenSliceMut | PoolNew | PoolAdd | PoolClaim | PoolParts
+            | ChunksNew | ChunkPush | ChunkHeader | ChunkClaim | ChunkPop | ChunksEnd => unreachable!("lowered by token_operation"),
         }
     }
 
@@ -131,8 +132,13 @@ impl Body<'_, '_> {
                 Ok(Vec::new())
             }
             Split | Cell => { self.one(&args[1])?; Ok(Vec::new()) }
-            Join | Unsplit | PoolNew | PoolAdd | PoolParts => Ok(Vec::new()),
-            PoolClaim => {
+            Join | Unsplit | PoolNew | PoolAdd | PoolParts | ChunksNew | ChunkPush | ChunkPop | ChunksEnd => Ok(Vec::new()),
+            // The newest header, lent: its address (the chunks operand is erased).
+            ChunkHeader => {
+                let pointer = self.one(&args[1])?;
+                Ok(vec![cell(self, pointer, 2)?])
+            }
+            PoolClaim | ChunkClaim => {
                 let pointer = self.one(&args[1])?;
                 let payload = self.abi_lanes(&args[2])?;
                 let pointer = cell(self, pointer, 0)?;

@@ -1,4 +1,6 @@
-// Pending (OWNERSHIP-DESIGN §7, stage D3): eleven elements fill the 8-slot first chunk and 3 of
+// Pending (OWNERSHIP-DESIGN §7; `Arena` is built, stage D3): a capability is never an element's
+// field, so a printing `discard` waits; `tests/fixtures/arena/teardown-sizes.wy` checks teardown.
+// Eleven elements fill the 8-slot first chunk and 3 of
 // the 16 slots of the second, leaving a tail that was never initialized. Consuming the arena
 // runs every element's `discard` once, newest first, then releases each allocation once; the
 // tail is not touched.

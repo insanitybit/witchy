@@ -501,7 +501,7 @@ fn check_bodies(
                 })
             }else{None};
             checker.scalar_proof = contract.as_ref().is_some_and(|c|c.memory.is_none()&&c.record.is_none());
-            if checker.scalar_proof && let Some(name) = invariant_escape(f, &sig.params, &|ty| checker.scalar_invariant(ty)) {
+            if checker.scalar_proof && let Some(name) = invariant_escape(f, &sig.params, checker.layouts, &|ty| checker.scalar_invariant(ty)) {
                 return Err(Diagnostic::new("W0401", f.span.clone(), format!("`{name}`'s fields are written here, which may break its type's invariant until the function returns: use it only through its fields (`(*{name}).field`), not lent, read whole or with a method called on it")));
             }
             checker.memory_proof = contract.as_ref().is_some_and(|c|c.memory.is_some());

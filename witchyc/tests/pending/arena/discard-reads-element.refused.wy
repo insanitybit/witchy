@@ -1,4 +1,6 @@
-// Pending (OWNERSHIP-DESIGN §7, stage D3): the arena disposes of its elements one by one, so a
+// Pending (OWNERSHIP-DESIGN §7; `Arena` is built, stage D3): waits for elements that hold
+// references (`&mut Outer<'a>` is not a type yet), and a capability is never an element's field.
+// The arena disposes of its elements one by one, so a
 // disposal that follows a reference of the arena's lifetime could read an element already
 // disposed of. `Outer`'s disposal is derived, but its field `link` has a hand-written `discard`
 // that reads the element it points at: `Arena<Outer>` is refused, naming the path to it.

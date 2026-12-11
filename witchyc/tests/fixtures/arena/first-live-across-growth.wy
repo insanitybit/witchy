@@ -1,11 +1,10 @@
-// Pending (OWNERSHIP-DESIGN §7, stage D3): the first `alloc`'s result stays live while the
-// arena grows a second chunk (8 slots, then 16), and is read and written afterwards. Chunks
-// never move, so the reference is still good; `alloc` takes `&self`, so many results are live
-// at once.
+// The first `alloc`'s result stays live while the arena grows a second chunk (8 slots, then
+// 16), and is read and written afterwards. Chunks never move, so the reference is still good;
+// `alloc` takes `&self`, so many results are live at once.
 import console
 import arena
 
-type Node:
+type Node derive(Discard):
     value: U64
 
 fn main(console: Console<Write>, allocator: Allocator):

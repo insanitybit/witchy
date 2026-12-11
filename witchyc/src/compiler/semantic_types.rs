@@ -1382,7 +1382,7 @@ impl Types {
         // none is reached through storage it could be written in. Locals, tuples, sums and
         // record fields hold tokens; `role` keeps record fields ghost.
         if self.holds_token(ty) {
-            return Err(error("a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`, `GhostPool<T>`) is never stored in memory or a generic function's type: it lives in locals, tuples, sums such as `Option` and record fields")); }
+            return Err(error("a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`, `GhostPool<T>`, `GhostChunks<H>`) is never stored in memory or a generic function's type: it lives in locals, tuples, sums such as `Option` and record fields")); }
         if matches!(ty,Ty::Slice(_)) {
             return Err(error("a slice `[T]` has no size of its own: it is stored behind `&`")); }
         // A sum that holds a reference: also what generic code given one would keep in a record.
@@ -1447,7 +1447,11 @@ impl Types {
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
         // A `GhostToken` or `GhostCell` is moved, never copied (`Definition`).
-        let properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(fields.iter().map(|f|f.ty)) };
+        // A record that reaches itself does so through indirection, whose properties never depend
+        // on what it points at: a raw pointer is copied, a box or allocation owns. So its fields
+        // say what it is, as for any record (an arena's chunk header, which names the previous
+        // header by a raw pointer, is copied).
+        let properties=self.combine(fields.iter().map(|f|f.ty));
         let properties=if self.definitions[id].unique { Properties{copy:false,..properties} } else { properties };
         let record=&mut self.aggregates[found]; record.fields=fields; record.properties=properties; record.building=false;
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
@@ -1728,10 +1732,31 @@ impl Types {
     pub fn holds_token(&self,t:Ty)->bool { self.holds_token_within(t,0) }
     /// Whether a value of this type holds a `GhostPool<T>`, which `memory.claim` and
     /// `memory.pool_add` change through a shared reference (OWNERSHIP-DESIGN §5).
+    /// An arena's chunks (`GhostChunks<H>`) change through `&` too, and count as a pool here.
     pub fn holds_pool(&self,t:Ty)->bool { self.holds_pool_within(t,0) }
+    /// Whether a value of this type changes through a shared reference to it: it holds a pool,
+    /// an arena's chunks or a `Cell`.
+    pub fn changes_through_shared(&self,t:Ty)->bool { self.holds_pool(t) || self.holds_cell(t) }
+    /// Whether a value of this type holds an arena's chunks (`GhostChunks<H>`).
+    pub fn holds_chunks(&self,t:Ty)->bool { self.holds_chunks_within(t,0) }
+    fn holds_chunks_within(&self,t:Ty,depth:usize)->bool {
+        if depth>32 { return false; }
+        match t { Ty::Token(super::logical_body::Ghost::Chunks,_)=>true, Ty::Borrow{pointee,..}=>self.holds_chunks_within(pointee.ty(),depth+1),
+            Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_chunks_within(f.ty,depth+1)),
+            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_chunks_within(*a,depth+1)), _=>false }
+    }
+    /// Whether a value of this type holds a `Cell` (a sealed record of that name: the standard
+    /// library's, `import interior`), whose value changes through `&`.
+    pub fn holds_cell(&self,t:Ty)->bool { self.holds_cell_within(t,0) }
+    fn holds_cell_within(&self,t:Ty,depth:usize)->bool {
+        if depth>32 { return false; }
+        match t { Ty::Borrow{pointee,..}=>self.holds_cell_within(pointee.ty(),depth+1),
+            Ty::Aggregate(i)=>(self.record_name(t)==Some("Cell") && self.sealed_in(t).is_some()) || self.aggregates[i as usize].fields.iter().any(|f| self.holds_cell_within(f.ty,depth+1)),
+            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_cell_within(*a,depth+1)), _=>false }
+    }
     fn holds_pool_within(&self,t:Ty,depth:usize)->bool {
         if depth>32 { return false; }
-        match t { Ty::Token(super::logical_body::Ghost::Pool,_)=>true, Ty::Borrow{pointee,..}=>self.holds_pool_within(pointee.ty(),depth+1),
+        match t { Ty::Token(super::logical_body::Ghost::Pool | super::logical_body::Ghost::Chunks,_)=>true, Ty::Borrow{pointee,..}=>self.holds_pool_within(pointee.ty(),depth+1),
             Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_pool_within(f.ty,depth+1)),
             Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_pool_within(*a,depth+1)), _=>false }
     }

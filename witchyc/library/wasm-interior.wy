@@ -7,7 +7,8 @@
 // `T` is copied, and `get`, `set` and `replace` move values in and out: no reference into a
 // cell is ever handed out, so changing it through `&` breaks no loan. `T` holds no reference
 // (`T: 'static`), so a cell is never given a reference that outlives what it borrows. A proof
-// knows nothing of a cell's value: `get` gives a number it has no facts about.
+// knows nothing of a cell's value (`get` gives a number it has no facts about), except in a
+// function that holds an arena's chunks (docs/pointer-memory.md "An arena's chunks").
 pub sealed type Cell<T>:
     value: T
 

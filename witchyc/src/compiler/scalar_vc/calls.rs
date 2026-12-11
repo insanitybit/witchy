@@ -9,6 +9,7 @@ impl Context<'_> {
     pub(super) fn call(&mut self, call: &InstanceCall) -> Result<(Option<Math>, Outcome)> {
         let functions = self.functions;
         let callee = &functions[call.definition.0 as usize];
+        if let Some(read) = self.cell_call(call, callee)? { return Ok(read); }
         let claims = match &callee.contract {
             Some(contract) => match (&contract.record, &contract.memory) {
                 (Some(record), _) => Claims::record(record),
@@ -45,7 +46,7 @@ impl Context<'_> {
                 continue;
             }
             // A pool lent `&` may be claimed from or added to: it changes as through `&mut`.
-            let changed = matches!(argument.ty, Ty::Borrow { mutable: true, .. }) || (self.tokens && self.types.holds_pool(argument.ty));
+            let changed = matches!(argument.ty, Ty::Borrow { mutable: true, .. }) || self.shared_changes(argument.ty);
             match &argument.kind {
                 Value::Address(place) | Value::ReadPlace(place) | Value::Move { place, .. } => {
                     self.place(place)?;
@@ -233,6 +234,75 @@ impl Context<'_> {
         self.excused = false;
         kept?;
         Ok((result, outcome))
+    }
+    /// A value that may change through a shared reference to it, in a function that follows
+    /// such values: a pool or an arena's chunks (tokens.rs), or, where the function holds
+    /// chunks, a `Cell`.
+    pub(super) fn shared_changes(&self, ty: Ty) -> bool {
+        self.tokens && (self.types.holds_pool(ty) || (self.chunks && self.types.holds_cell(ty)))
+    }
+    /// `Cell<T>`'s `get` and `set` (library/wasm-interior.wy), where the function holds an
+    /// arena's chunks: the cell's value is its one field, read and written as a field is, so a
+    /// type's invariant over it (an arena's cursor) is followed through the function. The cell
+    /// is given by name; any other call that is given a reference reaching it forgets it
+    /// (`shared_changes`). Elsewhere a cell's value is unknown, as before.
+    fn cell_call(&mut self, call: &InstanceCall, callee: &Function) -> Result<Option<(Option<Math>, Outcome)>> {
+        use crate::compiler::operations::BoxOp;
+        if !self.chunks { return Ok(None); }
+        let reads_parameter = |e: &Expr, index: u32| matches!(&e.kind, Value::ReadPlace(place) | Value::Move { place, .. } | Value::Address(place) if place.root == index && place.projections.is_empty());
+        let body: Vec<&Stmt> = callee.body.iter().filter(|stmt| !matches!(stmt, Stmt::Expire(_) | Stmt::Return(Expr { kind: Value::Unit, .. }, _, _))).collect();
+        // `Cell.new(value)`: a cell holding `value`.
+        if let [Stmt::Return(Expr { kind: Value::Aggregate(fields), .. }, _, _)] = body.as_slice()
+            && fields.len() == 1 && reads_parameter(&fields[0], 0) && call.args.len() == 1 && self.types.holds_cell(call.result) {
+            let given = &call.args[0];
+            let mut outcome = Outcome::default();
+            if tracked(given.ty) { let number = self.number(given)?; outcome.values.insert((None, vec![0]), number); }
+            else if matches!(given.ty, Ty::Pointer(..)) {
+                let null = matches!(given.kind, Value::U64(0));
+                let (address, id) = self.pointer_parts(given)?;
+                outcome.values.insert((None, vec![0, BOX_ADDRESS]), address);
+                outcome.values.insert((None, vec![0, BOX_ID]), id);
+                if let Some(index) = if null { Some(Math::Literal(0)) } else { self.raw_index(given) } { outcome.values.insert((None, vec![0, RAW_INDEX]), index); }
+            }
+            return Ok(Some((None, outcome)));
+        }
+        let get = match body.as_slice() {
+            [Stmt::Return(Expr { kind: Value::BoxOp(BoxOp::CellGet, _, args), .. }, _, _)] if args.len() == 1 && reads_parameter(&args[0], 0) => true,
+            [Stmt::Eval(Expr { kind: Value::BoxOp(BoxOp::CellSet, _, args), .. })] if args.len() == 2 && reads_parameter(&args[0], 0) && reads_parameter(&args[1], 1) => false,
+            _ => return Ok(None),
+        };
+        let Some(cell) = call.args.first() else { return Ok(None) };
+        let (Value::Address(place) | Value::ReadPlace(place) | Value::Move { place, .. }) = &cell.kind else { return Ok(None) };
+        let Some(path) = fields(place) else { return Ok(None) };
+        if !fields_known(cell) || self.lent.contains(&place.root) { return Ok(None); }
+        // Two names of one cell would let a write through one go unseen through the other: a
+        // cell is followed only in a local the function owns, or through its one parameter
+        // that reaches a cell through a reference (no other reaches one, so none can be the same
+        // cell; one given by value is the function's own).
+        let params = &self.function.params;
+        let followed = match params.get(place.root as usize) {
+            Some(own) => !self.types.lends(*own) || params.iter().filter(|t| self.types.holds_cell(**t) && self.types.lends(**t)).count() == 1,
+            None => self.function.locals.get(place.root as usize).is_some_and(|local| !matches!(local.ty, Ty::Borrow { .. } | Ty::Pointer(..))),
+        };
+        if !followed { return Ok(None); }
+        self.place(place)?;
+        let value = join(&path, &[0]);
+        if get {
+            if tracked(call.result) { return Ok(Some((Some(self.leaf((place.root, value), call.result)), Outcome::default()))); }
+            if matches!(call.result, Ty::Pointer(..)) { for part in [BOX_ADDRESS, BOX_ID, RAW_INDEX] { self.leaf((place.root, join(&value, &[part])), Ty::U64); } }
+            let mut outcome = Outcome::default();
+            for ((local, at), known) in &self.state {
+                if *local == place.root && let Some(rest) = at.strip_prefix(value.as_slice()) { outcome.values.insert((None, rest.to_vec()), known.clone()); }
+            }
+            return Ok(Some((None, outcome)));
+        }
+        let given = &call.args[1];
+        let mut writes = Vec::new();
+        if tracked(given.ty) { let number = self.number(given)?; writes.push(((place.root, value.clone()), number)); }
+        else { let mut waiting = None; self.gather(place.root, &value, given, &mut writes, &mut waiting)?; }
+        self.forget(place.root, &value);
+        for (key, known) in writes { self.remember(key, known); }
+        Ok(Some((None, Outcome::default())))
     }
     fn lend_result(&mut self, call: &InstanceCall, callee: &Function) -> Result<()> {
         // A result that may hold a `&mut` may reach into what the call was lent with `&mut`: that

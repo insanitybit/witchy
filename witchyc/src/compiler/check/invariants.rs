@@ -108,7 +108,7 @@ pub(super) fn heap_invariant(invariants: &[a::Expr]) -> bool {
     for invariant in invariants {
         invariant.clone().visit_mut(&mut |e| {
             if matches!(&e.kind, a::Expression::Call(c, _) if matches!(&c.kind, a::Expression::Field(base, op)
-                if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && matches!(op.as_str(), "pointer_bits" | "box_id"))) {
+                if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && (matches!(op.as_str(), "pointer_bits" | "box_id") || crate::compiler::contract::token_part(op).is_some()))) {
                 return true;
             }
             heap |= matches!(&e.kind, a::Expression::Name(n) if n == "memory");
@@ -165,6 +165,9 @@ pub(super) fn invariant_clauses(f: &a::Function, params: &[Ty], result: Ty, layo
     };
     for ((name, _), ty) in f.parameters.iter().zip(params) {
         let (pointee, mutable) = match ty { Ty::Borrow { pointee, mutable } => (pointee.ty(), *mutable), other => (*other, false) };
+        // A value that changes through `&` (a `Cell`, an arena's chunks) keeps its invariant
+        // through a shared reference too: a method given `&self` shows it again.
+        let mutable = mutable || (matches!(ty, Ty::Borrow { .. }) && layouts.changes_through_shared(pointee));
         let Some((fields, invariants)) = of(pointee) else { continue };
         for invariant in &invariants {
             assumed.push(at(name, &fields, invariant));
@@ -255,73 +258,82 @@ pub(super) fn element_clauses(f: &a::Function, params: &[Ty], layouts: &Types) -
 /// called a method on, read whole or copied, which would hand a broken value to code that
 /// assumes the invariant (review: a proved `room()` called mid-update computed 5 - 7 unchecked).
 /// The name of the first parameter used another way.
-pub(super) fn invariant_escape(f: &a::Function, params: &[Ty], covered: &dyn Fn(Ty) -> bool) -> Option<String> {
+pub(super) fn invariant_escape(f: &a::Function, params: &[Ty], layouts: &Types, covered: &dyn Fn(Ty) -> bool) -> Option<String> {
     let is = |e: &a::Expr, name: &str| match &e.kind {
         a::Expression::Name(n) => n == name,
         a::Expression::Unary("*", inner) => matches!(&inner.kind, a::Expression::Name(n) if n == name),
         _ => false,
     };
     for ((name, _), ty) in f.parameters.iter().zip(params) {
-        let Ty::Borrow { pointee, mutable: true } = ty else { continue };
+        let Ty::Borrow { pointee, mutable } = ty else { continue };
+        if !*mutable && !layouts.changes_through_shared(pointee.ty()) { continue; }
         if !covered(pointee.ty()) { continue; }
-        let mut body = f.body.clone();
-        // Written through: an assignment whose target is a field of the parameter.
-        let mut writes = false;
-        fn targets<'a>(statements: &'a [a::Statement], out: &mut Vec<&'a a::Expr>) {
-            for statement in statements {
-                match statement {
-                    a::Statement::Assign { target, .. } => out.push(target),
-                    a::Statement::If { yes, no, .. } => { targets(yes, out); targets(no, out); }
-                    a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => targets(body, out),
-                    a::Statement::Match { arms, .. } => for arm in arms { targets(&arm.body, out); },
-                    a::Statement::Guard { failure, .. } => targets(&failure.body, out),
-                    a::Statement::Choose { inner, .. } => targets(std::slice::from_ref(&**inner), out),
-                    _ => {}
+        let written_in = |statements: &[a::Statement]| -> bool {
+            let mut body = statements.to_vec();
+            // Written through: an assignment whose target is a field of the parameter.
+            let mut writes = false;
+            fn targets<'a>(statements: &'a [a::Statement], out: &mut Vec<&'a a::Expr>) {
+                for statement in statements {
+                    match statement {
+                        a::Statement::Assign { target, .. } => out.push(target),
+                        a::Statement::If { yes, no, .. } => { targets(yes, out); targets(no, out); }
+                        a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => targets(body, out),
+                        a::Statement::Match { arms, .. } => for arm in arms { targets(&arm.body, out); },
+                        a::Statement::Guard { failure, .. } => targets(&failure.body, out),
+                        a::Statement::Choose { inner, .. } => targets(std::slice::from_ref(&**inner), out),
+                        _ => {}
+                    }
                 }
             }
-        }
-        let mut written = Vec::new();
-        targets(&f.body, &mut written);
-        for target in written {
-            let mut e = target;
-            while let a::Expression::Field(inner, _) | a::Expression::Index(inner, _) = &e.kind { if is(inner, name) { writes = true; break; } e = inner; }
-            if is(target, name) { writes = true; }
-        }
-        // A field lent with `&mut` (to `memory.exchange`, or to any call) may be written there
-        // (review: a swap and a proved setter changed the fields with no assignment in sight).
-        let rooted = |mut e: &a::Expr| loop {
-            if is(e, name) { return true; }
-            match &e.kind { a::Expression::Field(inner, _) | a::Expression::Index(inner, _) => e = inner, _ => return false }
+            let mut written = Vec::new();
+            targets(statements, &mut written);
+            for target in written {
+                let mut e = target;
+                while let a::Expression::Field(inner, _) | a::Expression::Index(inner, _) = &e.kind { if is(inner, name) { writes = true; break; } e = inner; }
+                if is(target, name) { writes = true; }
+            }
+            // A field lent with `&mut` (to `memory.exchange`, or to any call) may be written there
+            // (review: a swap and a proved setter changed the fields with no assignment in sight).
+            let rooted = |mut e: &a::Expr| loop {
+                if is(e, name) { return true; }
+                match &e.kind { a::Expression::Field(inner, _) | a::Expression::Index(inner, _) => e = inner, _ => return false }
+            };
+            for statement in &mut body {
+                statement.visit_exprs_mut(&mut |e| {
+                    match &e.kind {
+                        a::Expression::Unary("&mut", inner) if rooted(inner) => writes = true,
+                        // A method called on a field may take it `&mut` without saying so.
+                        a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(base, _) if rooted(base) && !is(base, name)) => writes = true,
+                        _ => {}
+                    }
+                    false
+                });
+            }
+            // A `for` over a field steps it with a method once desugared (`next` of an iterator).
+            fn walked<'a>(statements: &'a [a::Statement], out: &mut Vec<&'a a::Expr>) {
+                for statement in statements {
+                    match statement {
+                        a::Statement::For { start, body, .. } => { out.push(start); walked(body, out); }
+                        a::Statement::If { yes, no, .. } => { walked(yes, out); walked(no, out); }
+                        a::Statement::While { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => walked(body, out),
+                        a::Statement::Match { arms, .. } => for arm in arms { walked(&arm.body, out); },
+                        a::Statement::Guard { failure, .. } => walked(&failure.body, out),
+                        a::Statement::Choose { inner, .. } => walked(std::slice::from_ref(&**inner), out),
+                        _ => {}
+                    }
+                }
+            }
+            let mut starts = Vec::new();
+            walked(statements, &mut starts);
+            if starts.iter().any(|start| rooted(start) && !is(start, name)) { writes = true; }
+            writes
         };
-        for statement in &mut body {
-            statement.visit_exprs_mut(&mut |e| {
-                match &e.kind {
-                    a::Expression::Unary("&mut", inner) if rooted(inner) => writes = true,
-                    // A method called on a field may take it `&mut` without saying so.
-                    a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(base, _) if rooted(base) && !is(base, name)) => writes = true,
-                    _ => {}
-                }
-                false
-            });
-        }
-        // A `for` over a field steps it with a method once desugared (`next` of an iterator).
-        fn walked<'a>(statements: &'a [a::Statement], out: &mut Vec<&'a a::Expr>) {
-            for statement in statements {
-                match statement {
-                    a::Statement::For { start, body, .. } => { out.push(start); walked(body, out); }
-                    a::Statement::If { yes, no, .. } => { walked(yes, out); walked(no, out); }
-                    a::Statement::While { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => walked(body, out),
-                    a::Statement::Match { arms, .. } => for arm in arms { walked(&arm.body, out); },
-                    a::Statement::Guard { failure, .. } => walked(&failure.body, out),
-                    a::Statement::Choose { inner, .. } => walked(std::slice::from_ref(&**inner), out),
-                    _ => {}
-                }
-            }
-        }
-        let mut starts = Vec::new();
-        walked(&f.body, &mut starts);
-        if starts.iter().any(|start| rooted(start) && !is(start, name)) { writes = true; }
-        if !writes { continue; }
+        // For a parameter lent `&`, only what follows the first statement that writes a field:
+        // until then its fields are as they were given, so the invariant holds (an arena's
+        // `alloc` calls `grow(self)` before it moves its cursor).
+        let first = if *mutable { 0 } else { (0..f.body.len()).find(|&k| written_in(&f.body[..=k])).unwrap_or(f.body.len()) };
+        if first == f.body.len() || !written_in(&f.body) { continue; }
+        let mut body = f.body[first..].to_vec();
         let mut other = false;
         for statement in &mut body {
             statement.visit_exprs_mut(&mut |e| {

@@ -101,7 +101,8 @@ impl Lower<'_> {
             BoxOp::Release => &[0, 3],
             BoxOp::TokenInit | BoxOp::TokenSlice | BoxOp::TokenSliceMut => &[0, 2],
             BoxOp::Split | BoxOp::Cell => &[1],
-            BoxOp::PoolClaim => &[1, 2],
+            BoxOp::PoolClaim | BoxOp::ChunkClaim => &[1, 2],
+            BoxOp::ChunkHeader => &[1],
             _ => &[],
         };
         let mut lowered = Vec::new();
@@ -121,7 +122,11 @@ impl Lower<'_> {
                 if op == BoxOp::Cell { parts.push(unit()); }
                 c::Value::Aggregate(parts)
             }
-            BoxOp::Join | BoxOp::Unsplit | BoxOp::PoolNew | BoxOp::PoolAdd => c::Value::Unit,
+            BoxOp::Join | BoxOp::Unsplit | BoxOp::PoolNew | BoxOp::PoolAdd | BoxOp::ChunksNew | BoxOp::ChunkPush | BoxOp::ChunksEnd => c::Value::Unit,
+            BoxOp::ChunkPop => c::Value::Aggregate((0..7).map(|_| unit()).collect()),
+            // The slot is claimed as a pool's is; the header is lent as a token's cell is.
+            BoxOp::ChunkClaim => { let (pointer, value) = (next(), next()); c::Value::BoxOp(BoxOp::PoolClaim, element, vec![pointer, value]) }
+            BoxOp::ChunkHeader => c::Value::BoxOp(BoxOp::TokenBorrow, element, vec![next()]),
             BoxOp::PoolParts => c::Value::Aggregate(vec![unit(), unit()]),
             BoxOp::PoolClaim => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }
             BoxOp::TokenInit => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }

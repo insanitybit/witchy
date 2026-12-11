@@ -21,13 +21,16 @@ pub(super) enum Ghost {
     Allocation,
     /// `GhostPool<T>`: cells' tokens kept for claiming through a shared reference.
     Pool,
+    /// `GhostChunks<H>`: an arena's chunks (OWNERSHIP-DESIGN §7), newest first, each a header
+    /// cell of type `H` and a pool of slots, kept for claiming through a shared reference.
+    Chunks,
 }
 impl Ghost {
     pub fn name(self) -> &'static str {
-        match self { Self::PointsTo => "PointsTo", Self::Range => "PointsToRange", Self::Allocation => "AllocationToken", Self::Pool => "GhostPool" }
+        match self { Self::PointsTo => "PointsTo", Self::Range => "PointsToRange", Self::Allocation => "AllocationToken", Self::Pool => "GhostPool", Self::Chunks => "GhostChunks" }
     }
     pub fn named(name: &str) -> Option<Self> {
-        Some(match name { "PointsTo" => Self::PointsTo, "PointsToRange" => Self::Range, "AllocationToken" => Self::Allocation, "GhostPool" => Self::Pool, _ => return None })
+        Some(match name { "PointsTo" => Self::PointsTo, "PointsToRange" => Self::Range, "AllocationToken" => Self::Allocation, "GhostPool" => Self::Pool, "GhostChunks" => Self::Chunks, _ => return None })
     }
 }
 
