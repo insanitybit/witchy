@@ -243,7 +243,7 @@ theorem StWF.setSlots {st : AState} (hw : StWF env st) {x : Nat} {h : Holder}
 /-- A field write. -/
 theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     (hI : Inv env ext stk (lunion (lunion after [p.root]) o.uses) st fr m) (hp : p.root < env.N)
-    (hok : opOK env.adts env.locals env.N o = true) (hd : p.deref = false)
+    (hok : opOK env.N o = true) (hd : p.deref = false)
     (hc : checkWrite env st after p o = .ok st') :
     Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
   obtain ⟨hinit, pi, hpi, av, st1, cs, he, hcs, hinit1, hpf, hnt, hacc, hfw, rfl⟩ := checkWrite_field hc hd
@@ -394,11 +394,11 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
   have htv3 : TgtOK env fr ext M3 av.set av.ty (.lf x) := by
     intro b as a l0 r hleaf hr hact hra
     obtain ⟨h0, hcm⟩ := hcell3 l0 r hr hact
-    obtain ⟨w, hw, hok⟩ := hvt b as a l0 r hleaf h0 hact hra
-    refine ⟨w, by rw [← hra, hcm, hra]; exact hw, TgtVal.of_val rfl (fun t u hu hv =>
-      hkeepG _ _ _ (fun lt n hn => (hS lt n hn).same hsame) (fun l hl q hq hmq => ?_) hv) hok⟩
+    refine DeepOK.stepWith hcell3 (by rw [← hra, hcm]) (fun b1 as1 a1 w hb hw hok => TgtVal.of_val rfl (fun t u hu hv =>
+      hkeepG _ _ _ (fun lt n hn => (hS lt n hn).same hsame) (fun l hl q hq hmq => ?_) hv) hok)
+      (hvt b as a l0 r hleaf h0 hact hra)
     exact (hvE q (mem_mutLoans_one.mpr ⟨hq, hmq⟩)).mono fun l' h => by
-      subst h; exact ⟨b, as, a, l0, r, w, hleaf, h0, hact, hra, hw, hu _ hl⟩
+      subst h; exact ⟨b, as, a, l0, r, hleaf, h0, hact, hra, _, _, _, w, hb, hw, hu _ hl⟩
   have hmem3 : ∀ l ∈ (Val.con 0 (fs.set i x)).loans, l ∈ (Val.lf x).loans ++ (Val.con 0 fs).loans := by
     intro l hl
     rw [loans_con] at hl
@@ -672,9 +672,8 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
       simp only [Val.con.injEq] at hv2; obtain ⟨rfl, rfl⟩ := hv2
       rw [hvr] at hvr2; simp at hvr2; subst hvr2
       -- the target, typed in the root's written slots, with no edge out of the written `&mut` loans
-      obtain ⟨w, hw, hok, hno⟩ : ∃ w, cellAt M3 r.addr = some w ∧
-          TgtVal env fr ext M3 (slotSet (writeSlots inv (getH st1 p.root).slots cs)) b as w ∧
-          ∀ l ∈ w.loans, ∀ q ∈ (Val.lf x).loans, MutL m1 q → NoEdge m1 (· = l) q := by
+      obtain ⟨hD, hno⟩ : DeepOK env fr ext M3 (slotSet (writeSlots inv (getH st1 p.root).slots cs)) b as r.addr ∧
+          ∀ l, LoanBelow env.adts M3 b as r.addr l → ∀ q ∈ (Val.lf x).loans, MutL m1 q → NoEdge m1 (· = l) q := by
         by_cases hij : i' = i
         · subst hij
           have hxv : x = .ref r.addr l0 := by simpa [List.getElem?_set, hil] using hfs2
@@ -684,31 +683,32 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
             rw [List.getElem?_eq_some_iff.mpr ⟨hi1, rfl⟩] at hf2; simpa using hf2
           have ht2 := written_tgt (inv := inv) (slots := (getH st1 p.root).slots) hcs hfw hltsW htv3
           rw [hdty, hf2'] at ht2
-          obtain ⟨w, hw, hok⟩ := ht2 b as r.addr l0 r ⟨hpt2, rfl⟩ hr hact rfl
-          refine ⟨w, hw, hok, fun l hl q' hq hmq => ?_⟩
-          rw [hcm] at hw
+          refine ⟨ht2 b as r.addr l0 r ⟨hpt2, rfl⟩ hr hact rfl, fun l hl q' hq hmq => ?_⟩
           exact (hvE q' (mem_mutLoans_one.mpr ⟨hq, hmq⟩)).mono fun l' h => by
             subst h
             obtain ⟨as2, hrl2, -⟩ := RefLeaf_transfer (td := pi.ty) (ts := av.ty)
               (by rw [hdty, hf2']; exact ⟨hpt2, rfl⟩) (contribs_mem hcs).1
-            exact ⟨b, as2, r.addr, l0, r, w, hrl2, h0, hact, rfl, hw, hl⟩
+            exact ⟨b, as2, r.addr, l0, r, hrl2, h0, hact, rfl,
+              (LoanBelow.back (m' := M3) (by rw [hlo3]; exact hd2) (fun l r h1 h2 => (hcell3 l r h1 h2).2) hcm hl).args as2⟩
         · have hfs3 : fs[i']? = some (.ref r.addr l0) := by
             rw [List.getElem?_set_ne (Ne.symm hij)] at hfs2; exact hfs2
           have hleaf0 : RefLeaf env.adts (env.local p.root).ty (.con 0 fs) (.adt b as) r.addr l0 := by
             rw [hrt]; exact ⟨0, fs, d, vr, i', k', lt, q, hd', by simp [hvr], rfl, hf2, hpt2, hfs3⟩
-          obtain ⟨w, hw, hok⟩ := hI1.tgt p.root hp hrl hinit1 _ (cellAt_local hal) b as r.addr l0 r hleaf0 h0 hact rfl
-          have hno : ∀ l ∈ w.loans, ∀ q ∈ (Val.lf x).loans, MutL m1 q → NoEdge m1 (· = l) q :=
+          have hno : ∀ l, LoanBelow env.adts m1 b as r.addr l → ∀ q ∈ (Val.lf x).loans, MutL m1 q → NoEdge m1 (· = l) q :=
             fun l hl q' hq hmq => (hun.held q' (mem_mutLoans_one.mpr ⟨hq, hmq⟩)).mono fun l' h => by
               subst h
-              exact ⟨p.root, hrl, hp, hinit1, _, cellAt_local hal, Or.inr ⟨b, as, r.addr, l0, r, w, hleaf0, h0, hact, rfl, hw, hl⟩⟩
-          refine ⟨w, by rw [hcm]; exact hw, ?_, hno⟩
+              exact ⟨p.root, hrl, hp, hinit1, _, cellAt_local hal, Or.inr ⟨b, as, r.addr, l0, r, hleaf0, h0, hact, rfl, hl⟩⟩
+          refine ⟨DeepOK.stepWith hcell3 hcm (fun b1 as1 a1 w hb hw hok => ?_)
+            (hI1.tgt p.root hp hrl hinit1 _ (cellAt_local hal) b as r.addr l0 r hleaf0 h0 hact rfl),
+            fun l hl => hno l (LoanBelow.back (m' := M3) (by rw [hlo3]; exact hd2) (fun l r h1 h2 => (hcell3 l r h1 h2).2) hcm hl)⟩
           have := TgtVal.of_val rfl (fun t u hu hv => hkeepG _ _ _ (sitesIn_holder hrl)
-            (fun l hl => hno l (hu l hl)) hv) hok
+            (fun l hl => hno l ⟨_, _, _, w, hb, hw, hu l hl⟩) hv) hok
           simp only [holder_set] at this
           exact TgtVal_mono (setSub_writeSlots _ _ _) this
-      refine ⟨w, hw, TgtVal.of_val rfl (fun t u hu hv => ValOK_mono_w (setSubW_killThrough _ _ _)
+      refine DeepOK.stepWith (fun l r h1 h2 => ⟨h1, rfl⟩) rfl (fun b1 as1 a1 w hb hw hok => ?_) hD
+      refine TgtVal.of_val rfl (fun t u hu hv => ValOK_mono_w (setSubW_killThrough _ _ _)
         (fun l hl => pinsKept_store hd2 hlo3 hRA
-        (hdead _) fun q hq hmq => hno l (hu l hl) q hq hmq) hv) ?_⟩
+        (hdead _) fun q hq hmq => hno l ⟨_, _, _, w, hb, hw, hu l hl⟩ q hq hmq) hv) ?_
       simpa only [holder_set] using hok
     · rw [getH_setH_other hxy] at hyi ⊢
       have hz : p.root < fr.la.length := by rw [hm1.la_len]; exact hp
@@ -717,11 +717,11 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
         rw [addr_aid hy', addr_aid hz]
         intro h; exact hxy ((List.Nodup.getElem_inj hm1.la_nodup).mp h)
       rw [hM3', cellAt_other hne, hM2, cellAt_revoke] at hw
-      obtain ⟨w2, hw2, hok⟩ := hI1.tgt y hy hyl' hyi w hw b as r.addr l0 r hleaf h0 hact rfl
-      refine ⟨w2, by rw [hcm]; exact hw2, ?_⟩
+      refine DeepOK.stepWith hcell3 hcm (fun b1 as1 a1 w2 hb hw2 hok => ?_)
+        (hI1.tgt y hy hyl' hyi w hw b as r.addr l0 r hleaf h0 hact rfl)
       exact TgtVal.of_val rfl (fun t u hu hv => store_keep hm1 hk2 hd2 hlo3 htk3 hRA (sitesIn_holder hyl') (setSubW_killThrough _ _ _)
           (hdead _) (fun l hl q hq hmq => (hun.held q (mem_mutLoans_one.mpr ⟨hq, hmq⟩)).mono
-            fun l' h => by subst h; exact ⟨y, hyl', hy, hyi, w, hw, Or.inr ⟨b, as, r.addr, l0, r, w2, hleaf, h0, hact, rfl, hw2, hu _ hl⟩⟩) hv) hok
+            fun l' h => by subst h; exact ⟨y, hyl', hy, hyi, w, hw, Or.inr ⟨b, as, r.addr, l0, r, hleaf, h0, hact, rfl, _, _, _, w2, hb, hw2, hu _ hl⟩⟩) hv) hok
   · intro F hF q hq
     simp only [false_or] at hq
     exact hun.outer F hF q (mem_mutLoans_one.mpr ⟨hq.1, MutL.of_deact hd2 hq.2⟩)

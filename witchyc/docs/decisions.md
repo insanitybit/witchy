@@ -5775,3 +5775,34 @@ references (`&Vec<U64>`).
   references: read, written, reborrowed and passed to calls, and refusals for copying a
   token out, writing a token in, writing through a shared reference, giving the tokens back
   while a reference is used, and using the vector while a `&mut` from it is used.
+
+## Deep copies through references in the loan checker (2026-12-11)
+
+The checker refused a copy through a reference of a place holding a reference to a value that
+holds a reference (`flatOK`, `Ty.refsFlat`), because invariant (A) typed only the first level
+behind a holder's reference. `witchyc` at cbe1a62f accepts the shape: a record
+`Outer<'a, 'b>` with `h: &'a Holder<'b>` read through `&Outer` and then through the copied
+`&Holder` builds and runs, and so does a record holding `&Item<'b>` for a sum `Item` with a
+reference variant. Rust accepts both.
+
+- **Decision:** `flatOK` is deleted; the copy is accepted. (A) holds at every depth
+  (`DeepOK`): every node reached from a holder's target through active shared references
+  (`Below`, `ShrHop`) holds a value of its pointee type in the holder's sets at the node's
+  lifetime arguments. Reachability covers records that reach themselves; no depth bound.
+  `TgtLoan` (a loan a holder's target reaches) follows the same reach (`LoanBelow`).
+- **Reason the proof closes:** below the first hop every reference is shared. A write
+  through a `&mut` revokes every shared loan overlapping what it writes and the `&mut`'s
+  chain holds only `&mut` loans, so no node below the first hop changes under a holder
+  (`hshK` in `WriteDeref`); the first level is kept as before by (B). A heap cell holds no
+  record, so a write to one changes no node. A copied value's references are shared, so
+  their reach is the holder's, one hop down (`TgtOK.of_below`).
+- **Kept:** `wrOK`. `witchyc` at cbe1a62f refuses a write of a `&mut` through a `&mut` to a
+  value that holds it (W0401, for `(*v).f = x` and `*v = M(x)`), so the model and the
+  compiler still agree; Rust accepts it. Proving it away needs holder uniqueness for a
+  `&mut` stored through a `&mut` into another frame's local.
+- **Corpus:** `tests/deep-refs.core` accepts a copy two references deep and through a
+  reference to a record holding a reference to a sum, and runs both; it refuses writing the
+  number at the bottom or replacing the middle record while the deep copy is used, and
+  writing the number while the reference matched out of the sum is used. `witchyc` at
+  cbe1a62f gives the same verdicts (W0401 for the three refusals). `deep` leaves
+  `tests/well-formed.core`.

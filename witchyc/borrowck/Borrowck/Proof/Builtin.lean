@@ -437,9 +437,9 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
         Option.getD_some, h.allocs _ (hK _ (List.getElem_mem hx'))]
     rw [hc] at hv
     rw [h.loans] at hlr
-    obtain ⟨w, hw, hok⟩ := hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra
-    refine ⟨w, by rw [h.cells _ (by rw [← hra]; exact hF.mem.global.aid_lt l r hlr)]; exact hw, ?_⟩
-    exact TgtVal_tokmap h.loans (fun pos p _ hr => h.refs pos p hr) hok
+    exact DeepOK.move h.loans (fun pos p _ hr => h.refs pos p hr)
+      (fun l r hr _ _ => h.cells _ (hF.mem.global.aid_lt l r hr))
+      (h.cells _ (by rw [← hra]; exact hF.mem.global.aid_lt l r hlr)) (hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra)
 
 theorem RefInv.tokStep {K : List Nat} {m m' : Mem} (hr : RefInv m) (h : TokStep K m m') : RefInv m' where
   ex := fun pos l hp => by rw [h.loans]; exact hr.ex pos l (h.refs pos l hp)

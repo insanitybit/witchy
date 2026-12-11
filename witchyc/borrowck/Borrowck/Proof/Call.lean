@@ -317,7 +317,8 @@ theorem cellAt_freeAll : ∀ (la : List Nat) (m : Mem) (a : Addr), cellAt (Sem.f
 
 theorem HeldIn_freeAll {L : List Nat} {st : AState} {m : Mem} {la : List Nat} {l : Nat} :
     HeldIn env L st fr (Sem.freeAll m la) l ↔ HeldIn env L st fr m l := by
-  simp only [HeldIn, TgtLoan, cellAt_freeAll, (freeAll_spec la m).1]
+  simp only [HeldIn, TgtLoan, cellAt_freeAll, (freeAll_spec la m).1,
+    LoanBelow.congr (cellAt_freeAll la m) (freeAll_spec la m).1]
 
 /-- Values in flight stay unpinned when frames are freed; with no live locals the frame and
 state they are read against do not matter. -/
@@ -413,8 +414,8 @@ theorem ret_tgt {m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hla : fr.la.l
     subst ht
     refine TgtOK_transfer (fun L hL => by simp [AV.set] at hL) he (ret_map hsig hall) ?_
     intro b as a l r hrl hr ha hra
-    obtain ⟨w, hw, hok⟩ := hv b as a l r hrl hr ha hra
-    exact ⟨w, hw, TgtVal.of_val rfl (fun t u _ hu => ret_filter hla hfree hu) hok⟩
+    exact DeepOK.map rfl (fun _ _ _ _ _ _ hok => TgtVal.of_val rfl (fun t u _ hu => ret_filter hla hfree hu) hok)
+      (hv b as a l r hrl hr ha hra)
   · cases ht
 
 theorem allLa_lt {stk L st m} (hI : Inv env ext stk L st fr m) : ∀ b ∈ allLa fr stk, b < m.nextA := by
@@ -582,7 +583,7 @@ theorem ret_B {stk L st1 m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hI : 
 
 theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
     (hsig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true)
-    (hok : opOK env.adts env.locals env.N o = true) (hu : ∀ y ∈ o.uses, y ∈ L)
+    (hok : opOK env.N o = true) (hu : ∀ y ∈ o.uses, y ∈ L)
     (hret : checkReturn env st o = .ok ()) :
     Safe (Sem.evalOperand fr m o) fun r => RetPost env ext stk fr r.1 r.2 := by
   obtain ⟨av, st1, pairs, he, ht, hall, hinv⟩ := checkReturn_ok hret
@@ -596,8 +597,9 @@ theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
   have htg' : TgtOK env fr ext (freeAll m1 fr.la) av.set av.ty v := by
     intro b as a l r hrl hr ha hra
     rw [f1] at hr
-    obtain ⟨w, hw, hok⟩ := htg b as a l r hrl hr ha hra
-    exact ⟨w, by rw [cellAt_freeAll]; exact hw, TgtVal_tokmap f1 (fun pos p _ h => (RefAt_freeAll _ h).1) hok⟩
+    exact DeepOK.congr (cellAt_freeAll _ _) f1
+      (fun _ _ _ _ _ _ hok => TgtVal_tokmap f1 (fun pos p _ h => (RefAt_freeAll _ h).1) hok)
+      (htg b as a l r hrl hr ha hra)
   have he : env.fn.sig.result.erase = av.ty.erase := by
     unfold transfer at ht; split at ht
     · assumption
@@ -611,7 +613,7 @@ theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
     ret_tgt hI1.mem.la_len (fun pos p h => (RefAt_freeAll _ h).2) hsig htg' ht hall, fun p hp => ?_⟩
   refine ((hte p (hml ▸ hp)).deact hd).mono fun l hl => ?_
   have := TgtLoan_transfer hl he
-  simpa only [TgtLoan, cellAt_freeAll, f1] using this
+  simpa only [TgtLoan, cellAt_freeAll, f1, LoanBelow.congr (cellAt_freeAll fr.la m1) f1] using this
 
 /-! Instantiation: the checker's side of a call. -/
 
@@ -1592,10 +1594,13 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
         rw [List.getElem?_eq_getElem hx] at hloc; cases hloc; rfl
       rw [hloc', hty] at hRL
       rw [h3] at hlr
-      obtain ⟨w, hw, hvw⟩ := hpre.tgt x hxv hxp b as a l r hRL hlr hact hra
+      refine DeepOK.imp (env := sigEnv P fd) (fr := noFrame) (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+        (fun l r r0 _ h1 h2 _ h0 => by rw [h3, h0] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+        (fun l r _ _ h1 h2 _ _ w hw _ => by rw [h3] at h1; rw [hcl _ (hG.aid_lt l r h1)]; exact hw)
+        (fun w hw _ => by rw [hcl _ (by rw [← hra]; exact hG.aid_lt l r hlr)]; exact hw)
+        (fun b1 _ as1 a1 w he hb hw hvw => he ▸ ?_) rfl (hpre.tgt x hxv hxp b as a l r hRL hlr hact hra)
       have hTL : ∀ l', l' ∈ w.loans → TgtLoan P.adts m fd.sig.params[x] vs[x] l' :=
-        fun l' hl' => ⟨b, as, a, l, r, w, hRL, hlr, hact, hra, hw, hl'⟩
-      refine ⟨w, by rw [hcl _ (by rw [← hra]; exact hG.aid_lt l r hlr)]; exact hw, ?_⟩
+        fun l' hl' => ⟨b, as, a, l, r, hRL, hlr, hact, hra, _, _, _, w, hb, hw, hl'⟩
       simp only [hloc2, hns]
       refine TgtVal_keep' hG.loans (fun l hl lt _ => ⟨fun d _ => by rw [h3], ?_⟩) ?_
         (allocLocals_toks vals m)
@@ -1887,6 +1892,7 @@ theorem exit_common {stk : List SFrame} {fr2 : Frame} {m2 : Mem}
   refine ⟨fun F hF => ?_, ⟨hfresh, fun l hl => by rw [f1]; exact hG.loans_fresh l (f3 ▸ hl),
     hG.loans.congr f1 (by rw [f2]; exact Nat.le_refl _)⟩, ?_⟩
   · refine (hout F hF).untouched (fun x hx => f5 _ ?_) f1 f2 f3 f4 (fun _ _ _ h => (RefAt_freeAll _ h).1) hfresh
+      (fun _ _ _ _ _ _ _ _ => by rw [cellAt_freeAll]; assumption)
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => Or.inl (cellAt_freeAll _ _ _))
     intro hin
     exact nodup_append_disj hlas hin (mem_keepLa.mpr ⟨F, hF, List.getElem_mem hx⟩)
@@ -1944,8 +1950,9 @@ theorem exit_ret {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} {
     · exact hvw.step (FramesLE.refl _) hact
   case tg =>
     intro b as a l r hrl hr ha hra
-    obtain ⟨w, hw, hok⟩ := htg b as a l r hrl hr ha hra
-    exact ⟨w, hw, TgtVal.of_val (env := mkEnv P fd body) rfl (fun _ _ _ hu => hrw hu) hok⟩
+    exact DeepOK.map (env := mkEnv P fd body) (fr := fr2) rfl
+      (fun _ _ _ _ _ _ hok => TgtVal.of_val (env := mkEnv P fd body) rfl (fun _ _ _ hu => hrw hu) hok)
+      (htg b as a l r hrl hr ha hra)
   exact hrw hv
 
 theorem exit_normal {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} {ext : Ext}
@@ -2153,8 +2160,8 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
       TgtOK_transfer (fun L hL => by simp [AV.set] at hL) he (hmap i h2 hia) ((All2_iff.mp htg).2 i hia)
     intro b as a l r hrl hr ha hra
     have hrl' : RefLeaf env.adts fd.sig.params[i] vs[i] (.adt b as) a l := by rw [henvP]; exact hrl
-    obtain ⟨w, hw, hok⟩ := ht1 b as a l r hrl' hr ha hra
-    exact ⟨w, hw, TgtVal.of_val (env := env) henvP.symm (fun _ _ _ hu => hrw hu) hok⟩
+    exact DeepOK.map (env := env) henvP.symm (fun _ _ _ _ _ _ hok => TgtVal.of_val (env := env) henvP.symm (fun _ _ _ hu => hrw hu) hok)
+      (ht1 b as a l r hrl' hr ha hra)
   · intro p hp i h1 h2
     have hia : i < avs.length := by omega
     obtain ⟨he, -⟩ := argContribs_mem hcs h2 hia
@@ -2213,8 +2220,9 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
   case tg =>
     intro b as a l r hrl hr ha hra
     have hrl' : RefLeaf P.adts fd.sig.result v (.adt b as) a l := by rw [← henvP]; exact hrl
-    obtain ⟨w, hw, hok⟩ := htg b as a l r hrl' hr ha hra
-    exact ⟨w, hw, TgtVal.of_val (env := sigEnv P fd) (by rw [henvP]; rfl) (fun _ _ _ hu => hrw hu) hok⟩
+    exact DeepOK.map (by rw [henvP]; rfl)
+      (fun _ _ _ _ _ _ hok => TgtVal.of_val (env := sigEnv P fd) (by rw [henvP]; rfl) (fun _ _ _ hu => hrw hu) hok)
+      (htg b as a l r hrl' hr ha hra)
   case vb =>
     have hlts := tyOK_lts (sigOK_result hsig)
     refine ValB.conv (env := sigEnv P fd) (e2 := env) henvP rfl ?_

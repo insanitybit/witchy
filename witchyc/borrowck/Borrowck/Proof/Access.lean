@@ -336,6 +336,379 @@ theorem LVOK_adt_wit {m S} {k : RK} {lt : Lt} {b : Nat} {as : List Lt} {a : Addr
     · rfl
   · cases hpt
 
+theorem LVOK.chain {m S t a l} (h : LVOK env fr ext m S t (.ref a l)) :
+    ∃ lt, ChainOK env fr ext m (· ∈ S lt) l := by
+  cases t with
+  | base b => cases b <;> simp [LVOK, BaseVal, TokVal] at h
+  | ref k lt pt =>
+    obtain ⟨a', l', r, he, -, -, -, -, hc, -⟩ := h
+    cases he; exact ⟨lt, hc⟩
+
+/-- Every loan a typed value holds has its chain in force for one of the value's sets. -/
+theorem ValOK.chain {m S t v l} (hv : ValOK env fr ext m S t v) (hl : l ∈ v.loans) :
+    ∃ lt, ChainOK env fr ext m (· ∈ S lt) l := by
+  cases t with
+  | leaf t =>
+    obtain ⟨lv, rfl, h⟩ := hv
+    cases lv with
+    | ref a l' =>
+      simp only [refOf_lf, List.mem_singleton] at hl; subst hl
+      exact h.chain
+    | _ => simp [loans_lf, refOf] at hl
+  | adt a args =>
+    obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := hv
+    rw [loans_con] at hl
+    obtain ⟨y, hy, hyr⟩ := List.mem_filterMap.mp hl
+    obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hy
+    have hy' := h5 i (by omega) hi
+    cases hfi : fs[i] with
+    | ref a l' =>
+      rw [hfi] at hyr hy'; simp only [refOf, Option.some.injEq] at hyr; subst hyr
+      exact hy'.chain
+    | _ => rw [hfi] at hyr; simp [refOf] at hyr
+
+theorem TgtVal.chain {m S b as w l} (hv : TgtVal env fr ext m S b as w) (hl : l ∈ w.loans) :
+    ∃ lt, ChainOK env fr ext m (· ∈ S lt) l := by
+  obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := hv
+  rw [loans_con] at hl
+  obtain ⟨y, hy, hyr⟩ := List.mem_filterMap.mp hl
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hy
+  cases hfi : fs[i] with
+  | ref a l' =>
+    rw [hfi] at hyr; simp only [refOf, Option.some.injEq] at hyr; subst hyr
+    rcases h5 i (by omega) hi with ⟨-, t, e⟩ | hy'
+    · rw [hfi] at e; cases e
+    · rw [hfi] at hy'; exact hy'.chain
+  | _ => rw [hfi] at hyr; simp [refOf] at hyr
+
+theorem zip_mem_getElem {α β} {l1 : List α} {l2 : List β} {i : Nat} (h1 : i < l1.length) (h2 : i < l2.length) :
+    (l1[i], l2[i]) ∈ l1.zip l2 := by
+  rw [List.mem_iff_getElem]
+  exact ⟨i, by simp [h1, h2]; omega, by simp⟩
+
+theorem lt_subst_pair {das sas : List Lt} (hl : das.length = sas.length) (lt0 : Lt) :
+    (lt0.subst das, lt0.subst sas) ∈ das.zip sas ∨ (lt0.subst das = .static ∧ lt0.subst sas = .static) := by
+  cases lt0 with
+  | static => exact Or.inr ⟨rfl, rfl⟩
+  | v j =>
+    simp only [Lt.subst, List.getD_eq_getElem?_getD]
+    by_cases hj : j < das.length
+    · left
+      rw [List.getElem?_eq_getElem hj, List.getElem?_eq_getElem (hl ▸ hj)]
+      exact zip_mem_getElem hj (hl ▸ hj)
+    · right
+      rw [List.getElem?_eq_none (Nat.le_of_not_lt hj), List.getElem?_eq_none (hl ▸ Nat.le_of_not_lt hj)]
+      exact ⟨rfl, rfl⟩
+
+theorem Lt.subst_subst (lt : Lt) (ps as : List Lt) : (lt.subst ps).subst as = lt.subst (ps.map (Lt.subst as)) := by
+  cases lt with
+  | static => rfl
+  | v j =>
+    simp only [Lt.subst, List.getD_eq_getElem?_getD, List.getElem?_map]
+    cases ps[j]? <;> rfl
+
+
+/-! What a reference reaches through shared references, at any depth. -/
+
+theorem mem_zip_map_map {f g : Lt → Lt} {qs : List Lt} {x y : Lt} (h : (x, y) ∈ (qs.map f).zip (qs.map g)) :
+    ∃ q ∈ qs, x = f q ∧ y = g q := by
+  rw [List.zip_map, List.mem_map] at h
+  obtain ⟨⟨q1, q2⟩, hq, he⟩ := h
+  have : q1 = q2 := by
+    obtain ⟨i, hi, hq'⟩ := List.mem_iff_getElem.mp hq
+    simp only [List.getElem_zip, Prod.mk.injEq] at hq'
+    rw [← hq'.1, ← hq'.2]
+  subst this
+  simp only [Prod.map, Prod.mk.injEq] at he
+  exact ⟨q1, List.of_mem_zip hq |>.1, he.1.symm, he.2.symm⟩
+
+/-- A shared hop's pointee arguments are the field's, substituted by the holder's: the same hop is
+taken at any other arguments. -/
+theorem ShrHop.args {adts : List AdtDecl} {m : Mem} {b b2 : Nat} {das das2 : List Lt} {w : Val} {a2 : Addr}
+    (h : ShrHop adts m b das w b2 das2 a2) :
+    ∃ qs : List Lt, das2 = qs.map (Lt.subst das) ∧ ∀ sas : List Lt, ShrHop adts m b sas w b2 (qs.map (Lt.subst sas)) a2 := by
+  obtain ⟨l, r, ⟨tag, fs, d, vr, i, k, lt, p, hd, hvr, hv, hf, hpt, hfs⟩, hr, hact, hra, hk⟩ := h
+  cases p with
+  | base _ => simp [Pointee.subst] at hpt
+  | adt b' qs =>
+    simp only [Pointee.subst, Pointee.adt.injEq] at hpt
+    obtain ⟨rfl, rfl⟩ := hpt
+    exact ⟨qs, rfl, fun sas => ⟨l, r, ⟨tag, fs, d, vr, i, k, lt, .adt b2 qs, hd, hvr, hv, hf, rfl, hfs⟩, hr, hact, hra, hk⟩⟩
+
+/-- A reference leaf of a typed target is a typed reference. -/
+theorem TgtVal.refLeaf {m S} {b : Nat} {as : List Lt} {w : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hv : TgtVal env fr ext m S b as w) (h : RefLeaf env.adts (.adt b as) w pt a l) :
+    ∃ k lt, LVOK env fr ext m S (.ref k lt pt) (.ref a l) := by
+  obtain ⟨tag, fs, d, vr, i, k, lt, p, hd, hvr, rfl, hf, rfl, hfs⟩ := h
+  obtain ⟨tag', fs', d', vr', hd', hvr', he, hlen, hall⟩ := hv
+  cases he
+  rw [hd] at hd'; cases hd'
+  rw [hvr] at hvr'; cases hvr'
+  obtain ⟨hi1, hfe⟩ := List.getElem?_eq_some_iff.mp hf
+  obtain ⟨hi2, hse⟩ := List.getElem?_eq_some_iff.mp hfs
+  have := hall i hi1 hi2
+  rw [hfe, hse] at this
+  rcases this with ⟨-, t, e⟩ | this
+  · cases e
+  · exact ⟨k, lt.subst as, this⟩
+
+/-- The loan of a reference leaf of a typed target exists. -/
+theorem TgtVal.refLeaf_loan {m S} {b : Nat} {as : List Lt} {w : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hv : TgtVal env fr ext m S b as w) (h : RefLeaf env.adts (.adt b as) w pt a l) : ∃ r, m.loans l = some r := by
+  obtain ⟨k, lt, a0, l0, r, he, hr, -⟩ := hv.refLeaf h
+  cases he; exact ⟨r, hr⟩
+
+/-- Loan `l` is held by a reference to a record or sum, in a cell reached from `a`. -/
+def HopIn (adts : List AdtDecl) (m : Mem) (b : Nat) (as : List Lt) (a : Addr) (l : Nat) : Prop :=
+  ∃ b1 as1 a1 w b2 as2 a2, Below adts m b as a b1 as1 a1 ∧ cellAt m a1 = some w ∧
+    RefLeaf adts (.adt b1 as1) w (.adt b2 as2) a2 l
+
+theorem HopIn.loanBelow {adts : List AdtDecl} {m : Mem} {b : Nat} {as : List Lt} {a : Addr} {l : Nat}
+    (h : HopIn adts m b as a l) : LoanBelow adts m b as a l :=
+  let ⟨_, _, _, w, _, _, _, hb, hw, hrl⟩ := h
+  ⟨_, _, _, w, hb, hw, RefLeaf_loans hrl⟩
+
+/-- A loan held below a typed target is in force for one of the target's sets. -/
+theorem DeepOK.chain {m S} {b : Nat} {as : List Lt} {a : Addr} {l : Nat} (h : DeepOK env fr ext m S b as a)
+    (hl : LoanBelow env.adts m b as a l) : ∃ lt, ChainOK env fr ext m (· ∈ S lt) l := by
+  obtain ⟨b1, as1, a1, w, hb, hw, hlw⟩ := hl
+  obtain ⟨w', hw', hv⟩ := h _ _ _ hb
+  rw [hw] at hw'; cases hw'
+  exact hv.chain hlw
+
+/-- A loan below a value's targets is in force for one of the value's sets. -/
+theorem TgtOK.chain {m S} {ty : Ty} {v : Val} {l : Nat} (h : TgtOK env fr ext m S ty v)
+    (hl : TgtLoan env.adts m ty v l) : ∃ lt, ChainOK env fr ext m (· ∈ S lt) l := by
+  obtain ⟨b, as, a, l0, r, hleaf, hr, hact, hra, hlb⟩ := hl
+  exact (h b as a l0 r hleaf hr hact hra).chain hlb
+
+/-- A reference held below a typed target, to a record or sum, is typed. -/
+theorem DeepOK.hop {m S} {b : Nat} {as : List Lt} {a : Addr} {l : Nat} (h : DeepOK env fr ext m S b as a)
+    (hl : HopIn env.adts m b as a l) : ∃ k lt b2 as2 a2, LVOK env fr ext m S (.ref k lt (.adt b2 as2)) (.ref a2 l) := by
+  obtain ⟨b1, as1, a1, w, b2, as2, a2, hb, hw, hrl⟩ := hl
+  obtain ⟨w', hw', hv⟩ := h _ _ _ hb
+  rw [hw] at hw'; cases hw'
+  obtain ⟨k, lt, h'⟩ := hv.refLeaf hrl
+  exact ⟨k, lt, b2, as2, a2, h'⟩
+
+theorem TgtVal.con {m S} {b : Nat} {as : List Lt} {w : Val} (h : TgtVal env fr ext m S b as w) :
+    ∃ t fs, w = .con t fs :=
+  let ⟨t, fs, _, _, _, _, he, _⟩ := h; ⟨t, fs, he⟩
+
+theorem DeepOK.here {m S} {b : Nat} {as : List Lt} {a : Addr} (h : DeepOK env fr ext m S b as a) :
+    ∃ w, cellAt m a = some w ∧ TgtVal env fr ext m S b as w :=
+  h b as a .refl
+
+theorem Below.trans {adts : List AdtDecl} {m : Mem} {b b1 b2 : Nat} {as as1 as2 : List Lt} {a a1 a2 : Addr}
+    (h1 : Below adts m b as a b1 as1 a1) (h2 : Below adts m b1 as1 a1 b2 as2 a2) : Below adts m b as a b2 as2 a2 := by
+  induction h2 with
+  | refl => exact h1
+  | hop _ hw hh ih => exact .hop ih hw hh
+
+theorem Below.front {adts : List AdtDecl} {m : Mem} {b b' : Nat} {as as' : List Lt} {a a' : Addr}
+    (h : Below adts m b as a b' as' a') :
+    (b' = b ∧ as' = as ∧ a' = a) ∨ ∃ w b1 as1 a1, cellAt m a = some w ∧ ShrHop adts m b as w b1 as1 a1 ∧
+      Below adts m b1 as1 a1 b' as' a' := by
+  induction h with
+  | refl => exact Or.inl ⟨rfl, rfl, rfl⟩
+  | hop hb hw hh ih =>
+    rcases ih with ⟨rfl, rfl, rfl⟩ | ⟨w0, b1, as1, a1, h0, hh0, hb1⟩
+    · exact Or.inr ⟨_, _, _, _, hw, hh, .refl⟩
+    · exact Or.inr ⟨w0, b1, as1, a1, h0, hh0, .hop hb1 hw hh⟩
+
+theorem DeepOK.next {m S} {b b1 : Nat} {as as1 : List Lt} {a a1 : Addr} {w : Val}
+    (h : DeepOK env fr ext m S b as a) (hw : cellAt m a = some w) (hh : ShrHop env.adts m b as w b1 as1 a1) :
+    DeepOK env fr ext m S b1 as1 a1 :=
+  fun _ _ _ hb => h _ _ _ ((Below.hop .refl hw hh).trans hb)
+
+theorem DeepOK.below {m S} {b b1 : Nat} {as as1 : List Lt} {a a1 : Addr}
+    (h : DeepOK env fr ext m S b as a) (hb : Below env.adts m b as a b1 as1 a1) :
+    DeepOK env fr ext m S b1 as1 a1 :=
+  fun _ _ _ hb' => h _ _ _ (hb.trans hb')
+
+theorem DeepOK.intro {m S} {b : Nat} {as : List Lt} {a : Addr} {w : Val} (hw : cellAt m a = some w)
+    (hv : TgtVal env fr ext m S b as w)
+    (hn : ∀ b1 as1 a1, ShrHop env.adts m b as w b1 as1 a1 → DeepOK env fr ext m S b1 as1 a1) :
+    DeepOK env fr ext m S b as a := by
+  intro b' as' a' hb
+  rcases hb.front with ⟨rfl, rfl, rfl⟩ | ⟨w0, b1, as1, a1, h0, hh, hb1⟩
+  · exact ⟨w, hw, hv⟩
+  · rw [hw] at h0; cases h0
+    exact hn _ _ _ hh _ _ _ hb1
+
+/-- `DeepOK` across a change of memory, view, sets and lifetime arguments: a shared hop of the new
+memory out of a cell typed in the old one is a hop of the old one, to a cell unchanged, and the
+typing of each target carries over between arguments related by `R`, which substitution keeps. -/
+theorem DeepOK.imp {env' : Env} {fr' : Frame} {ext' : Ext} {m m' S S'} {b : Nat} {as as' : List Lt} {a : Addr}
+    (R : List Lt → List Lt → Prop)
+    (hRs : ∀ das sas (qs : List Lt), R das sas → R (qs.map (Lt.subst das)) (qs.map (Lt.subst sas)))
+    (hadts : env'.adts = env.adts)
+    (hlo : ∀ l r r0, HopIn env.adts m b as a l → m'.loans l = some r → r.active = true → r.kind = .shr →
+      m.loans l = some r0 → r0.active = true ∧ r0.addr = r.addr ∧ r0.kind = r.kind)
+    (hc : ∀ l r r0, HopIn env.adts m b as a l → m'.loans l = some r → r.active = true → r.kind = .shr →
+      m.loans l = some r0 → ∀ w, cellAt m r.addr = some w → (∃ t fs, w = .con t fs) → cellAt m' r.addr = some w)
+    (h0 : ∀ w, cellAt m a = some w → (∃ t fs, w = .con t fs) → cellAt m' a = some w)
+    (hv : ∀ b1 das sas a1 w, R das sas → Below env.adts m b as a b1 sas a1 → cellAt m a1 = some w →
+      TgtVal env fr ext m S b1 sas w → TgtVal env' fr' ext' m' S' b1 das w)
+    (hRa : R as' as) (h : DeepOK env fr ext m S b as a) : DeepOK env' fr' ext' m' S' b as' a := by
+  have key : ∀ b' das a', Below env'.adts m' b as' a b' das a' →
+      ∃ sas, Below env.adts m b as a b' sas a' ∧ R das sas ∧
+        ∀ w, cellAt m a' = some w → (∃ t fs, w = .con t fs) → cellAt m' a' = some w := by
+    intro b' das a' hb
+    induction hb with
+    | refl => exact ⟨as, .refl, hRa, h0⟩
+    | @hop b1 das1 a1 w b2 das2 a2 _ hw hh ih =>
+      obtain ⟨sas1, hb1, hR1, hc1⟩ := ih
+      obtain ⟨w', hw', hv1⟩ := h _ _ _ hb1
+      have hww : w = w' := by rw [hc1 w' hw' hv1.con] at hw; exact (Option.some.inj hw).symm
+      subst hww
+      obtain ⟨qs, rfl, hall⟩ := ShrHop.args hh
+      obtain ⟨l, r, hrl, hr, hact, hra, hk⟩ := hall sas1
+      rw [hadts] at hrl
+      obtain ⟨r0, hr0⟩ := hv1.refLeaf_loan hrl
+      have hlb : HopIn env.adts m b as a l := ⟨_, _, _, w, _, _, _, hb1, hw', hrl⟩
+      obtain ⟨ha0, haddr, hk0⟩ := hlo l r r0 hlb hr hact hk hr0
+      exact ⟨_, .hop hb1 hw' ⟨l, r0, hrl, hr0, ha0, haddr.trans hra, hk0.trans hk⟩, hRs _ _ _ hR1,
+        by rw [← hra]; exact hc l r r0 hlb hr hact hk hr0⟩
+  intro b' das a' hb
+  obtain ⟨sas, hb', hR, hc'⟩ := key b' das a' hb
+  obtain ⟨w, hw, hv'⟩ := h _ _ _ hb'
+  exact ⟨w, hc' w hw hv'.con, hv _ _ _ _ _ hR hb' hw hv'⟩
+
+/-- `DeepOK` across a step that only deactivates loans, changes no cell an active loan points at
+nor the first, and keeps the typing of every target. -/
+theorem DeepOK.keepWith {m m' S S'} {b : Nat} {as : List Lt} {a : Addr} (hd : Deact m.loans m'.loans)
+    (hc : ∀ l r, m'.loans l = some r → r.active = true → cellAt m' r.addr = cellAt m r.addr)
+    (h0 : cellAt m' a = cellAt m a)
+    (hv : ∀ b1 as1 w, TgtVal env fr ext m S b1 as1 w → TgtVal env fr ext m' S' b1 as1 w)
+    (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m' S' b as a :=
+  DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+    (fun l r r0 _ h1 h2 _ h3 => by
+      obtain ⟨r1, h4, hk, ha, -, hact⟩ := hd.1 l r h1
+      rw [h3] at h4; cases h4
+      exact ⟨hact h2, ha.symm, hk.symm⟩)
+    (fun l r _ _ h1 h2 _ _ _ hw _ => by rw [hc l r h1 h2]; exact hw) (fun _ hw _ => by rw [h0]; exact hw) (fun _ _ _ _ _ h _ _ hv' => h ▸ hv _ _ _ hv') rfl h
+
+/-- `DeepOK` in the same memory, each node retyped. -/
+theorem DeepOK.map {env' : Env} {fr' : Frame} {ext' : Ext} {m S S'} {b : Nat} {as : List Lt} {a : Addr}
+    (hadts : env'.adts = env.adts)
+    (hv : ∀ b1 as1 a1 w, Below env.adts m b as a b1 as1 a1 → cellAt m a1 = some w →
+      TgtVal env fr ext m S b1 as1 w → TgtVal env' fr' ext' m S' b1 as1 w)
+    (h : DeepOK env fr ext m S b as a) : DeepOK env' fr' ext' m S' b as a := by
+  intro b' as' a' hb
+  rw [hadts] at hb
+  obtain ⟨w, hw, hok⟩ := h _ _ _ hb
+  exact ⟨w, hw, hv _ _ _ _ hb hw hok⟩
+
+theorem Below.congr {adts : List AdtDecl} {m m' : Mem} (hc : ∀ a, cellAt m' a = cellAt m a)
+    (hl : m'.loans = m.loans) {b b' : Nat} {as as' : List Lt} {a a' : Addr} :
+    Below adts m' b as a b' as' a' ↔ Below adts m b as a b' as' a' := by
+  have key : ∀ {m m' : Mem}, (∀ a, cellAt m' a = cellAt m a) → m'.loans = m.loans →
+      ∀ {b' as' a'}, Below adts m' b as a b' as' a' → Below adts m b as a b' as' a' := by
+    intro m m' hc hl b' as' a' h
+    induction h with
+    | refl => exact .refl
+    | hop _ hw hh ih =>
+      obtain ⟨l, r, hrl, hr, hact, hra, hk⟩ := hh
+      exact .hop ih (by rw [← hc]; exact hw) ⟨l, r, hrl, by rw [← hl]; exact hr, hact, hra, hk⟩
+  exact ⟨key hc hl, key (fun a => (hc a).symm) hl.symm⟩
+
+theorem LoanBelow.congr {adts : List AdtDecl} {m m' : Mem} (hc : ∀ a, cellAt m' a = cellAt m a)
+    (hl : m'.loans = m.loans) {b : Nat} {as : List Lt} {a : Addr} {l : Nat} :
+    LoanBelow adts m' b as a l ↔ LoanBelow adts m b as a l := by
+  constructor
+  · rintro ⟨b', as', a', w, hb, hw, hlw⟩; exact ⟨b', as', a', w, (Below.congr hc hl).mp hb, by rw [← hc]; exact hw, hlw⟩
+  · rintro ⟨b', as', a', w, hb, hw, hlw⟩; exact ⟨b', as', a', w, (Below.congr hc hl).mpr hb, by rw [hc]; exact hw, hlw⟩
+
+theorem DeepOK.congr {m m' S S'} {b : Nat} {as : List Lt} {a : Addr} (hc : ∀ a, cellAt m' a = cellAt m a)
+    (hl : m'.loans = m.loans)
+    (hv : ∀ b1 as1 a1 w, Below env.adts m b as a b1 as1 a1 → cellAt m a1 = some w →
+      TgtVal env fr ext m S b1 as1 w → TgtVal env fr ext m' S' b1 as1 w)
+    (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m' S' b as a := by
+  intro b' as' a' hb
+  rw [Below.congr hc hl] at hb
+  obtain ⟨w, hw, hok⟩ := h _ _ _ hb
+  exact ⟨w, by rw [hc]; exact hw, hv _ _ _ _ hb hw hok⟩
+
+/-- `DeepOK.keepWith`, where each node's typing may use where it sits. -/
+theorem DeepOK.keepBelow {m m' S S'} {b : Nat} {as : List Lt} {a : Addr} (hd : Deact m.loans m'.loans)
+    (hc : ∀ l r, m'.loans l = some r → r.active = true → cellAt m' r.addr = cellAt m r.addr)
+    (h0 : cellAt m' a = cellAt m a)
+    (hv : ∀ b1 as1 a1 w, Below env.adts m b as a b1 as1 a1 → cellAt m a1 = some w →
+      TgtVal env fr ext m S b1 as1 w → TgtVal env fr ext m' S' b1 as1 w)
+    (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m' S' b as a :=
+  DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+    (fun l r r0 _ h1 h2 _ h3 => by
+      obtain ⟨r1, h4, hk, ha, -, hact⟩ := hd.1 l r h1
+      rw [h3] at h4; cases h4
+      exact ⟨hact h2, ha.symm, hk.symm⟩)
+    (fun l r _ _ h1 h2 _ _ _ hw _ => by rw [hc l r h1 h2]; exact hw) (fun _ hw _ => by rw [h0]; exact hw)
+    (fun _ _ _ _ _ h hb hw hv' => h ▸ hv _ _ _ _ hb hw hv') rfl h
+
+/-- `DeepOK` across a step after which every active loan was active, with its cell unchanged. -/
+theorem DeepOK.stepWith {m m' S S'} {b : Nat} {as : List Lt} {a : Addr}
+    (hcl : ∀ l r, m'.loans l = some r → r.active = true → m.loans l = some r ∧ cellAt m' r.addr = cellAt m r.addr)
+    (h0 : cellAt m' a = cellAt m a)
+    (hv : ∀ b1 as1 a1 w, Below env.adts m b as a b1 as1 a1 → cellAt m a1 = some w →
+      TgtVal env fr ext m S b1 as1 w → TgtVal env fr ext m' S' b1 as1 w)
+    (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m' S' b as a :=
+  DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+    (fun l r r0 _ h1 h2 _ h3 => by
+      obtain ⟨h4, -⟩ := hcl l r h1 h2; rw [h4] at h3; cases h3; exact ⟨h2, rfl, rfl⟩)
+    (fun l r _ _ h1 h2 _ _ w hw _ => by rw [(hcl l r h1 h2).2]; exact hw)
+    (fun w hw _ => by rw [h0]; exact hw)
+    (fun _ _ _ _ _ h hb hw hv' => h ▸ hv _ _ _ _ hb hw hv') rfl h
+
+theorem DeepOK.mono {m S S'} (hs : SetSub S S') {b : Nat} {as : List Lt} {a : Addr}
+    (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m S' b as a := fun _ _ _ hb =>
+  let ⟨w, h1, h2⟩ := h _ _ _ hb; ⟨w, h1, TgtVal_mono hs h2⟩
+
+/-- Lifetime arguments `das` whose sets in `S'` contain those of `sas` in `S`, position by position. -/
+def ArgsSub (S S' : Lt → LSet) (das sas : List Lt) : Prop :=
+  das.length = sas.length ∧ ∀ dl sl, (dl, sl) ∈ das.zip sas → ∀ L, L ∈ S sl → L ∈ S' dl
+
+theorem ArgsSub.subst {S S' : Lt → LSet} (hS : ∀ L, L ∉ S .static) {das sas : List Lt} (h : ArgsSub S S' das sas)
+    (qs : List Lt) : ArgsSub S S' (qs.map (Lt.subst das)) (qs.map (Lt.subst sas)) := by
+  refine ⟨by simp, fun dl sl hds L hL => ?_⟩
+  obtain ⟨q, -, rfl, rfl⟩ := mem_zip_map_map hds
+  rcases lt_subst_pair h.1 q with hp | ⟨-, hs⟩
+  · exact h.2 _ _ hp L hL
+  · rw [hs] at hL; exact absurd hL (hS L)
+
+theorem Below.args {adts : List AdtDecl} {m : Mem} {b b' : Nat} {as as' : List Lt} {a a' : Addr}
+    (h : Below adts m b as a b' as' a') (as2 : List Lt) : ∃ as2', Below adts m b as2 a b' as2' a' := by
+  induction h with
+  | refl => exact ⟨as2, .refl⟩
+  | hop _ hw hh ih =>
+    obtain ⟨as1', hb⟩ := ih
+    obtain ⟨qs, -, hall⟩ := ShrHop.args hh
+    exact ⟨_, .hop hb hw (hall as1')⟩
+
+theorem LoanBelow.args {adts : List AdtDecl} {m : Mem} {b : Nat} {as : List Lt} {a : Addr} {l : Nat}
+    (h : LoanBelow adts m b as a l) (as2 : List Lt) : LoanBelow adts m b as2 a l := by
+  obtain ⟨b', as', a', w, hb, hw, hl⟩ := h
+  obtain ⟨as2', hb'⟩ := hb.args as2
+  exact ⟨b', as2', a', w, hb', hw, hl⟩
+
+/-- The loans below a target, across a step that only deactivates loans and changes no cell an
+active loan points at, nor the first. -/
+theorem LoanBelow.back {adts : List AdtDecl} {m m' : Mem} {b : Nat} {as : List Lt} {a : Addr} {l : Nat}
+    (hd : Deact m.loans m'.loans)
+    (hc : ∀ l r, m'.loans l = some r → r.active = true → cellAt m' r.addr = cellAt m r.addr)
+    (h0 : cellAt m' a = cellAt m a) (h : LoanBelow adts m' b as a l) : LoanBelow adts m b as a l := by
+  have key : ∀ b' as' a', Below adts m' b as a b' as' a' → Below adts m b as a b' as' a' ∧ cellAt m' a' = cellAt m a' := by
+    intro b' as' a' hb
+    induction hb with
+    | refl => exact ⟨.refl, h0⟩
+    | hop _ hw hh ih =>
+      obtain ⟨l1, r, hrl, hr, hact, hra, hk⟩ := hh
+      obtain ⟨r0, hr0, hk0, ha0, -, hact0⟩ := hd.1 l1 r hr
+      refine ⟨.hop ih.1 (by rw [← ih.2]; exact hw) ⟨l1, r0, hrl, hr0, hact0 hact, ha0 ▸ hra, hk0 ▸ hk⟩, ?_⟩
+      rw [← hra]; exact hc l1 r hr hact
+  obtain ⟨b', as', a', w, hb, hw, hl⟩ := h
+  obtain ⟨hb', hc'⟩ := key b' as' a' hb
+  exact ⟨b', as', a', w, hb', by rw [← hc']; exact hw, hl⟩
+
 /-- A loan a frame holds, whose chain is witnessed and pinned in `K`, is kept by a step that freezes
 `K`. -/
 theorem frozen_keeps {L st m m'} {K : List Nat} {N : Nat → Prop}
@@ -406,11 +779,27 @@ theorem FInv.frozen {L st m m'} {K : List Nat} {N : Nat → Prop} (hF : FInv env
     have hkeep := (frozen_keeps (S := (getH st x).set) hW hP hz hN hheld lt hch).1 l (mem_chainOf_self m l)
     have hlr0 : r = r0 := by rw [hkeep, hr0] at hlr; exact (Option.some.injEq _ _).mp hlr |>.symm
     subst hlr0
-    obtain ⟨w, hw', hwok⟩ := hF.tgt x hx hxl hy v0 hv0 b as a l r hleaf hr0 hact hra
+    have hdeep := hF.tgt x hx hxl hy v0 hv0 b as a l r hleaf hr0 hact hra
     have hKa : a.aid ∈ K := by rw [haid]; exact hW L1 k' a' pt' hw
-    refine ⟨w, by rw [← hw']; simp only [cellAt, hz.allocs _ hKa], ?_⟩
-    exact TgtVal_keep' hF.mem.loans (fun l2 hl2 => frozen_keeps hW hP hz hN
-      ⟨x, hxl, hx, hy, v0, hv0, Or.inr ⟨b, as, a, l, r, w, hleaf, hr0, hact, hra0, hw', hl2⟩⟩) hwok hz.toks
+    have hkb : ∀ l2, LoanBelow env.adts m b as a l2 → Keeps env fr ext (getH st x).set m m' l2 :=
+      fun l2 hl2 => frozen_keeps hW hP hz hN ⟨x, hxl, hx, hy, v0, hv0, Or.inr ⟨b, as, a, l, r, hleaf, hr0, hact, hra0, hl2⟩⟩
+    have hlo : ∀ l2, HopIn env.adts m b as a l2 → m'.loans l2 = m.loans l2 := fun l2 hl2 => by
+      obtain ⟨lt2, hch2⟩ := hdeep.chain hl2.loanBelow
+      exact (hkb l2 hl2.loanBelow lt2 hch2).1 l2 (mem_chainOf_self m l2)
+    refine DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+      (fun l2 r2 r3 hl2 h1 h2 _ h3 => by
+        rw [hlo l2 hl2, h3] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+      (fun l2 r2 r3 hl2 h1 h2 _ h3 => by
+        rw [hlo l2 hl2, h3] at h1; cases h1
+        obtain ⟨k2, lt2, b2, as2, a2, hlv2⟩ := hdeep.hop hl2
+        obtain ⟨r4, hr4, -, hra4, -, L4, k4, a4, pt4, -, hw4, haid4⟩ := LVOK_adt_wit hlv2
+        rw [h3] at hr4; cases hr4
+        have hK4 : r2.addr.aid ∈ K := by rw [hra4, haid4]; exact hW L4 k4 a4 pt4 hw4
+        intro w hw _; rw [← hw]; simp only [cellAt, hz.allocs _ hK4])
+      (fun w hw _ => by rw [← hw]; simp only [cellAt, hz.allocs _ hKa])
+      (fun b1 das sas a1 w hR hb1 hw1 hv => by
+        subst hR
+        exact TgtVal_keep' hF.mem.loans (fun l2 hl2 => hkb l2 ⟨_, _, _, w, hb1, hw1, hl2⟩) hv hz.toks) rfl hdeep
 
 /-- After an access that spares the chains `live` protects, the frame's invariant holds for `live`. -/
 theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x ∈ live, x ∈ L)
@@ -428,10 +817,10 @@ theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x �
   tgt := by
     intro x hx hxl hy v hv b as a l r hleaf hlr hact hra
     obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hd.1 l r hlr
-    obtain ⟨w, hw, hwok⟩ := hI.tgt x hx (hl x hxl) hy v (by rw [← hv]; simp [cellAt, ha]) b as a l r0
-      hleaf h0 (hact0 hact) (ha0 ▸ hra)
-    exact ⟨w, by rw [← hw]; simp [cellAt, ha],
-      TgtVal_keep hI.mem.loans hk (sitesIn_holder hxl) hwok (TokKeep.of_eq htk)⟩
+    have hcell : ∀ a', cellAt m' a' = cellAt m a' := fun _ => by simp [cellAt, ha]
+    exact (hI.tgt x hx (hl x hxl) hy v (by rw [← hv]; simp [cellAt, ha]) b as a l r0
+      hleaf h0 (hact0 hact) (ha0 ▸ hra)).keepWith hd (fun _ _ _ _ => hcell _) (hcell _)
+      fun _ _ _ hv => TgtVal_keep hI.mem.loans hk (sitesIn_holder hxl) hv (TokKeep.of_eq htk)
 
 /-! The suspended frames' storage. -/
 

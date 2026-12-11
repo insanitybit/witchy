@@ -26,8 +26,8 @@ theorem FInv.weaker {L st st' m} (hI : FInv env ext L st fr m) (hw : Weaker env 
     exact ⟨v, h1, ValOK_mono (fun lt n h => (hw x hx).2 lt n h) h2⟩
   tgt := by
     intro x hx hxl hy v hv b as a l r hleaf hlr hact hra
-    obtain ⟨w, h1, h2⟩ := hI.tgt x hx hxl ((hw x hx).1 hy) v hv b as a l r hleaf hlr hact hra
-    exact ⟨w, h1, TgtVal_mono (fun lt n h => (hw x hx).2 lt n h) h2⟩
+    exact (hI.tgt x hx hxl ((hw x hx).1 hy) v hv b as a l r hleaf hlr hact hra).mono
+      fun lt n h => (hw x hx).2 lt n h
 
 /-- At a live local initialized in `st'`, an invariant slot's set is no larger than in `st`. -/
 def WeakerW (env : Env) (L : List Nat) (st st' : AState) : Prop :=

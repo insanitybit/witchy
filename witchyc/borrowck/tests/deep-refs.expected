@@ -1,0 +1,6 @@
+deep: accepted
+deep_read: accepted
+deep_write_bottom: refused: cannot assign to `n` because it is borrowed: `n` is borrowed (line 35) and the loan is held by `rh2`, which is used later
+deep_write_middle: refused: cannot assign to `hd` because it is borrowed: `hd` is borrowed (line 54) and the loan is held by `rh2`, which is used later
+pick_read: accepted
+pick_write: refused: cannot assign to `n` because it is borrowed: `n` is borrowed (line 89) and the loan is held by `it2`, which is used later

@@ -740,25 +740,6 @@ theorem InvB.store {stk L L' st m m' v x slots}
 
 /-! `ValW` along a transfer between types equal up to lifetimes. -/
 
-theorem zip_mem_getElem {α β} {l1 : List α} {l2 : List β} {i : Nat} (h1 : i < l1.length) (h2 : i < l2.length) :
-    (l1[i], l2[i]) ∈ l1.zip l2 := by
-  rw [List.mem_iff_getElem]
-  exact ⟨i, by simp [h1, h2]; omega, by simp⟩
-
-theorem lt_subst_pair {das sas : List Lt} (hl : das.length = sas.length) (lt0 : Lt) :
-    (lt0.subst das, lt0.subst sas) ∈ das.zip sas ∨ (lt0.subst das = .static ∧ lt0.subst sas = .static) := by
-  cases lt0 with
-  | static => exact Or.inr ⟨rfl, rfl⟩
-  | v j =>
-    simp only [Lt.subst, List.getD_eq_getElem?_getD]
-    by_cases hj : j < das.length
-    · left
-      rw [List.getElem?_eq_getElem hj, List.getElem?_eq_getElem (hl ▸ hj)]
-      exact zip_mem_getElem hj (hl ▸ hj)
-    · right
-      rw [List.getElem?_eq_none (Nat.le_of_not_lt hj), List.getElem?_eq_none (hl ▸ Nat.le_of_not_lt hj)]
-      exact ⟨rfl, rfl⟩
-
 /-- A `&mut` leaf of a value at a type equal up to lifetimes to another: the same leaf there, its
 pointee lifetimes at the same positions of the two types. -/
 theorem MutAt_transfer {adts : List AdtDecl} {td ts : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
@@ -873,17 +854,18 @@ theorem RefLeaf_transfer {adts : List AdtDecl} {td ts : Ty} {v : Val} {b : Nat} 
 
 theorem TgtLoan_transfer {adts : List AdtDecl} {m : Mem} {td ts : Ty} {v : Val} {l : Nat}
     (h : TgtLoan adts m td v l) (he : td.erase = ts.erase) : TgtLoan adts m ts v l := by
-  obtain ⟨b, as, a, l0, r, w, hrl, h1, h2, h3, h4, h5⟩ := h
+  obtain ⟨b, as, a, l0, r, hrl, h1, h2, h3, h5⟩ := h
   obtain ⟨as2, hrl2, -⟩ := RefLeaf_transfer hrl he
-  exact ⟨b, as2, a, l0, r, w, hrl2, h1, h2, h3, h4, h5⟩
+  exact ⟨b, as2, a, l0, r, hrl2, h1, h2, h3, h5.args as2⟩
 
 theorem TgtOK_transfer {m S S'} (hS : ∀ L, L ∉ S .static) {td ts : Ty} (he : td.erase = ts.erase)
     (hmap : ∀ dl sl, (dl, sl) ∈ td.lts.zip ts.lts → ∀ L, L ∈ S sl → L ∈ S' dl) {v}
     (hv : TgtOK env fr ext m S ts v) : TgtOK env fr ext m S' td v := by
   intro b as a l r hrl hr ha hra
   obtain ⟨as2, hrl2, hlen, hidx⟩ := RefLeaf_transfer hrl he
-  obtain ⟨w, hw, hok⟩ := hv b as2 a l r hrl2 hr ha hra
-  refine ⟨w, hw, TgtVal_transfer hS (by simpa using hlen) ?_ hok⟩
+  refine DeepOK.imp (ArgsSub S S') (fun _ _ qs h => h.subst hS qs) rfl
+    (fun _ _ _ _ h1 h2 _ h3 => by rw [h1] at h3; cases h3; exact ⟨h2, rfl, rfl⟩) (fun _ _ _ _ _ _ _ _ _ h _ => h)
+    (fun _ h _ => h) (fun _ _ _ _ _ hR _ _ hv => TgtVal_transfer hS hR.1 hR.2 hv) ⟨hlen, ?_⟩ (hv b as2 a l r hrl2 hr ha hra)
   · intro dl sl hds L hL
     obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp hds
     simp only [List.getElem_zip, Prod.mk.injEq] at heq
@@ -1365,13 +1347,17 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
         intro b as a l0 r' hrl hr' ha' hra'
         subst hra'
         obtain ⟨h0, hcm⟩ := hkc l0 r' hr' ha'
-        obtain ⟨w, hcw, hwok⟩ := hvt b as _ l0 r' hrl h0 ha' rfl
-        refine ⟨w, hcm w hcw, ?_⟩
+        refine DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+          (fun l r r0 _ h1 h2 _ h3 => by
+            obtain ⟨h4, -⟩ := hkc l r h1 h2; rw [h4] at h3; cases h3; exact ⟨h2, rfl, rfl⟩)
+          (fun l r _ _ h1 h2 _ _ w hw _ => (hkc l r h1 h2).2 w hw) (fun w hw _ => hcm w hw) (fun b1 das sas a1 w hR hb1 hcw hwok => ?_) rfl
+          (hvt b as _ l0 r' hrl h0 ha' rfl)
+        subst hR
         rw [hSS] at hwok
         refine TgtVal.of_val rfl (fun t u hu hu' => hkp _ _ _ _ (fun lt n hn => ?_) (setSubW_killThrough _ y none)
           (fun lt L hL hL' _ _ _ hpw => pin_dead hL hL' hpw)
           (fun l hl p hp hmp => (hUt p (mem_mutLoans_one.mpr ⟨hp, hmp⟩)).mono
-            fun l' hl' => by subst hl'; exact ⟨b, as, _, l0, r', w, hrl, h0, ha', rfl, hcw, hu _ hl⟩) hu') hwok
+            fun l' hl' => by subst hl'; exact ⟨b, as, _, l0, r', hrl, h0, ha', rfl, _, _, _, w, hb1, hcw, hu _ hl⟩) hu') hwok
         rw [← hSS] at hn
         refine Or.inr (Or.inl ?_)
         cases lt with
@@ -1393,12 +1379,16 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
         intro b as a l0 r' hrl hr' ha' hra'
         subst hra'
         obtain ⟨h0, hcm⟩ := hkc l0 r' hr' ha'
-        obtain ⟨w2, hcw, hwok⟩ := hI.tgt y hy hyL hyi w hw b as _ l0 r' hrl h0 ha' rfl
-        refine ⟨w2, hcm w2 hcw, ?_⟩
+        refine DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+          (fun l r r0 _ h1 h2 _ h3 => by
+            obtain ⟨h4, -⟩ := hkc l r h1 h2; rw [h4] at h3; cases h3; exact ⟨h2, rfl, rfl⟩)
+          (fun l r _ _ h1 h2 _ _ w hw _ => (hkc l r h1 h2).2 w hw) (fun w hw _ => hcm w hw) (fun b1 das sas a1 w2 hR hb1 hcw hwok => ?_) rfl
+          (hI.tgt y hy hyL hyi w hw b as _ l0 r' hrl h0 ha' rfl)
+        subst hR
         exact TgtVal.of_val rfl (fun t u hu hu' => hkp _ _ _ _ (fun lt n hn => Or.inl (sitesIn_holder (by simp [hyl', hxy]) lt n hn))
           (setSubW_killThrough _ x none) (fun lt L hL hL' _ _ _ hpw => pin_dead hL hL' hpw)
           (fun l hl p hp hmp => (hU.held p (mem_mutLoans_one.mpr ⟨hp, hmp⟩)).mono
-            fun l' hl' => by subst hl'; exact ⟨y, hyL, hy, hyi, w, hw, Or.inr ⟨b, as, _, l0, r', w2, hrl, h0, ha', rfl, hcw, hu _ hl⟩⟩) hu') hwok
+            fun l' hl' => by subst hl'; exact ⟨y, hyL, hy, hyi, w, hw, Or.inr ⟨b, as, _, l0, r', hrl, h0, ha', rfl, _, _, _, w2, hb1, hcw, hu _ hl⟩⟩) hu') hwok
     · intro F hF p hp
       simp only [false_or, or_false] at hp
       exact hU.outer F hF p (mem_mutLoans_one.mpr ⟨hp.1, hp.2.of_revoke⟩)

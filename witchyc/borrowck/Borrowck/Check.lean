@@ -800,25 +800,6 @@ def Ty.hasRef (adts : List AdtDecl) : Ty → Bool
   | .leaf t => t.isRef
   | .adt a _ => (adtFields adts a).any Leaf.isRef
 
-/-- A reference leaf whose pointee holds no reference. -/
-def Leaf.flatRef (adts : List AdtDecl) : Leaf → Bool
-  | .base _ => true
-  | .ref _ _ p => !p.toTy.hasRef adts
-
-/-- Every reference a value of this type holds points at a place holding no reference. -/
-def Ty.refsFlat (adts : List AdtDecl) : Ty → Bool
-  | .leaf t => t.flatRef adts
-  | .adt a _ => (adtFields adts a).all (Leaf.flatRef adts)
-
-/-- A place copied through a reference holds only references to places holding no reference.
-The Witchy compiler refuses the record that would break this: a record field never holds a
-reference to a value that holds a reference (W0403). -/
-def flatOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
-  !p.deref ||
-    match placeInfo adts locals p with
-    | some pi => pi.ty.refsFlat adts
-    | none => false
-
 /-- A place written through a reference holds no `&mut`: what is written there is copied, or
 holds no reference at all. The Witchy compiler refuses more: through a `&mut` to a value that
 holds a reference it changes only the fields that hold none (W0401). -/
@@ -828,67 +809,60 @@ def wrOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
     | some pi => pi.ty.isCopy adts || !pi.ty.hasRef adts
     | none => false
 
-def opOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Operand → Bool
-  | .copy p => decide (p.root < N) && flatOK adts locals p
+def opOK (N : Nat) : Operand → Bool
+  | .copy p => decide (p.root < N)
   | .move x => decide (x < N)
   | .const _ => true
 
-def rvOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Rv → Bool
-  | .use o => opOK adts locals N o
+def rvOK (N : Nat) : Rv → Bool
+  | .use o => opOK N o
   | .borrow _ _ p => decide (p.root < N)
-  | .con _ os => os.all (opOK adts locals N)
-  | .call _ os => os.all (opOK adts locals N)
+  | .con _ os => os.all (opOK N)
+  | .call _ os => os.all (opOK N)
 
 mutual
-/-- Every local a statement names exists, every copy through a reference is `flatOK` and every
-write through a reference is `wrOK`. -/
+/-- Every local a statement names exists and every write through a reference is `wrOK`. -/
 def stmtOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Stmt → Bool
   | .skip => true
   | .seq a b => stmtOK adts locals N a && stmtOK adts locals N b
-  | .assign x rv => decide (x < N) && rvOK adts locals N rv
-  | .write p o => decide (p.root < N) && wrOK adts locals p && opOK adts locals N o
-  | .ite c a b => opOK adts locals N c && stmtOK adts locals N a && stmtOK adts locals N b
+  | .assign x rv => decide (x < N) && rvOK N rv
+  | .write p o => decide (p.root < N) && wrOK adts locals p && opOK N o
+  | .ite c a b => opOK N c && stmtOK adts locals N a && stmtOK adts locals N b
   | .mtch x arms => decide (x < N) && armsOK adts locals N arms
   | .loop b => stmtOK adts locals N b
   | .brk => true
   | .cont => true
-  | .ret o => opOK adts locals N o
+  | .ret o => opOK N o
   | .kill x => decide (x < N)
 def armsOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Arms → Bool
   | .nil => true
   | .cons bs s r => bs.all (fun b => decide (b < N)) && stmtOK adts locals N s && armsOK adts locals N r
 end
 
-def flatMsg (env : Env) (p : Place) : String :=
-  s!"cannot copy `{showPlace env p}` through a reference: it holds a reference to a value that \
-    holds a reference, and a record field cannot hold a reference to a view"
-
 def wrMsg (env : Env) (p : Place) : String :=
   s!"cannot write `{showPlace env p}` through a reference: it holds a `&mut`, and through a \
     `&mut` to a value that holds a reference only its fields that hold none are changed"
 
-def opErr (env : Env) (N : Nat) : Operand → Option String
-  | .copy p => if p.root < N then
-      (if flatOK env.adts env.locals p then none else some (flatMsg env p))
-    else some "use of an unknown local"
+def opErr (N : Nat) : Operand → Option String
+  | .copy p => if p.root < N then none else some "use of an unknown local"
   | .move x => if x < N then none else some "use of an unknown local"
   | .const _ => none
 
-def opsErr (env : Env) (N : Nat) (os : List Operand) : Option String :=
-  os.findSome? (opErr env N)
+def opsErr (N : Nat) (os : List Operand) : Option String :=
+  os.findSome? (opErr N)
 
 mutual
 /-- The first reason a statement fails `stmtOK`, for the message. -/
 def stmtErr (env : Env) (N : Nat) : Stmt → Option String
   | .seq a b => stmtErr env N a <|> stmtErr env N b
-  | .assign _ (.use o) => opErr env N o
-  | .assign _ (.con _ os) => opsErr env N os
-  | .assign _ (.call _ os) => opsErr env N os
-  | .write p o => if wrOK env.adts env.locals p then opErr env N o else some (wrMsg env p)
-  | .ite c a b => opErr env N c <|> stmtErr env N a <|> stmtErr env N b
+  | .assign _ (.use o) => opErr N o
+  | .assign _ (.con _ os) => opsErr N os
+  | .assign _ (.call _ os) => opsErr N os
+  | .write p o => if wrOK env.adts env.locals p then opErr N o else some (wrMsg env p)
+  | .ite c a b => opErr N c <|> stmtErr env N a <|> stmtErr env N b
   | .mtch _ arms => armsErr env N arms
   | .loop b => stmtErr env N b
-  | .ret o => opErr env N o
+  | .ret o => opErr N o
   | _ => none
 def armsErr (env : Env) (N : Nat) : Arms → Option String
   | .nil => none

@@ -205,11 +205,11 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       rotate_right 2
       · intro b' as a l r hleaf hr hact' hra
         obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hsm.1.1.1 l r hr
-        obtain ⟨w, hw, hok⟩ := hlt' b' as a l r0 hleaf h0 (hact0 hact') (ha0 ▸ hra)
-        refine ⟨w, by rw [← hra, hsm.2 l r hr hact', hra]; exact hw, ?_⟩
+        refine DeepOK.keepBelow hsm.1.1 hsm.2 (by rw [← hra, hsm.2 l r hr hact'])
+          (fun b1 as1 a1 w hb hw hok => ?_) (hlt' b' as a l r0 hleaf h0 (hact0 hact') (ha0 ▸ hra))
         have h1 := TgtVal.of_val rfl (fun t u hu hv => hflt (slotSet src) _ u hS (fun l' hl' p hp hmp =>
           (hle' p (hmhead p (mem_mutLoans_one.mpr ⟨hp, hmp⟩))).mono fun l'' h => by
-            subst h; exact ⟨b', as, a, l, r0, w, hleaf, h0, hact0 hact', ha0 ▸ hra, hw, hu _ hl'⟩) hv) hok
+            subst h; exact ⟨b', as, a, l, r0, hleaf, h0, hact0 hact', ha0 ▸ hra, _, _, _, w, hb, hw, hu _ hl'⟩) hv) hok
         rw [hsf] at h1; exact h1
       · intro p hp
         have hp' : p ∈ mutLoans m (fs.map .lf) := by rwa [mutLoans_deact hsm.1.1] at hp
