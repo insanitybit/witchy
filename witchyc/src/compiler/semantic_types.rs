@@ -142,9 +142,6 @@ pub(super) struct Types {
     borrowed: BTreeSet<(u32,u32)>,
     /// Function type parameters bounded `'static`: given no reference and no value that holds one.
     statics: BTreeSet<(u32,u32)>,
-    /// Function type parameters that are the result of another's function type (`R` of `F:
-    /// fn(U64) -> R`): a function value gives a result that holds no reference (closure.rs).
-    results: BTreeSet<(u32,u32)>,
     /// Each brand an opening made (`brand roads.nodes() as nodes:`), with the name of what was
     /// opened, for messages (docs/design-brands.md).
     brands: Vec<(Ty, String)>,
@@ -1096,22 +1093,11 @@ impl Types {
     pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner.0,index)); }
     pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { self.borrowed.insert((owner.0,index)); }
     pub fn declare_static(&mut self,owner:FunctionId,index:u32) { self.statics.insert((owner.0,index)); }
-    pub fn declare_result(&mut self,owner:FunctionId,index:u32) { self.results.insert((owner.0,index)); }
-    /// A type argument for a function type's result (`R` of `F: fn(U64) -> R`): it holds no
-    /// reference, since a function value gives none (closure.rs) and generic code reads its
-    /// result as borrowing nothing.
-    pub fn result_argument(&self, parameter: Ty, ty: Ty) -> Result<()> {
-        if !matches!(parameter, Ty::Param { owner, index } if self.results.contains(&(owner.0, index))) { return Ok(()); }
-        if matches!(ty, Ty::Borrow { .. } | Ty::Slice(_)) || self.lends(ty) {
-            return Err(error("a function value's result holds no reference, and this type argument is the result of a function type (`R` of `F: fn(T) -> R`) and holds one (a view such as `Span`, a value that owns and borrows): give a result that borrows nothing"));
-        }
-        Ok(())
-    }
     /// Whether a type parameter may be given a reference or a value that holds one: any not
-    /// bounded `'static` (LIFETIMES-DESIGN.md §3.2).
-    /// A function type's result (`R` of `F: fn(T) -> R`) is given none either: a function value
-    /// gives no reference (`result_argument`).
-    pub fn may_borrow(&self, t: Ty) -> bool { !matches!(t, Ty::Param { owner, index } if self.statics.contains(&(owner.0, index)) || self.results.contains(&(owner.0, index))) }
+    /// bounded `'static` (LIFETIMES-DESIGN.md §3.2). A function type's result (`R` of `F: fn(T)
+    /// -> R`) may: it carries what the function value and its arguments do (the call trait's
+    /// ties, check/lifetimes.rs).
+    pub fn may_borrow(&self, t: Ty) -> bool { !matches!(t, Ty::Param { owner, index } if self.statics.contains(&(owner.0, index))) }
     /// A type argument of a generic function, for a type parameter of these kinds. `()` is one
     /// too: a function stores nothing by itself, and a record or allocation it builds from the
     /// argument is checked where it is made.
@@ -1181,15 +1167,13 @@ impl Types {
         if ty==Ty::Unit { return Ok(()); }
         // Generic code is given no authority its signature does not show: what `wasm-caps` and
         // `pure fn` read from signatures depends on it.
-        // A closure holding a reference (a view) is passed by value only; lending it would need
-        // loans two levels deep (adversarial review round 20: the old message pointed nowhere).
+        // A closure holding a reference to a capability (adversarial review round 20: the old
+        // message pointed nowhere).
         if callable && self.view(ty) && self.authority_in(ty,0) { return Err(error("a closure that holds a reference to a capability is called where it is made, not passed on yet: capture the capability itself (it is moved in) and lend the closure as `&fn(...)`")); }
-        // Lent, it would be a reference to a value that holds one, which a closure the callee
-        // makes around it could not hold (review round 5, `caps/clo/k1b`).
-        if callable && !borrowed && self.lends(ty) && !matches!(ty, Ty::Borrow { .. }) { return Err(error("a value that holds a reference (a closure that captured one, a Span) is passed by value, not lent through `&` to a function parameter (`&fn(...)`): give the parameter a type parameter of its own, `f: F` with `F: fn(U64) -> U64`, and pass the closure itself")); }
         if callable && !any && self.authority_in(ty,0) { return Err(error("a closure that holds a capability is lent, not handed over: take it as `&fn(...)` and pass `&closure`")); }
-        // A closure's argument may be a shared reference (`fn(&String) -> Bool`): the call
-        // gives a result that holds none (closure.rs), so nothing it points at escapes.
+        // A closure's argument may be a shared reference (`fn(&String) -> Bool`): what the call
+        // gives borrows it only at the lifetime the function type's result names (elided per
+        // call, lifetimes.rs `call_elided`), so nothing it points at escapes that.
         if callable && matches!(ty, Ty::Borrow { .. }) { return Ok(()); }
         if !callable && self.authority_in(ty,0) { return Err(error("a capability, or a value that holds one, is not a type argument: generic code would hold authority its signature does not show")); }
         // A reference, or a value that holds one, is a type argument only where the type

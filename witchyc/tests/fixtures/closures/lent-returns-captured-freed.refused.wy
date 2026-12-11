@@ -1,0 +1,31 @@
+// Refused: a closure lent as `&fn() -> &U64` gives back what it captured; the result keeps the
+// source lent.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn first(f: &fn() -> &U64) -> &U64:
+    return f()
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let by: &U64 = &v[3]
+    let get = fn() -> &U64: by
+    let r = first(&get)
+    v.close()
+    junk(&allocator)
+    console.print_int(*r)

@@ -5756,3 +5756,113 @@ the loan on `x` itself (`l15` with the lifetime named, `bound-item-*.refused.wy`
 **Verdicts.** Every other review probe of stages 1, 2 and 3, and all 2,187 migrated probes
 in both sets, kept its verdict. Four stage 3 probes went from refused to accepted: `e7`,
 `e9`, `e10` and `e11`, above, and none other.
+
+## Second review of stage 3: three use-after-free classes (2026-12-11)
+
+The second review of the stage 3 compiler found programs that printed freed memory (901) in
+three classes, and four suspicious shapes. Each is fixed by one rule, not per case, and each
+witness is a refusal fixture now.
+
+**What flows into a place behind `&mut` carries only what outlives the place.** A value
+written into a place whose type names a lifetime or a type parameter behind `&mut` must
+carry only loans whose lifetimes outlive that place's: a symbolic loan (a parameter's) is
+compared through the outlives relation, a loan on a local is refused where the place outlives
+the function, and a loan the place already holds passes. The place's own lifetimes are read
+from the signature into `Reading::places`. Before this the check compared loan sets, which
+held at a caller but not in a callee, where the loans are symbolic.
+
+- Class 2: a `&mut Self` trait method given an argument at an unrelated lifetime (`m22`,
+  `m28`, `m23`, `m18`, `i8`). The path for generic methods dropped the parameter's loans.
+  `invariant-trait-method-*.refused.wy`.
+- Class 3: in a callee, a `&mut` place's lifetime was never compared with a loan from a
+  parameter, since type unification ignores lifetimes (`i1` to `i6`, `c3`, `m37`, `m40`,
+  `m41`). `invariant-callee-place-*.refused.wy`; the same calls with the lifetimes tied or
+  declared to outlive (`'l: 's`) run, `invariant-places.wy`.
+
+The refusal is rustc's, with the fix: "lifetime may not live long enough (an invariant
+position): the value given for `x` borrows what `r` holds (`'q`), and `s`, written through
+`&mut` here, holds values of its own lifetime (`'s`), which this function's signature does
+not say ... outlives: give ... the place's lifetime, or declare that its lifetime outlives the
+place's (`'b: 'a`)".
+
+**A value of the body's own type parameter is made only of what it may carry** (class 1).
+The check that a call making a `T` from an argument borrows only what `T` may carry
+(`made_into`) was skipped where the argument's type named the result's type (`m1`, `m9`,
+`m10`, `m11`, `m33` to `m35`, `h1`, `h4`, `i9`) and where the result carried nothing, an
+out-parameter (`m17`, `h2`, `h3`). It now applies to every flow into a `T`.
+`made-into-named-*.refused.wy`, `made-into-out-*.refused.wy`. Library code that writes a
+value through `&mut` given to a callback (`f.call(&mut (*slot).value)`, `cell.replace`,
+`slot.take()`) passes because what a place given that way holds is judged by what it points
+at, its content, not the loan on the place.
+
+**An associated type left unbound is its parameter's.** `C.Out` of `C: Conv<T>` read as
+borrowing nothing, so `through(&c, v.cell(1))` with an impl whose `Out` is `&'a U64` printed
+freed memory, on the stage 3 compiler too. The result's position now carries what `C` and
+the parameters its bound names carry (`traits/associated-output-tied.refused.wy`).
+
+**A value not built at a `return` is held to the part it is given for** (`q2`, `q5`, `q8`,
+suspicious in the review). `return Both(p)` of a local `p`, or `Some(ident(...))`, gave its
+loans no part to be held to. A local of a record with several lifetimes is held field by
+field, from what it holds at each; any other value, every loan at every leaf of the part.
+`nested-part-value-*.refused.wy`; `nested-part-value.wy` runs the sound forms. Kept as an
+over-refusal: a call's result written inside the variant (`Both(ident(Pair(x, y)))`) is
+held at every leaf; bound with `let` first it is held part by part.
+
+**A part below the depth read is held narrowly** (`v5` to `v7`, a `Pair<'a, 'b>` five
+variants deep). The result's shape was read four types deep and then held as one leaf with
+the union of its lifetimes, so a swapped pair passed. The shape is now read eight deep, and a
+part below that may carry only what every lifetime it names allows (the intersection);
+a whole is collapsed to one leaf only where that allows no more than each part.
+`nested-part-deep-*.refused.wy`.
+
+**Verdicts.** All 28 witnesses that printed 901 are refused, as are `q2`, `q5`, `q8` and `v5`
+to `v7`. Three probes that ran a safe value went from accepted to refused, each refused by
+rustc: `c2` and `m30` write a value of one lifetime into a place of another through a trait
+method, and `h5` makes a `T` of `'s` from a local's borrow. No other review probe of stages
+1 to 3, nor any of the 2,187 migrated probes, changed its verdict through these fixes.
+
+## Closures and function types with lifetimes (2026-12-11)
+
+Stage L4 of LIFETIMES-DESIGN. A closure, a function type and a written `call` may give back a
+reference or a value that holds one. The refusals "a closure gives back no reference", "a
+callable takes values or references, and its result holds no reference", "a function value's
+result holds no reference" and the lent-callable rule ("a value that holds a reference ... is
+passed by value, not lent through `&`") are deleted, with the checks they guarded: a result
+argument kept from holding loans (`declare_result`, `result_argument`), and the parser's
+erasing of a function type's lifetimes.
+
+**Elision, per call.** A call method's result is elided as Rust elides a function's, with
+`self` left out: the one lifetime among the reference arguments goes to the result; with
+none, the result borrows what the callable holds, its one implicit lifetime; with several,
+"missing lifetime specifier". A `call` whose result borrows `self` itself is refused ("this
+`call` gives a result that may borrow `self` itself"): a function value is called through a
+reference that lasts one call. A closure that gives back a capture where its result is its
+argument's is refused with a message of its own, since a closure cannot name lifetimes.
+
+**`fn adder<'a>(by: &'a U64) -> fn(U64) -> U64`** (`c2`) is accepted as written, with no
+`+ 'a`: a compiler-made type in a result captures every lifetime of the parameters, as Rust
+2024's `impl Trait` does. This was already the rule for a generator; a closure follows it.
+The alternative, Rust's `impl Fn(U64) -> U64 + 'a`, would add syntax for a bound that the
+capture rule already gives.
+
+**A function-type bound keeps its lifetimes.** `F: fn(&T) -> &U` is higher-ranked, its result
+the call's: generic code's `f(v)` borrows `v` and not `f` (`k4`), and a type given for `F`
+is checked where it is given to give back nothing it holds. A bound whose result is fixed
+outside the call (`F: fn(&T) -> R`) lets the argument go when the call returns, so a type
+given for it must not give back a reference argument (`k18`, `k20`; Rust's "implementation
+is not general enough"). A caller's own type parameter is given on only where its bound says
+the same.
+
+**`map` and `filter` yield references** (`map-references.wy`, `map-reference.wy`). `flatten`
+is not written: an inner sequence is a generator local that is not a number or a Bool, which
+generators do not hold yet; `tests/pending/iterators/flatten.wy` stays pending.
+
+**Verdicts.** Turned to run fixtures, each sound by the rules above: `callable-generic-lent-
+result`, `view-result`, `view-result-reference`, `once-parameter-lends` (closures), the
+lent `again` in `lent-view-closure.wy` (lent as any view is; the closure that captures `g`
+holds a loan that outlives `g`'s), `iterators/map-reference.wy`, and from pending
+`closures/returns-reference.wy` and `iterators/map-references.wy`. Still refused with new
+words: `closures/lent-result.refused.wy` and `once-result-view.refused.wy` (each frees what
+the result borrows, now caught by the loan). Review probes from refused to accepted:
+`pm/q9` and `pm/round2/q9` (a closure lent as `&fn`), `pm/round4/g6` (`map` with a
+closure giving back its argument); each holds its source until the last use.

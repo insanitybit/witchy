@@ -231,8 +231,10 @@ pub gen fn filter<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspe
   (`adapter-capability-chained.refused.wy`). The function does not pause: `next` does
   not, so its type is bounded `nosuspend`, and a closure that may pause is refused where
   it is given, as needing "a type whose methods never pause" (`map-pauses.refused.wy`).
-- **What `map` gives** holds no reference (`R: Any`; no function type gives one:
-  `map-reference.refused.wy`). **What `filter` gives** are the source's own items, each
+- **What `map` gives** may hold a reference: what an item borrows, given back by the
+  function, or what the function holds (`map-references.wy`, `map-reference.wy`); it keeps
+  the source's loans while it is held (`map-reference-outlived.refused.wy`,
+  `closures/map-captured-freed.refused.wy`). **What `filter` gives** are the source's own items, each
   copied to ask about it and then handed on: numbers, references into what the source
   borrows, copied views; not owners (`filter-owner.refused.wy`). Owners go through
   `filter_owned(source, keep)`, whose `keep` is asked by reference (`fn(s: &String) ->

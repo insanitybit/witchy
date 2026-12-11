@@ -163,8 +163,21 @@ impl Checker<'_> {
     pub(super) fn nested_sources(&self, expr: &a::Expr, nest: &Nest, built: &[(std::ops::Range<usize>, Vec<Vec<u32>>)]) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
         let loans_of = |at: &std::ops::Range<usize>| built.iter().rev().find(|(span, _)| span == at).map(|(_, each)| each);
-        let mut pending: Vec<(&a::Expr, &Nest)> = vec![(expr, nest)];
-        while let Some((expr, nest)) = pending.pop() {
+        let mut pending: Vec<(&a::Expr, &Nest, Option<Vec<u32>>)> = vec![(expr, nest, None)];
+        while let Some((expr, nest, given)) = pending.pop() {
+            // A record literal or a variant written here is looked into below; any other value
+            // given for a part with parts of its own (a local, a call's result) is held to the
+            // part as it is held (second review of stage 3: `q2`, `q5`, `q8`).
+            let built_here = match &expr.kind {
+                a::Expression::Record(_) => loans_of(&expr.span).is_some(),
+                // `Variant(a, b)` records its values together, at the first's span.
+                a::Expression::Call(_, args) => loans_of(&expr.span).is_some() || (args.len() > 1 && loans_of(&args[0].span).is_some()),
+                _ => false,
+            };
+            if !built_here {
+                if let Some(loans) = &given { self.held_to_nest(expr, nest, loans)?; }
+                continue;
+            }
             let a::Expression::Call(callee, args) = &expr.kind else {
                 // A literal `.{l: b, r: a}` of a record part.
                 if let (a::Expression::Record(fields), Nest::Fields(parts)) = (&expr.kind, nest) && let Some(each) = loans_of(&expr.span) {
@@ -177,7 +190,8 @@ impl Checker<'_> {
             };
             let name = match &callee.kind { a::Expression::Name(n) => n.as_str(), a::Expression::Field(_, n) => n.as_str(), _ => continue };
             let name = name.split('@').next().unwrap_or(name);
-            let Some(each) = loans_of(&expr.span) else { continue };
+            let empty = Vec::new();
+            let each = loans_of(&expr.span).unwrap_or(&empty);
             match nest {
                 Nest::Variants(variants) => {
                     let Some((_, Some(payload))) = variants.iter().find(|(v, _)| v.split('@').next().unwrap_or(v) == name) else { continue };
@@ -198,10 +212,39 @@ impl Checker<'_> {
     }
     /// `nested_sources`, one value built into a part: a leaf is held to its lifetimes, and a part
     /// with parts of its own is looked into.
-    fn part_sources<'e>(&self, value: &'e a::Expr, part: &'e Nest, loans: Option<&Vec<u32>>, pending: &mut Vec<(&'e a::Expr, &'e Nest)>) -> Result<()> {
-        let Nest::Leaf(held) = part else { pending.push((value, part)); return Ok(()) };
+    fn part_sources<'e>(&self, value: &'e a::Expr, part: &'e Nest, loans: Option<&Vec<u32>>, pending: &mut Vec<(&'e a::Expr, &'e Nest, Option<Vec<u32>>)>) -> Result<()> {
+        let Nest::Leaf(held) = part else { pending.push((value, part, loans.cloned())); return Ok(()) };
         let Some((allowed, words)) = held else { return Ok(()) };
-        for root in loans.into_iter().flatten() {
+        self.leaf_sources(loans.map(Vec::as_slice).unwrap_or(&[]), allowed, words)
+    }
+    /// A value not built here, given for a part with parts of its own: a local of a record with
+    /// several lifetimes, field by field by what it holds at each (`Held::positions`); any other
+    /// value, every loan it carries at every part.
+    fn held_to_nest(&self, value: &a::Expr, nest: &Nest, loans: &[u32]) -> Result<()> {
+        if let (a::Expression::Name(name), Nest::Fields(parts)) = (&value.kind, nest)
+            && let Some(local) = self.scope.get(name)
+            && let Some(held) = self.holds.get(&local.id).filter(|held| held.positions.is_some())
+            && let Some(table) = self.layouts.nominal(local.ty).and_then(|n| self.layouts.positional.get(n))
+            && table.parts.len() == parts.len() {
+            for (part, (_, nested)) in table.parts.iter().zip(parts) {
+                let at: Vec<u32> = held.at(&part.named).into_iter().filter(|loan| loans.contains(loan)).collect();
+                self.whole_to_nest(&at, nested)?;
+            }
+            return Ok(());
+        }
+        self.whole_to_nest(loans, nest)
+    }
+    /// Every loan held to every leaf of a part.
+    fn whole_to_nest(&self, loans: &[u32], nest: &Nest) -> Result<()> {
+        match nest {
+            Nest::Leaf(Some((allowed, words))) => self.leaf_sources(loans, allowed, words),
+            Nest::Leaf(None) => Ok(()),
+            Nest::Fields(parts) => { for (_, part) in parts { self.whole_to_nest(loans, part)?; } Ok(()) }
+            Nest::Variants(variants) => { for part in variants.iter().filter_map(|(_, part)| part.as_ref()) { self.whole_to_nest(loans, part)?; } Ok(()) }
+        }
+    }
+    fn leaf_sources(&self, loans: &[u32], allowed: &[Lifetime], words: &[String]) -> Result<()> {
+        for root in loans {
             let Some(lifetime) = self.lifetime_of(*root) else { continue };
             if self.own.statics.contains(&lifetime) || lifetime.within(allowed) { continue; }
             let p = lifetime.parameter();
@@ -236,6 +279,15 @@ impl Checker<'_> {
             None if !elided_from.is_empty() => format!("where the result's elided lifetime is {}'s", elided_from.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" and ")),
             None => "where the signature's result names no lifetime this could be".to_string(),
         };
+        // A closure's body: `self` is what it captured.
+        let closure = name == "self" && self.scope.get("self").is_some_and(|local| {
+            let ty = match local.ty { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+            self.layouts.nominal(ty).is_some_and(|n| n.starts_with("Closure#"))
+        });
+        if closure && !elided_from.is_empty() && !elided_from.iter().any(|n| n == "self") {
+            let from = elided_from.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" and ");
+            return format!("lifetime may not live long enough: this closure gives back what it captured, and its result's elided lifetime is its argument's ({from}): return what the argument lends, pass what was captured as an argument instead, or take no reference argument, so that the result is what the closure holds");
+        }
         if any {
             return format!("lifetime may not live long enough: this returns a value that borrows from `{name}` and is not built here, so it could be any variant, and not every variant names `{name}`'s lifetime: write the variant at the `return` (`return Ok(...)`), or give each variant that lifetime");
         }

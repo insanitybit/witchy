@@ -1,0 +1,42 @@
+// Refused: in a callee, a place written through `&mut` holds values of its own lifetime, and
+// a value from a parameter of an unrelated lifetime flows into it (second review of stage 3,
+// `c3`; it printed freed memory).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+type Slot1<T>:
+    x: T
+
+fn fill<T>(s: &Slot1<T>, out: &mut T):
+    *out = (*s).x
+
+fn go<'s, 'q>(s: &Slot1<Holder<'s>>, out: &mut Holder<'q>):
+    fill(s, out)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let d: U64 = 5
+    let mut keep = Holder(&d)
+    let v = filled(&allocator, 3, 40)
+    let s = Slot1(Holder(v.cell(1)))
+    go(&s, &mut keep)
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    let r = keep.r
+    console.print_int(*r)
+    junk.close()

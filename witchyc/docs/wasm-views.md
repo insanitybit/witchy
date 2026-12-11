@@ -161,6 +161,16 @@ every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
   through (`*slot = value`), and the caller gives at such a place only what the place
   already borrows: every argument whose type names `T` beside a `&mut` one is invariant, and
   their loans must be the same set ("an invariant position", `lifetimes/invariant-*.refused.wy`).
+  Inside a function the same holds of a place written through `&mut` whose type names a
+  lifetime or a type parameter: what flows into it, at a call that may write it, borrows only
+  what the place's lifetime is known to be outlived by, by the signature (`'b: 'a`), or
+  already borrows ("lifetime may not live long enough (an invariant position): ... holds values
+  of its own lifetime", `invariant-callee-place-*.refused.wy`, `invariant-trait-method-*`,
+  `invariant-places.wy`).
+- **Made.** A call that makes a value of the body's own type parameter (`T.from_ref(r)`,
+  `x.conv()`, an out-parameter `&mut T`) from an argument holds that argument to what `T` may
+  carry by the signature, whatever the argument's type names
+  (`lifetimes/made-into-*.refused.wy`).
 - **Stored.** Generic code that keeps a value of its type parameter in a `Vec`, `Buffer`,
   `Box` or array is refused where it is given a reference, at the call written in code that
   is not generic: references are not stored yet.
@@ -175,10 +185,10 @@ every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
 
 A function value taken by value (`f: fn(U64) -> U64`) may have captured a reference; what
 it is called with may hold one too (`f(item)` with `item: I.Item`), as a bare reference
-always could be. Its result holds none: a closure returns no reference yet
-(`closures/call-view.wy`), so a function type's result parameter (`R` of `F: fn(T) -> R`)
-is given no type that holds one ("a function value's result holds no reference",
-`closures/once-result-view.refused.wy`). A type parameter an associated type is bound to
+always could be (`closures/call-view.wy`). Its result may hold one too: a function type's
+result parameter (`R` of `F: fn(T) -> R`) carries what `F` and `T` carry, so a result of
+work run once that holds a view keeps that view's source lent
+(`closures/once-result-view.refused.wy`, [closures](wasm-closures.md#references-a-closure-gives-back)). A type parameter an associated type is bound to
 (`R` of `F: Make<T, Out = R>`) carries what `F` and `T` carry (`lifetimes/bound-result.refused.wy`). Work run once that took over a view is given to `F: Any + once
 fn(..)`, where it is held as a view is until it is run (`once-work*.wy`).
 

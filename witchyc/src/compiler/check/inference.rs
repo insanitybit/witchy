@@ -475,8 +475,17 @@ impl Checker<'_> {
             // method, which each instance calls, was checked as the type it is.
             let borrowed=true;
             let lasting=!self.layouts.may_borrow(Ty::Param{owner:sig.definition,index:i as u32});
-            self.layouts.result_argument(Ty::Param{owner:sig.definition,index:i as u32},*t).map_err(|refusal|if sig.generics[i].starts_with('#'){refusal}else{error(format!("{} (here `{}`)",refusal.message,sig.generics[i]))})?;
             if !callable&&sig.generics[i].contains('.'){self.layouts.associated_argument(*t,*any,borrowed)?;continue;}
+            // A function type whose result names no lifetime of the call (`F: fn(&mut T) -> R`)
+            // is given no callable whose result borrows a reference argument: a call through
+            // the bound has that argument free again (calls/named.rs, `per_call_references`).
+            if !(sig.required && i == 0) {
+                for bound in &sig.bounds[i] {
+                    let family = crate::compiler::methods::bound_name(bound);
+                    if !(crate::compiler::methods::call_bound(bound) || crate::compiler::methods::once_bound(bound)) { continue; }
+                    if super::lifetimes::result_names_call_lifetime(bound) { self.call_lifetime_given(*t, family)?; } else { self.per_call_given(*t, family, bound)?; }
+                }
+            }
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
             // authority included, and the bound says so; `wasm-caps` follows it.
             if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,!lasting)?;continue;}
@@ -484,7 +493,7 @@ impl Checker<'_> {
             if !callable && *any && self.layouts.unsized_str(*t) && self.layouts.only_lent(&sig.params,sig.result,sig.definition,i as u32) { continue; }
             if !callable&&*any&&sig.bounds[i].iter().any(|b|crate::compiler::methods::call_bound(b))&&self.layouts.authority_in(*t,0){self.layouts.held_call_argument(*t,borrowed)?;continue;}
             if call_trait&&i>0&&i+1<sig.generics.len()&&sig.bounds[0].iter().any(|b|crate::compiler::methods::call_bound(b)){self.layouts.call_argument(*t,*any)?}
-            else if callable{self.layouts.callable_argument(*t,*any,self.layouts.borrowed_parameter(Ty::Param{owner:sig.definition,index:i as u32})||(sig.required&&i==0))?}else{
+            else if callable{self.layouts.callable_argument(*t,*any,!lasting)?}else{
                 self.layouts.function_argument(*t,*any,borrowed).map_err(|refusal|if refusal.message==crate::compiler::semantic_types::NOT_BORROWED{
                     let name=&sig.generics[i];
                     if name.starts_with('#'){refusal}else{error(format!("{} (here `{name}`)",crate::compiler::semantic_types::NOT_BORROWED))}
@@ -706,5 +715,45 @@ impl Checker<'_> {
             a::Expression::Repeat(v,n)=>{let context=expected.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_) =a.kind{Some(t)}else{None});
                 if let Some(t)=self.infer_hint(v,context,depth+1,visits)?{Some(self.layouts.array(t,*n)?)}else{None}},_=>None,
         })
+    }
+}
+impl Checker<'_> {
+    /// `t`, given for a type parameter bounded by a function type whose result names no lifetime
+    /// of the call: its `call` gives no reference argument back (Rust: "implementation is not
+    /// general enough"), and the caller's own type parameter is bounded the same way.
+    fn per_call_given(&self, t: Ty, family: &str, bound: &str) -> Result<()> {
+        // The arguments the bound writes as references: those a call through it has free again.
+        let referenced: Vec<usize> = match crate::parser::parse_type(bound) { Ok(a::Type::Named(_, arguments)) => arguments.iter().enumerate().take(arguments.len().saturating_sub(1)).filter(|(_, t)| matches!(t, a::Type::Borrow { .. })).map(|(k, _)| k + 1).collect(), _ => Vec::new() };
+        if referenced.is_empty() { return Ok(()); }
+        let refuse = || error("lifetime may not live long enough: this function value gives back a reference it is given (its result borrows an argument), and the function type it is given for gives a result whose type is fixed outside the call (`F: fn(&T) -> R`), which cannot borrow what one call is lent: return what the argument points at, or give the function type a result that names the argument's lifetime (`fn(&T) -> &U`)");
+        let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        if let Ty::Param { owner, index } = t && owner == self.definition {
+            if self.bounds.get(index as usize).into_iter().flatten().any(|b| crate::compiler::methods::bound_name(b) == family && super::lifetimes::result_names_call_lifetime(b)) { return Err(refuse()); }
+            return Ok(());
+        }
+        let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
+        let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
+        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+            if referenced.iter().any(|i| matches!(s.params.get(*i), Some(Ty::Borrow { .. })) && s.reading.positions.iter().flatten().any(|l| *l == Lifetime::Own(*i))) { return Err(refuse()); }
+        }
+        Ok(())
+    }
+    /// `t`, given for a type parameter bounded by a function type whose result names the call's
+    /// lifetime (`F: fn(&T) -> &U`): its `call` gives nothing the value itself holds (Rust:
+    /// "implementation is not general enough"; a closure's elided result is its argument's, and
+    /// one that gives a capture there is refused where it is written).
+    fn call_lifetime_given(&self, t: Ty, family: &str) -> Result<()> {
+        let refuse = || error("lifetime may not live long enough: this function value gives a result that may borrow what it holds, and the function type it is given for gives a result borrowed from one call's arguments only (`F: fn(&T) -> &U`): give a function value whose result borrows its argument, or name the value's lifetime in the function type's result");
+        let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        if let Ty::Param { owner, index } = t && owner == self.definition {
+            if self.bounds.get(index as usize).into_iter().flatten().any(|b| crate::compiler::methods::bound_name(b) == family && !super::lifetimes::result_names_call_lifetime(b)) { return Err(refuse()); }
+            return Ok(());
+        }
+        let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
+        let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
+        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+            if s.reading.positions.iter().flatten().any(|l| l.parameter() == 0) { return Err(refuse()); }
+        }
+        Ok(())
     }
 }

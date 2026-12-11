@@ -1,0 +1,34 @@
+// Refused: a written callable whose result is its own lifetime (`fn() -> &'a U64` for
+// `Holder<'a>`), given through a generic `R`, keeps its source lent.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Holder<'a>:
+    r: &'a U64
+impl<'a> fn() -> &'a U64 for Holder<'a>:
+    fn call(self: &Holder<'a>) -> &'a U64:
+        return (*self).r
+fn run<R, F: fn() -> R>(f: F) -> R:
+    return f()
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let r = run(Holder(&v[2]))
+    v.close()
+    junk(&allocator)
+    console.print_int(*r)

@@ -1,0 +1,1 @@
+borrowed value does not live long enough: `v` is given to `mk`, which makes of it a value of `T`, and a value of a type parameter lives as long as its caller's data: it may hold only what the parameters that name it borrow. Give `mk` a value borrowed from a parameter, or one that borrows nothing

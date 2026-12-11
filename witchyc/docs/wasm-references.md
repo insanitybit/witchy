@@ -555,8 +555,17 @@ parameter's lifetime (`borrowed/mut-reborrowed-shared.refused.wy`). A trait's `f
 this (`borrowed/next-item.wy`, `next-item-held.refused.wy`, `next-item-two.refused.wy`,
 `next-item-source.refused.wy`).
 
-`for<'a>` before a function type (`F: for<'a> fn(&'a U64) -> &'a U64`) is read; a function
-type's own lifetimes take no part in its callers' loans yet (`lifetimes/bounds.wy`).
+`for<'a>` before a function type (`F: for<'a> fn(&'a U64) -> &'a U64`) is read, and a
+function type keeps its lifetimes: its elided result is the call's argument's, or with no
+reference argument the function value's own, and generic code holds a call's result to
+that (`lifetimes/bounds.wy`, [closures](wasm-closures.md#references-a-closure-gives-back)).
+
+A value given for a part of the result with lifetimes of its own that is not built at the
+`return` (a local, a call's result) is held to that part: a local of a record with several
+lifetimes field by field, any other value at every one of its leaves
+(`lifetimes/nested-part-value-*.refused.wy`, `nested-part-value.wy`; bind a call's result
+with `let` to have it held part by part). The parts are read eight types deep; below that a
+part may carry only what every lifetime it names allows (`nested-part-deep-*.refused.wy`).
 
 ### Trait methods
 

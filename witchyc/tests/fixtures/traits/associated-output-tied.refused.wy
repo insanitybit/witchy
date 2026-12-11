@@ -1,0 +1,40 @@
+// Refused: an associated type left unbound in a bound (`C.Out` of `C: Conv<T>`) may be made
+// from what the trait's methods are given, here a reference into `v`, which is closed while the
+// result is held (it printed freed memory before).
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+trait Conv<T>:
+    type Out
+    fn conv(self: &Self, value: T) -> Self.Out
+type Count:
+    from: U64
+impl<'a> Conv<&'a U64> for Count:
+    type Out = &'a U64
+    fn conv(self: &Count, value: &'a U64) -> &'a U64:
+        return value
+fn through<T, C: Conv<T>>(c: &C, value: T) -> C.Out:
+    return c.conv(value)
+fn main(console: Console<Write>, allocator: Allocator):
+    let c = Count(1)
+    let v = fill(&allocator, 40)
+    let r = through(&c, v.cell(1))
+    v.close()
+    junk(&allocator)
+    console.print_int(*r)

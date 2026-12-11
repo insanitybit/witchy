@@ -349,6 +349,11 @@ pub enum Made {
     /// A generator's step: its item borrows what the generator borrows (`Inner` of `self`),
     /// and, when `lent`, what the generator holds itself (`self` too).
     Step { lent: bool },
+    /// A call trait's `call` or `call_once`, of a closure or a written `impl fn(A) -> R`: its
+    /// result's elided lifetimes are the call's (the one lifetime among its arguments, `self`
+    /// aside), or, where the arguments have none, what the function value holds; never the
+    /// function value itself (LIFETIMES-DESIGN.md §4.5).
+    Call,
 }
 
 /// `I.Item` for a type parameter `I: Seq`: the type `Seq`'s impl for `I` gives as `Item`. It is

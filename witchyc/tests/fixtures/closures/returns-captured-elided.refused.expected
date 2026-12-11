@@ -1,0 +1,1 @@
+lifetime may not live long enough: this closure gives back what it captured, and its result's elided lifetime is its argument's (`q`): return what the argument lends, pass what was captured as an argument instead, or take no reference argument, so that the result is what the closure holds

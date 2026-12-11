@@ -1,0 +1,28 @@
+// Refused: a closure's result borrows what its argument lends, so `v` is not closed while
+// the result is in use.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let get = fn(v: &Vec<U64>) -> &U64: &v[0]
+    let v = fill(&allocator, 40)
+    let r = get(&v)
+    v.close()
+    junk(&allocator)
+    console.print_int(*r)

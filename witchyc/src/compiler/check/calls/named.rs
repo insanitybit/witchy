@@ -136,7 +136,10 @@ impl Checker<'_> {
             self.carried.extend(unique);
             self.release(&shared);
         }
-        if !sig.reading.made.is_empty() && !self.layouts.lends(result) && self.layouts.carries(result) { self.made_into(&sig, &args, &borrowed, result, name, call_span)?; }
+        if !self.layouts.lends(result) && self.layouts.carries(result) {
+            let free = self.per_call_references(&sig, &substitutions, &params);
+            self.made_into(&sig, &args, &borrowed, &params, &free, result, name, call_span)?;
+        }
         // `'static`: an argument at a `'static` lifetime carries no loan (§4.2).
         for lifetime in &sig.reading.statics {
             let index = lifetime.parameter();
@@ -149,11 +152,29 @@ impl Checker<'_> {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("`{shown}` does not live long enough: argument requires that `{shown}` is borrowed for `'static` (`{name}` keeps what it is given there for as long as the program runs); give it a value that borrows nothing")));
         }
         // Invariance: what is written through a `&mut` may borrow only what the place it
-        // points at already borrows (§4.2).
+        // points at already borrows (§4.2), or, of what this function was given, only what its
+        // signature lets the place hold: a place this function was given (`s: &mut Slot<&'s
+        // U64>`, `'s`'s set, `Reading::places`), or a local of one of its type parameters
+        // (`Reading::kinds`). Its caller was held to its signature, not to this call (second
+        // review of stage 3: `m22`, `i1`, `c3`, `m17`).
         for (place, others) in &sig.reading.invariant {
-            let already: Vec<u32> = match &args[*place].kind {
-                Value::Address(at) if !at.pointer && at.projections.is_empty() => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
-                _ => Vec::new(),
+            let generic = sig.reading.generic_only.contains(place);
+            // A place whose type parameter is given here a type that holds no reference has
+            // nothing to keep apart.
+            if generic && !matches!(params[*place], Ty::Borrow { pointee, .. } if self.layouts.carries(pointee.ty())) { continue; }
+            let pointee = match params[*place] { Ty::Borrow { pointee, .. } => Some(pointee.ty()), _ => None };
+            let own_kinds = |this: &Self| -> Vec<Lifetime> {
+                let mut allowed = Vec::new();
+                for t in pointee.map(|t| this.layouts.parameters_of(t)).unwrap_or_default() {
+                    if let Ty::Param { owner, index } = t && owner == this.definition && let Some(kind) = this.own.kinds.get(index as usize) { allowed.extend(kind.iter().copied()); }
+                }
+                allowed
+            };
+            let (already, allowed): (Vec<u32>, Vec<Lifetime>) = match &args[*place].kind {
+                Value::Address(at) if !at.pointer && at.projections.is_empty() => (self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
+                Value::Address(at) if !at.pointer => (Vec::new(), own_kinds(self)),
+                Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => (Vec::new(), self.own.places.get(at.root as usize).cloned().unwrap_or_default()),
+                _ => (Vec::new(), own_kinds(self)),
             };
             for other in others {
                 // A reference given beside it (`from: &T`, `hand: &mut T`) is not written there
@@ -163,15 +184,30 @@ impl Checker<'_> {
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     _ => borrowed[*other].clone(),
                 };
-                let generic = sig.reading.generic_only.contains(place);
-                // A place whose type parameter is given here a type that holds no reference has
-                // nothing to keep apart.
-                if generic && !matches!(params[*place], Ty::Borrow { pointee, .. } if self.layouts.lends(pointee.ty())) { continue; }
-                if let Some(extra) = inner.iter().filter(|loan| !generic || self.decode(**loan & !UNIQUE).0 >= self.parameters).find(|loan| !already.contains(&(**loan & !UNIQUE))) {
-                    let lent = self.decode(*extra & !UNIQUE).0;
-                    let what = self.local_name(lent).unwrap_or_else(|| "a value".into());
-                    let place_name = match &args[*place].kind { Value::Address(at) => self.local_name(at.root), _ => None }.unwrap_or_else(|| sig.names[*place].clone());
-                    return Err(Diagnostic::new("W0401", call_span.clone(), format!("lifetime may not live long enough (an invariant position): `{}` borrows `{what}`, which `{place_name}`, written through `&mut` here, does not already borrow: a value written through `&mut` must borrow only what is already there; bind a new value with `let` instead", sig.names[*other])));
+                let pointed = matches!(sig.params[*other], Ty::Borrow { .. });
+                for loan in &inner {
+                    let root = *loan & !UNIQUE;
+                    if already.contains(&root) { continue; }
+                    let place_name = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) => self.local_name(at.root), _ => None }.unwrap_or_else(|| sig.names[*place].clone());
+                    match self.lifetime_of(root) {
+                        Some(lifetime) => {
+                            let lifetime = match lifetime { Lifetime::Own(q) if pointed => Lifetime::Inner(q), l => l };
+                            if self.own.statics.contains(&lifetime) || lifetime.within(&allowed) { continue; }
+                            let q = lifetime.parameter();
+                            let given = self.parameter_names.get(q).cloned().unwrap_or_default();
+                            let label = |names: Option<String>| names.map_or(String::new(), |n| format!(" (`{n}`)"));
+                            let theirs = label(match lifetime { Lifetime::Own(_) => self.own.own_names.get(q).cloned().flatten(), _ => self.own.inner_names.get(q).and_then(|n| n.first().cloned()) });
+                            let root = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => Some(at.root as usize), _ => None };
+                            let mine = label(root.and_then(|r| self.own.inner_names.get(r).and_then(|n| n.first().cloned())));
+                            let lifetime_word = if matches!(lifetime, Lifetime::Own(_)) { format!("`{given}`") } else { format!("what `{given}` holds") };
+                            return Err(Diagnostic::new("W0401", call_span.clone(), format!("lifetime may not live long enough (an invariant position): the value given for `{}` borrows {lifetime_word}{theirs}, and `{place_name}`, written through `&mut` here, holds values of its own lifetime{mine}, which this function's signature does not say {lifetime_word} outlives: give {lifetime_word} the place's lifetime, or declare that its lifetime outlives the place's (`'b: 'a`)", sig.names[*other])));
+                        }
+                        None => {
+                            let lent = self.decode(root).0;
+                            let what = self.local_name(lent).unwrap_or_else(|| "a value".into());
+                            return Err(Diagnostic::new("W0401", call_span.clone(), format!("lifetime may not live long enough (an invariant position): `{}` borrows `{what}`, which `{place_name}`, written through `&mut` here, does not already borrow: a value written through `&mut` must borrow only what is already there; bind a new value with `let` instead", sig.names[*other])));
+                        }
+                    }
                 }
             }
         }
@@ -206,6 +242,14 @@ impl Checker<'_> {
                         for root in borrowed[index].clone() { if !kept.contains(&root) { self.free_carried(mark, root); } }
                     }
                 } else if matches!(parameter, Ty::Borrow { .. }) && !reading.allows(Lifetime::Own(index)) { own.push(index); }
+            }
+            // Through this function's own type parameter bounded by a function type whose
+            // result names the call's lifetime (`F: fn(&T) -> &U`): the result borrows only the
+            // arguments, not the function value (a type given for `F` is held to it where it
+            // is given, `per_call_given`).
+            if self.call_lifetime_result(&sig, &substitutions) {
+                let others: Vec<u32> = borrowed.iter().skip(1).flatten().copied().collect();
+                for root in borrowed[0].clone() { if !others.contains(&root) { self.free_carried(mark, root); } }
             }
             for index in own.iter().copied() { self.free_view_storage(&args[index], &mut borrowed[index], mark); }
             for index in own { self.free_past(&args[index], &mut borrowed[index], mark); }
@@ -309,23 +353,68 @@ impl Checker<'_> {
     /// `T: 'fn`), so what it is made of must be what the type parameter may carry by this
     /// function's signature (`Reading::kinds`): a parameter's, never this function's own
     /// (reviews of stage 3, `j3` to `j15`).
-    fn made_into(&mut self, sig: &Signature, args: &[Expr], borrowed: &[Vec<u32>], result: Ty, name: &str, at: &Range<usize>) -> Result<()> {
+    /// Of a call through this function's own type parameter bounded by a function type whose
+    /// result names no lifetime of the call (`F: fn(&mut T) -> R`, `R` fixed outside the call):
+    /// the arguments given as references, which the result cannot hold (only what they point
+    /// at). A type given for such an `F` is held to it where it is given (`per_call_given`).
+    fn per_call_references(&self, sig: &Signature, substitutions: &[Ty], params: &[Ty]) -> Vec<usize> {
+        let Some(trait_bound) = sig.bounds.first().and_then(|b| b.first()) else { return Vec::new() };
+        let family = crate::compiler::methods::bound_name(trait_bound);
+        if !sig.required || sig.generics.first().map(String::as_str) != Some("Self") || !(family.starts_with("WitchyFn") || family.starts_with("WitchyOnce")) { return Vec::new(); }
+        let Some(Ty::Param { owner, index }) = substitutions.first() else { return Vec::new() };
+        if *owner != self.definition { return Vec::new(); }
+        let Some(written) = self.bounds.get(*index as usize).and_then(|bounds| bounds.iter().find(|b| crate::compiler::methods::bound_name(b) == family)) else { return Vec::new() };
+        if super::lifetimes::result_names_call_lifetime(written) { return Vec::new(); }
+        (1..params.len()).filter(|i| matches!(params[*i], Ty::Borrow { .. })).collect()
+    }
+    /// A call through this function's own type parameter whose function-type bound's result
+    /// names the call's lifetime (`F: fn(&T) -> &U`).
+    fn call_lifetime_result(&self, sig: &Signature, substitutions: &[Ty]) -> bool {
+        let Some(trait_bound) = sig.bounds.first().and_then(|b| b.first()) else { return false };
+        let family = crate::compiler::methods::bound_name(trait_bound);
+        if !sig.required || sig.generics.first().map(String::as_str) != Some("Self") || !(family.starts_with("WitchyFn") || family.starts_with("WitchyOnce")) { return false; }
+        let Some(Ty::Param { owner, index }) = substitutions.first() else { return false };
+        *owner == self.definition && self.bounds.get(*index as usize).is_some_and(|bounds| bounds.iter().any(|b| crate::compiler::methods::bound_name(b) == family && super::lifetimes::result_names_call_lifetime(b)))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn made_into(&mut self, sig: &Signature, args: &[Expr], borrowed: &[Vec<u32>], params: &[Ty], free: &[usize], result: Ty, name: &str, at: &Range<usize>) -> Result<()> {
         let mut allowed: Vec<Lifetime> = Vec::new();
         let mut shown: Vec<String> = Vec::new();
         for t in self.layouts.parameters_of(result) {
             if let Ty::Param { owner, index } = t && owner == self.definition {
-                if let Some(kind) = self.own.kinds.get(index as usize) { allowed.extend(kind.iter().copied()); }
-                if let Some(g) = self.generics.get(index as usize) { shown.push(format!("`{}`", g.split('#').next().unwrap_or(g))); }
+                // An associated type (`I.Item`) is a position of its parameter's (§4.6).
+                let root = self.generics.get(index as usize).and_then(|g| g.split_once('.')).and_then(|(root, _)| self.generics.iter().position(|g| g == root));
+                if let Some(kind) = root.and_then(|root| self.own.kinds.get(root)) { allowed.extend(kind.iter().copied()); }
+                let index = index as usize;
+                if let Some(kind) = self.own.kinds.get(index) { allowed.extend(kind.iter().copied()); }
+                if let Some(g) = self.generics.get(index) { shown.push(format!("`{}`", g.split('#').next().unwrap_or(g))); }
             }
         }
+        if shown.is_empty() && sig.reading.made.is_empty() { return Ok(()); }
         let shown = if shown.is_empty() { "a type parameter".to_string() } else { shown.join(" and ") };
         let callee = name.rsplit('.').next().unwrap_or(name);
-        for &p in &sig.reading.made {
+        // Every argument the result may carry: one made into it, or one whose type names what
+        // the result's does (`helper(Two(T.from_ref(d), v.cell(1)))` gives an `X` of
+        // `Two<X, &'a U64>`; second review of stage 3, `m1`).
+        let into: Vec<usize> = (0..sig.params.len()).filter(|p| sig.reading.made.contains(p) || sig.reading.positions.iter().flatten().any(|l| l.parameter() == *p)).collect();
+        if allowed.is_empty() && into.iter().all(|p| borrowed[*p].is_empty()) { return Ok(()); }
+        for &p in &into {
             // At a reference parameter whose own lifetime the result does not name, the place
             // lent is not made into the result; what it holds is.
-            let own_free = matches!(sig.params[p], Ty::Borrow { .. }) && !sig.reading.allows(Lifetime::Own(p));
+            let own_free = (matches!(sig.params[p], Ty::Borrow { .. }) && !sig.reading.allows(Lifetime::Own(p))) || free.contains(&p);
             let lent = match &args[p].kind { Value::Address(place) if own_free && !place.pointer => Some(self.loan_id(&place.clone())), _ => None };
-            for root in &borrowed[p] {
+            // What a place lent here holds: nothing to check where its type holds no reference
+            // (a value of this function's type parameter there was checked where it was made);
+            // else what its local holds, or what a parameter it is reached through holds.
+            let content: Option<Vec<u32>> = match (&args[p].kind, params.get(p)) {
+                (Value::Address(place) | Value::ReadPlace(place), Some(Ty::Borrow { pointee, .. })) if own_free => {
+                    if !self.layouts.lends(pointee.ty()) { Some(Vec::new()) }
+                    else if place.root < self.parameters { None }
+                    else { Some(self.holds.get(&place.root).map(|held| held.loans.clone()).unwrap_or_default()) }
+                }
+                _ => None,
+            };
+            for root in content.as_ref().unwrap_or(&borrowed[p]) {
                 let lifetime = match self.lifetime_of(*root) {
                     Some(Lifetime::Own(q)) if own_free => Lifetime::Inner(q),
                     Some(lifetime) => lifetime,

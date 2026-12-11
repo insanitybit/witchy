@@ -1,0 +1,46 @@
+// Refused: a `&mut Self` trait method is given an argument at a lifetime the place written
+// through it is not known to outlive (second review of stage 3, `m28`; it printed freed
+// memory).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+fn g<'s, S: Stash<&'s U64>>(s: S, r: &U64) -> S:
+    let mut t = s
+    t.stash(r)
+    return t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let d: U64 = 5
+    let v = filled(&allocator, 3, 40)
+    let slot = g(Slot1(&d), v.cell(1))
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    let r = slot.peek()
+    console.print_int(*r)
+    junk.close()

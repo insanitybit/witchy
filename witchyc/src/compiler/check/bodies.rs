@@ -79,15 +79,6 @@ fn check_bodies(
         let blanket = i.target.starts_with('#');
         let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
         let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
-        // A callable takes values or references (a `&mut` is lent for the call, as to any
-        // function: `Shared.update`) and gives a result that
-        // holds no reference: any other is never usable (calls through the trait refuse it), so
-        // it is refused where it is written.
-        let call_trait = i.trait_name.strip_prefix("WitchyFn").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if !blanket && call_trait && let Some((result, _)) = arguments.split_last()
-            && (layouts.lends(*result) || matches!(result, Ty::Borrow { .. })) {
-            return Err(placed(error("a callable takes values or references, and its result holds no reference")));
-        }
         // `impl Hash for str`: a type with no size of its own is read behind a reference.
         let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
             Ok(this) => this,

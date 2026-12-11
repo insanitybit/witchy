@@ -1,0 +1,1 @@
+missing lifetime specifier: this closure's result holds a reference, and it takes none and captures none for it to be borrowed from: return an owned value, or capture the reference it gives

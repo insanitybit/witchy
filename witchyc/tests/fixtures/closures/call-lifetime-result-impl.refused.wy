@@ -1,0 +1,36 @@
+// Refused: a written callable whose result is its own lifetime is given for
+// `F: fn(&Vec<U64>) -> &U64`, whose result borrows only one call's argument.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Hold<'a>:
+    r: &'a U64
+impl<'a> fn(&Vec<U64>) -> &'a U64 for Hold<'a>:
+    fn call(self: &Hold<'a>, v: &Vec<U64>) -> &'a U64:
+        return self.r
+fn apply<F: fn(&Vec<U64>) -> &U64>(f: F, v: &Vec<U64>) -> &U64:
+    return f(v)
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = fill(&allocator, 7)
+    let held = fill(&allocator, 40)
+    let r = apply(Hold(&held[1]), &w)
+    held.close()
+    junk(&allocator)
+    console.print_int(*r)
+    w.close()

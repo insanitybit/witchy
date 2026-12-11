@@ -1,0 +1,31 @@
+// Refused: `G: fn(&Vec<U64>) -> &U64` is not given on for `F: fn(&Vec<U64>) -> R`: a value of
+// `G` may give back the argument its call lends.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn g<R, F: fn(&Vec<U64>) -> R>(f: F, allocator: &Allocator) -> R:
+    let v = fill(allocator, 40)
+    let r = f(&v)
+    v.close()
+    return r
+fn h<G: fn(&Vec<U64>) -> &U64>(f: G, allocator: &Allocator) -> U64:
+    let r = g(f, allocator)
+    return *r
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(h(fn(w: &Vec<U64>) -> &U64: &w[1], &allocator))

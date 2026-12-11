@@ -1,0 +1,36 @@
+// Refused: a value not built at the `return` (a local, a call's result) given for a part of
+// the result with lifetimes of its own is held to that part, field by field (second review of
+// stage 3, `q5`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Either<'a, 'b>:
+    L(&'a U64)
+    R(&'b U64)
+    Both(Pair<'a, 'b>)
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn ident<'a, 'b>(p: Pair<'a, 'b>) -> Pair<'a, 'b>:
+    return p
+
+fn mk<'a, 'b>(x: &'a U64, y: &'b U64) -> Either<'a, 'b>:
+    return Both(ident(Pair(y, x)))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

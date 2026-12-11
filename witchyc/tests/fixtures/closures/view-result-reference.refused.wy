@@ -1,8 +1,0 @@
-// Refused: nor a reference, from work run once.
-import console
-import vec
-
-fn main(console: Console<Write>, allocator: Allocator):
-    let mut numbers: Vec<U64> = Vec.new()
-    let same = once fn(p: &Vec<U64>) -> Option<&Vec<U64>>: Some(p)
-    console.print_int(7)

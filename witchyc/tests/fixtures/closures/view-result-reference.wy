@@ -1,0 +1,15 @@
+// Work run once gives back a reference its argument lends.
+import console
+import vec
+import option
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 7)
+    let same = once fn(p: &Vec<U64>) -> Option<&Vec<U64>>: Some(p)
+    match same(&numbers):
+        Some(seen):
+            console.print_int(seen.len())
+        None:
+            console.print_int(0)
+    numbers.close()

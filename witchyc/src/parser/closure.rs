@@ -28,6 +28,45 @@ pub(super) const FN_TYPE: &str = "#Fn";
 /// After the result of a function type written as a parameter's type: `nosuspend` followed it.
 const QUIET: &str = "#nosuspend";
 
+/// Whether a written type has an elided reference lifetime (`&T`, `&'_ T`).
+fn elides(t: &Type) -> bool {
+    match t {
+        Type::Borrow { inner, lifetime, .. } => lifetime.as_deref().is_none_or(|l| l == "'_") || elides(inner),
+        Type::Named(_, arguments) => arguments.iter().any(|a| matches!(a, Type::Lifetime(l) if l == "'_") || elides(a)),
+        Type::Array { element: inner, .. } | Type::Slice(inner) => elides(inner),
+        Type::Record(fields) => fields.iter().any(|(_, t)| elides(t)),
+        Type::Union(variants) => variants.iter().any(|(_, t)| t.as_ref().is_some_and(elides)),
+        Type::Unit | Type::Lifetime(_) => false,
+    }
+}
+/// Whether an elided lifetime in a result has several among the parameters to choose from.
+fn result_elided_among_several(parameters: &[(String, Type)], result: &Type) -> bool {
+    if !elides(result) { return false; }
+    let (mut among, mut elided) = (Vec::new(), 0);
+    for (_, t) in parameters { lifetimes_of(t, &mut among, &mut elided); }
+    among.len() + elided > 1
+}
+/// The lifetimes a written type names (each once) and how many it elides.
+fn lifetimes_of(t: &Type, named: &mut Vec<String>, elided: &mut usize) {
+    fn one(l: &Option<String>, named: &mut Vec<String>, elided: &mut usize) { match l.as_deref() { Some(l) if l != "'_" => { if l != "'static" && !named.iter().any(|n| n == l) { named.push(l.to_string()); } } _ => *elided += 1 } }
+    match t {
+        Type::Borrow { inner, lifetime, .. } => { one(lifetime, named, elided); lifetimes_of(inner, named, elided); }
+        Type::Named(_, arguments) => for a in arguments { match a { Type::Lifetime(l) => one(&Some(l.clone()), named, elided), a => lifetimes_of(a, named, elided) } },
+        Type::Array { element: inner, .. } | Type::Slice(inner) => lifetimes_of(inner, named, elided),
+        Type::Record(fields) => for (_, t) in fields { lifetimes_of(t, named, elided); },
+        Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { lifetimes_of(t, named, elided); },
+        Type::Unit | Type::Lifetime(_) => {}
+    }
+}
+/// The type with each elided reference lifetime named `lifetime`, for a suggestion.
+fn name_elided(t: &Type, lifetime: &str) -> Type {
+    match t {
+        Type::Borrow { mutable, inner, lifetime: written } => Type::Borrow { mutable: *mutable, inner: Box::new(name_elided(inner, lifetime)), lifetime: Some(match written { Some(l) if l != "'_" => l.clone(), _ => lifetime.to_string() }) },
+        Type::Named(name, arguments) => Type::Named(name.clone(), arguments.iter().map(|a| name_elided(a, lifetime)).collect()),
+        other => other.clone(),
+    }
+}
+
 /// The type `once fn(A) -> R` as parsed, before a parameter of it is made generic.
 pub(super) const ONCE_TYPE: &str = "#Once";
 
@@ -126,10 +165,19 @@ impl Parser {
         let mut parts = self.parameters(")", Self::ty)?;
         if !self.symbol("->") { return Err(self.error(if once { "work run once states its result: `once fn() -> U64`" } else { "a function type states its result: `fn(U64) -> U64`" })); }
         parts.push(self.ty()?);
-        // A function type's lifetimes are its own at each call (`fn(&T) -> &U` is
-        // `for<'a> fn(&'a T) -> &'a U`): read here, they are taken out of the call trait,
-        // whose result holds no reference in this version (closures returning one: stage 4).
-        let parts: Vec<Type> = parts.iter().map(Type::erased).collect();
+        // A function type's lifetimes are kept: one in scope is the function's, and an elided
+        // one, or one of `for<'a>`, is the call's own (`fn(&T) -> &U` is `for<'a> fn(&'a T) ->
+        // &'a U`, LIFETIMES-DESIGN.md §4.5). An elided lifetime in the result is the one lifetime
+        // among the arguments, or, where they have none, what the function value holds (a
+        // closure's captures); with several it is refused, as Rust refuses it.
+        if let Some((result, arguments)) = parts.split_last() && elides(result) {
+            let mut among: Vec<String> = Vec::new();
+            let mut elided = 0;
+            for argument in arguments { lifetimes_of(argument, &mut among, &mut elided); }
+            if among.len() + elided > 1 {
+                return Err(refuse(&at, format!("missing lifetime specifier: this function type's result holds a reference, but the type does not say which argument it is borrowed from: name one lifetime on that argument and the result (`for<'a> fn({}) -> {}`)", arguments.iter().map(|t| name_elided(t, "'a").render()).collect::<Vec<_>>().join(", "), name_elided(result, "'a").render())));
+            }
+        }
         let mut parts = parts;
         if once && parts.len() > 9 { return Err(refuse(&at, "a closure takes at most 8 arguments".into())); }
         // A callable may always pause its task, and its caller's effect follows it: `suspends`
@@ -205,8 +253,10 @@ impl Parser {
         let named = |t: &Type| scalar(t) || matches!(t, Type::Named(n, a) if a.is_empty() && (in_scope.contains(n) || n.split_once('.').is_some_and(|(parameter, _)| in_scope.iter().any(|g| g == parameter))));
         // An argument may also be a shared reference to anything: `fn(&String) -> Bool`.
         let allowed = |t: &Type| named(t) || matches!(t, Type::Borrow { .. });
-        // A result may also be nothing: `fn(U64) -> ()`, a callback run for what it does.
-        let shape = |parts: &[Type]| parts.split_last().is_some_and(|(result, arguments)| (named(result) || *result == Type::Unit) && arguments.iter().all(allowed));
+        // A result may also be nothing: `fn(U64) -> ()`, a callback run for what it does, and a
+        // shared reference, borrowed from an argument or from what the function value holds.
+        let given = |t: &Type| named(t) || *t == Type::Unit || matches!(t, Type::Borrow { mutable: false, .. });
+        let shape = |parts: &[Type]| parts.split_last().is_some_and(|(result, arguments)| given(result) && arguments.iter().all(allowed));
         for (index, (name, ty)) in parameters.iter_mut().enumerate() {
             let function = |t: &Type| matches!(t, Type::Named(n, _) if n == FN_TYPE || n == ONCE_TYPE);
             if function(ty) || matches!(&*ty, Type::Borrow { inner, .. } if function(inner)) {
@@ -215,7 +265,7 @@ impl Parser {
             }
             match ty {
                 Type::Named(n, parts) if n == FN_TYPE => {
-                    if !shape(parts) { return Err(refuse(&span, format!("`{name}`: a function type takes and gives numbers, Bools or type parameters in this first version"))); }
+                    if !shape(parts) { return Err(refuse(&span, format!("`{name}`: a function type takes and gives numbers, Bools, type parameters or shared references in this first version"))); }
                     let generic = format!("#F{index}");
                     generics.push(generic.clone());
                     any.push(false);
@@ -232,7 +282,7 @@ impl Parser {
                 // parameter is `Any`: the callee calls it and neither copies nor drops it.
                 Type::Borrow { mutable: false, inner, .. } if matches!(inner.as_ref(), Type::Named(n, _) if n == FN_TYPE) => {
                     let Type::Named(_, parts) = inner.as_ref() else { unreachable!() };
-                    if !shape(parts) { return Err(refuse(&span, format!("`{name}`: a function type takes and gives numbers, Bools or type parameters in this first version"))); }
+                    if !shape(parts) { return Err(refuse(&span, format!("`{name}`: a function type takes and gives numbers, Bools, type parameters or shared references in this first version"))); }
                     let generic = format!("#F{index}");
                     generics.push(generic.clone());
                     any.push(true);
@@ -249,9 +299,8 @@ impl Parser {
                 // with `work: W` is: without `Any` it could be copied and run twice. Called as
                 // `work()` (check/methods.rs), which consumes it.
                 Type::Named(n, parts) if n == ONCE_TYPE => {
-                    let lends = |t: &Type| { let shown = format!("{t:?}"); shown.contains("Borrow") || shown.contains("Slice") };
-                    if !parts.split_last().is_some_and(|(result, arguments)| !lends(result) && arguments.iter().all(allowed)) {
-                        return Err(refuse(&span, format!("`{name}`: work run once takes numbers, Bools, type parameters or shared references, and gives a value that holds no reference")));
+                    if !parts.split_last().is_some_and(|(result, arguments)| !format!("{result:?}").contains("mutable: true") && arguments.iter().all(allowed)) {
+                        return Err(refuse(&span, format!("`{name}`: work run once takes numbers, Bools, type parameters or shared references, and gives a value or a shared reference")));
                     }
                     let generic = format!("#F{index}");
                     generics.push(generic.clone());
@@ -334,12 +383,11 @@ impl Parser {
                 None => self.inferred(&body, &parameters).ok_or_else(|| refuse(&at, "this closure's result type is not evident from its body (a parameter, a captured variable, a comparison or a decimal number): state it, `fn(n: U64) -> U64: ...`".into()))?,
             },
         };
-        // A closure gives any value that holds no reference; the checker asks the same of the
-        // call trait's result (`a callable ... its result holds no reference`).
-        let wide = !(scalar(&result) || result == Type::Unit);
-        let lends = { let shown = format!("{result:?}"); shown.contains("Borrow") || shown.contains("Slice") };
-        if wide && lends {
-            return Err(refuse(&at, "a closure gives back no reference, nor a value that holds one: give a value that holds none, and take what the reference points at as a parameter".into()));
+        // A closure may give a reference, or a value that holds one: borrowed from an argument
+        // (an elided lifetime in the result is the one lifetime among its parameters) or, where
+        // its parameters have none, from what it captured (check/lifetimes.rs, `Made::Call`).
+        if result_elided_among_several(&parameters, &result) {
+            return Err(refuse(&at, format!("missing lifetime specifier: this closure's result holds a reference, but its parameters have several lifetimes and it does not say which one it is borrowed from: name one lifetime on that parameter and the result (`fn({}) -> {}`, with `'a` declared by the function the closure is written in)", parameters.iter().map(|(n, t)| format!("{n}: {}", name_elided(t, "'a").render())).collect::<Vec<_>>().join(", "), name_elided(&result, "'a").render())));
         }
         // What the body names of the enclosing function's variables, latest binding first.
         let text = match &block { Some(statements) => format!("{statements:?}"), None => format!("{body:?}") };
@@ -378,18 +426,26 @@ impl Parser {
         };
         if !generic.names.is_empty() { self.closure_generics.insert(record.clone(), generic.names.clone()); }
         if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned, generic); }
-        self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.clone()).chain([result.clone()]).collect());
+        self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.erased()).chain([result.erased()]).collect());
         let arity = parameters.len();
         self.call_arities.insert(arity);
         let applied = &generic.applied;
+        // The record is the compiler's: what it captured has the record's one lifetime, so a
+        // lifetime the enclosing function names (`by: &'a U64`) is not written in it.
         let mut text = format!("sealed type WitchyClosure{applied}:\n");
         if captures.is_empty() && held.is_empty() { text.push_str("    witchy_nothing: Bool\n"); }
-        for (name, ty) in captures.iter().chain(&held) { text.push_str(&format!("    {name}: {}\n", ty.render())); }
-        let shape: Vec<String> = parameters.iter().map(|(_, t)| t.render()).chain([result.render()]).collect();
+        for (name, ty) in captures.iter().chain(&held) { text.push_str(&format!("    {name}: {}\n", ty.erased().render())); }
+        let shape: Vec<String> = parameters.iter().map(|(_, t)| t.erased().render()).chain([result.erased().render()]).collect();
+        // A lifetime of the enclosing function its parameters or result name is the call's own
+        // in its `call`: the call is checked for every one, so its result borrows only what its
+        // arguments at that lifetime do, and never what it captured there.
+        let mut named: Vec<String> = Vec::new();
+        for t in parameters.iter().map(|(_, t)| t).chain([&result]) { let mut elided = 0; lifetimes_of(t, &mut named, &mut elided); }
+        let declared = if named.is_empty() { String::new() } else { format!("<{}>", named.join(", ")) };
         text.push_str(&format!("impl{} WitchyCall<{}> for WitchyClosure{applied}:\n", generic.declared, shape.join(", ")));
         let arguments: Vec<String> = parameters.iter().map(|(n, t)| format!("{n}: {}", t.render())).collect();
-        text.push_str(&format!("    fn call(self: &WitchyClosure{applied}{}{}) -> {}:\n", if arguments.is_empty() { "" } else { ", " }, arguments.join(", "), result.render()));
-        for (name, ty) in &captures { text.push_str(&format!("        let {name}: {} = (*self).{name}\n", ty.render())); }
+        text.push_str(&format!("    fn call{declared}(self: &WitchyClosure{applied}{}{}) -> {}:\n", if arguments.is_empty() { "" } else { ", " }, arguments.join(", "), result.render()));
+        for (name, ty) in &captures { text.push_str(&format!("        let {name}: {} = (*self).{name}\n", ty.erased().render())); }
         // A placeholder the body replaces (a block's statements take its place).
         text.push_str("        return witchy_body\n");
         let mut tokens = super::lex_written(&text)?;
@@ -454,11 +510,15 @@ impl Parser {
         let fields: Vec<&(String, Type)> = captures.iter().chain(&held).chain(&owned).collect();
         let this = format!("WitchyClosure{}", generic.applied);
         let mut text = format!("sealed type {this}:\n");
-        for (name, ty) in &fields { text.push_str(&format!("    {name}: {}\n", ty.render())); }
-        let shape: Vec<String> = parameters.iter().map(|(_, t)| t.render()).chain([result.render()]).collect();
+        for (name, ty) in &fields { text.push_str(&format!("    {name}: {}\n", ty.erased().render())); }
+        let shape: Vec<String> = parameters.iter().map(|(_, t)| t.erased().render()).chain([result.erased().render()]).collect();
         text.push_str(&format!("impl{} WitchyOnce{arity}<{}> for {this}:\n", generic.declared, shape.join(", ")));
         let arguments: String = parameters.iter().map(|(n, t)| format!(", {n}: {}", t.render())).collect();
-        text.push_str(&format!("    fn call_once(self: {this}{arguments}) -> {}:\n", result.render()));
+        // As for `call`: a lifetime of the enclosing function is the call's own.
+        let mut named: Vec<String> = Vec::new();
+        for t in parameters.iter().map(|(_, t)| t).chain([&result]) { let mut elided = 0; lifetimes_of(t, &mut named, &mut elided); }
+        let declared = if named.is_empty() { String::new() } else { format!("<{}>", named.join(", ")) };
+        text.push_str(&format!("    fn call_once{declared}(self: {this}{arguments}) -> {}:\n", result.render()));
 
         text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
         text.push_str("        return witchy_body\n");
@@ -566,7 +626,9 @@ pub(super) fn returned(result: Type, body: &[Statement], at: &std::ops::Range<us
         return Ok(result);
     }
     let Type::Named(_, parts) = &result else { unreachable!() };
-    if !parts.split_last().is_some_and(|(r, a)| (scalar(r) || *r == Type::Unit) && a.iter().all(scalar)) { return Err(refuse(at, "a function type takes and gives numbers or Bools in this first version".into())); }
+    let shared = |t: &Type| matches!(t, Type::Borrow { mutable: false, .. });
+    if !parts.split_last().is_some_and(|(r, a)| (scalar(r) || *r == Type::Unit || shared(r)) && a.iter().all(|t| scalar(t) || shared(t))) { return Err(refuse(at, "a function type takes and gives numbers, Bools or shared references in this first version".into())); }
+    let parts: &Vec<Type> = &parts.iter().map(Type::erased).collect();
     let mut records = Vec::new();
     let mut other = false;
     fn walk(statements: &[Statement], records: &mut Vec<String>, other: &mut bool) {

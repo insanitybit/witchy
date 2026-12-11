@@ -1,6 +1,7 @@
-// Refused: work run once gives a result that holds no reference, so its result type
-// parameter (`R` of `W: once fn(U64) -> R`) is given no value that borrows (stage 2 review,
-// round 4 `inf2`).
+// Refused: work run once may give a result that holds a reference, and its result type
+// parameter (`R` of `W: once fn(U64) -> R`) carries what the work holds: `b`, made from work
+// holding a `Both` that borrows `numbers`, keeps `numbers` lent until it is discarded (stage 2
+// review, round 4 `inf2`).
 import console
 import vec
 import option

@@ -1,6 +1,7 @@
-// Refused: through the call trait an argument and the result are different type parameters,
-// so a callable returning a reference could keep one past its loan. A reference is an
-// argument of a function type, never its result.
+// Refused: a callable may return a reference its argument lends (`fn(&String) -> &String`,
+// elided per call), and what it returns keeps that argument lent: `made` is closed while
+// `kept` still borrows it.
+// (A function type of one argument gives the program the call trait of that shape.)
 import string
 
 // (A function type of one argument gives the program the call trait of that shape.)

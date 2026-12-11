@@ -134,15 +134,6 @@ pub(super) fn declarations(
             let function=f.generics[i].starts_with("#F")&&!f.any[i]&&!bounds.iter().any(|b|crate::compiler::methods::once_bound(b));
             if bounds.iter().any(|b|b==super::LENT)||function{layouts.declare_borrowed(definition,i as u32);}
             if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
-            // The result of a function type it is bounded by (`R` of `F: fn(T) -> R`).
-            for bound in bounds.iter().filter(|b|crate::compiler::methods::call_bound(b)||crate::compiler::methods::once_bound(b)) {
-                if let Some(inner)=bound.split_once('<').and_then(|(_,rest)|rest.strip_suffix('>')) {
-                    let (mut depth,mut last)=(0,0);
-                    for (k,c) in inner.char_indices() { match c { '<'|'('|'[' => depth+=1, '>'|')'|']' => depth-=1, ',' if depth==0 => last=k+1, _ => {} } }
-                    let result=inner[last..].trim();
-                    if let Some(j)=f.generics.iter().position(|g|g==result) { layouts.declare_result(definition,j as u32); }
-                }
-            }
         }
         let result = layouts.ty_in(&f.result,definition,&f.generics)?;
         let params = if f.name == "main" {

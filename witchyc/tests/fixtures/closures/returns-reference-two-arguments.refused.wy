@@ -1,0 +1,26 @@
+// Refused: a closure's result holds a reference while its parameters have several lifetimes:
+// elision does not say which one it borrows (Rust's "missing lifetime specifier").
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let get = fn(a: &U64, b: &U64) -> &U64: a
+    let x: U64 = 1
+    let y: U64 = 2
+    console.print_int(*get(&x, &y))

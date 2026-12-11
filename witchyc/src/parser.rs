@@ -1410,6 +1410,8 @@ impl Parser {
                 // A trait's methods are as visible as the trait.
                 method.public = public || implements.is_some();
                 if method.required { return Err(Diagnostic::new("W0100", method_span, "a method needs a body")); }
+                let call_trait = implements.as_deref().is_some_and(|t| ["WitchyFn", "WitchyOnce"].iter().any(|family| t.strip_prefix(family).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))));
+                if call_trait && matches!(method.name.as_str(), "call" | "call_once") { method.made = Some(crate::ast::Made::Call); }
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;

@@ -230,6 +230,6 @@ fn a_refusal_of_a_type_or_an_instance_has_a_place() {
     };
     const STORED: &str = "stored values cannot contain references";
     placed("fn pick(seen: &mut Seen, ok: Bool) -> Result<&mut Seen, U64>:\n    if ok:\n        return Ok(seen)\n    return Err(1)\n", STORED, "pick");
-    placed("type Id:\n    k: U64\n\nimpl fn(Seen) -> Seen for Id:\n    fn call(self: &Id, seen: Seen) -> Seen:\n        return seen\n", "its result holds no reference", "impl");
+    placed("type Id:\n    k: U64\n\nimpl fn(Seen, Seen) -> Seen for Id:\n    fn call(self: &Id, seen: Seen, other: Seen) -> Seen:\n        return seen\n", "missing lifetime specifier", "call");
     placed("type Wrap<T>:\n    inner: T\n\nfn deep<T>(value: T, n: U64) -> U64:\n    if n == 0:\n        return 0\n    return deep(Wrap(value), n - 1)\n", "polymorphic recursion", "deep");
 }

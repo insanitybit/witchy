@@ -1,0 +1,12 @@
+// A closure takes a view and gives one back: the result's elided lifetime is its argument's.
+import console
+import vec
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let same = fn(p: Peek) -> Peek: p
+    console.print_int(same(Peek(&numbers, 3)).at)

@@ -1,0 +1,30 @@
+// Refused: a returned closure holds what its maker's parameters lend, so its source is not
+// closed while the closure is in use.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn getter<'a>(by: &'a U64) -> fn() -> &U64:
+    return fn() -> &U64: by
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let get = getter(&v[1])
+    v.close()
+    junk(&allocator)
+    let r = get()
+    console.print_int(*r)

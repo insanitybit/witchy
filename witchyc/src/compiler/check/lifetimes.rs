@@ -95,6 +95,12 @@ pub(super) struct Reading {
     /// or an alias (`Option<Pair<'a, 'b>>`, `Either<'a, 'b>`'s `Both(Pair<'a, 'b>)`): a value
     /// built at a `return` is held to it field by field (`Checker::nested_sources`).
     pub(super) nest: Option<std::rc::Rc<Nest>>,
+    /// Per parameter, what a value written into what it points at may carry: the sets of the
+    /// lifetimes and type parameters named inside its type (`s: &mut Slot<&'s U64>`: `'s`,
+    /// closed under outlives). A body that writes through it, itself or by a call at an
+    /// invariant position, gives only values whose loans are within (§4.2; second review of
+    /// stage 3, `m22`, `i1`, `c3`).
+    pub(super) places: Vec<Vec<Lifetime>>,
 }
 
 /// A result type's shape for the body's check (`Reading::nest`): what each part may carry.
@@ -540,7 +546,10 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         && !layouts.lends(result) && !layouts.mentions_lending_parameter(result) {
         for t in f.parameters.iter().map(|(_, t)| t).chain(std::iter::once(&f.result)) { arities(shapes, t, &at)?; }
         let n = params.len();
-        return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], ..Reading::default() });
+        // A value of a type parameter may carry what the parameters whose types name it do.
+        let kinds = f.generics.iter().map(|g| f.parameters.iter().enumerate().filter(|(_, (_, t))| names_generic(t, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p)).collect()).collect();
+        let places = f.parameters.iter().map(|(_, t)| f.generics.iter().filter(|g| names_generic(t, std::slice::from_ref(*g))).flat_map(|g| f.parameters.iter().enumerate().filter(move |(_, (_, u))| names_generic(u, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p))).collect::<BTreeSet<_>>().into_iter().collect()).collect();
+        return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], kinds, places, ..Reading::default() });
     }
     let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false };
     // Each parameter's lifetimes.
@@ -621,7 +630,9 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     let is_receiver = |name: &str| name == "self" || name.starts_with("self#");
     let receiver: Vec<String> = f.parameters.iter().zip(&named).take_while(|((name, _), _)| is_receiver(name))
         .filter(|((_, t), _)| matches!(t, a::Type::Borrow { .. })).filter_map(|(_, out)| out.lifetimes.iter().find(|(_, top)| *top).map(|(l, _)| l.clone())).collect();
+    let call = matches!(f.made, Some(a::Made::Call));
     let given: Vec<String> = if !elided { Vec::new() }
+        else if call { call_elided(f, &named)? }
         else if !receiver.is_empty() { receiver }
         else if among.len() == 1 { among.clone() }
         else { return Err(missing(f, &named, &among, shapes)); };
@@ -641,7 +652,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
                 if !words.contains(l) { words.push(l.clone()); }
             }
         }
-        for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
+        for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } } for t in out.spelled.iter().filter(|t| t.contains('.')) { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
         positions.push(set.into_iter().collect());
         spoken.push(words);
     }
@@ -665,7 +676,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
             let mut out = Named::default();
             walk.walk(argument, false, &mut out, 0);
             for (l, _) in &out.lifetimes { resolve(l, &mut shared, &mut shared_words); }
-            for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { shared.extend(found.iter().copied()); } }
+            for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { shared.extend(found.iter().copied()); } } for t in out.spelled.iter().filter(|t| t.contains('.')) { if let Some(found) = sets.get(&format!("#{t}")) { shared.extend(found.iter().copied()); } }
         }
         let mut each = Vec::new();
         let mut said = Vec::new();
@@ -761,22 +772,25 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     }
     // The result part by part, where its parts name different lifetimes below the top.
     let nest = {
-        let resolve = |t: &a::Type, walk: &mut Walk| -> Option<(Vec<Lifetime>, Vec<String>)> {
+        // `narrow`: a part not looked into (below the depth `nest_of` reads to) may carry only
+        // what every lifetime it names allows, not any of them (second review of stage 3, `v5`).
+        let resolve = |t: &a::Type, walk: &mut Walk, narrow: bool| -> Option<(Vec<Lifetime>, Vec<String>)> {
             let mut out = Named::default();
             walk.walk(t, false, &mut out, 0);
-            let (mut set, mut words) = (BTreeSet::new(), Vec::new());
+            let (mut each, mut words): (Vec<BTreeSet<Lifetime>>, Vec<String>) = (Vec::new(), Vec::new());
             for (l, _) in &out.lifetimes {
                 let ls: Vec<String> = if l == ELIDED { given.clone() } else { vec![l.clone()] };
                 for l in ls {
-                    if l == CAPTURED { set.extend(everything().iter().copied()); continue; }
-                    if let Some(found) = sets.get(&l) { set.extend(found.iter().copied()); }
+                    if l == CAPTURED { each.push(everything().clone()); continue; }
+                    each.push(sets.get(&l).cloned().unwrap_or_default());
                     if !l.starts_with("'#") && !words.contains(&l) { words.push(l); }
                 }
             }
-            for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
+            for t in out.parameters.iter().map(|t| t.as_str()).chain(out.spelled.iter().filter(|t| t.contains('.')).map(|t| t.as_str())) { if let Some(found) = sets.get(&format!("#{t}")) { each.push(found.clone()); } }
             // A part that names no lifetime and no type parameter holds no reference: what was
             // read to make it (`slice.from + 1`) is not held to anything.
             if out.lifetimes.is_empty() && out.parameters.is_empty() { return None; }
+            let set: BTreeSet<Lifetime> = if narrow { each.iter().skip(1).fold(each.first().cloned().unwrap_or_default(), |all, one| all.intersection(one).copied().collect()) } else { each.into_iter().flatten().collect() };
             Some((set.into_iter().collect(), words))
         };
         let mut distinct: BTreeSet<&String> = BTreeSet::new();
@@ -786,6 +800,12 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
             (!matches!(built, Nest::Leaf(..))).then(|| std::rc::Rc::new(built))
         }
     };
+    // A call trait's `call` gives what its arguments or the function value hold, never a
+    // reference to the function value: a generic caller reads the trait's `call`, whose result
+    // carries what the value holds (`Inner`), and has the value itself free again.
+    if call && matches!(f.parameters.first().map(|(_, t)| t), Some(a::Type::Borrow { .. })) && positions.iter().flatten().any(|l| *l == Lifetime::Own(0)) {
+        return Err(refuse(&at, format!("lifetime may not live long enough: this `call` gives a result that may borrow `self` itself, and a function value's result borrows only its arguments and what the value holds (its captures): give the result {}", if named[0].lifetimes.iter().any(|(_, top)| !*top) { "a lifetime of what `self` holds (`impl<'a> fn(..) -> &'a T for Holder<'a>`)" } else { "a lifetime of an argument, or return an owned value" })));
+    }
     // What each type parameter may carry, and the parameters made into the result's.
     let kinds: Vec<Vec<Lifetime>> = f.generics.iter().map(|g| sets.get(&format!("#{g}")).map(|s| s.iter().copied().collect()).unwrap_or_default()).collect();
     // An associated type is told from its parameter here (`Self.In` from `Self`): a value of
@@ -805,7 +825,13 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         f.lifetimes.names.iter().filter(|l| sets.get(*l).is_some_and(|set| set.contains(&Lifetime::Inner(p)))).cloned().collect()
     }).collect();
     let spoken = spoken.into_iter().map(|words| words.iter().filter_map(label).collect()).collect();
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest })
+    let places = named.iter().map(|out| {
+        let mut set: BTreeSet<Lifetime> = BTreeSet::new();
+        for (l, top) in &out.lifetimes { if !*top && let Some(found) = sets.get(l) { set.extend(found.iter().copied()); } }
+        for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
+        set.into_iter().collect()
+    }).collect();
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places })
 }
 
 /// Each trait's `Ties`, read from its methods (written as functions `Trait.method` whose first
@@ -947,7 +973,13 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
                 let mut named = BTreeSet::new();
                 if local == "Self" { named.insert(format!("#{g}")); }
                 else if let Some(k) = ties.parameters.iter().position(|p| p == local) { if let Some(given) = arguments.get(k) { tied_in(f, given, &mut named); } }
-                else if let Some(output) = local.strip_prefix("Self.") { for projection in projections.iter().filter(|p| p.name == output) { tied_in(f, &projection.ty.render(), &mut named); } }
+                else if let Some(output) = local.strip_prefix("Self.") {
+                    let bound: Vec<&&a::Projection> = projections.iter().filter(|p| p.name == output).collect();
+                    for projection in &bound { tied_in(f, &projection.ty.render(), &mut named); }
+                    // Not bound to a type: `C.Out` is a position of `C`'s (second review of
+                    // stage 3: `C.Out` of `C: Conv<T>` made from a `T` borrowed nothing).
+                    if bound.is_empty() { named.insert(format!("#{g}")); }
+                }
                 named
             };
             for (from, to) in &ties.made {
@@ -961,9 +993,9 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
 
 /// `Reading::nest` of a written type: its variants and fields where it has them, each part
 /// what its own type names. A part whose parts all carry the same is one leaf.
-fn nest_of(t: &a::Type, shapes: &Shapes, walk: &mut Walk, resolve: &dyn Fn(&a::Type, &mut Walk) -> Option<(Vec<Lifetime>, Vec<String>)>, depth: usize) -> Nest {
-    let leaf = |walk: &mut Walk| Nest::Leaf(resolve(t, walk));
-    if depth > 4 { return leaf(walk); }
+fn nest_of(t: &a::Type, shapes: &Shapes, walk: &mut Walk, resolve: &dyn Fn(&a::Type, &mut Walk, bool) -> Option<(Vec<Lifetime>, Vec<String>)>, depth: usize) -> Nest {
+    let leaf = |walk: &mut Walk| Nest::Leaf(resolve(t, walk, false));
+    if depth > 8 { return Nest::Leaf(resolve(t, walk, true)); }
     let collapse = |parts: Vec<&Nest>, whole: Nest| -> Nest {
         let leaves: Vec<Option<&Vec<Lifetime>>> = parts.iter().filter_map(|n| match n { Nest::Leaf(held) => Some(held.as_ref().map(|(set, _)| set)), _ => None }).collect();
         let holding: Vec<&Vec<Lifetime>> = leaves.iter().flatten().copied().collect();
@@ -995,7 +1027,16 @@ fn nest_of(t: &a::Type, shapes: &Shapes, walk: &mut Walk, resolve: &dyn Fn(&a::T
         Nest::Variants(variants) => variants.iter().filter_map(|(_, n)| n.as_ref()).collect(),
         Nest::Leaf(..) => Vec::new(),
     };
-    match collapse(parts, shaped.clone()) { Nest::Leaf(..) => leaf(walk), whole => whole }
+    // One leaf for the whole only where it allows no more than each part does (a part read
+    // narrowly, below the depth, allows less than the whole's union).
+    let common: Option<Vec<Lifetime>> = parts.iter().find_map(|n| match n { Nest::Leaf(Some((set, _))) => Some(set.clone()), _ => None });
+    match collapse(parts, shaped.clone()) {
+        Nest::Leaf(..) => match leaf(walk) {
+            Nest::Leaf(Some((set, words))) if common.as_ref().is_some_and(|c| *c != set) => { let _ = words; shaped }
+            whole => whole,
+        },
+        whole => whole,
+    }
 }
 
 /// Lifetime arguments given to a type are none, or all it has.
@@ -1011,6 +1052,50 @@ fn arities(shapes: &Shapes, t: &a::Type, at: &std::ops::Range<usize>) -> Result<
         a::Type::Union(variants) => { for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { arities(shapes, t, at)?; } Ok(()) }
         a::Type::Unit | a::Type::Lifetime(_) => Ok(()),
     }
+}
+
+/// The lifetimes an elided one in a call trait's `call` stands for (`Made::Call`): the one
+/// lifetime among the arguments, `self` aside, as a function type elides (`fn(&T) -> &U` is
+/// `for<'a> fn(&'a T) -> &'a U`); where they have none, the one lifetime of what `self` holds
+/// (a closure's captures, the record's own lifetime); otherwise refused.
+fn call_elided(f: &a::Function, named: &[Named]) -> Result<Vec<String>> {
+    let receiver = f.parameters.first().is_some_and(|(name, _)| name == "self");
+    let skip = usize::from(receiver);
+    let mut among: Vec<String> = Vec::new();
+    for out in &named[skip.min(named.len())..] { for (l, _) in &out.lifetimes { if !among.contains(l) { among.push(l.clone()); } } }
+    if among.len() == 1 { return Ok(among); }
+    let closure = f.name.starts_with("Closure#");
+    if among.is_empty() && receiver {
+        let mut held: Vec<String> = Vec::new();
+        for (l, top) in &named[0].lifetimes { if !*top && !held.contains(l) { held.push(l.clone()); } }
+        if held.len() == 1 { return Ok(held); }
+        if held.is_empty() {
+            return Err(refuse(&f.span, if closure { "missing lifetime specifier: this closure's result holds a reference, and it takes none and captures none for it to be borrowed from: return an owned value, or capture the reference it gives".to_string() }
+                else { "missing lifetime specifier: this `call` gives a reference, and its arguments have none and `self` holds none for it to be borrowed from: return an owned value, or take the reference as an argument".to_string() }));
+        }
+    }
+    Err(refuse(&f.span, if closure { "missing lifetime specifier: this closure's result holds a reference, and its parameters have several lifetimes: name the one it is borrowed from on that parameter and on the result".to_string() }
+        else { "missing lifetime specifier: this `call` gives a reference, and does not say which of its arguments' lifetimes, or of what `self` holds, it is borrowed from: name it on that argument and on the result".to_string() }))
+}
+
+/// Whether a function type written as a bound (`WitchyFn1<&T, &U>`) gives a result that names a
+/// lifetime of the call itself: an elided one, taken from the one elided lifetime among its
+/// arguments. A named lifetime is read as the function's own, which may be wider.
+pub(super) fn result_names_call_lifetime(bound: &str) -> bool {
+    let Ok(a::Type::Named(_, arguments)) = crate::parser::parse_type(bound) else { return true };
+    let Some((result, inputs)) = arguments.split_last() else { return false };
+    let mut out = Named::default();
+    let shapes = Shapes::default();
+    let mut walk = Walk { shapes: &shapes, generics: &[], counter: 0, result: true };
+    walk.walk(result, false, &mut out, 0);
+    if !out.lifetimes.iter().any(|(l, _)| l == ELIDED) { return false; }
+    let (mut elided, mut named) = (0, 0);
+    for t in inputs {
+        let mut within = Named::default();
+        walk.walk(t, false, &mut within, 0);
+        for (l, _) in &within.lifetimes { if l == ELIDED { elided += 1 } else { named += 1 } }
+    }
+    elided == 1 && named == 0
 }
 
 /// "missing lifetime specifier", with the signature to write: one lifetime `'a` for every

@@ -5,7 +5,8 @@
 // it where its loop ends (docs/wasm-iteration.md).
 
 // `f(item)` for each item. The function takes the item as the source gives it, a reference
-// or a view too, and gives a value that holds no reference. It does not pause.
+// or a view too, and may give one back: what an item borrows, or what the function holds
+// (`R` carries both). It does not pause.
 pub gen fn map<R: Any, I: Any + Iterator, F: Any + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R:
     for item in source:
         yield f(item)
