@@ -177,6 +177,8 @@ pub(super) struct Types {
     brands: Vec<(Ty, String)>,
     opaque_returns: BTreeMap<u32, (FunctionId, Vec<Ty>)>,
     opaque_traits: BTreeMap<u32, Vec<OpaqueBound>>,
+    /// The name of each function whose result is opaque, for reports (`type_name`).
+    opaque_names: BTreeMap<u32, String>,
     brand_sites: BTreeMap<(u32, usize), Ty>,
     /// How many element layouts, records and sums `made_at` has read.
     validated: [usize; 3],
@@ -816,7 +818,8 @@ impl Types {
         ty
     }
 
-    pub fn declare_opaque_traits(&mut self, declaration: FunctionId, bounds: Vec<OpaqueBound>) {
+    pub fn declare_opaque_traits(&mut self, declaration: FunctionId, function: &str, bounds: Vec<OpaqueBound>) {
+        self.opaque_names.insert(declaration.0, function.split('@').next().unwrap_or(function).to_string());
         self.opaque_traits.insert(declaration.0, bounds);
     }
 
@@ -1896,7 +1899,9 @@ impl Types {
         }
     }
     pub fn array(&mut self,element:Ty,n:u64)->Result<Ty> {
-        if n==0 || n>256 { return Err(error("fixed array length must be 1..256")); } self.copy_storage(element)?;
+        if n==0 || n>256 { return Err(error("fixed array length must be 1..256")); }
+        if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: an array's elements move with it and are copied in and out of it; hold each in a `let`, a field of a `!Move` record or a `Box`", self.type_name(element).unwrap_or_default()))); }
+        self.copy_storage(element)?;
         let kind=Kind::Array(element,n as u32);
         if let Some(id)=self.aggregates.iter().position(|a| a.kind==kind) { return Ok(Ty::Aggregate(id as u32)); }
         let fields=(0..n).map(|i| Field { name:i.to_string(),ty:element }).collect();
@@ -1950,6 +1955,12 @@ impl Types {
         self.sums.push(Sum { arms: vec![], names: variants.iter().map(|(n,_)|n.clone()).collect(), origin: Some((id,args.to_vec())), concrete,
             properties: Properties{copy:false,implicit_discard:false}, anonymous: false, building: true, recursive: false }); self.walked_grow();
         let arms=variants.iter().map(|(_,t)| self.materialize(t,args)).collect::<Result<Vec<_>>>()?;
+        // A variant's payload is moved in when the value is made and out when it is matched by
+        // value, and the sum itself is moved as a whole: a `!Move` value is never one.
+        if let Some(arm)=arms.iter().find(|t| self.immovable_type(**t)) {
+            let shown=self.sum_definitions[id].name.split('@').next().unwrap_or_default().to_string();
+            return Err(error(format!("`{}` is `!Move`, and `{shown}` holds one in a variant: a sum's value is moved as a whole, and its payload in and out of it, where a `!Move` value is made in its place and never moved (OWNERSHIP-DESIGN §8); hold it behind a `Box` or a reference", self.type_name(*arm).unwrap_or_default())));
+        }
         let recursive=self.sums[found].recursive;
         // Naming itself is fine behind an allocation, whose handle has a fixed size; held directly, the value would have none.
         if recursive && arms.iter().any(|t| self.holds_inline(*t,ty,0)) { return Err(error(ITSELF)); }
@@ -1972,9 +1983,10 @@ impl Types {
                 let a=&self.aggregates[i];
                 let properties=match (&a.kind,&a.origin) {
                     (Kind::Array(element,_),_)=>self.properties(*element),
-                    (Kind::Record(_),origin)=>{
+                    // A `!Move` record is never copied, whatever its fields are (as `record` made it).
+                    (Kind::Record(name),origin)=>{
                         let p=self.combine(a.fields.iter().map(|f|f.ty));
-                        if origin.as_ref().is_some_and(|(id,_)| self.definitions[*id].unique) { Properties{copy:false,..p} } else { p }
+                        if origin.as_ref().is_some_and(|(id,_)| self.definitions[*id].unique) || self.immovable.contains(name) { Properties{copy:false,..p} } else { p }
                     }
                 };
                 if self.aggregates[i].fields.is_empty() { continue; }
@@ -2191,10 +2203,14 @@ impl Types {
     /// Whether the type is the standard library's `GhostToken` or `GhostCell` (`Definition`).
     pub fn unique(&self,t:Ty)->bool { self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id,_)| self.definitions[*id].unique) }
     /// Whether values of the type are made in their final place and never moved: a record that
-    /// says `impl !Move` (OWNERSHIP-DESIGN §8, case 3).
+    /// says `impl !Move` (OWNERSHIP-DESIGN §8, case 3), a `?Move` type parameter, or a sum that
+    /// holds one. A record holding one must say `impl !Move` itself, and a sum, array, tuple or
+    /// anonymous record holding one is refused where its type is made (`declared_sum`,
+    /// `intern_sum`, `array`, `anonymous`).
     pub fn immovable_type(&self,t:Ty)->bool {
         match t {
             Ty::Aggregate(i) => !self.immovable.is_empty() && matches!(&self.aggregates[i as usize].kind, Kind::Record(name) if self.immovable.contains(name)),
+            Ty::Sum(i) => self.any_immovable() && self.sums[i as usize].arms.iter().any(|arm| self.immovable_type(*arm)),
             Ty::Param{owner,index} => !self.unmoved_params.is_empty() && self.unmoved_params.contains(&(owner.0,index)),
             _ => false,
         }
@@ -2269,7 +2285,13 @@ impl Types {
                 let Kind::Record(name)=&a.kind else{unreachable!()};
                 Self::name_append(out,name)?;Self::name_append(out,"(")?;Self::name_append(out,&origin)?;Self::name_append(out,")")?;
             }else if let Some((owner, arguments)) = self.opaque_returns.get(&i) {
-                Self::name_append(out, &format!("opaque result of function #{}", owner.0))?;
+                // `impl Read returned by view`: the bounds it was declared with, and its function.
+                let bounds: Vec<&str> = self.opaque_traits.get(&owner.0).map(|bounds| bounds.iter().map(|bound| bound.name.as_str()).collect()).unwrap_or_default();
+                let shown = if bounds.is_empty() { "the opaque result".to_string() } else { format!("impl {}", bounds.join(" + ")) };
+                match self.opaque_names.get(&owner.0) {
+                    Some(function) => Self::name_append(out, &format!("{shown} returned by {function}"))?,
+                    None => Self::name_append(out, &shown)?,
+                }
                 if !arguments.is_empty() {
                     Self::name_append(out, "<")?;
                     for (index, argument) in arguments.iter().enumerate() {

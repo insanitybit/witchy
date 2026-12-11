@@ -1,0 +1,48 @@
+// Accepted: a `Shared` bound by `let Ok(sh) = ... else` is written with text that lives as
+// long as it does (the control for `variance-shared-let-else`).
+import console
+import vec
+import option
+import ghost
+import shared
+import arena
+import string
+import span
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+type Slot<'a> derive(Discard):
+    r: &'a str
+
+type Setter<'a>:
+    v: &'a str
+
+impl<'a> fn(&mut Slot<'a>) -> U64 for Setter<'a>:
+    fn call(self: &Setter<'a>, x: &mut Slot<'a>) -> U64:
+        (*x).r = (*self).v
+        return 0
+
+fn first(slot: &mut Slot) -> U64:
+    let b = (*slot).r.as_bytes()
+    return U8.to_u64(b[0])
+
+fn shows(console: &Console<Write>, s: &Shared<Slot>):
+    let Ok(n) = s.update(fn(x: &mut Slot) -> U64: first(x)) else Err(e):
+        unreachable
+    console.print_int(n)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let base = "base-base-base-base"
+    let Ok(local) = text_of(&allocator, "local-text") else Err(code):
+        return
+    let Ok(sh) = Shared.new(&allocator, Slot(base)) else Err(e):
+        unreachable
+    let _ = sh.update(Setter(local.deref()))
+    shows(&console, &sh)
+    let _ = sh.into_inner()
+    local.discard()

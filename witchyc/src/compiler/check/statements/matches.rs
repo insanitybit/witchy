@@ -236,6 +236,11 @@ impl Checker<'_> {
             // match: what any holder lends, from this block or one around it, is used
             // there only if the arm itself names the holder.
             let leaves = leaves_function(body);
+            // An arm that goes on ends such a name only for its own body: the name's last use is
+            // this match, and it is released once where the match ends, whichever arm ran. Its
+            // holder is put back after the arm, so the arms' loan changes, added together, do
+            // not release it here and again there (generated differential testing, 2026-12-11).
+            let restore: Vec<(u32, Held)> = if leaves { Vec::new() } else { unread.iter().filter_map(|local| self.holds.get(local).map(|held| (*local, held.clone()))).collect() };
             if leaves { unread.extend(self.unread_holders(body)); }
             for local in unread { self.drop_holder(local); }
             if leaves { self.adopt_read_holders(body); }
@@ -246,6 +251,11 @@ impl Checker<'_> {
             self.try_exit = outer_try;
             let (arm, arm_returns) = checked?;
             self.restore_jumped(jumped_mark, arm_returns);
+            for (local, held) in restore {
+                if self.holds.contains_key(&local) { continue; }
+                self.lend_again(&held.loans);
+                self.holds.insert(local, held);
+            }
             cleanups.push(if arm_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) });
             let change = self.loan_change(&loans);
             // An arm that leaves the function shapes nothing after the match: its loans

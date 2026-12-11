@@ -669,7 +669,7 @@ fn check_bodies(
                 let arguments = sig.generics.iter().enumerate().map(|(index, _)| Ty::Param {
                     owner: sig.definition, index: index as u32,
                 }).collect();
-                checker.layouts.declare_opaque_traits(sig.definition, public_bounds);
+                checker.layouts.declare_opaque_traits(sig.definition, &f.name, public_bounds);
                 let opaque = checker.layouts.opaque_return(sig.definition, arguments, hidden);
                 wrap_opaque_returns(&mut body, opaque);
                 resolved_opaque = Some(opaque);

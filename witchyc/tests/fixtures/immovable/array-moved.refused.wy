@@ -1,0 +1,21 @@
+// An array of `!Move` values would move them all when it moves: no array holds one
+// (review of the integration, `m06`).
+import console
+import vec
+import option
+import ghost
+import arena
+
+type Node:
+    home: U64
+    mark: U64
+impl !Move for Node
+
+fn pin(n: &mut Node):
+    (*n).home = memory.address(n)
+
+fn main(console: Console<Write>):
+    let mut arr: [Node; 2] = [Node(0, 1), Node(0, 2)]
+    pin(&mut arr[0])
+    let b = arr
+    console.print_int(b[0].mark)

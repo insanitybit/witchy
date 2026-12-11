@@ -1,0 +1,17 @@
+// An array of `!Move` values in an `Option` (review of the integration, `m16`).
+import console
+import vec
+import option
+import ghost
+import arena
+
+type Node:
+    home: U64
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let mut o: Option<[Node; 1]> = None
+    let arr: [Node; 1] = [Node(0, 1)]
+    o = Some(arr)
+    console.print_int(1)

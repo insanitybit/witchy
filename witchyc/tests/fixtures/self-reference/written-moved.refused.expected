@@ -1,0 +1,1 @@
+the field `slot` of `R` names `'self.text` where a value may be written through it (an invariant position: inside a `Shared`, `GhostCell`, `Arena`, `Cell` or behind `&mut`): a value written there could borrow anything, and the record would hold it as `text`'s; such a field names `'self.text` only where it is read (`&'self.text T`, `Vec<&'self.text T>`)

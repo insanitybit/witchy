@@ -7875,3 +7875,75 @@ Left as measured: the library's own growth (the scheduler's `Waiter`, disposed i
 and its new functions) is code the checker reads in every program that imports it, and the
 remaining cost is spread over the ownership checks themselves, none of them above a fraction
 of a percent in a profile.
+
+## `!Move` inside sums and arrays; `'self` fields at invariant positions; holders bound by patterns (review of the integration, 2026-12-11)
+
+**A `!Move` value is never a sum's payload or an array's element.** `immovable_type`
+recognised a `!Move` record and a `?Move` type parameter, and the refusals of moving, copying
+and storing one asked only that. A declared sum holding one (`type S: A(Waiter)`) and an array
+of them (`[Node; 2]`) moved freely: the scheduler followed a linked `Waiter` into a dead frame
+(`m19`, `m26`), and a pinned node's address changed (`m06`, `m13`, `m14`, `m16`, `m22` to
+`m25`). A declared sum now refuses a variant whose payload is `!Move` where its type is made,
+as a built-in sum (`Result`, `Option`), a tuple and an anonymous record already did, and as a
+record that does not say `impl !Move` does; an array refuses a `!Move` element. A sum's value
+moves as a whole, its payload moves in when it is made and out when it is matched by value,
+and an array's elements are copied in and out, so neither can hold a value made in its place.
+`immovable_type` reads a sum's arms too, so a generic sum at a `?Move` parameter is caught where
+it is matched or moved.
+- **Rejected:** `impl !Move for` a sum. It would need a sum made in its place (a variant
+  constructor built in the caller's place, as `return Node(...)` is), matching by reference
+  only, and a disposal that takes the payload apart in place; nothing in the library needs it.
+  A `Box<Waiter>` in a variant is the way to hold one.
+- **Found on the way:** after the library's recursive types settled their properties to a
+  fixed point (`settle_properties`), every record's properties were read again from its fields,
+  which forgot `impl !Move`: a `!Move` record of numbers became copied, and `let b = n` moved it
+  in any program that imports `vec`, `ghost` or `arena`. The fixed point keeps a `!Move` record
+  uncopied (`immovable/moved-with-library.refused.wy`). One correct program is refused by this:
+  `let n = if c: Node(0, 1) else: Node(0, 2)` (`m04`) moves the `if`'s value into `n`
+  (`immovable/if-value.refused.wy`); a function that returns `Node(...)` is the way.
+- Witnesses: `immovable/in-sum`, `waiter-in-sum`, `array-moved`, `array-in-option`,
+  `moved-with-library`, `if-value` (all `.refused.wy`).
+
+**A `'self.field` lifetime is never at an invariant position.** `type R: text: String; slot:
+Shared<Slot<'self.text>>` let `rr.slot.update(Setter(local.deref()))` store a reference to a
+short-lived local where the field claims `'self.text` (`v05`, `v07`, `v09` to `v11`, `v38`,
+`v41`, `v42`). A `'self` record's dependents carry no loans of the caller's (they are "the
+record's own"), so nothing joined the written loan to the record. Read by variance (the
+previous entries), a dependent field whose type places `'self.F` at an invariant position
+(inside a `Shared`, `GhostCell`, `Arena`, `Cell`, a program's record holding one, or behind
+`&mut`) is refused where the type is read (`lifetimes::read_types`).
+- **Rejected for now:** the exact rule, that a value written there must borrow only `F`'s heap
+  contents. It needs the write to know which record's `F` the place belongs to; no fixture or
+  library type wants a `'self` field that is written through `&`. Two correct probes are
+  refused by the simple rule (`v03`, `v04`: they write `'static` text there).
+- Witnesses: `self-reference/written-shared`, `written-arena`, `written-moved`,
+  `written-nested` (all `.refused.wy`).
+
+**A holder bound by a refutable pattern is a holder.** A `GhostCell` or `Shared` bound by
+`let Ok(c) = ... else`, `if let` or a `match` arm, holding only `'static` data there, had no
+entry in the loan flow's holders: the binder was given one only when the matched value
+borrowed something. A value written into it through `&` (`update`, `borrow_mut`) found no
+holder to join (`write_readers`, `join_held`), so the local it borrowed could be discarded
+while the cell was read (`v12`, `v15` to `v19`, `v27`, `v28`, `v30bc`, `v35`; pre-existing since
+the first interior-container stage). A pattern's binder whose type may carry a loan is a holder
+from the start, empty if it borrows nothing, as a `let`'s is.
+- Witnesses: `references/variance-shared-let-else`, `variance-shared-if-let`,
+  `variance-shared-match-arm`, `variance-ghost-let-else` (all `.refused.wy`); the accepted
+  control `references/variance-shared-let-else-written.wy`.
+
+**A name last used in a `match` is released once.** An arm that does not read a name whose
+last use is the match ended its loan for the arm's body (`drop_holder`, so a `?`'s failure arm
+does not keep a `using` value lent). The arms' loan changes are added together, and the holders
+after the match are the last continuing arm's: where an earlier arm dropped the name and a later
+one read it, the drop counted once in the changes and the match's end released it again, so a
+value counted free while another name still borrowed it (`v.close()` accepted with `r0` live,
+then `*r0` read the freed cell; found by generated differential testing against the Lean model,
+seeds 6226, 16208, 18447). An arm that goes on now puts such a holder back once its body is
+checked, before its loan change is read: the name is released exactly once, where the match
+ends. An arm that leaves the function is unchanged. Witness
+`borrow-order/match-arm-release.refused.wy`; control `borrow-order/match-arm-release.wy`.
+
+**Reports name an opaque result by its bounds and function** (`impl Read returned by view`,
+not `opaque result of function #248`; `traits/opaque-not-static.refused.wy`).
+- **Left as found:** an opaque result never satisfies `'static`, even where its hidden value
+  and its captured lifetimes borrow nothing (`o32`, `o33` are refused rightly, as they borrow).
