@@ -579,10 +579,87 @@ U64) -> &'r Slot1<&'b U64>` returning `x`, decisions.md 2026-12-11); the model r
 Rust does. The compiler's callers hold `x`'s loans, and no caller was found that the compiler
 accepts and that reads freed memory.
 
+### Generated programs
+
+`tools/gen-loans.py` writes small programs from a seed, the same program for a seed on every
+machine, and compares them as `core-compare.py` does:
+
+```
+tools/gen-loans.py print SEED
+tools/gen-loans.py run --seeds 0:20000 --allow borrowck/compare-gen-allowlist.txt \
+    [--minimise --save DIR [--execute --host WASMTIME_HOST]]
+```
+
+A program stays inside what `emit-core` writes: numbers, `Pair` (two numbers), `Ref1<'a>` (a
+reference and a number), `Two<'a, 'b>`, the sums `Opt<'a>` and `Res<'a>` of a reference or a
+number, `&`/`&mut` borrows of locals and fields and reborrows through references, field reads
+and writes through a reference, assignment of numbers and of `let mut` references (in the
+block that declares them and in inner blocks), `if`, `match` and `while` with `break` and
+`continue`, a `Vec<U64>` pushed, read by `cell`, `cell_mut` and `len`, and closed. `main` calls
+two to five helpers whose signatures have lifetime parameters at shared and invariant
+positions and outlives bounds (`pick<'a, 'b: 'a>`, `put<'a>(s: &mut Ref1<'a>, y: &'a U64)`,
+`-> &'r mut Ref1<'a>`, ...); one helper's body is written by the same statement generator and
+returns a reference (with early `return`s). The generator follows the loans it makes (a
+conflicting access makes a reference dead; a block's end makes what borrows its locals dead)
+and writes a program it expects both checkers to accept. For three seeds in four it then makes
+one change near the boundary: a dead reference used, a conflicting access put before a use, a
+lifetime swapped or a bound dropped in a helper's signature (or its body made to return a
+local's address), a write through a `&mut` while a reference taken through it is still to be
+used, a block's local borrowed into a reference that outlives the block, a `Vec` closed
+before a read of its element, or two neighbouring statements swapped.
+
+For every disagreement `--minimise` deletes lines, then whole compound statements, while the
+function keeps its category and its reason (names and line numbers aside) and every other
+function stays inside the model (and, where the compiler accepts, accepted, so the program
+still builds); `--save` writes the program and its minimised form. `--execute` builds each
+compiler-accepts-model-refuses case for Wasm and native and runs it, keeping the outputs:
+with a `Vec` closed under a reference, a read of the freed cell shows as a value another
+`Vec` wrote there.
+
+`compare-gen-allowlist.txt` names classes, not programs: `CATEGORY /REGEX/ # why`, the regex
+matched against the model's reason where the compiler accepts and against the compiler's
+message where it refuses. A compiler hole, which no class may cover, is listed seed by seed
+(`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
+happens among the seeds run fails the run.
+
+On seeds 0 to 19999 (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
+inside the model (6 are outside: a reference to a reference). 76853 agree-accept and 12390
+agree-refuse; for `main` alone 8809 agree-accept and 10378 agree-refuse, so the programs sit
+near the boundary. The 823 disagreements fall into these classes:
+
+- **Model stricter (310):** a value passed to a `&mut` place at an invariant lifetime
+  (`put(&mut s, &x)`) carries a loan the place does not hold yet; the compiler joins it into
+  the place, as Rust does, and the model wants it there already. The class the fixtures'
+  `invariant-arguments-joined.wy` shows.
+- **Compiler stricter (510)**, each read on minimised programs: a holder's loan lasts to the end
+  of the last statement of its own block that names it, so a use inside an `if`, `match` or
+  `while` body, or in the right side of `n = *r + n`, keeps it for that whole statement (476);
+  assigning a reference field of a record local (`s.r = &b`) is checked as a write into what
+  the record borrows, refused when a record of several lifetimes borrows the same value (25);
+  a reference assigned in an inner block a reference to that block's local is refused at the
+  block's end though never used again (7); one assigned in a `match` arm keeps its loan after
+  its last use (2, with the message of a call's arguments).
+- **Compiler hole (3):** a holder last used in a `match`, read in a later arm and not in an
+  earlier one, is released twice: `drop_holder` releases it in the earlier arm
+  (`statements/matches.rs`, a name last used in the match that the arm does not read), the
+  arms' loan changes are added up, and the last arm's holds, which still have the holder,
+  release it again where the `match` ends. A shared count falls to zero while another holder
+  still borrows the value. Built and run, the minimised programs print a value written while
+  it was borrowed; `Vec`-based, a read of a closed `Vec`'s cell prints what another `Vec` put
+  there (on Wasm and native). Listed seed by seed in the allowlist until it is fixed.
+- **Emitter mistranslations (fixed):** a reference argument that the compiler checks after the
+  others (`items.push_mut(allocator, items.len())`, wasm-borrow-order.md) was lent first in
+  the core; and a place read for its value (`f(s.r, &mut s)`) was read after the arguments
+  that follow it. Both are written in the compiler's order now, pinned by
+  `tests/fixtures/borrow-order/reads-core.wy`.
+
+The run takes about 4 minutes on ten cores, minimising included.
+
 ### In CI
 
 `t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
-`check-proof.sh`, and compares every fixture with the allowlist; `t/test` with no suite runs
+`check-proof.sh`, compares every fixture with the allowlist, and runs `gen-loans.py` on seeds
+0 to 1999 with `compare-gen-allowlist.txt` (about 15 s); `t/test` with no suite runs
 it after the Rust suite when Lean is installed and says it skipped it otherwise. Lean
 4.36.0 comes from `WITCHY_LEAN_BIN` or from `witchyc/.tools/lean-4.36.0-PLATFORM/bin`, which
 `t/bootstrap --proofs` fills (`scripts/bootstrap-lean.sh`, checksums pinned). `t/test`

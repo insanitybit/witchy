@@ -24,7 +24,8 @@ if [ -z "$borrowck_lean" ]; then
 fi
 borrowck_tests() {
     # The model's own tests and proof, then the compiler's verdicts against the model's on
-    # every fixture (witchyc/tools/core-compare.py).
+    # every fixture (witchyc/tools/core-compare.py) and on the generated programs of 2000
+    # fixed seeds (witchyc/tools/gen-loans.py).
     t/compiler-cargo build --bin witchyc &&
     (
         export PATH="$borrowck_lean:$PATH"
@@ -34,7 +35,12 @@ borrowck_tests() {
     mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
         witchyc/tools/core-compare.py --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
         --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck \
-        --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures
+        --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures &&
+    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+        witchyc/tools/gen-loans.py run --seeds 0:2000 --quiet \
+        --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
+        --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck \
+        --allow witchyc/borrowck/compare-gen-allowlist.txt
 }
 
 proof_tools="$(pwd -P)/target/test-proofs"

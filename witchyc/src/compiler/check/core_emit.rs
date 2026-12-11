@@ -1187,7 +1187,15 @@ impl<'e, 'p> Body<'e, 'p> {
         let mut targs: Vec<Option<Ty>> = vec![None; sig.generics.len()];
         let mut ops = Vec::new();
         let mut vals: Vec<(Val, Ty)> = Vec::new();
+        // Each argument's core statements, and whether it is a reference to a place that is there
+        // whatever the other arguments do (`still`, calls/named.rs): the compiler checks those
+        // after the others when every reference argument is one (`items.push_mut(allocator,
+        // items.len())`, wasm-borrow-order.md), and so they are written after them below.
+        let base = self.pending.len();
+        let mut segments: Vec<(Vec<String>, bool)> = Vec::new();
         if let Some(rv) = receiver {
+            let start = self.pending.len();
+            let still = matches!(rv, Val::Place(..));
             let rt = self.val_ty(&rv);
             let pt = sig.params[0];
             // The receiver as the method takes it: as it is, borrowed, or read through.
@@ -1228,9 +1236,25 @@ impl<'e, 'p> Body<'e, 'p> {
             };
             if !sig.generics.is_empty() { self.e.layouts.unify(pt, adjusted.1, owner, &mut targs).map_err(|e| Out { reason: "generic callee", detail: e.message.to_string() })?; }
             vals.push(adjusted);
+            segments.push((self.pending[start..].to_vec(), still));
         }
         let skip = vals.len();
         for (i, arg) in args.iter().enumerate() {
+            let start = self.pending.len();
+            fn place(e: &a::Expr) -> bool {
+                match &e.kind {
+                    a::Expression::Name(_) => true,
+                    a::Expression::Unary("*", v) => matches!(&v.kind, a::Expression::Name(_)),
+                    a::Expression::Field(v, _) => place(v),
+                    a::Expression::Index(v, at) => place(v) && matches!(&at.kind, a::Expression::Name(_) | a::Expression::Integer(_)),
+                    _ => false,
+                }
+            }
+            let still = match &arg.kind {
+                a::Expression::Name(n) => self.lookup(n).is_some(),
+                a::Expression::Unary("&" | "&mut", target) => place(target) && !matches!(&target.kind, a::Expression::Name(n) if self.lookup(n).is_none()),
+                _ => false,
+            };
             let pt = sig.params[skip + i];
             let want = if sig.generics.is_empty() { Some(pt) } else if targs.iter().all(Option::is_some) {
                 let full: Vec<Ty> = targs.iter().map(|t| t.unwrap()).collect();
@@ -1238,8 +1262,18 @@ impl<'e, 'p> Body<'e, 'p> {
             } else if self.e.layouts.concrete(pt) { Some(pt) } else { None };
             let v = self.expr(arg, want)?;
             let t = self.val_ty(&v);
+            // A place read for its value (`s.r`, `*r`, `p.a`) is read where it is written, before
+            // the arguments after it lend what it is read from (`f(s.r, &mut s)`).
+            let v = match v {
+                Val::Place(p, t) if !still && self.e.layouts.properties(t).copy && !matches!(t, Ty::Borrow { mutable: true, .. }) => {
+                    let s = format!("(copy {})", self.place_text(&p));
+                    self.temp(s, t)?
+                }
+                v => v,
+            };
             if !sig.generics.is_empty() { self.e.layouts.unify(pt, t, owner, &mut targs).map_err(|e| Out { reason: "generic callee", detail: e.message.to_string() })?; }
             vals.push((v, t));
+            segments.push((self.pending[start..].to_vec(), still));
         }
         if !sig.generics.is_empty() && let Some(x) = expected && targs.iter().any(Option::is_none) {
             let _ = self.e.layouts.unify(sig.result, x, owner, &mut targs);
@@ -1247,6 +1281,26 @@ impl<'e, 'p> Body<'e, 'p> {
         if targs.iter().any(Option::is_none) { return out("generic callee", format!("{key}: type arguments not settled")); }
         let targs: Vec<Ty> = targs.into_iter().map(Option::unwrap).collect();
         let sub = |e: &mut Emitter, t: Ty| -> R<Ty> { if targs.is_empty() { Ok(t) } else { e.layouts.substitute(t, owner, &targs).map_err(|x| Out { reason: "generic callee", detail: x.message.to_string() }) } };
+        // The compiler's order (calls/named.rs, `reordered`): not in a function proved by a memory
+        // or record model, and only when every argument is such a reference or holds none.
+        let contracted = !self.f.requires.is_empty() || !self.f.ensures.is_empty();
+        let mut reordered = !contracted;
+        for (i, (_, still)) in segments.iter().enumerate() {
+            let pt = sub(self.e, sig.params[i])?;
+            let late = *still && matches!(pt, Ty::Borrow { .. });
+            if !late && (matches!(pt, Ty::Borrow { .. }) || self.e.layouts.lends(pt)) { reordered = false; }
+        }
+        if reordered && segments.iter().map(|(lines, _)| lines.len()).sum::<usize>() == self.pending.len() - base {
+            let pt_late = |e: &mut Emitter, i: usize, still: bool| -> R<bool> { Ok(still && matches!(sub(e, sig.params[i])?, Ty::Borrow { .. })) };
+            let mut early = Vec::new();
+            let mut late = Vec::new();
+            for (i, (lines, still)) in segments.into_iter().enumerate() {
+                if pt_late(self.e, i, still)? { late.extend(lines); } else { early.extend(lines); }
+            }
+            self.pending.truncate(base);
+            self.pending.extend(early);
+            self.pending.extend(late);
+        }
         for (i, (v, t)) in vals.into_iter().enumerate() {
             let pt = sub(self.e, sig.params[i])?;
             let v = if pt != t && !matches!(v, Val::Const(_)) {
