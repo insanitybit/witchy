@@ -1020,4 +1020,8 @@ memory operations, bounds that tie lifetimes) is left out with a reason; on the 
 about 44% of the program's own functions are inside. Where they differ, the model is the
 stricter on joined `&mut` arguments and on reborrows through a shared reference written
 through `&mut`, and the compiler on the five rules its allowlisted fixtures pin
-(`borrowck/README.md`, "Comparing with the compiler").
+(`borrowck/README.md`, "Comparing with the compiler"). The same comparison runs on programs
+`tools/gen-loans.py` generates from fixed seeds (2000 in `t/test borrowck`); on 20000 of them it
+found one hole in the compiler, not yet fixed: a name last used in a `match`, read in a later
+arm and not in an earlier one, gives back its loan twice, so what another name still borrows
+can be changed or closed (`borrowck/README.md`, "Generated programs").

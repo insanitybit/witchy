@@ -7947,3 +7947,46 @@ ends. An arm that leaves the function is unchanged. Witness
 not `opaque result of function #248`; `traits/opaque-not-static.refused.wy`).
 - **Left as found:** an opaque result never satisfies `'static`, even where its hidden value
   and its captured lifetimes borrow nothing (`o32`, `o33` are refused rightly, as they borrow).
+
+## Generated programs compared with the reference model (2026-12-11)
+
+OWNERSHIP-DESIGN §9 asks that CI run both checkers on generated programs as well as fixtures.
+
+- **Decision:** `tools/gen-loans.py` writes one program per seed (Python's `random.Random(seed)`,
+  so a seed names the same program everywhere) inside what `emit-core` writes: numbers, records
+  and sums of numbers and references, borrows and reborrows, field reads and writes, `if`,
+  `match`, `while` with `break`/`continue`, helpers with lifetime parameters at shared and
+  invariant positions and outlives bounds, returned references, and a `Vec<U64>` read by `cell`
+  and closed. It follows its own loans to write a program both checkers should accept, then for
+  three seeds in four makes one change at the boundary (a use after a conflicting access, a
+  lifetime swapped or a bound dropped, a write under a reborrow, a block's local kept past the
+  block, a `Vec` closed under a reference, two statements swapped). `main` is accepted by both
+  on 44% of seeds and refused by both on 52%.
+- **Decision:** its allowlist (`borrowck/compare-gen-allowlist.txt`) names classes by the text of
+  the refusal, not programs, since seeds are many and minimised programs of one class differ.
+  A class may cover the model being stricter or the compiler being stricter, each read on
+  minimised programs; a compiler hole is never a class, only a list of seeds, and a listed seed
+  in the range run that no longer disagrees fails the run. `t/test borrowck` runs seeds 0 to
+  1999 (about 15 s).
+- **Decision:** disagreements are minimised by deleting lines and compound statements while the
+  function keeps its category and its reason with names taken out, and while the rest of the
+  program stays inside the model (and accepted, where the compiler accepts, so that it builds).
+  `--execute` builds and runs those on Wasm and native.
+- **Findings (seeds 0 to 19999):** 90066 of 90072 functions inside the model; 823 disagreements.
+  310 are the model's stricter invariant rule (a value written through `&mut` carries a loan the
+  place does not hold yet). 510 are the compiler being stricter: statement-granular last use
+  (476), a field write into a record local read as a write into what it borrows (25), a
+  reference assigned in an inner block held past the block (7) or past a `match` arm (2). Three
+  are a compiler hole, below. Two emitter mistranslations were found and fixed: a reference
+  argument the compiler checks after the others (wasm-borrow-order.md) was lent first, and a
+  place read for its value was read after the arguments that follow it
+  (`borrow-order/reads-core.wy`).
+- **Left as found (a hole, reported):** in `statements/matches.rs` a name last used in a `match`
+  that an arm does not read is dropped in that arm (its loans released), the arms' loan changes
+  are added, and the holds after the `match` are the last arm's. When a later arm reads the name
+  it is still held there and released again where the `match` ends, so a shared count reaches
+  zero while another holder borrows the value: `let r0 = v.cell(0)`, `let r1 = v.cell(0)`, a
+  `match` whose first arm does not read `r1` and whose second does, then `v.close()` and `*r0`
+  is accepted and reads freed memory (prints what a new `Vec` wrote there, Wasm and native).
+  Seeds 6226, 16208 and 18447 show it and are listed in the allowlist until it is fixed; none
+  is among the CI seeds.
