@@ -1,5 +1,5 @@
-// Refused: a closure that names a value of a `Borrowed` type parameter is checked as the
-// function is: the value is a type argument only for a parameter declared `Borrowed`, and
+// Refused: a closure that moves a value of a type parameter it captured is work to run once,
+// and
 // the closure, which holds it, is one too.
 import console
 import vec
@@ -25,13 +25,13 @@ fn apply<U>(x: U) -> U:
 fn call_it<F: Any + fn(U64) -> U64>(f: &F) -> U64:
     return f.call(1)
 
-fn held<T: Borrowed>(x: T) -> U64:
+fn held<T>(x: T) -> U64:
     let f = fn(n: U64) -> U64:
         let y = x
         return n
     return call_it(&f)
 
-fn outer<T: Borrowed>(x: T) -> U64:
+fn outer<T>(x: T) -> U64:
     let f = fn(n: U64) -> U64:
         let y = apply(x)
         return n

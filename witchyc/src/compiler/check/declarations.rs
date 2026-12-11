@@ -19,6 +19,7 @@ pub(super) fn declarations(
     }
     let mut layouts = Types::new(program)?;
     let shapes = super::lifetimes::Shapes::of(program)?;
+    layouts.positional = shapes.positional();
     // A brand that holds no authority would be a capability in name only.
     for name in &program.capabilities {
         let ty = layouts.named_record(name).ok_or_else(|| error("capability type missing"))?;
@@ -128,10 +129,20 @@ pub(super) fn declarations(
         for (i,any) in f.any.iter().enumerate(){if *any{layouts.declare_any(definition,i as u32);}}
         for (i,bounds) in f.bounds.iter().enumerate(){
             // A function value taken by value (`f: fn(U64) -> U64`) may be a closure that
-            // captured a reference: its type is a `Borrowed` parameter no source names. Work to
-            // run once holds none.
+            // captured a reference, held as a view; so is a generic associated type's value,
+            // which may borrow what gave it. Work to run once holds none.
             let function=f.generics[i].starts_with("#F")&&!f.any[i]&&!bounds.iter().any(|b|crate::compiler::methods::once_bound(b));
-            if super::borrowed_bound(bounds)||function{layouts.declare_borrowed(definition,i as u32);}
+            if bounds.iter().any(|b|b==super::LENT)||function{layouts.declare_borrowed(definition,i as u32);}
+            if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
+            // The result of a function type it is bounded by (`R` of `F: fn(T) -> R`).
+            for bound in bounds.iter().filter(|b|crate::compiler::methods::call_bound(b)||crate::compiler::methods::once_bound(b)) {
+                if let Some(inner)=bound.split_once('<').and_then(|(_,rest)|rest.strip_suffix('>')) {
+                    let (mut depth,mut last)=(0,0);
+                    for (k,c) in inner.char_indices() { match c { '<'|'('|'[' => depth+=1, '>'|')'|']' => depth-=1, ',' if depth==0 => last=k+1, _ => {} } }
+                    let result=inner[last..].trim();
+                    if let Some(j)=f.generics.iter().position(|g|g==result) { layouts.declare_result(definition,j as u32); }
+                }
+            }
         }
         let result = layouts.ty_in(&f.result,definition,&f.generics)?;
         let params = if f.name == "main" {
@@ -291,6 +302,6 @@ pub(super) fn declarations(
     }
     *at = None;
     layouts.validate_reference_storage()?;
-    super::lifetimes::conforms(program, &signatures)?;
+    super::lifetimes::conforms(program, &signatures, &shapes)?;
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

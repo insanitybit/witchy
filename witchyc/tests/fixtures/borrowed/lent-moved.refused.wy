@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn same<T: Borrowed>(x: T) -> T:
+fn same<T>(x: T) -> T:
     return x
 
 fn eat(v: Vec<U64>):

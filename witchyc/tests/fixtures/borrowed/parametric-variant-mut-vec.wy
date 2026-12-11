@@ -38,7 +38,7 @@ fn filled2(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn pick<T: Borrowed>(t: T, x: &mut Vec<U64>) -> Result<T, U64>:
+fn pick<T>(t: T, x: &mut Vec<U64>) -> Result<T, U64>:
     let l = x.len()
     return Ok(t)
 

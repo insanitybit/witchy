@@ -1,0 +1,9 @@
+// `Borrowed` is no longer a name the language reads in a bound: a type may take it.
+import console
+import vec
+
+type Borrowed:
+    x: U64
+
+fn main(console: Console<Write>):
+    console.print_int(Borrowed(3).x)

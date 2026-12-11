@@ -1,8 +1,0 @@
-// Refused: a reference is a type argument only of a `Borrowed` parameter, written or inferred.
-fn same<T: Any>(value: T) -> T:
-    return value
-
-fn main(console: Console<Write>):
-    let n = 4
-    let r = same<&U64>(&n)
-    console.print_int(*r)

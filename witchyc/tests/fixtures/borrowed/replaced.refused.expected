@@ -1,1 +1,1 @@
-through a `&mut` to a value that holds a reference, only its fields that hold none are changed
+lifetime may not live long enough (an invariant position)

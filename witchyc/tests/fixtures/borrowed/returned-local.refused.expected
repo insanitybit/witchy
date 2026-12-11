@@ -1,1 +1,1 @@
-a returned reference must borrow from a reference parameter or a reference carried by a value parameter
+lifetime may not live long enough: this implementation of `make` gives a result that may borrow `v` itself, which the trait's signature does not name, so a generic caller has it free again when the call returns

@@ -6,7 +6,7 @@ type Mapped<R, I, F>:
     source: I
     f: F
 
-impl<R: Any, I: Any + Borrowed + Iterator, F: Borrowed + fn(I.Item) -> R nosuspend> Iterator for Mapped<R, I, F>:
+impl<R: Any, I: Any + Iterator, F: fn(I.Item) -> R nosuspend> Iterator for Mapped<R, I, F>:
     type Item = R
     fn next(self: &mut Mapped<R, I, F>) -> Option<R>:
         match self.source.next():

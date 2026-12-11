@@ -1,4 +1,4 @@
-// A sum that holds a reference is a type argument for a `Borrowed` type parameter: an
+// A sum that holds a reference is a type argument for a type parameter: an
 // `Option<&T>`, a `Result<&T, E>`, a declared sum with a view in it. Generic code passes it,
 // returns it and calls its by-value methods; what it borrows stays lent while the result is used.
 import console
@@ -16,7 +16,7 @@ type Found<'a>:
 trait Tell:
     fn tell(self: Self) -> U64
 
-impl<T: Borrowed> Tell for Option<T>:
+impl<T> Tell for Option<T>:
     fn tell(self: Option<T>) -> U64:
         match self:
             Some(held):
@@ -44,22 +44,22 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-fn same<T: Borrowed>(x: T) -> T:
+fn same<T>(x: T) -> T:
     return x
 
-fn either<T: Borrowed>(x: T, y: T, first: Bool) -> T:
+fn either<T>(x: T, y: T, first: Bool) -> T:
     if first:
         return x
     return y
 
-fn told<T: Borrowed + Tell>(x: T) -> U64:
+fn told<T: Tell>(x: T) -> U64:
     return x.tell()
 
 gen fn firsts(grid: &Vec<Vec<U64>>) -> Option<&U64>:
     for row in grid:
         yield first_of(row)
 
-fn total<I: Borrowed + Iterator<Item = Option<&U64>>>(source: I) -> U64:
+fn total<I: Iterator<Item = Option<&U64>>>(source: I) -> U64:
     let mut sum: U64 = 0
     for item in source:
         sum += value(item)

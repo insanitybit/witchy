@@ -1,4 +1,5 @@
-// Refused: generic code returns no value of a `Borrowed` type parameter that borrows a
+// Refused: an impl whose `make` returns a value that borrows its argument, where the trait's
+// signature names no lifetime: a generic caller would have the argument free again. It borrows a
 // local of its own.
 import console
 import vec
@@ -25,7 +26,7 @@ impl Make for Peek:
     fn make(v: &Vec<U64>) -> Peek:
         return Peek(v, 0)
 
-fn fresh<T: Borrowed + Make>(allocator: &Allocator) -> T:
+fn fresh<T: Make>(allocator: &Allocator) -> T:
     let mut own = filled(allocator, 2)
     let made: T = T.make(&own)
     return made

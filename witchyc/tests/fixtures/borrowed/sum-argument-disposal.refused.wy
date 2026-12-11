@@ -40,7 +40,7 @@ impl Discard for Both:
         let Both(seen, own) = self
         own.close()
 
-fn moved<T: Any + Borrowed>(x: T) -> T:
+fn moved<T: Any>(x: T) -> T:
     return x
 
 fn main(console: Console<Write>, allocator: Allocator):

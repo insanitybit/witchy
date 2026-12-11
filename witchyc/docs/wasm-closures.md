@@ -119,7 +119,7 @@ that writes one is refused and told the spelling, as it is for any name that beg
   or capabilities (`owner-capture.refused.wy`); a function type in a signature may also name type
   parameters in scope (`fn(T) -> Bool` in a method of `Vec<T>`) and their associated types
   (`fn(I.Item) -> R`). A function value is called with what such a type is given, by value:
-  a view, or a value of a `Borrowed` type parameter (`closures/call-view.wy`). A
+  a view, or a value of a type parameter (`closures/call-view.wy`). A
   closure holds no owner, so nothing is closed through one; a reference it holds is a loan the
   checker follows like any view's.
 - A closure's result type is any type as it is written, a tuple inside it included:
@@ -186,7 +186,7 @@ Discard` is ended by it (`closures/discard-counts.wy`, `discard-*.refused.wy`,
 A closure that captured a callable lent to its maker (`g: &fn(U64) -> U64`) holds a
 reference, so it is not lent on as `&fn(...)`, which would be a reference to a value that
 holds one; it is given by value to a parameter of a type parameter of its own, `f: F` with
-`F: Borrowed + fn(U64) -> U64`, and the refusal says so
+`F: fn(U64) -> U64`, and the refusal says so
 (`closures/lent-view-closure.wy`, `lent-view-closure.refused.wy`).
 
 ## Closures in generic functions
@@ -233,8 +233,9 @@ methods.
   record applied to them.
 - A parameter lent as a function type (`g: &fn(U64) -> U64`) is captured as any shared
   reference is: the closure is generic over that parameter's hidden type, and holds a
-  reference, so it is given where `F: Borrowed` is asked (`closures/captures-callable.wy`,
-  `captures-callable-not-borrowed.refused.wy`). One taken by value (`f: fn(U64) -> U64`)
+  reference, so it is given to a type parameter not bounded `'static`
+  (`closures/captures-callable.wy`); one that captured a capability is refused at the call
+  (`captures-callable-not-borrowed.refused.wy`). One taken by value (`f: fn(U64) -> U64`)
   or an `impl Trait` parameter is not captured by a closure.
 
 Fixtures: `closures/generic-once.wy`, `generic-reusable.wy`, `generic-method.wy`,

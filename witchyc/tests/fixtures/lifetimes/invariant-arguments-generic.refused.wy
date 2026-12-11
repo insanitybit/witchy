@@ -1,0 +1,19 @@
+// Refused: two arguments at one invariant position borrow the same: `sa` and `sb` differ.
+import console
+
+type Slot<'a>:
+    item: &'a U64
+
+fn choose<'x, T>(flag: Bool, p: &'x mut T, q: &'x mut T) -> &'x mut T:
+    if flag:
+        return p
+    return q
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut b: U64 = 7
+    let mut sa = Slot(&a)
+    let mut sb = Slot(&b)
+    let r = choose(a > 0, &mut sa, &mut sb)
+    let got = (*r).item
+    console.print_int(*got)

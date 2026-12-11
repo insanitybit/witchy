@@ -1,0 +1,31 @@
+// Refused: a value written through `&mut Holder<T>` borrows only what the place's `T`
+// already does; here `put` would write a reference into `v` into `h`.
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Holder<T>:
+    x: T
+
+fn put<T>(slot: &mut Holder<T>, x: T):
+    (*slot).x = x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5
+    let mut h = Holder(&a)
+    let v = filled(&allocator, 3, 40)
+    put(&mut h, v.cell(1))
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    let r = h.x
+    console.print_int(*r)
+    junk.close()

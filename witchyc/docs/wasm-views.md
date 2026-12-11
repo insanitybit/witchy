@@ -32,7 +32,7 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
   `Buffer` element or an array element. A whole view is lent with `&` and
   `&mut` ([design-references-to-views.md](design-references-to-views.md)); a
   part of it that holds a reference is not.
-- It is a type argument only for a type parameter declared `Borrowed` (below).
+- It is a type argument for any type parameter not bounded `'static` (below).
 - Its number and Bool fields are assigned like any record's.
 
 ## The rules
@@ -90,7 +90,7 @@ last written use:
   (`both(&fill(..))`): the statement's end disposes of the borrower first
   ([wasm-references.md](wasm-references.md#borrowing-a-value-that-has-no-name));
 - whatever holds it: a record, a tuple, an `Option`, a `Result`, a type
-  parameter declared `Any + Borrowed`.
+  parameter declared `Any`.
 
 A method whose result names the view's lifetime rather than the receiver's
 (`fn head<'a>(self: &Both<'a>) -> &'a U64`) gives a result that keeps only what
@@ -104,7 +104,7 @@ dispose of (`disposal-scope-ended.wy`). A value that is copied, or ended by
 doing nothing (a `&mut`, an `Option<&mut T>`, a closure that captured a
 capability and a reference), keeps the last-use rule: nothing runs for it.
 
-Generic code that takes `T: Any + Borrowed` by value disposes of it before it
+Generic code that takes `T: Any` by value disposes of it before it
 returns, or returns it: what the argument borrows is lent for the call, and for
 a result that holds it, until the caller disposes of that. A closure that takes
 over an owner holds no reference, so no closure is such a value.
@@ -113,7 +113,7 @@ Before 2026-12-09 these loans ended at the last written use, and a source could
 be closed or moved before the disposal read it (`disposal-*.refused.wy`, 31
 programs, 22 of them accepted until then).
 
-## A view as a type argument: `Borrowed`
+## A view as a type argument
 
 ```
 gen fn evens(items: &Vec<U64>) -> U64:
@@ -121,7 +121,7 @@ gen fn evens(items: &Vec<U64>) -> U64:
         if *item % 2 == 0:
             yield *item
 
-fn total<I: Borrowed + Step>(source: I) -> U64:
+fn total<I: Step>(source: I) -> U64:
     let mut held = source
     let mut sum: U64 = 0
     while true:
@@ -135,87 +135,64 @@ fn total<I: Borrowed + Step>(source: I) -> U64:
 console.print_int(total(evens(&numbers)))
 ```
 
-`Borrowed` is a kind, written where `Any` is: `T: Borrowed`, `T: Any + Borrowed`,
-`I: Borrowed + Step`, and `type Item: Borrowed` or `type Item: Any + Borrowed` on
-an associated type. The name is reserved. A reference, or a value that holds
-one, is a type argument only for a type parameter or associated type declared
-`Borrowed`. Anything else refuses it at the call, on the call's line: "a
-reference, or a value that holds one (...), is a type argument only for a type
-parameter declared `Borrowed`".
+Any type parameter may be given a reference or a value that holds one, as in Rust: a
+number, a copied record, a `&U`, a `&str` or slice, a view (`Span`), a generator over a
+borrowed container, a closure that captured a reference, a sum that holds `&` references
+(`Option<&T>`, `Result<Span, U64>`). With `Any` it may also be an owner, or a record or sum
+that owns one thing and borrows another; the value is moved and ended once, as under `Any`.
+Never: a `&mut U` or a value that holds one, a reference to a view (pass the view), a
+capability. Until 2026-12-10 a parameter took one only where it was declared `Borrowed`;
+that kind is gone (docs/decisions.md).
 
-What each kind is given:
+`T: 'static` says the type holds no reference that could end: a type parameter so bounded
+is given no view, and a caller's own type parameter is given for it only where it is bounded
+`'static` too ("the parameter type `U` may not live long enough", `lifetimes/static-bound*`).
+Work for a task is so bounded (`W: 'static + Any + once fn() -> ()`): a task may outlive
+the function that started it.
 
-- `T: Borrowed`: a value that is copied. A number, a copied record, a `&U`
-  whose `U` holds no reference, a `&str` or slice, a view whose other fields
-  are copied (`Span`), a generator over a borrowed container, a closure that
-  captured a reference, a sum that holds `&` references and is copied
-  (`Option<&T>`, `Result<Span, U64>`).
-- `T: Any + Borrowed`: those, an owner, and a record or sum that owns one
-  thing and borrows another. The value is moved and ended once, as under `Any`.
-- Never: a `&mut U` or a value that holds one; a reference to a view (pass
-  the view); a capability.
+The body is checked once, for every type argument. A value of `T` is read as one that
+borrows what its caller lent (the parametric reading): a result
+that holds a `T` keeps lent the arguments whose types name `T`, and those whose lifetimes the
+result names, and no others. So `fn count<T>(x: T, seen: &mut U64) -> T` frees `seen` at
+every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
 
-A sum that holds a reference lives in a local, in generic code as anywhere:
-it is passed, returned, matched on and wrapped in another sum by value.
-Generic code that would point at its type parameter's value (`&T`, `&mut T`,
-a method that takes `&self`), or keep it in a record, a tuple, a `Vec`, a
-closure or a generator, is refused where it is given such a sum, at the call
-written in code that is not generic: "generic code reached from here lends a
-value of its type parameter … `match` on it and pass what it holds".
+- **Assigned and written through `&mut`.** A variable of type `T` may be assigned; the
+  result then borrows what either value did. A `&mut T` (or `&mut Holder<T>`) is written
+  through (`*slot = value`), and the caller gives at such a place only what the place
+  already borrows: every argument whose type names `T` beside a `&mut` one is invariant, and
+  their loans must be the same set ("an invariant position", `lifetimes/invariant-*.refused.wy`).
+- **Stored.** Generic code that keeps a value of its type parameter in a `Vec`, `Buffer`,
+  `Box` or array is refused where it is given a reference, at the call written in code that
+  is not generic: references are not stored yet.
+- **Lent.** Generic code that would point a reference at its value (`&x`, a method that takes
+  `&self`) given a bare `&U` is refused when made concrete, on the line of the call; give a
+  record that holds the reference. A sum that holds one is refused the same way: `match` on
+  it and pass what it holds.
+- **Tasks.** A task's work holds no value of a type parameter not bounded `'static`.
+- **Disposal.** A `Discard` impl for any `T` discards a value that owns and borrows; the
+  library's impl for `Option<T>` does, so `Option<Wrap<Both>>.discard()` and a scope's end
+  both work (`discard-*.wy`).
 
-The kind is asked for wherever a type parameter is given a type: a function's,
-an impl's (when a bound asks for the impl and when its method is called), an
-`impl Trait` parameter (which is never `Borrowed`), a `gen fn`'s, and a type
-parameter bound to an associated type (`S: Seq<Item = T>`). A type parameter
-declared `Borrowed` is itself a type argument only for another declared
-`Borrowed`. A function value taken by value (`f: fn(U64) -> U64`) is `Borrowed`
-without saying so, since a closure may have captured a reference; a named
-`F: fn(..)` says it. What a function value is called with may hold a reference
-too, passed by value: a view, or a value of the caller's `Borrowed` type
-parameter (`f(item)` with `item: I.Item`), as a bare reference always could be.
-Its result is a separate type parameter that holds none, and the function's own
-type asks each of its type parameters for its kind (`closures/call-view.wy`,
-`call-view-unbounded.refused.wy`). A record's type parameters have no kinds: `Wrap<T>` given
-a view is a view, and a record that stores its parameter (`all: Vec<T>`)
-refuses one.
+A function value taken by value (`f: fn(U64) -> U64`) may have captured a reference; what
+it is called with may hold one too (`f(item)` with `item: I.Item`), as a bare reference
+always could be. Its result holds none: a closure returns no reference yet
+(`closures/call-view.wy`), so a function type's result parameter (`R` of `F: fn(T) -> R`)
+is given no type that holds one ("a function value's result holds no reference",
+`closures/once-result-view.refused.wy`). A type parameter an associated type is bound to
+(`R` of `F: Make<T, Out = R>`) carries what `F` and `T` carry (`lifetimes/bound-result.refused.wy`). Work run once that took over a view is given to `F: Any + once
+fn(..)`, where it is held as a view is until it is run (`once-work*.wy`).
 
-The body is checked once, with a value of `T` held as a view is. So is any
-record, tuple, `Option` or `Result` that holds one, and an associated type
-declared `Borrowed`:
+An associated type that holds a reference names its lifetime in the impl: `impl<'a> Seq for
+Holder<'a>: type Item = Seen<'a>`. Written with the lifetime elided it is refused ("missing
+lifetime specifier"), as in Rust. A sequence whose items borrow the sequence itself is a
+`LendingIterator`, whose `type Item<'a> where Self: 'a` is a generic associated type
+([wasm-iteration.md](wasm-iteration.md)): `next` lends the receiver uniquely while the item
+is in use (`next-item*.wy`).
 
-- It is never a `Vec`, `Buffer`, `Box` or array element, and no field of a
-  record that is one. A record field is no `Option` or `Result` of it.
-- Rules 1, 2 and 4 hold as written. A variable of type `T` is bound once and
-  never assigned, as a reference is; a record that holds a `T` follows rule 3.
-- `&T` and `&mut T` are allowed. Through `&mut` the whole value is never
-  replaced: `*slot = value` is refused, a field of type `T` is not assigned,
-  `memory.exchange` takes none, and the reference is handed on only to code
-  whose type parameter is `Borrowed` too. A trait method that takes
-  `self: &mut Self`, implemented for a view, is held to the same rule, which is
-  what lets generic code step a view through `&mut`.
-- Without `Any` the value is copied; with it the value is moved, and must be
-  handed on or ended.
-- A task's work holds none, and a task scope is lent none. Work run once that
-  took over such a value (a closure that moves a view it captured) is given
-  only to a parameter that says so, `F: Borrowed + Any + once fn(U64) -> U64`,
-  where it is held as a view is until it is run (`once-work*.wy`). A closure
-  that moves what it captured is no `fn(..)`: it runs once.
-- A `Discard` impl whose type parameter is declared `Borrowed` (with `Any`
-  where the value owns) discards a value that owns and borrows. The library's
-  impl for `Option<T>` is so declared, so `Option<Wrap<Both>>.discard()` and a
-  scope's end both work; a `Result` and a record are disposed of by variant and
-  by field (`discard-*.wy`).
-- A function with a contract takes none.
-
-Callers write nothing new. What an argument borrows stays lent while the
-result is in use, whether the result is the type parameter, a record of it, an
-`Option` or `Result` of it, a tuple, or an associated type, and is free after
-its last use. A type parameter is a lifetime of its own: a result that holds a
-`T` keeps lent the arguments whose types name `T`, and those whose lifetimes the
-result names, and no others
-([wasm-references.md](wasm-references.md#lifetimes)). So `fn count<T:
-Borrowed>(x: T, seen: &mut U64) -> T` frees `seen` at every call
-(`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
+An impl's method asks no more of its arguments than the trait's does: one whose signature
+asks `'static` of a lifetime the trait leaves free is refused ("impl has stricter
+requirements than trait", `lifetimes/impl-static-*.refused.wy`), since generic code calls it
+by the trait's signature.
 
 A loan on a whole view (`&both`, or a value made from one) reaches every field
 of it: no field is lent `&mut`, assigned or given to a call that changes it
@@ -226,26 +203,14 @@ into it.
 
 Limits:
 
-- Generic code that lends its value (`&x`, a method that takes `&self`), given
-  a bare `&U` or `&str`, would point a reference at a reference. That is
-  refused when the code is made concrete, on the line of the call that gave
-  the reference (or, when generic code gave it, the nearest call written in
-  code that is not generic); give a record that holds the reference. A `gen
-  fn` copies a parameter of a type parameter's type without `Any` into each
-  step and lends none, so one generic over `T: Borrowed` takes a view or a
-  bare reference (`generator-view.wy`, `generator-reference.wy`).
-- A value read through a `&` to a view is not returned (`fn head<S: Borrowed +
-  Seq>(s: &S) -> S.Item` is refused), as in code with no type parameters.
+- A value read through a `&` to a view is not returned (`fn head<S: Seq>(s: &S) ->
+  S.Item` is refused), as in code with no type parameters.
 - A `gen fn` yields references and values that hold one
-  ([wasm-generators.md](wasm-generators.md#yielding-references)), a parameter of a
-  `Borrowed` type parameter's type among them (`generator-yields.wy`).
+  ([wasm-generators.md](wasm-generators.md#yielding-references)), a parameter of a type
+  parameter's type among them (`generator-yields.wy`).
 
-`fn next(self: &mut Self) -> Option<Self.Item>` with `type Item: Borrowed` is
-accepted: the receiver stays lent, uniquely, while the item is in use
-(`next-item*.wy`).
-
-Tests: `tests/fixtures/borrowed/` (25 programs run in Wasmtime, 135 refusals) and
-`a_borrowed_type_parameter_is_held_as_a_view` in `src/compiler/view_tests.rs`.
+Tests: `tests/fixtures/borrowed/` and `any_type_parameter_may_be_given_a_view` in
+`src/compiler/view_tests.rs`.
 
 ## Why the old refusal could go
 
@@ -321,8 +286,8 @@ is tested, not proved.
 
 - `view.reference.field` and `*view.reference`: bind the reference with `let`
   first. The place model reaches through one reference, held in a local.
-- A reference to a value of a `Borrowed` type parameter that is itself a bare
-  reference (the limits under `Borrowed` above).
+- A reference to a value of a type parameter that is itself a bare reference (the
+  limits under "A view as a type argument" above).
 - `&mut` fields, which mutable cursors and iterators that change a container
   need (`tests/pending/lifetimes/cursor-field.wy`).
 - One set of loans per lifetime of a value held in a local: a `Pair<'a, 'b>` keeps

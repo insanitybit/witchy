@@ -1,7 +1,7 @@
 # Capabilities for durably storing a verified root revision.
 <standard>/wasm-vec.wy: Allocator ; digest sha384:25c7d4119810a4ad96f03236642d574ffef1ce468e9071bd2d2e8d9d4d7df6a4b013ed6d867c3de125d421828cc88018
 <standard>/wasm-vec-text.wy: nothing ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
-<standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:e15df7093844362072b9b830ff3ebf496dc881aff90d2ee57589bbbac8e7d7ccbf69a360df7cdbe6cd0bfae1c6e6dbb1
+<standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: nothing ; no unchecked ; digest sha384:0fcd07d76a69b821a0075123eee297d88663f39d8d19792692ac5d702d6b9bcf8025ceca127cb00d74e1073efb43821b
 <standard>/wasm-encoding.wy: nothing ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
@@ -10,13 +10,13 @@ tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e4
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
 <standard>/wasm-json-strings.wy: nothing ; no unchecked ; digest sha384:677ceba451965bdc874260fea3c1477353909aebacbf218024525ef91c0eb0b4790afe06d992fb5cb56d8b2dc6cbc890
 <standard>/wasm-format.wy: nothing ; no unchecked ; digest sha384:8069730b6382ef9e9e8deddce4367f0d0997406d723a42f811bc83a4279e29acd86d573402f5b11ec5b32a4c64986e2c
-<standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:7428b915ea2f4e5dc9ae199ba0b3688d8744fb2c7a1b23e14163b5f7b8199361e4b04cc372370cb2cd69e0d743a11106
+<standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:0db45cc4c30422aa1b0a5b26974fc596e7318cab7cdeff20ddb5d5ba9947239f54a3aeb31cb084c7f712405372baf329
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-float.wy: nothing ; no unchecked ; digest sha384:02ec3491746d456238582106619840915205eace34d96c85c56a2e9de8b179d9bf0527d42186c419652e29cfb9698a21
 <standard>/wasm-json-tree.wy: nothing ; no unchecked ; digest sha384:a8a785a1fd7972e9e88f285c6aaabc687c3663a89b8cfe0acd8739fd9add0d714a3cd2ccf8903e1bdf0a7a26fa4bc710
 tuf/canonical.wy: nothing ; no unchecked ; digest sha384:47588df50ae7d0cbc1e266ab1813affc5e93232388ce6e62bb2640aeb340730640776f81ae17373b53a1bc483beaa4ab
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:16134c8b2b10a27e9242c7543e41b848887b5d897bc4b5ad6200d16a46c6247742f9b0d59a0534dcb991679e79eb42ea
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:14a023121e1b3c5d94e9cedb600049ae31c48dbf1c27645590e3bb794ec15a85fb71817b780f320d5c6dbe04ff6da925

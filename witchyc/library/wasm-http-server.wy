@@ -623,7 +623,7 @@ type Serving<C, X>:
     clock: Clock
     limits: Limits
 
-impl<C: Any + Discard, X: Any + Extract<C>> once fn(&X) -> U64 for Serving<C, X>:
+impl<C: 'static + Any + Discard, X: 'static + Any + Extract<C>> once fn(&X) -> U64 for Serving<C, X>:
     fn call_once(self: Serving<C, X>, a0: &X) -> U64:
         let Serving(socket, port, allocator, clock, limits) = self
         return connection(a0, socket, port, allocator, clock, limits)
@@ -742,7 +742,7 @@ fn framing_status(reason: FramingError) -> U64:
 
 // Serves one connection: request after request until it closes, is told to stop, or runs
 // out of time. Gives back how many requests it answered.
-fn connection<C: Any + Discard, X: Any + Extract<C>>(routes: &X, socket: Socket, given: Port<C, Sent>, allocator: Allocator, clock: Clock, limits: Limits) -> U64 suspends:
+fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>>(routes: &X, socket: Socket, given: Port<C, Sent>, allocator: Allocator, clock: Clock, limits: Limits) -> U64 suspends:
     let mut port = given
     let mut answers: U64 = 0
     let zero: U8 = 0
@@ -931,7 +931,7 @@ fn reaped<G: Brand>(scope: &mut Scope<G, U64>) -> U64:
 // connections in flight get what is left of their time to finish, the rest are told to
 // stop, and the scope is left once every task has ended: nothing of the routes or the state
 // is in use after that.
-pub fn serve<C: Any + Discard, X: Any + Extract<C>, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: Limits) -> Result<Served, ServeError> suspends:
+pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: Limits) -> Result<Served, ServeError> suspends:
     if limits.connections == 0 || limits.connections > 1999 || limits.queue == 0 || limits.queue > 4096 || limits.head_bytes < 64 || limits.exchange_ms == 0:
         return Err(BadLimits)
     match runtime_room(allocator):

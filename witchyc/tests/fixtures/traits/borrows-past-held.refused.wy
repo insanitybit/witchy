@@ -25,7 +25,7 @@ fn first(o: &Own) -> &U64:
             return &o.zero
 
 trait Source:
-    type Item: Borrowed
+    type Item
     fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
 
 type Cells<'a>:
@@ -43,7 +43,7 @@ impl<'a> Source for Cells<'a>:
             Err(e):
                 return None
 
-fn second<S: Borrowed + Source>(source: S) -> Option<S.Item>:
+fn second<S: Source>(source: S) -> Option<S.Item>:
     let mut held = source
     let a = held.pull()
     return held.pull()

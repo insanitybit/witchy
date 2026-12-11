@@ -1,1 +1,1 @@
-lifetime may not live long enough: this returns a value borrowed from `v`
+missing lifetime specifier: `type Out = Peek` holds a reference, and an associated type names the lifetime it borrows for

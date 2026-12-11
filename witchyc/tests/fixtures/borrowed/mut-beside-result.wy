@@ -1,4 +1,4 @@
-// A result of a `Borrowed` type parameter beside a `&mut` parameter: the `&mut` argument is free once the
+// A result of a type parameter beside a `&mut` parameter: the `&mut` argument is free once the
 // result is last used, at once when the result's type as given can point into none of it, and at once
 // when the result's lifetimes leave it out.
 import console
@@ -44,10 +44,10 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn count<T: Borrowed>(x: T, seen: &mut U64) -> T:
+fn count<T>(x: T, seen: &mut U64) -> T:
     *seen += 1
     return x
-fn narrowed<T: Borrowed>(x: T, seen: &mut U64) -> T:
+fn narrowed<T>(x: T, seen: &mut U64) -> T:
     *seen += 1
     return x
 fn main(console: Console<Write>, allocator: Allocator):

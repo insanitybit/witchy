@@ -58,7 +58,8 @@ pub(super) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bou
 /// `Self` replaced by the implementing type, and a trait's own parameters by its arguments.
 fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     match ty {
-        a::Type::Named(name, arguments) if arguments.is_empty() && names.contains_key(name) => names[name].clone(),
+        // `Self.Item<'a>` as `Self.Item`: lifetimes are not types.
+        a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && names.contains_key(name) => names[name].clone(),
         a::Type::Named(name, arguments) => a::Type::Named(name.clone(), arguments.iter().map(|t| for_type(t, names)).collect()),
         a::Type::Borrow { mutable, inner, lifetime } => a::Type::Borrow { mutable: *mutable, inner: Box::new(for_type(inner, names)), lifetime: lifetime.clone() },
         a::Type::Array { element, length } => a::Type::Array { element: Box::new(for_type(element, names)), length: *length },
@@ -124,9 +125,10 @@ impl Written {
     }
 }
 
-/// The bounds of the type parameter an associated type becomes: `Borrowed`, where the trait
-/// declares it so. (`Any` is kept beside the bounds.)
-fn kinds(output: &a::AssociatedType) -> Vec<String> { if output.borrowed { vec!["Borrowed".to_string()] } else { Vec::new() } }
+/// The bounds of the type parameter an associated type becomes: a generic associated type
+/// (`type Item<'a>`) is held as a view, its value borrowing what gave it. (`Any` is kept beside
+/// the bounds.)
+fn kinds(output: &a::AssociatedType) -> Vec<String> { if output.lifetimes.is_empty() { Vec::new() } else { vec![crate::compiler::check::LENT.to_string()] } }
 
 /// Whether any bound here may give or bind an associated type.
 fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
@@ -398,7 +400,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     program.implements.push(a::Implements {
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),
-                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), declared.outputs.iter().any(|o| o.name == *output && o.borrowed))).collect(), projections: projections.clone(),
+                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), true)).collect(), projections: projections.clone(),
                         bounds: bounds.clone(), module: file(&methods, &span), at: span.start, derived: declared_at.contains(&span.start), parameters: generics.clone(), any: any.clone(),
                     });
                     for (method, _) in &mut methods { method.projections = projections.clone(); }

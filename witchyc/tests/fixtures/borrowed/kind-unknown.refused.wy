@@ -1,4 +1,4 @@
-// Refused: an associated type's kinds are `Any` and `Borrowed`, each written once.
+// Refused: an associated type's kind is `Any`, written once.
 import console
 import vec
 

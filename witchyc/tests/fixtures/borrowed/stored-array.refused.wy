@@ -1,4 +1,4 @@
-// Refused: a value of a `Borrowed` type parameter is not an array element.
+// Refused: a value of a type parameter is an array element, so it is given no view.
 import console
 import vec
 
@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn keep<T: Borrowed>(x: T) -> U64:
+fn keep<T>(x: T) -> U64:
     let pair: [T; 2] = [x, x]
     return 1
 

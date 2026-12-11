@@ -42,7 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn run<F: Borrowed + Any + once fn(U64) -> U64>(f: F) -> U64:
+fn run<F: Any + once fn(U64) -> U64>(f: F) -> U64:
     return f(1) + f(2)
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(1)

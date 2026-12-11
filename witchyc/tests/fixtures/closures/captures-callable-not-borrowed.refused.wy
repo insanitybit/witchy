@@ -1,5 +1,5 @@
 // Refused: a closure that captured a lent callable holds a reference, and is given for a type
-// parameter that is not `Borrowed`. The refusal is placed at the call.
+// parameter; it holds a capability, so the refusal is placed at the call.
 import console
 fn noted(console: &Console<Write>, n: U64) -> U64:
     console.print_int(n)

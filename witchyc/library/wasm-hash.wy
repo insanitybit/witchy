@@ -305,7 +305,7 @@ impl HashKey for Bool:
             state.word(0, 1)
 
 // One key under `policy`.
-pub fn hash_key<K: Any + Borrowed + HashKey>(key: &K, policy: Policy) -> U64:
+pub fn hash_key<K: Any + HashKey>(key: &K, policy: Policy) -> U64:
     let mut state = HashState.start(policy)
     key.feed(&mut state)
     return state.finish()

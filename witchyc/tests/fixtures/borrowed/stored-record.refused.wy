@@ -1,5 +1,5 @@
-// Refused: a record that holds a value of a `Borrowed` type parameter is a view, and no
-// Vec element.
+// Refused: a record that holds a value of the type parameter is no Vec element when it is given
+// a view.
 import console
 import vec
 
@@ -22,9 +22,10 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn keep<T: Borrowed>(allocator: &Allocator, x: T) -> U64:
+fn keep<T>(allocator: &Allocator, x: T) -> U64:
     let w = Wrap(x, 1)
     let mut all: Vec<Wrap<T>> = Vec.new()
+    all.close()
     return 1
 
 fn main(console: Console<Write>, allocator: Allocator):

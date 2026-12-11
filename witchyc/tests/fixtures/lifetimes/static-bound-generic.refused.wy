@@ -1,0 +1,12 @@
+// Refused: generic code gives its own type parameter, not bounded `'static`, where `'static` is
+// asked: its caller may give a view for it (`U: 'static` is the fix).
+import console
+
+fn keep<T: 'static>(value: T) -> T:
+    return value
+
+fn pass<U>(value: U) -> U:
+    return keep(value)
+
+fn main(console: Console<Write>):
+    console.print_int(pass(3))

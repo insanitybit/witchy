@@ -1,5 +1,5 @@
-// Refused where the type is written: a record field is no `Option` of a `Borrowed` type
-// parameter, as it is no `Option<&T>`.
+// Refused where the type is made: a record field is no `Option` that holds a reference, so
+// generic code whose record holds an `Option` of its type parameter is given no view.
 import console
 import vec
 import option
@@ -23,9 +23,11 @@ type Maybe<T>:
     inner: Option<T>
     n: U64
 
-fn hold<T: Borrowed>(x: T) -> U64:
+fn hold<T>(x: T) -> U64:
     let m: Maybe<T> = Maybe(Some(x), 1)
     return m.n
 
 fn main(console: Console<Write>, allocator: Allocator):
-    console.print_int(1)
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(hold(Peek(&numbers, 0)))
+    numbers.close()

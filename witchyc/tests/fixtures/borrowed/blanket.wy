@@ -1,4 +1,4 @@
-// An impl for every type whose parameter is declared `Borrowed` is an impl for a view too.
+// An impl for every type is an impl for a view too.
 import console
 import vec
 
@@ -24,7 +24,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
 trait Tagged:
     fn tagged(self: Self) -> Wrap<Self>
 
-impl<T: Borrowed> Tagged for T:
+impl<T> Tagged for T:
     fn tagged(self: T) -> Wrap<T>:
         return Wrap(self, 2)
 

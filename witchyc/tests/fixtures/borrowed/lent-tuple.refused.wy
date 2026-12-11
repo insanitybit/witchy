@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn pair<T: Borrowed>(x: T) -> (T, U64):
+fn pair<T>(x: T) -> (T, U64):
     return (x, 1)
 
 fn main(console: Console<Write>, allocator: Allocator):

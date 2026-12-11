@@ -1,4 +1,4 @@
-// Refused: nor is one given to an associated type declared `Borrowed`.
+// Refused: nor is one given as an associated type.
 import console
 import vec
 
@@ -18,15 +18,15 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 trait Seq:
-    type Item: Borrowed
+    type Item
     fn first(self: &Self) -> U64
 
 type Holder<'a>:
     v: &'a Vec<U64>
 
-impl Seq for Holder:
-    type Item = &mut U64
-    fn first(self: &Holder) -> U64:
+impl<'a> Seq for Holder<'a>:
+    type Item = &'a mut U64
+    fn first(self: &Holder<'a>) -> U64:
         return 1
 
 fn main(console: Console<Write>, allocator: Allocator):

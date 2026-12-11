@@ -39,7 +39,7 @@ impl Tr for Peek:
             return Err(x.cell(0))
         return Ok(self)
 
-fn g<'x, C: Borrowed + Tr>(c: C, x: &'x Vec<U64>) -> Result<C, U64>:
+fn g<'x, C: Tr>(c: C, x: &'x Vec<U64>) -> Result<C, U64>:
     match c.pick(x):
         Ok(v):
             return Ok(v)

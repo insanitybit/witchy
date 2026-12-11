@@ -28,7 +28,7 @@ impl Next for Peek:
     fn next_of<'a>(self: Peek<'a>, v: &'a Vec<U64>) -> Peek<'a>:
         return Peek(v, self.at + 1)
 
-fn walk<T: Borrowed + Next>(start: Wrap<T>) -> U64:
+fn walk<T: Next>(start: Wrap<T>) -> U64:
     let mut held = start
     let mut n: U64 = 0
     while n < 3:

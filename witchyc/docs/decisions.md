@@ -4798,7 +4798,7 @@ With it:
 
 Fixtures: `borrowed/` (21 run, 106 refused); `references/view-mut-generic*.refused.wy`,
 `views/lent-*.wy` and `traits/associated-type-*.refused.wy` say the new refusals. Docs:
-[wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed).
+[wasm-views.md](wasm-views.md#a-view-as-a-type-argument).
 
 ## `for` goes by `Iterator`, `Walk` and `WalkMut`; generators are iterators (2026-12-09)
 
@@ -5498,3 +5498,162 @@ every focus program within ±1%.
 
 **Limits kept.** A value held in a local carries one set of loans, so a `Pair<'a, 'b>`
 keeps both lent and a reference a call gave is kept whole (stage 3). `T: 'a` adds edges only.
+
+## Several lifetimes per value, `T: 'static`, and lending iterators (2026-12-10)
+
+LIFETIMES-DESIGN.md stage 3. Each verdict change is listed below with its reason.
+
+**`Borrowed` is deleted.** The kind, its parsing (`T: Borrowed`, `type Item: Borrowed`), its
+reserved name, its admission checks and every message about it are deleted. The library, the
+fixtures, the derives and the docs were rewritten without it. Any type parameter may now be
+given a `&` reference or a value that holds one, as in Rust; `T: 'static` is the one way to
+refuse that. The body is checked once with the parametric reading of stage 2 (§4.6): a
+result that holds a `T` carries what the arguments whose types name `T` carry. This is sound
+because a body can make a `T` only from a `T` it was given. What the kind also enforced is
+now enforced by the caller or where the instance is made:
+
+- **Stored references.** Generic code that keeps a value of its type parameter in a `Vec`,
+  `Buffer`, `Box` or array is refused where an instance gives it a reference, on the line of
+  the call written in code that is not generic ("references are not stored yet"). This stays
+  until stored references are built.
+- **Assignment and `&mut`.** A `T` may be assigned, and `*slot = value` written through
+  `&mut T`. Invariance now covers type parameters. A `&mut` parameter whose referent names a
+  type parameter makes every other parameter naming it invariant. At a call, the arguments
+  there must borrow the same set of things. Reference arguments are judged by what their
+  referent holds.
+  - Where the `&mut` is invariant only through a type parameter (`generic_only`), the body's
+    own parameters are taken as given. Their caller was held to the rule already.
+- **Invariant joins.** Two arguments at one invariant position must borrow equal sets: the
+  check runs both ways (`lifetimes/invariant-*.refused.wy`). The union Rust would infer is
+  not computed. `invariant-arguments.refused.wy` is a program Rust accepts, refused here on
+  purpose and recorded.
+- **Tasks.** Work for a task is `'static` (`W: 'static + Any + once fn() -> ()` in
+  `wasm-tasks.wy`, `wasm-scheduler.wy`, `wasm-task-group.wy`, and the HTTP server's `X` and
+  `C`). `Task.spawn` refuses work that holds a type parameter of its function not bounded
+  `'static`.
+- **`T: 'static` on a caller's type parameter.** A caller's own type parameter is given where
+  `'static` is asked only if it is bounded `'static` too. Otherwise the call is refused with
+  "the parameter type `U` may not live long enough" (rustc's words).
+
+**Traits.**
+
+- **Required methods.** A required method that writes no lifetime and gives `Self` or an
+  associated type now gives what its arguments whose types name `Self`, the trait's type
+  parameters or an associated type borrow. It no longer gives every argument's loans.
+  - An impl whose result borrows anything else is refused where it is written.
+  - `Iterator` is Rust's: an item does not keep the iterator lent.
+  - `LendingIterator` (`type Item<'a> where Self: 'a`, `fn next<'a>(self: &'a mut Self)`) is
+    for a sequence whose items borrow it. A `for` over one ends each item's loan at the end
+    of the body (`iterators/lending-for.wy`, `lending-two-held.refused.wy`).
+  - Given where an `Iterator` is asked, one is refused with a message that names the
+    difference.
+- **Associated types.** One that holds a reference names its lifetime: the impl's own, or a
+  generic associated type's. An elided one is refused ("missing lifetime specifier").
+- **Stricter impls.** An impl method that asks `'static` of a lifetime its trait leaves free
+  is refused ("impl has stricter requirements than trait"). Generic code calls it by the
+  trait's signature, so a caller could hand it a borrowed value it then keeps forever: a use
+  after free the stage 2 review found (`lifetimes/impl-static-*.refused.wy`, eight
+  variants).
+  - Exempt: `'static` that an impl's own `impl<R: 'static>` asks for. That bound says which
+    types implement the trait, and the type argument met it where the impl was chosen.
+
+**Loans of generic values in the body.** A value of a type parameter is followed where
+it can become a concrete type that holds a reference: a by-value parameter of generic type
+holds a `THROUGH` loan, the caller's, and `&x` of it is still this frame's. A reference
+parameter to one gives a `THROUGH` loan to what is read or called through it. Without this,
+`lines.next()` of `lines: &mut I` with `I: Iterator<Item = Span>` gave a `Span` that
+borrowed nothing (review probe round 4 `c8`, a use after free that the deletion of `Borrowed`
+opened, `lifetimes/generic-through-mut.refused.wy`).
+
+A `THROUGH` loan stands for the caller's data beyond the referent, so changing or lending
+the referent no longer overlaps it (`let hold = *a; *a = *b` in `swap<T>`). Values of a
+type parameter that no type makes concrete (the result is `T` itself) still carry nothing
+at a return. The parametric reading already holds them to the parameters that name `T`.
+
+**Results of bounds.** A type parameter that an associated type is bound to (`R` of `F:
+Make<T, Out = R>`) carries what the bounded parameter and the bound's type arguments carry
+(`lifetimes/bound-result.refused.wy`, round 4 `i2`). A function type's result parameter (`R`
+of `W: once fn(U64) -> R`) is given no type that holds a reference, since a function value
+gives none ("a function value's result holds no reference", `closures/once-result-view.refused.wy`,
+round 4 `inf2` to `inf5` and `i1`).
+
+**Several lifetimes per value.** A record or sum with several lifetime parameters keeps what
+it holds at each one apart:
+
+- in a local (`Held::positions`);
+- in a call's result;
+- in a field read from a value given by value (`Lifetime::Part`);
+- in a field read through a reference parameter to such a record (`(*self).left` of `self:
+  &Pair<'l, 'r>` carries `'l` alone, `Reading::through`).
+
+A body that holds several lifetimes of one parameter as one set (an alias's `Pr<'x, 'y>`,
+`&Holder<'a, 'b>`) may return from it at a position only where each of those lifetimes
+outlives one written there (`Reading::body`). This closes the stage 2 review's `al8`
+(`lifetimes/alias-two-lifetimes.refused.wy`). `tests/pending/lifetimes/pair.wy` now holds and
+moved to the fixtures.
+
+**Generators.** A generator that yields a reference into what it holds by value (a `&` of a
+by-value parameter, or a method called on one) lends from its own record. It is made a
+`LendingIterator` with an `Own` and an `Inner` step reading, not an `Iterator`. The stage 2
+review's `gz1` and `gz2` gave a reference into a generator that had been moved or dropped
+(`iterators/generator-points-in.refused.wy`, `lending-generator-map.refused.wy`).
+
+**Verdicts changed, refused to accepted** (29 fixtures, renamed where the name said
+"not borrowed"). Each was refused only for the missing `Borrowed`, or for a rule the kind
+alone required, and each is sound by the parametric reading together with the caller-side
+rules above:
+
+- `borrowed/not-borrowed` → `any-parameter-view`;
+- `assigned`, `assigned-field`, `assigned-record`;
+- `borrows-variant-generic-lie` → `variant-generic-made` (the impl that lied is now refused
+  where it is written, `lent-made.refused.wy`);
+- `contract`;
+- `not-borrowed-blanket-method` → `blanket-method-view`;
+- `not-borrowed-forwarded` → `forwarded-associated`;
+- `not-borrowed-generator` → `generator-given-view`;
+- `not-borrowed-impl-trait` → `impl-trait-view`;
+- `not-borrowed-impl` → `impl-given-view`;
+- `not-borrowed-inner` → `forwarded-view`;
+- `not-borrowed-associated-type` → `associated-view`;
+- `once-work-not-borrowed` → `once-work-view`;
+- `replaced-field`, `replaced-impl`, `replaced-swap`;
+- `sum-argument-any`, `sum-argument-unbounded`, `type-named-borrowed`;
+- `closures/call-view-unbounded`;
+- `generic/type-arguments-kind` → `type-arguments-reference`;
+- `iterators/filter-two-items`;
+- `traits/associated-type-view-instance`, `traits/borrows-impl-only`;
+- `views/lent-in-record`, `views/lent-returned`;
+- `references/view-borrowed-generic-mut`.
+
+About forty refusals changed only their words.
+
+**Refused to accepted among the stage 2 review probes:** `pf1` and `pf3`. A type parameter
+fixed by a closure's result holds no reference, because a closure returns none yet.
+
+**Probe verdicts against stage 2.** Of the 2,187 migrated review probes, 18 went from refused
+to accepted. All are generic code that a type parameter's old kind alone refused:
+
+- writes through `&mut T` and `memory.exchange` of two `T`s (`am1` to `am5`, `am12`, in two
+  rounds);
+- an impl for `Wrap<T>` that writes its field (`g8`);
+- an `Add` impl for `Wrap<T>` that reads only numbers (`aa2`, `aa3`);
+- work run once that captures a value of a type parameter and is run at once (`c7c`).
+
+None of them instantiates a view where one could escape, and the caller-side invariance
+rules above hold the writes.
+
+Seven went from accepted to refused, each as Rust refuses it: an impl result that borrows
+what its trait does not name (`t3`); an associated type with an elided lifetime (`h6`,
+`native/associated-type`); a lending generator given as an `Iterator` (`y6`); and task work
+of an unbounded type parameter (`caps/k1`). The unmigrated set (2,187) changed only in
+`y6`, `k1` and `c7c`.
+
+**Over-refusals kept, recorded:**
+
+- `invariant-arguments.refused.wy` (equal sets, above);
+- `messages/generic-method-on-reference-result.refused.wy`;
+- three of the review's probes: `or1` (the `'static` check counts a reference argument's own
+  loan), `bo10` (`&(*x).inner` reborrowed), and `c2` (a closure's lifetimes, stage 4).
+
+**Limits kept.** `&mut` record fields (`cursor-field.wy`) and stored references stay pending.
+Several lifetimes behind more than one reference are still held as one set.

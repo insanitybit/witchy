@@ -25,7 +25,7 @@ impl Make for Peek:
     fn make(v: &Vec<U64>) -> Peek:
         return Peek(v, 0)
 
-fn pick<T: Borrowed + Make>(r: &Vec<U64>) -> T:
+fn pick<T: Make>(r: &Vec<U64>) -> T:
     return T.make(r)
 
 fn main(console: Console<Write>, allocator: Allocator):

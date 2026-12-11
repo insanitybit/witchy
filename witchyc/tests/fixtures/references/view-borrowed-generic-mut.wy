@@ -1,0 +1,16 @@
+// A view is a type argument of a function that lends its value through `&mut`.
+type Point:
+    x: U64
+
+type Seen<'a>:
+    point: &'a Point
+    n: U64
+
+fn inner<T>(x: T) -> U64:
+    let mut y = x
+    let r = &mut y
+    return 1
+
+fn main():
+    let p = Point(1)
+    let n = inner(Seen(&p, 1))

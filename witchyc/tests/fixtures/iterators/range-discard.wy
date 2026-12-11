@@ -2,7 +2,7 @@
 // to end (`I: Any + Iterator + Discard`) takes `a..b` and `a..=b`.
 import console
 
-fn total<I: Any + Borrowed + Discard + Iterator<Item = U64>>(source: I, most: U64) -> U64:
+fn total<I: Any + Discard + Iterator<Item = U64>>(source: I, most: U64) -> U64:
     let mut sequence = source
     let mut sum: U64 = 0
     let mut taken: U64 = 0

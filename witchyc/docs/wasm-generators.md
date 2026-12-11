@@ -99,7 +99,7 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
 ## A sequence or a function as an argument
 
 ```
-gen fn doubled<I: Any + Borrowed + Iterator<Item = U64>>(source: I, by: U64) -> U64:
+gen fn doubled<I: Any + Iterator<Item = U64>>(source: I, by: U64) -> U64:
     for item in source:
         yield item * by
 ```
@@ -109,13 +109,18 @@ holds: `for item in source` with a `yield` in it steps it where it is kept, in t
 one item for each step of the generator (`generators/source.wy`). A `for` over it with no
 `yield` in it runs to the end within one step (`generators/source-no-yield.wy`). It is
 named nowhere else in the body (`source-named.refused.wy`). With `Any` the sequence may own something,
-and goes with the generator; with `Borrowed` it may hold references (a generator over a
-borrowed Vec), which stay lent while the generator is in use.
+and goes with the generator; it may hold references too (a generator over a borrowed Vec),
+which stay lent while the generator is in use, as for any type parameter.
 
 Any other parameter whose type is a type parameter without `Any` (`x: T`) is copied into
-each step, as generic code copies any such value. A `Borrowed` one is given a view or a
-bare reference alike, and may be yielded (`borrowed/generator-reference.wy`,
-`generator-yields.wy`).
+each step, as generic code copies any such value. It is given a view or a bare reference
+alike, and may be yielded (`borrowed/generator-reference.wy`, `generator-yields.wy`).
+
+A generator that yields a reference into what it holds by value (a `&` to a by-value
+parameter, or a method of one called on it) lends from its own record: it is a
+`LendingIterator`, not an `Iterator`, and each item is in use only until the next step
+(`iterators/generator-points-in.refused.wy`, `lending-generator-map.refused.wy`). One that
+yields what its parameters borrow is an `Iterator`.
 
 A parameter may be a function value: `f: fn(U64) -> U64 nosuspend`, `each: &fn(U64) -> ()
 nosuspend`, or a type parameter bounded by a function type. The record is generic over the

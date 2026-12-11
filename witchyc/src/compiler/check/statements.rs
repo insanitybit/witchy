@@ -394,6 +394,7 @@ impl Checker<'_> {
                     let written = value.span.clone();
                     self.split = None;
                     self.pending_parts = None;
+                    self.parted = None;
                     let value = if let Some(annotation) = annotation {
                         {
                             let expected = self.layouts.ty_in(annotation,self.definition,&self.generics)?;
@@ -421,10 +422,12 @@ impl Checker<'_> {
                     } else {
                     let local = self.new_local(value.ty, *mutable, span)?;
                     self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
-                    if self.layouts.lends(value.ty) { self.bound = Some((name.clone(), local.id)); }
+                    if self.layouts.carries(value.ty) { self.bound = Some((name.clone(), local.id)); }
                     // `let got = choose(&a, &b, flag)`: what each variant borrows, for a later `match got`.
                     if let (false, Value::Call(call), Some((at, definition, held))) = (*mutable, &value.kind, self.split.take())
                         && at == written && call.definition == definition { self.pending_parts = Some((local.id, held)); }
+                    // `let pair = Pair(&a, &b)`: what it holds at each lifetime position.
+                    if let Some((at, held)) = self.parted.take() && at == written && held.positions.is_some() && value.ty == local.ty { self.pending_parts = Some((local.id, held)); }
                     out.push(Stmt::Set(local.id, value));
                     }
                 }
@@ -484,7 +487,7 @@ impl Checker<'_> {
                     let written_at = value.as_ref().map(|value| value.span.clone()).filter(|span| *span != (0..0));
                     let leaving_at = written_at.clone().or_else(|| Some(keyword.clone()).filter(|span| *span != (0..0)));
                     let value = match value {
-                        Some(value) => { self.split = None; self.returned_at = value.span.clone();
+                        Some(value) => { self.split = None; self.parted = None; self.returned_at = value.span.clone();
                             self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true; let value = self.expect(value, self.result); self.returning = false; value? }
                         None if self.result == Ty::Unit => Expr {
                             ty: Ty::Unit,
@@ -920,7 +923,7 @@ impl Checker<'_> {
                     let slice = matches!(walked_ty, Some(Ty::Borrow { pointee: Pointee::Slice(_), .. }));
                     let plain = written.is_none() && array.is_none() && !slice;
                     let mut implements = |name: &str| plain && ty.is_some_and(|ty| self.satisfies(ty, name, &[]).is_ok());
-                    let (walk, walk_mut, iterator) = (implements("Walk"), implements("WalkMut"), implements("Iterator"));
+                    let (walk, walk_mut, iterator) = (implements("Walk"), implements("WalkMut"), implements("Iterator") || implements("LendingIterator"));
                     // Taken as a sequence: written with no `&`, by a type that is one.
                     let stepped = iterator && !unique && !matches!(start.kind, a::Expression::Unary("&", _));
                     if plain && !stepped && !(if unique { walk_mut } else { walk }) { return Err(self.not_walked(start, ty, iterator)); }

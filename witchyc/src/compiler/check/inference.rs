@@ -468,19 +468,23 @@ impl Checker<'_> {
             // result are different parameters, so a reference result could outlive its loan.
             let callable=sig.generics[i].starts_with("#F")||(call_trait&&i+1<sig.generics.len());
             // An associated type (`I.Item`), whatever the impl gave it for this type.
-            // Declared `Borrowed`, or a function value taken by value. `Self` of a trait's
-            // method is whatever implements the trait, a view too: the impl's own method,
-            // which each instance calls, was checked as the type it is.
-            let borrowed=self.layouts.borrowed_parameter(Ty::Param{owner:sig.definition,index:i as u32})||(sig.required&&i==0);
+            // Any type parameter may be given a value that holds a reference (a `'static` one
+            // only values that borrow nothing, which the call's loans show). A function type's
+            // own parameter (`f: fn(U64) -> U64`) takes one where it is held as a view. `Self` of
+            // a trait's method is whatever implements the trait, a view too: the impl's own
+            // method, which each instance calls, was checked as the type it is.
+            let borrowed=true;
+            let lasting=!self.layouts.may_borrow(Ty::Param{owner:sig.definition,index:i as u32});
+            self.layouts.result_argument(Ty::Param{owner:sig.definition,index:i as u32},*t).map_err(|refusal|if sig.generics[i].starts_with('#'){refusal}else{error(format!("{} (here `{}`)",refusal.message,sig.generics[i]))})?;
             if !callable&&sig.generics[i].contains('.'){self.layouts.associated_argument(*t,*any,borrowed)?;continue;}
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
             // authority included, and the bound says so; `wasm-caps` follows it.
-            if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,borrowed)?;continue;}
+            if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,!lasting)?;continue;}
             // `str` itself, held only as `&Q`: `map.get(text)` (Rust's `?Sized` key).
             if !callable && *any && self.layouts.unsized_str(*t) && self.layouts.only_lent(&sig.params,sig.result,sig.definition,i as u32) { continue; }
             if !callable&&*any&&sig.bounds[i].iter().any(|b|crate::compiler::methods::call_bound(b))&&self.layouts.authority_in(*t,0){self.layouts.held_call_argument(*t,borrowed)?;continue;}
             if call_trait&&i>0&&i+1<sig.generics.len()&&sig.bounds[0].iter().any(|b|crate::compiler::methods::call_bound(b)){self.layouts.call_argument(*t,*any)?}
-            else if callable{self.layouts.callable_argument(*t,*any,borrowed)?}else{
+            else if callable{self.layouts.callable_argument(*t,*any,self.layouts.borrowed_parameter(Ty::Param{owner:sig.definition,index:i as u32})||(sig.required&&i==0))?}else{
                 self.layouts.function_argument(*t,*any,borrowed).map_err(|refusal|if refusal.message==crate::compiler::semantic_types::NOT_BORROWED{
                     let name=&sig.generics[i];
                     if name.starts_with('#'){refusal}else{error(format!("{} (here `{name}`)",crate::compiler::semantic_types::NOT_BORROWED))}

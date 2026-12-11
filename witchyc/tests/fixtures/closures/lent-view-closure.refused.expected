@@ -1,1 +1,1 @@
-give the parameter a type parameter of its own, `f: F` with `F: Borrowed + fn(U64) -> U64`, and pass the closure itself
+a value that holds a reference (a closure that captured one, a Span) is passed by value, not lent through `&` to a function parameter (`&fn(...)`)

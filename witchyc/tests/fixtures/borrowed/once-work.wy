@@ -1,4 +1,4 @@
-// Work run once that took over a value of a `Borrowed` type parameter is given to `F: Borrowed + Any + once fn`.
+// Work run once that took over a value of a type parameter is given to `F: Any + once fn`.
 import console
 import vec
 import option
@@ -42,9 +42,9 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn run<F: Borrowed + Any + once fn(U64) -> U64>(f: F) -> U64:
+fn run<F: Any + once fn(U64) -> U64>(f: F) -> U64:
     return f(1)
-fn stepped<T: Borrowed + Step>(x: T) -> U64:
+fn stepped<T: Step>(x: T) -> U64:
     let f = fn(n: U64) -> U64:
         let mut y = x
         match y.step():

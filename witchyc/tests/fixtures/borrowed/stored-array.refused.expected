@@ -1,1 +1,1 @@
-a value of a `Borrowed` type parameter, or one that holds it, is kept in a local or a record field, not stored
+this type holds a reference (a view such as `Span`), and generic code here stores a value of its type parameter (in an array, a Vec, a record or an allocation)

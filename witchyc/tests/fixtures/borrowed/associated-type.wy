@@ -1,4 +1,4 @@
-// An associated type declared `Borrowed` is given a view; one declared `Any + Borrowed` is
+// An associated type is given a view, naming the impl's lifetime; one declared `Any` is
 // given a view by one impl and an owner by another. Generic code holds the value as a view.
 import console
 import vec
@@ -32,24 +32,24 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 trait Seq:
-    type Item: Borrowed
+    type Item
     fn first(self: &Self) -> Self.Item
 
 trait Source:
-    type Out: Any + Borrowed
+    type Out: Any
     fn out(self: &Self) -> Self.Out
 
 type Holder<'a>:
     v: &'a Vec<U64>
 
-impl Seq for Holder:
-    type Item = Peek
-    fn first(self: &Holder) -> Peek:
+impl<'a> Seq for Holder<'a>:
+    type Item = Peek<'a>
+    fn first(self: &Holder<'a>) -> Peek<'a>:
         return Peek(self.v, 2)
 
-impl Source for Holder:
-    type Out = Peek
-    fn out(self: &Holder) -> Peek:
+impl<'a> Source for Holder<'a>:
+    type Out = Peek<'a>
+    fn out(self: &Holder<'a>) -> Peek<'a>:
         return Peek(self.v, 4)
 
 type Maker:
@@ -60,7 +60,7 @@ impl Source for Maker:
     fn out(self: &Maker) -> Vec<U64>:
         return Vec.new()
 
-fn steps<T: Borrowed + Step, S: Borrowed + Seq<Item = T>>(s: S) -> U64:
+fn steps<T: Step, S: Seq<Item = T>>(s: S) -> U64:
     let mut item = s.first()
     match item.step():
         Ok(n):
@@ -68,7 +68,7 @@ fn steps<T: Borrowed + Step, S: Borrowed + Seq<Item = T>>(s: S) -> U64:
         Err(e):
             return 0
 
-fn same<S: Borrowed + Seq>(s: S, item: S.Item) -> S.Item:
+fn same<S: Seq>(s: S, item: S.Item) -> S.Item:
     return item
 
 fn main(console: Console<Write>, allocator: Allocator):

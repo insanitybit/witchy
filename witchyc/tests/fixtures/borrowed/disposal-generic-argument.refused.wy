@@ -19,7 +19,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
         let _ = items.push_mut(allocator, index + 40)
     return items
 
-fn hold<T: Any + Borrowed + Discard>(x: T, v: Vec<U64>) -> U64:
+fn hold<T: Any + Discard>(x: T, v: Vec<U64>) -> U64:
     v.close()
     return 1
 

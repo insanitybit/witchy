@@ -1,1 +1,1 @@
-work to run once takes over what it needs, so it holds no reference
+the parameter type `F` may not live long enough

@@ -679,7 +679,7 @@ type Root<W>:
 
 // That task's function: runs the work and leaves its result in the slot. Told to stop before
 // it began, it runs nothing and discards the work.
-fn root<R: Any + Discard, W: Any + once fn() -> R>(input: Root<W>) suspends:
+fn root<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(input: Root<W>) suspends:
     let Root(work, at) = input
     if first_word() == CANCELLED:
         work.discard()
@@ -692,7 +692,7 @@ fn root<R: Any + Discard, W: Any + once fn() -> R>(input: Root<W>) suspends:
     before.discard()
 
 // Takes the result out of a slot and gives the slot back.
-fn root_result<R: Any + Discard>(at: U64) -> Option<R>:
+fn root_result<R: 'static + Any + Discard>(at: U64) -> Option<R>:
     let cell: Box<Option<R>> = memory.box_from_word(at)
     return memory.unbox(cell)
 
@@ -724,7 +724,7 @@ impl Runtime:
     // stepped and nothing of the host's was waited for, so the work could never finish;
     // every task was then told to stop and stepped until it had, and what the work gave
     // back was discarded.
-    pub fn block_on<R: Any + Discard, W: Any + once fn() -> R>(runtime: &mut Runtime, work: W) -> Result<R, RunError>:
+    pub fn block_on<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(runtime: &mut Runtime, work: W) -> Result<R, RunError>:
         if memory.in_task():
             work.discard()
             return Err(InsideTask)

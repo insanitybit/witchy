@@ -1,4 +1,4 @@
-// A parameter of a `Borrowed` type parameter's type is copied into each step and may be
+// A parameter of a type parameter's type is copied into each step and may be
 // yielded: the item is the view the generator was given.
 import console
 import vec
@@ -18,7 +18,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-gen fn once<T: Borrowed>(x: T) -> T:
+gen fn once<T>(x: T) -> T:
     yield x
 
 fn main(console: Console<Write>, allocator: Allocator):

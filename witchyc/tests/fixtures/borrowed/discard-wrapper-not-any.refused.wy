@@ -52,7 +52,7 @@ impl Finish for Both:
     fn finish(self: Both):
         let Both(seen, own, at) = self
         own.close()
-impl<T: Borrowed + Finish> Discard for Wrap<T>:
+impl<T: Finish> Discard for Wrap<T>:
     fn discard(self: Wrap<T>):
         let Wrap(inner, tag) = self
         inner.finish()

@@ -31,7 +31,7 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-fn changed<T: Borrowed>(x: T) -> U64:
+fn changed<T>(x: T) -> U64:
     let mut held = x
     let r = &mut held
     return 1

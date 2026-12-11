@@ -1,1 +1,1 @@
-memory.exchange takes storable values, not values that hold a reference
+lifetime may not live long enough (an invariant position)

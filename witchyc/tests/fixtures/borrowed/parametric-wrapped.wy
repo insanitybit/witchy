@@ -42,7 +42,7 @@ fn filled2(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn pick<T: Borrowed>(t: T, x: &Vec<U64>) -> Result<Wrap<T>, U64>:
+fn pick<T>(t: T, x: &Vec<U64>) -> Result<Wrap<T>, U64>:
     return Ok(Wrap(t, 1))
 
 fn main(console: Console<Write>, allocator: Allocator):

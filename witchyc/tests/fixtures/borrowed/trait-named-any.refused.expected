@@ -1,1 +1,1 @@
-`Any` is the language's name for a kind of type parameter (`T: Any + Borrowed`): give this trait another name
+`Any` is the language's name for a kind of type parameter

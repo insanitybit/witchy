@@ -1295,10 +1295,8 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
     let e=compile(conflict).unwrap_err();assert_eq!(e.code,"W0402");assert!(e.message.contains("generic type argument conflict"));
     let source="fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
     let e=compile(source).unwrap_err();assert_eq!(e.code,"W0403");assert!(e.message.contains("non-unit Copy storage without ownership"));
-    // A reference is a type argument only for a type parameter declared `Borrowed` (2026-12-09).
-    let source="fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id(&b)\nfn main():\n    return\n";
-    assert!(compile(source).unwrap_err().message.contains("only for a type parameter declared `Borrowed`"));
-    let source="fn id<T: Borrowed>(x: T) -> T:\n    return x\nfn good(b: &Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
+    // A reference is a type argument for any type parameter (2026-12-10).
+    let source="fn id<T>(x: T) -> T:\n    return x\nfn good(b: &Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
     compile(source).unwrap();
 }
 

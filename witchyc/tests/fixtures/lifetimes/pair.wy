@@ -1,0 +1,36 @@
+// A record of references with two lifetimes, and a result that borrows one argument and not
+// the other. After `first` returns, `b` is free: its lifetime appears nowhere in the result;
+// and `defaults` is free once `right`, which alone borrows it, is done with.
+import console
+
+type Config:
+    port: U64
+
+type Defaults:
+    port: U64
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn split<'a, 'b>(a: &'a Config, b: &'b Defaults) -> Pair<'a, 'b>:
+    return Pair(&a.port, &b.port)
+
+fn first<'a, 'b>(x: &'a U64, y: &'b U64) -> &'a U64:
+    if *y > 0:
+        return x
+    return x
+
+fn main(console: Console<Write>):
+    let config = Config(8080)
+    let mut defaults = Defaults(80)
+    let pair = split(&config, &defaults)
+    let left = pair.left
+    let right = pair.right
+    console.print_int(*left + *right)
+    let mut b: U64 = 1
+    let kept = first(&config.port, &b)
+    b += 1
+    defaults.port = b
+    console.print_int(*kept)
+    console.print_int(defaults.port)

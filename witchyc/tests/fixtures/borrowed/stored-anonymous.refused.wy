@@ -1,4 +1,4 @@
-// Refused: an anonymous record of a `Borrowed` type parameter is a view too.
+// Refused: nor does a Vec store an anonymous record of the type parameter, given a view.
 import console
 import vec
 
@@ -17,10 +17,13 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn keep<T: Borrowed>(x: T) -> U64:
+fn keep<T>(allocator: &Allocator, x: T) -> U64:
     let both = .{left: x, right: x}
-    let all: Vec<.{left: T, right: T}> = Vec.new()
+    let mut all: Vec<.{left: T, right: T}> = Vec.new()
+    all.close()
     return 1
 
 fn main(console: Console<Write>, allocator: Allocator):
-    console.print_int(1)
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(keep(&allocator, Peek(&numbers, 0)))
+    numbers.close()

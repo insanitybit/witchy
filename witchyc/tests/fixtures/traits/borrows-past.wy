@@ -26,7 +26,7 @@ fn first(o: &Own) -> &U64:
             return &o.zero
 
 trait Source:
-    type Item: Borrowed
+    type Item
     fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
 
 type Cells<'a>:
@@ -56,7 +56,7 @@ impl Source for Countdown:
         return Some((*self).left)
 
 // The second item, with the first still in hand: generic code relies on the trait's clause.
-fn second<S: Borrowed + Source>(source: S) -> Option<S.Item>:
+fn second<S: Source>(source: S) -> Option<S.Item>:
     let mut held = source
     let a = held.pull()
     let b = held.pull()

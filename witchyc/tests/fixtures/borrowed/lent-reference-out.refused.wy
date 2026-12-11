@@ -30,7 +30,7 @@ impl Give for Peek:
         let items = self.items
         return items.cell(0)
 
-fn through<T: Borrowed + Give>(x: &Wrap<T>) -> &U64:
+fn through<T: Give>(x: &Wrap<T>) -> &U64:
     return x.inner.give()
 
 fn main(console: Console<Write>, allocator: Allocator):

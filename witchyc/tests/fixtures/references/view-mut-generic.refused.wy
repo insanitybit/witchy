@@ -1,5 +1,5 @@
 // Refused at the call: generic code given a view behind `&mut` could replace it whole, and
-// `T` is not declared `Borrowed`.
+// The caller holds what is written to what it already borrows.
 type Point:
     x: U64
 type Seen<'a>:

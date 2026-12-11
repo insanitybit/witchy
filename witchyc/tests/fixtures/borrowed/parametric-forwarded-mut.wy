@@ -10,11 +10,11 @@ type Peek<'a>:
     items: &'a Vec<U64>
     at: U64
 
-fn keep<T: Borrowed>(t: T, x: &mut U64) -> T:
+fn keep<T>(t: T, x: &mut U64) -> T:
     *x += 1
     return t
 
-fn f<T: Borrowed>(t: T, x: &mut U64) -> T:
+fn f<T>(t: T, x: &mut U64) -> T:
     return keep(t, x)
 
 fn main(console: Console<Write>, allocator: Allocator):

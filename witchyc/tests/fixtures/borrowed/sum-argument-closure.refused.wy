@@ -31,11 +31,11 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-fn later<T: Borrowed>(x: T) -> U64:
+fn later<T>(x: T) -> U64:
     let f = fn() -> U64: taken(x)
     return f()
 
-fn taken<T: Borrowed>(x: T) -> U64:
+fn taken<T>(x: T) -> U64:
     return 1
 
 fn main(console: Console<Write>, allocator: Allocator):

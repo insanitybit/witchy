@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn ok<T: Borrowed>(x: T) -> Result<T, U64>:
+fn ok<T>(x: T) -> Result<T, U64>:
     return Ok(x)
 
 fn main(console: Console<Write>, allocator: Allocator):

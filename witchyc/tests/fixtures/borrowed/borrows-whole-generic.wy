@@ -42,7 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn pick<A: Borrowed, B: Borrowed>(a: A, b: B) -> A:
+fn pick<A, B>(a: A, b: B) -> A:
     return a
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 5)

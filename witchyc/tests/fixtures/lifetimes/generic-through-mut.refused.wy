@@ -1,0 +1,39 @@
+// Refused: what a trait method gives from a `&mut I` of a type parameter borrows what the
+// argument's value does; the result's lifetime `'lines` names no parameter, so a caller would
+// free the text while the line is in use (stage 2 review, round 4 `c8`).
+import console
+import vec
+import option
+import iter
+import shared
+import span
+import string
+
+fn text(allocator: &Allocator, c: U64) -> String:
+    let Ok(start): String = String.new(allocator) else Err(code):
+        return text(allocator, c)
+    let mut made = start
+    for i in 0..12:
+        let _ = made.push(allocator, c)
+        let _ = made.push(allocator, c)
+        let _ = made.push(allocator, 10)
+    return made
+
+fn show(console: &Console<Write>, line: Option<Span>):
+    match line:
+        Some(s):
+            console.print_int(s.byte_or_end(0))
+        None:
+            console.print_int(0)
+
+fn f<'lines, I: Any + Iterator<Item = Span>>(lines: &mut I) -> Option<Span<'lines>>:
+    return lines.next()
+fn main(console: Console<Write>, allocator: Allocator):
+    let made = text(&allocator, 65)
+    let whole = made.span()
+    let mut lines = whole.lines()
+    let a = f(&mut lines)
+    made.close()
+    let other = text(&allocator, 66)
+    show(&console, a)
+    other.close()

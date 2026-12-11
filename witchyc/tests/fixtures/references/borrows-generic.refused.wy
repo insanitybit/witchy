@@ -6,7 +6,7 @@ import string
 type View<'a>:
     s: &'a String
 
-fn choose<'x, T: Borrowed>(x: &'x String, y: T) -> Result<&'x String, T>:
+fn choose<'x, T>(x: &'x String, y: T) -> Result<&'x String, T>:
     return Err(y)
 
 fn main(console: Console<Write>, allocator: Allocator):

@@ -1,0 +1,30 @@
+// Refused: a generator that yields a reference into a value it holds by value lends it
+// from its step, so a second item is not asked for while the first is held (review of
+// stage 2, `gz1`).
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+gen fn each<'a>(x: &'a U64, arr: [U64; 3]) -> &'a U64:
+    yield &arr[0]
+    yield &arr[1]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let n: U64 = 5
+    let mut g = each(&n, [7, 8, 9])
+    let a = g.next()
+    let b = g.next()
+    match a:
+        Some(r):
+            console.print_int(*r)
+        None:
+            console.print_int(0)

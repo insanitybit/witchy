@@ -1,0 +1,42 @@
+// Refused: an impl method asks `'static` of the impl's own lifetime bounded `'static` where its trait does not; a generic
+// caller would give it a value that borrows (review of stage 2, `tc15`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Holder<'z>:
+    r: &'z U64
+
+trait Get:
+    fn get<'q>(self: &Self, x: &'q U64) -> &'q U64
+
+impl<'z: 'static> Get for Holder<'z>:
+    fn get<'q>(self: &Holder<'z>, x: &'q U64) -> &'q U64:
+        return (*self).r
+
+fn use_it<G: Get>(g: &G, x: &U64) -> U64:
+    return 0
+
+fn grab<'q, G: Get>(g: &G, x: &'q U64) -> &'q U64:
+    return g.get(x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let z: U64 = 7
+    let v = filled(&allocator, 3, 40)
+    let h = Holder(v.cell(1))
+    let r = grab(&h, &z)
+    v.close()
+    let mut junk = filled(&allocator, 3, 900)
+    console.print_int(*r)
+    junk.close()

@@ -51,7 +51,7 @@ fn make<'a>(numbers: &'a Vec<U64>, allocator: &'a Allocator) -> Result<Both<'a>,
     return Ok(Both(numbers, filled(allocator, 3)))
 
 // Generic code disposes of its value before it returns.
-fn kept<T: Any + Borrowed + Discard>(x: T) -> U64:
+fn kept<T: Any + Discard>(x: T) -> U64:
     let held = x
     return 7
 

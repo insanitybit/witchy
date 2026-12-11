@@ -1,6 +1,6 @@
-// A generic record around a value of a `Borrowed` type parameter is a view: it is built in
-// one generic function and given to a second, whose type parameter is `Borrowed` too. An
-// impl for the record declares its parameter `Borrowed` and steps the field through `&mut`.
+// A generic record around a value of a type parameter given a view is a view: it is built in
+// one generic function and given to a second. An impl for the record steps the field through
+// `&mut`.
 import console
 import vec
 
@@ -36,12 +36,12 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-impl<T: Borrowed + Step> Step for Wrap<T>:
+impl<T: Step> Step for Wrap<T>:
     fn step(self: &mut Wrap<T>) -> Result<U64, ()>:
         self.tag += 1
         return self.inner.step()
 
-fn count<I: Borrowed + Step>(source: I) -> U64:
+fn count<I: Step>(source: I) -> U64:
     let mut held = source
     let mut n: U64 = 0
     while true:
@@ -52,13 +52,13 @@ fn count<I: Borrowed + Step>(source: I) -> U64:
                 break
     return n
 
-fn inner_count<I: Borrowed + Step>(w: Wrap<I>) -> U64:
+fn inner_count<I: Step>(w: Wrap<I>) -> U64:
     return count(w.inner) + w.tag
 
-fn outer<I: Borrowed + Step>(source: I) -> U64:
+fn outer<I: Step>(source: I) -> U64:
     return inner_count(Wrap(source, 100))
 
-fn first_of<I: Borrowed + Step>(w: &mut Wrap<I>) -> U64:
+fn first_of<I: Step>(w: &mut Wrap<I>) -> U64:
     match w.inner.step():
         Ok(n):
             return n

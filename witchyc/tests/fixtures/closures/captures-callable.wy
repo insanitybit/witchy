@@ -2,7 +2,7 @@
 // ("unexpected character" in a library file before.)
 import console
 
-fn apply<F: Borrowed + fn(U64) -> U64>(g: F, n: U64) -> U64:
+fn apply<F: fn(U64) -> U64>(g: F, n: U64) -> U64:
     return g(n)
 
 fn twice(g: &fn(U64) -> U64, n: U64) -> U64:

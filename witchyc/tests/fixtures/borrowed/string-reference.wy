@@ -1,10 +1,10 @@
-// A `&String` is a type argument for a `Borrowed` type parameter. The String stays lent
+// A `&String` is a type argument for a type parameter. The String stays lent
 // while the result is in use and is free after its last use.
 import console
 import vec
 import string
 
-fn first<T: Borrowed>(a: T, b: T) -> T:
+fn first<T>(a: T, b: T) -> T:
     return a
 
 fn main(console: Console<Write>, allocator: Allocator):

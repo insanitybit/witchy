@@ -4,7 +4,7 @@ import vec
 type Peek<'a>:
     first: &'a U64
 
-fn keep<T: Borrowed>(value: T) -> T:
+fn keep<T>(value: T) -> T:
     return value
 
 fn main(console: Console<Write>, allocator: Allocator):

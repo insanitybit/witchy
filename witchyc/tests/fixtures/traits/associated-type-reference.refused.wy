@@ -1,4 +1,4 @@
-// Refused: a reference is no associated type, unless the trait declares it `Borrowed`.
+// Refused: a reference is an associated type only with its lifetime named.
 import console
 import string
 import vec

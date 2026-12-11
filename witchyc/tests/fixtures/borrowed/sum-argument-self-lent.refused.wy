@@ -34,7 +34,7 @@ fn value(found: Option<&U64>) -> U64:
 trait Tell:
     fn tell(self: &Self) -> U64
 
-impl<T: Borrowed> Tell for T:
+impl<T> Tell for T:
     fn tell(self: &T) -> U64:
         return 7
 

@@ -1,1 +1,1 @@
-lifetime may not live long enough: this implementation of `pull` gives a result that may borrow `self` itself
+missing lifetime specifier: `type Item = &U64` holds a reference, and an associated type names the lifetime it borrows for

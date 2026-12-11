@@ -1,4 +1,4 @@
-// Refused: a result that is an associated type declared `Borrowed`, made from a reference
+// Refused: an associated type that holds a reference names its lifetime; a result made from a reference
 // parameter, keeps that parameter's argument lent.
 import console
 import vec
@@ -19,7 +19,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 trait Mk:
-    type Out: Borrowed
+    type Out
     fn mk(self: Self, v: &Vec<U64>) -> Self.Out
 
 type Maker:

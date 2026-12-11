@@ -10,7 +10,7 @@ type Peek<'a>:
     items: &'a Vec<U64>
     at: U64
 
-fn pick<T: Borrowed>(t: T, x: &U64) -> Option<T>:
+fn pick<T>(t: T, x: &U64) -> Option<T>:
     if *x > 100:
         return None
     return Some(t)

@@ -195,17 +195,34 @@ impl Checker<'_> {
                 }
                 // Through a reference to a view, a reference read out depends on what the
                 // reference holds, which includes the view's own loans.
-                if !place.pointer || self.layouts.lends(place.ty) { self.inherit(place.root); }
+                if !place.pointer || self.layouts.lends(place.ty) { self.inherit_place(&place, &expr.span); }
+                // A value of a type parameter read through a reference carries what the referent
+                // holds: of a loan on a parameter, what that parameter's value borrows.
+                else if self.layouts.carries(place.ty) && let Some(held) = self.holds.get(&place.root).map(|held| held.loans.clone()) {
+                    let inner: Vec<u32> = held.into_iter().map(|root| {
+                        let (id, _) = self.decode(root);
+                        if id < self.parameters { self.path_loan(id, vec![THROUGH]) } else { root & !UNIQUE }
+                    }).collect();
+                    self.lend_again(&inner);
+                    self.carried.extend(inner);
+                }
                 // Through a parameter, what is read points where the caller's value does: the value
                 // depends on a loan of the parameter, so a `return` is judged by where it came from
                 // (a review found `return Source((*view).text)` carried no loan at all, and a
                 // caller trusting the signature freed what the view pointed into).
-                if place.pointer && self.layouts.lends(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) {
-                    let entry = (place.root, vec![THROUGH]);
-                    let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
-                    let root = FIELD_LOAN + index as u32;
-                    self.lend_again(&[root]);
-                    self.carried.push(root);
+                if place.pointer && self.layouts.carries(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) {
+                    // A field of a record with several lifetimes, read through a reference
+                    // parameter: what it carries at each lifetime position its type names.
+                    let parts = self.through_parts(&place);
+                    let paths: Vec<Vec<u32>> = match parts {
+                        Some(parts) => parts.into_iter().map(|k| vec![THROUGH, PART + k as u32]).collect(),
+                        None => vec![vec![THROUGH]],
+                    };
+                    for path in paths {
+                        let root = self.path_loan(place.root, path);
+                        self.lend_again(&[root]);
+                        self.carried.push(root);
+                    }
                 }
                 (place.ty, Value::ReadPlace(place))
             }
@@ -275,7 +292,7 @@ impl Checker<'_> {
                 let place = self.place(value)?;
                 self.flow.consume(local.id).map_err(|d| moved_named(d, name, earlier))?;
                 self.moved_at.insert(local.id, if value.span.start > 0 { value.span.start } else { self.at.start });
-                self.inherit(local.id);
+                self.inherit_place(&place, &expr.span);
                 (local.ty, Value::Move { slot: local.id, place })
             }
             a::Expression::Unary("!", value) => (

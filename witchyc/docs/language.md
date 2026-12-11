@@ -272,7 +272,11 @@ Lifetimes are written as Rust writes them (`fn first<'a>(x: &'a U64, y: &U64) ->
 the rules leave unclear is refused with the one to write ("missing lifetime specifier"). A
 result keeps lent what its lifetimes name and nothing else; a sum's variants may name
 different ones (`Result<&'l U64, &'r U64>`), and a `match` on the call then frees the other
-input in each arm. A returned view keeps its backing storage lent.
+input in each arm. A record or sum with several lifetimes (`type Pair<'a, 'b>`) keeps what
+it holds at each apart, in a local, a call's result and a field read through a reference to
+it. A type parameter may be given a reference unless it is bounded `'static`; a `&mut`
+argument and another whose type names the same lifetime or type parameter must borrow the
+same things (invariance). A returned view keeps its backing storage lent.
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
@@ -496,7 +500,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Numeric widths, checked conversions, bitwise operations, signed numbers, and F64 | [Numbers](#values), [bits](wasm-bits.md), [signed](wasm-signed.md), [F64](wasm-f64.md) |
 | Constants, literal defaults, argument labels, and caller-site defaults | [Constants](wasm-constants.md), [functions](wasm-functions.md), [package tests](#package-tests) |
 | Type arguments written at a call (`zero<U64>()`, `value.method<Bool>(x)`) | [Generic functions](wasm-generic-functions.md#type-arguments-written-at-a-call) |
-| Generic functions and records, the kinds `Any` and `Borrowed` (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [kinds](wasm-views.md) |
+| Generic functions and records, the kind `Any`, `T: 'static`, type arguments that borrow (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, associated types with lifetimes (`type Item<'a>`), `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [type arguments that borrow](wasm-views.md#a-view-as-a-type-argument) |
 | Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and lifetimes on a trait's method | [Traits](wasm-traits.md) |
 | Methods, equality, ordering, and operators through traits with an `Output` | [Methods](wasm-methods.md), [traits and operators](wasm-traits.md#operators) |
 | Nominal records, aliases, tuples, structural records, sums, and anonymous unions | [Data types](#records-sums-and-tuples), [sums](wasm-sums.md), [anonymous unions](wasm-unions.md) |
@@ -505,7 +509,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | `HashKey`, `Equivalent<K>`, and query types by reference | [Key law](wasm-derive.md#the-key-law), [KeyMap](library-collections.md#import-keymap-librarywasm-keymapwy) |
 | Match guards, nested patterns, `if let`, `while let`, conditional expressions, and value-producing blocks | [Sums and matching](wasm-sums.md), [value-producing blocks](wasm-choose.md) |
 | `Result` and `Option`, refutable `let`, and propagation with `?` | [Results](wasm-results.md), [matching](wasm-sums.md), [propagation fixture](../tests/fixtures/try/chain.wy) |
-| Ranges, `for`, `Iterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
+| Ranges, `for`, `Iterator`, `LendingIterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
 | `map` and `filter` over any `Iterator` (`import iter`). `map`'s function gives no reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
 | Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
 | Shared and unique references, lifetimes (`'a`, `'static`, `'a: 'b`, `T: 'a`, `for<'a>`, elision), result borrowing by variant, owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |

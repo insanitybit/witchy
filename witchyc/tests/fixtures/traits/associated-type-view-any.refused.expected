@@ -1,1 +1,1 @@
-`View` as `Out`: this associated type is a stored value, and what it is given is a reference or holds one
+missing lifetime specifier: `type Out = View` holds a reference, and an associated type names the lifetime it borrows for

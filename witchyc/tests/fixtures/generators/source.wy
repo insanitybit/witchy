@@ -3,7 +3,7 @@
 import console
 import vec
 
-gen fn doubled<I: Any + Borrowed + Iterator<Item = U64>>(source: I, by: U64) -> U64:
+gen fn doubled<I: Any + Iterator<Item = U64>>(source: I, by: U64) -> U64:
     for item in source:
         yield item * by
     for item in source:

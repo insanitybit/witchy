@@ -43,7 +43,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn count<T: Borrowed>(x: T, seen: &mut U64) -> T:
+fn count<T>(x: T, seen: &mut U64) -> T:
     *seen += 1
     return x
 fn main(console: Console<Write>, allocator: Allocator):

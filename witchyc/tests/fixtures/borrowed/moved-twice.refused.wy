@@ -1,4 +1,4 @@
-// Refused: a value of a type parameter declared `Any + Borrowed` is moved, as an owner is:
+// Refused: a value of a type parameter declared `Any` is moved, as an owner is:
 // it is not used twice, so nothing it owns is ended twice.
 import console
 import vec
@@ -25,7 +25,7 @@ impl Finish for Peek:
     fn finish(self: Peek):
         return
 
-fn twice<T: Any + Borrowed + Finish>(x: T):
+fn twice<T: Any + Finish>(x: T):
     x.finish()
     x.finish()
 

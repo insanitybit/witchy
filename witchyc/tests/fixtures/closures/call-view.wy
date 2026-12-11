@@ -1,4 +1,4 @@
-// A function value is called with what a `Borrowed` type parameter holds, by value: a
+// A function value is called with what a type parameter holds, by value: a
 // view here, as `map` (`import iter`) calls its function with each item of its source.
 import console
 import vec
@@ -14,7 +14,7 @@ impl fn(Peek) -> U64 for Reads:
     fn call(self: &Reads, peek: Peek) -> U64:
         return peek.items[peek.at] + self.by
 
-fn apply<T: Borrowed, F: Borrowed + fn(T) -> U64>(item: T, f: F) -> U64:
+fn apply<T, F: fn(T) -> U64>(item: T, f: F) -> U64:
     return f(item)
 
 fn main(console: Console<Write>, allocator: Allocator):

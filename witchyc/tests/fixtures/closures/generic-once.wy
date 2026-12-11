@@ -25,7 +25,7 @@ fn twice<T: Any + Discard + Measure>(value: T) -> U64 suspends:
     value.discard()
     return size * 2
 
-fn start<T: Any + Discard + Measure>(group: &mut TaskGroup<U64>, value: T) -> Bool suspends:
+fn start<T: 'static + Any + Discard + Measure>(group: &mut TaskGroup<U64>, value: T) -> Bool suspends:
     let held: T = value
     match group.spawn(fn() -> U64: twice(held)):
         Ok(handle):

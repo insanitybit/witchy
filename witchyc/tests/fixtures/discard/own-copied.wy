@@ -17,7 +17,7 @@ type Guard<'a, F>:
     work: F
     out: &'a Console<Write>
 
-impl<F: Any + Borrowed + Discard> Discard for Guard<F>:
+impl<F: Any + Discard> Discard for Guard<F>:
     fn discard(self: Guard<F>):
         let Guard(work, out) = self
         out.print_int(7)

@@ -6,20 +6,20 @@
 
 // `f(item)` for each item. The function takes the item as the source gives it, a reference
 // or a view too, and gives a value that holds no reference. It does not pause.
-pub gen fn map<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R:
+pub gen fn map<R: Any, I: Any + Iterator, F: Any + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R:
     for item in source:
         yield f(item)
 
 // The items `keep` says yes to. An item is copied to ask and then handed on, so it is a
 // number, a reference or a copied view, not an owner.
-pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T:
+pub gen fn filter<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T:
     for item in source:
         if keep(item):
             yield item
 
 // The owners `keep` says yes to. It is asked by reference; an item it says no to is
 // discarded there, so the items have `Discard`.
-pub gen fn filter_owned<T: Any + Borrowed + Discard, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(&T) -> Bool nosuspend>(source: I, keep: F) -> T:
+pub gen fn filter_owned<T: Any + Discard, I: Any + Iterator<Item = T>, F: Any + fn(&T) -> Bool nosuspend>(source: I, keep: F) -> T:
     for item in source:
         if !keep(&item):
             item.discard()

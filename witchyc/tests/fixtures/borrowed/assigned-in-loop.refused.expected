@@ -1,1 +1,1 @@
-a record that holds a reference is assigned only a value that borrows from what it already borrows
+lifetime may not live long enough: this implementation of `next_of` gives a result that may borrow `v` itself, which the trait's signature does not name, so a generic caller has it free again when the call returns

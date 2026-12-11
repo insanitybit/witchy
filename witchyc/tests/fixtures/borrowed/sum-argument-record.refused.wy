@@ -31,7 +31,7 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-fn wrapped<T: Borrowed>(x: T) -> U64:
+fn wrapped<T>(x: T) -> U64:
     let w = Wrap(x, 1)
     return w.tag
 

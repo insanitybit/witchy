@@ -13,6 +13,7 @@ impl Checker<'_> {
         let matched_at = value.span.clone();
         let try_site = value.span.clone();
         self.split = None;
+        self.parted = None;
         // `let name: Type = value?`: the written type says what `value` is a Result of.
         let wanted = arms.iter().find(|arm| arm.variant == "Ok").and_then(|arm| match (arm.binding.as_deref(), arm.body.first()) {
             (Some(held), Some(a::Statement::Bind { ty: Some(ty), value: a::Expr { kind: a::Expression::Unary("move", inner), .. }, .. }))
@@ -77,6 +78,15 @@ impl Checker<'_> {
                 self.holds.get(&place.root).filter(|held| same_loans(&held.loans, &lent)).and_then(|held| held.variants.clone()),
             _ => None,
         };
+        // A sum with several lifetime parameters whose loans are known position by position:
+        // each variant's binder takes the positions its payload's type names (§4.1).
+        let parted = self.parted.take();
+        let parts = parts.or_else(|| {
+            let (at, held) = parted?;
+            if at != matched_at || !same_loans(&held.loans, &lent) || held.positions.is_none() { return None; }
+            let table = self.layouts.nominal(value.ty).and_then(|name| self.layouts.positional.get(name))?;
+            Some(table.parts.iter().map(|part| held.at(&part.named)).collect())
+        });
         self.release(&lent);
         // As for an `if`: a reference last used in the matched value is in use in no arm.
         // A binder that is a reference into the matched value lends again for itself, below.

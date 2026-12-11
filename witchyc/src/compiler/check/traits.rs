@@ -53,6 +53,15 @@ impl Checker<'_> {
     /// Whether `ty` implements the trait `name` with these type arguments: as this function's own
     /// parameter, by a bound that gives exactly these arguments; otherwise by an impl that does.
     pub(super) fn satisfies(&mut self, ty: Ty, name: &str, arguments: &[Ty]) -> Result<()> {
+        let refused = self.satisfies_once(ty, name, arguments);
+        // A lending sequence where an `Iterator` is asked for: said so, with the fix.
+        if let Err(refusal) = &refused && name == "Iterator" && self.satisfies_once(ty, "LendingIterator", &[]).is_ok() {
+            let shown = self.layouts.type_name(ty).unwrap_or_default();
+            return Err(Diagnostic::new(refusal.code, refusal.span.clone(), format!("`{shown}` is not an `Iterator`: it is a `LendingIterator`, which lends each item from its own state, so an item lives only until the next step and cannot be handed on as an `Iterator`'s can (a generator that holds an owner and yields references into it is one); walk it with `for` and work on each item in the loop's body")));
+        }
+        refused
+    }
+    fn satisfies_once(&mut self, ty: Ty, name: &str, arguments: &[Ty]) -> Result<()> {
         // What the type's own impls of this trait give it, for the refusal's hint.
         let own = if matches!(ty, Ty::Param { .. }) { Vec::new() } else { self.impl_trait_arguments(name, ty).unwrap_or_default() };
         let refuse = |this: &Self| {
@@ -101,7 +110,7 @@ impl Checker<'_> {
             // A closure that moves a value it captured (an owner, a view, a value of a type
             // parameter) is work to run once.
             let once = name.starts_with("WitchyFn") && this.layouts.nominal(ty).is_some_and(|n| n.starts_with("Closure#") && this.method_named(n, "call_once").is_some());
-            let hint = if once { ": it takes over a value it names, so it is run once; pass it where `once fn` is asked for (`F: Borrowed + Any + once fn(...) -> R` when it holds a reference)".to_string() } else { hint };
+            let hint = if once { ": it takes over a value it names, so it is run once; pass it where `once fn` is asked for (`F: Any + once fn(...) -> R`)".to_string() } else { hint };
             error(format!("`{written}` does not implement `{wanted}`{whose}{hint}"))
         };
         // A brand is one an opening made, or this function's own parameter bounded `Brand` or
@@ -117,7 +126,17 @@ impl Checker<'_> {
             return Err(error(text));
         }
         // A kind, not a trait: a type argument is held to it where the call is checked.
-        if name == "Borrowed" { return Ok(()); }
+        // `T: 'static`: a value of the caller's own type parameter may be a reference, unless
+        // that parameter is bounded `'static` too (Rust's "the parameter type `T` may not live
+        // long enough"). A concrete type's values are held to it by their loans, where the call
+        // is checked (lifetimes.rs `statics`).
+        if name == "'static" {
+            if let Some(shown) = self.unbounded_parameter(ty) {
+                return Err(error(format!("the parameter type `{shown}` may not live long enough: it is given here where `'static` is asked, so what is given may be kept for as long as the program runs, and a value of `{shown}` may be a reference; bound it `{shown}: 'static`")));
+            }
+            return Ok(());
+        }
+        if name == super::LENT { return Ok(()); }
         if let Ty::Param { owner, index } = ty {
             if owner != self.definition { return Err(refuse(self)); }
             let (definition, generics) = (self.definition, self.generics.clone());
@@ -137,7 +156,7 @@ impl Checker<'_> {
             // A reference, or a value that holds one, is given to the impl's type parameter as
             // to a function's: its methods were checked for the kinds it declares.
             if matches!(argument, Ty::Borrow { .. }) || self.layouts.lends(argument) {
-                let (any, borrowed) = (found.any.get(index).copied().unwrap_or(false), borrowed_bound(bounds));
+                let (any, borrowed) = (found.any.get(index).copied().unwrap_or(false), !static_bound(bounds));
                 let admitted = if found.parameters.get(index).is_some_and(|name| name.contains('.')) { self.layouts.associated_argument(argument, any, borrowed) } else { self.layouts.function_argument(argument, any, borrowed) };
                 admitted.map_err(|refusal| error(format!("{} (a type parameter of `{}`)", refusal.message, found.header)))?;
             }

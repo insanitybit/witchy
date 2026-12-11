@@ -193,9 +193,9 @@ The rules, beyond those for `&T`:
 - A function with a contract holds no `&mut` reference as a value, except in
   what a function proved about a Buffer returns. Its proof reads the body in
   order and would not know which value a later write changes.
-- A type parameter takes a `&` reference only where it is declared `Borrowed`
-  ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed)), and a
-  `&mut` reference never, so generic code that copies a `T` cannot copy one.
+- A type parameter takes a `&` reference unless it is bounded `'static`
+  ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument)), and a `&mut`
+  reference never, so generic code that copies a `T` cannot copy one.
 
 `memory.mut(&mut buffer, index)` is the checked source: `Result<&mut T, U64>`,
 `Err` when the index is out of range or the cell is empty. It is the same
@@ -392,8 +392,8 @@ every arm (`last-use-match-arm.refused.wy`).
 
 The last-use rule is for values that are copied or ended by doing nothing: a
 reference, a copied view. A value that is moved and holds a reference (a record
-with a `&` field and a `Vec`, an `Option` or tuple of one, a type parameter
-declared `Any + Borrowed`) is ended by a disposal that may read what it borrows,
+with a `&` field and a `Vec`, an `Option` or tuple of one, a value of a type
+parameter declared `Any`) is ended by a disposal that may read what it borrows,
 so its loans last to that disposal on every path that makes it: the end of its
 scope, a `return`, a `?`, a `break` or `continue` that leaves the scope, and for
 a value with no name the end of its statement. A disposal the end of a scope
@@ -440,7 +440,7 @@ parameter has at most two:
   place it points at (a reference parameter only);
 - `Inner(p)`, what the value given already borrows: the references the referent holds, for a
   reference to a view, and every loan of a value given whole (a view, a closure, a value of a
-  `Borrowed` type parameter).
+  type parameter).
 
 `'a` is every lifetime of the parameters where it is written: `x: &'a T` gives it `Own(x)`,
 and `Inner(x)` too, since what `*x` borrows outlives `*x`; `s: Span<'a>` and `w: &Words<'a>`
@@ -534,9 +534,9 @@ lifetime, the caller keeps that argument lent, uniquely, while the result is in 
 (`points-cursor-same.refused.wy`, `borrowed/mut-beside-result.wy`); a cursor whose lifetime
 the result does not name is free when the call returns (`points-cursor.wy`). The body may
 return a `&` into what a `&mut` parameter points at only where the result names that
-parameter's lifetime (`borrowed/mut-reborrowed-shared.refused.wy`). A trait's `fn next(self:
-&mut Self) -> Option<Self.Item>` with `type Item: Borrowed` follows from this
-(`borrowed/next-item.wy`, `next-item-held.refused.wy`, `next-item-two.refused.wy`,
+parameter's lifetime (`borrowed/mut-reborrowed-shared.refused.wy`). A trait's `fn next<'s>(self:
+&'s mut Self) -> Option<Self.Item<'s>>` with `type Item<'s> where Self: 's` follows from
+this (`borrowed/next-item.wy`, `next-item-held.refused.wy`, `next-item-two.refused.wy`,
 `next-item-source.refused.wy`).
 
 `for<'a>` before a function type (`F: for<'a> fn(&'a U64) -> &'a U64`) is read; a function
@@ -614,7 +614,7 @@ then (`borrows-let-later.refused.wy`, `borrows-mut-source-let.refused.wy`). A fu
 forward another's result, `return choose(left, right, flag)`: each variant's loans are judged
 against its own lifetimes (`borrows-forward.wy`, `borrows-forward-swapped.refused.wy`).
 
-A variant, or a whole result, may hold a value of a type parameter declared `Borrowed`: it
+A variant, or a whole result, may hold a value of a type parameter: it
 carries what the arguments whose types name the parameter carry, and nothing of the others,
 so a parameter the result does not name is free when the call returns, a view given by value
 too (`borrowed/borrows-whole-generic.wy`, `borrows-variant-generic.wy`, the `-lie` and

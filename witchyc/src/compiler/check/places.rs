@@ -196,8 +196,8 @@ impl Checker<'_> {
         }
         // A record that holds a reference lives in locals; no part of it has an address.
         // A whole view may be lent: the reference keeps the view's own loans
-        // (docs/design-references-to-views.md, step 1). A value of a `Borrowed` type
-        // parameter is one.
+        // (docs/design-references-to-views.md, step 1). A value of a type parameter
+        // held as a view is one.
         let whole_view = place.projections.is_empty() && self.layouts.view(place.root_ty);
         // A part that holds no reference (`&mut w.pos`) is lent like any field: the view has a
         // place in the frame, and the loan covers that field's path (adversarial review round 23).

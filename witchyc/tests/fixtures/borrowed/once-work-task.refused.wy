@@ -1,4 +1,4 @@
-// Refused: work of a `Borrowed` parameter is given to no task.
+// Refused: work of a type parameter not bounded `'static` is given to no task.
 import task_group
 import console
 import vec
@@ -43,7 +43,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn run<F: Borrowed + Any + once fn() -> U64>(group: &mut TaskGroup<U64>, f: F) -> U64 suspends:
+fn run<F: Any + once fn() -> U64>(group: &mut TaskGroup<U64>, f: F) -> U64 suspends:
     match group.spawn(f):
         Ok(h):
             return 1

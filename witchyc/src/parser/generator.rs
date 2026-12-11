@@ -32,7 +32,7 @@ fn refuse(at: &Range<usize>, message: &str) -> Diagnostic { Diagnostic::new("W01
 pub(super) fn built_in(name: &str) -> bool {
     matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Allocation" | "Allocator"
         | "Clock" | "Console" | "Read" | "Write" | "Env" | "Args" | "Exec" | "File" | "Dir" | "Group" | "Listener" | "Socket" | "Net" | "Rand"
-        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Borrowed" | "Brand" | "Fresh" | "Iterator" | "Walk" | "WalkMut")
+        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Brand" | "Fresh" | "Iterator" | "LendingIterator" | "Walk" | "WalkMut")
 }
 /// What a local of a generator may be: a value the record can hold and copy.
 pub(super) fn scalar(ty: &Type) -> bool {
@@ -531,6 +531,50 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
     Ok(out)
 }
 
+/// Whether a value of a type as written may hold a reference into what a generator holds:
+/// a reference, a type with lifetimes, or a named type this cannot see into. A number, a
+/// Bool, and a value of one of the generator's type parameters may not.
+/// Whether the body makes a reference into the generator's own record: `&arr[0]` of a
+/// parameter taken by value or of a local, or a method called on a parameter taken by value
+/// that is not a number (review of stage 2, `gz1`). Such an item lives no longer than the step
+/// that made it, so the generator lends (Own and Inner of `self`), as one that holds an owner
+/// does.
+fn points_in(f: &Function) -> bool {
+    let reference = |name: &str| f.parameters.iter().any(|(n, t)| n == name && matches!(t, Type::Borrow { .. }));
+    let by_value = |name: &str| f.parameters.iter().any(|(n, t)| n == name && !matches!(t, Type::Borrow { .. }) && !scalar(t));
+    fn root(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            Expression::Name(n) => Some(n),
+            Expression::Field(e, _) | Expression::Index(e, _) => root(e),
+            _ => None,
+        }
+    }
+    let mut found = false;
+    let mut body = f.body.clone();
+    for statement in &mut body {
+        statement.visit_exprs_mut(&mut |e: &mut Expr| {
+            match &e.kind {
+                Expression::Unary("&", inner) => if root(inner).is_some_and(|n| !reference(n)) { found = true; },
+                Expression::Call(callee, _) => if let Expression::Field(receiver, _) = &callee.kind && root(receiver).is_some_and(by_value) { found = true; },
+                _ => {}
+            }
+            found
+        });
+    }
+    found
+}
+fn may_lend(t: &Type, generics: &[String]) -> bool {
+    match t {
+        Type::Unit => false,
+        Type::Borrow { .. } | Type::Slice(_) | Type::Lifetime(_) => true,
+        Type::Named(name, arguments) if arguments.is_empty() => !scalar(t) && !generics.iter().any(|g| g == name || name.split('.').next() == Some(g.as_str())),
+        Type::Named(name, arguments) => matches!(name.as_str(), "Option" | "Result") && arguments.iter().any(|a| may_lend(a, generics)) || !matches!(name.as_str(), "Option" | "Result"),
+        Type::Array { element, .. } => may_lend(element, generics),
+        Type::Record(fields) => fields.iter().any(|(_, t)| may_lend(t, generics)),
+        Type::Union(variants) => variants.iter().any(|(_, t)| t.as_ref().is_some_and(|t| may_lend(t, generics))),
+    }
+}
+
 /// The declarations a `gen fn` becomes: its record, the function that builds one, and the
 /// record's impls: `Iterator`, whose `next` is the body, and `finish` when it holds an owner.
 pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, results: &std::collections::BTreeMap<String, Option<Type>>) -> Result<(Declaration, Function, Vec<Declaration>), Diagnostic> {
@@ -547,7 +591,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // as an anonymous record of them (docs/wasm-generators.md).
     // A parameter whose type is a type parameter without `Any` (`x: T`) is copied into each
     // step, as generic code copies any such value: a reference or a view given for a
-    // `Borrowed` one is then the step's own, with no reference to it made.
+    // type parameter is then the step's own, with no reference to it made.
     let copied = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && f.generics.iter().zip(&f.any).any(|(g, any)| g == n && !*any));
     let owned: Vec<(String, Type)> = f.parameters.iter().filter(|(_, ty)| !scalar(ty) && !matches!(ty, Type::Borrow { .. }) && !copied(ty)).cloned().collect();
     // `-> Iter<U64>` (the book's spelling) is `-> U64`: what each step yields.
@@ -628,6 +672,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let finished = flat.finish();
     let done = flat.block(finished);
     flat.collect(&f.body)?;
+    let pointing = points_in(&f);
     let start = flat.sequence(f.body, done, None)?;
     // next: load, then go round the states.
     let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field("state"), proof: None }];
@@ -659,7 +704,12 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // so does any item of one that holds an owner. With no owner held, what it hands out points
     // where its `&` arguments do and never at the generator, whose own fields are numbers: an
     // item outlives the next step. The checker holds the body and callers to it.
-    let made = Made::Step { lent: !owned.is_empty() };
+    // Such a generator lends from itself: its items may borrow the generator, so it is a
+    // `LendingIterator`, not an `Iterator`, whose items outlive the step (LIFETIMES-DESIGN §5.1).
+    // Only a reference, or a value of a type that may hold one, can point into what it holds:
+    // a value of one of its type parameters was given to it, not made of its owners.
+    let lends = may_lend(&element, &f.generics) && (!owned.is_empty() || pointing);
+    let made = Made::Step { lent: lends };
     let next = Function {
         name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
@@ -680,7 +730,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let constructor = Function { body: vec![Statement::Return(Some(build), 0..0)], result: this.clone(), ..f };
     let declaration = Declaration::Record { name: record.clone(), lifetimes: Vec::new(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: 0..0 };
     // `finish(self)`: the generator, done with or not, hands back the owner it was given.
-    let mut impls = vec![Declaration::Impl { generics: generics.clone(), lifetimes: Lifetimes::default(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some("Iterator".into()), trait_arguments: Vec::new(), target: this.clone(),
+    let mut impls = vec![Declaration::Impl { generics: generics.clone(), lifetimes: Lifetimes::default(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some((if lends { "LendingIterator" } else { "Iterator" }).into()), trait_arguments: Vec::new(), target: this.clone(),
         outputs: vec![("Item".into(), element, span.clone())], methods: vec![(next.clone(), span.clone())], span: span.clone() }];
     // A generic generator whose owners are all of its type parameters' types (`source: I`) is
     // discarded when they are: its record is opened and each goes as its scope ends. One

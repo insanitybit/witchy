@@ -26,7 +26,7 @@ the containers (`vec`, `hashmap`). A derived `Point` is a
 
 A derived `Discard` on a type with type parameters asks `T: Any + Discard` of each. One the
 type holds only whole (a field `inner: T`, a variant `Just(T)`), in a type with no invariant,
-is asked `T: Any + Borrowed + Discard`: the wrapper then takes a value that owns and borrows,
+is asked `T: Any + Discard` too: the wrapper then takes a value that owns and borrows,
 and keeps what that borrows lent to where it is disposed of (`derive/discard-borrowed.wy`,
 `discard-borrowed-closed.refused.wy`). A parameter the type stores (`Vec<T>`) stays a stored
 value's (`derive/discard-stored-view.refused.wy`).

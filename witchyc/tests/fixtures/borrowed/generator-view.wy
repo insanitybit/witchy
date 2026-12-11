@@ -1,4 +1,4 @@
-// A `gen fn` generic over a `Borrowed` parameter, given a view.
+// A `gen fn` generic over a type parameter, given a view.
 import console
 import vec
 import option
@@ -42,7 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-gen fn counted<T: Borrowed>(x: T, limit: U64) -> U64:
+gen fn counted<T>(x: T, limit: U64) -> U64:
     let mut n: U64 = 0
     while n < limit:
         yield n

@@ -24,7 +24,7 @@ fn first(o: &Own) -> &U64:
             return &o.zero
 
 trait Source:
-    type Item: Borrowed
+    type Item
     fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
 
 type Owning:

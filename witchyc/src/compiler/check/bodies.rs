@@ -99,23 +99,18 @@ fn check_bodies(
         let mut outputs = Vec::with_capacity(i.outputs.len());
         for (name, given, any, borrowed) in &i.outputs {
             let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
-            // An associated type admits what a type parameter of its kinds does: `type Item`
-            // a copied value, `type Item: Any` an owner too, `type Item: Borrowed` a reference
-            // or a value that holds one; never a capability. Read here for every type the
-            // impl could give: one that names an `Any` parameter of the impl may be an owner,
-            // one that names a `Borrowed` parameter may hold a reference, and the rest of it
-            // is read with a number for each parameter (a `&str` for a `Borrowed` one). What a
+            // An associated type admits what a type parameter of its kind does: `type Item` a
+            // copied value, `type Item: Any` an owner too; either a reference or a value that
+            // holds one; never a capability. Read here for every type the impl could give: one
+            // that names an `Any` parameter of the impl may be an owner, and the rest of it is
+            // read with a number for each parameter. What a
             // parameter is given is admitted again where each instance is made
             // (`associated_argument`).
             let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
             let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
             let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
             if may_own && !any { return Err(copied()); }
-            let lent = |index: usize| i.bounds.get(index).is_some_and(|bounds| super::borrowed_bound(bounds));
-            let may_borrow = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if lent(index as usize)));
-            if may_borrow && !borrowed { return Err(placed(error(format!("`{}` may hold a reference, and `{}` declares `type {name}`, a stored value: declare it `type {name}: Borrowed` in the trait to give a reference or a value that holds one", given.render(), shown(&i.trait_name))))); }
-            let text = layouts.str_borrow();
-            let numbers = (0..i.parameters.len().max(1)).map(|index| if lent(index) { text } else { Ty::U64 }).collect::<Vec<_>>();
+            let numbers = vec![Ty::U64; i.parameters.len().max(1)];
             let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
             if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
                 return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
@@ -177,7 +172,7 @@ fn check_bodies(
     for declaration in &program.declarations {
         let a::Declaration::Function(f) = declaration else { continue; };
         // Placed at the function, naming the bound (it had no place: a library's was found nowhere).
-        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "Borrowed")) {
+        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "'static" | super::LENT)) {
             let shown = crate::compiler::methods::bound_name(bound).split('@').next().unwrap_or(bound);
             return Err(Diagnostic::new("W0401", f.span.clone(), format!("a type parameter bound names a declared trait or `Any`: `{shown}` in `{}` is not a trait this program has", f.name.split('@').next().unwrap_or(&f.name))));
         }
@@ -340,6 +335,7 @@ fn check_bodies(
                 carried: Vec::new(),
                 split: None,
                 pending_parts: None,
+                parted: None,
                 returned_at: 0..0,
                 returned_payload_at: None,
                 own: sig.reading.clone(),
@@ -422,11 +418,22 @@ fn check_bodies(
             for ((name, _), t) in f.parameters.iter().zip(&sig.params) {
                 let local = checker.new_local(*t, false, None)?;
                 if checker.layouts.views(*t) { checker.view_parameters.insert(local.id); }
-                if checker.layouts.lends(*t) && !matches!(t, Ty::Borrow { .. }) {
+                if checker.layouts.carries(*t) && !matches!(t, Ty::Borrow { .. }) {
                     // A by-value sum can carry references supplied by the caller.
                     // Its parameter identity stands for those external origins, not
                     // for the address of the parameter's own local carrier slots.
-                    checker.holds.insert(local.id, Held::whole(vec![local.id]));
+                    let held = match checker.positional(*t) {
+                        // What it carries at each lifetime position stands apart (`Lifetime::Part`).
+                        Some(count) => {
+                            let parts: Vec<u32> = (0..count).map(|k| checker.path_loan(local.id, vec![PART + k as u32])).collect();
+                            Held { loans: parts.clone(), variants: None, positions: Some(parts.iter().map(|loan| vec![*loan]).collect()) }
+                        }
+                        // A value of a type parameter: what it carries is the caller's, apart
+                        // from the parameter's own place (`&x` points into this frame).
+                        None if !checker.layouts.lends(*t) => Held::whole(vec![checker.path_loan(local.id, vec![THROUGH])]),
+                        None => Held::whole(vec![local.id]),
+                    };
+                    checker.holds.insert(local.id, held);
                 }
                 if { checker.local_names.insert(local.id, name.clone()); checker.scope.insert(name.clone(), local).is_some() } {
                     return Err(error("duplicate parameter"));

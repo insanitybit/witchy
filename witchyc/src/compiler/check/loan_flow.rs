@@ -46,6 +46,33 @@ impl Checker<'_> {
             self.carried.extend(held);
         }
     }
+    /// A value read from a place of a reference-holding local: the whole holder's loans, or of a
+    /// type with several lifetimes, those at the positions the field read names (§4.1). Read
+    /// whole, or a field that is itself of such a type, the value's positions are known
+    /// (`parted`).
+    pub(super) fn inherit_place(&mut self, place: &Place, at: &std::ops::Range<usize>) {
+        let _loan_time = crate::compiler::loan_time::span();
+        let Some(held) = self.holds.get(&place.root) else { return };
+        if held.positions.is_some() && !place.pointer {
+            if place.projections.is_empty() {
+                let held = held.clone();
+                self.lend_again(&held.loans);
+                self.carried.extend(held.loans.iter().copied());
+                self.parted = Some((at.clone(), Held { variants: None, ..held }));
+                return;
+            }
+            let table = self.layouts.nominal(place.root_ty).and_then(|name| self.layouts.positional.get(name)).cloned();
+            if let (Some(Projection::Field { ordinal }), Some(table)) = (place.projections.first(), table) && let Some(part) = table.parts.get(*ordinal as usize) {
+                let loans = held.at(&part.named);
+                let inner = (place.projections.len() == 1).then_some(()).and(part.inner.as_ref()).map(|map| map.iter().map(|outer| held.at(outer)).collect::<Vec<_>>());
+                self.lend_again(&loans);
+                self.carried.extend(loans.iter().copied());
+                if let Some(positions) = inner { self.parted = Some((at.clone(), Held { loans, variants: None, positions: Some(positions) })); }
+                return;
+            }
+        }
+        self.inherit(place.root);
+    }
     /// The lifetime of this function's a loan on a parameter stands for: what the argument
     /// itself is (`Own`), or what the value given borrows (`Inner`): a reference read out of
     /// the referent (`THROUGH`), or any loan of a parameter given whole. None for a loan on
@@ -54,29 +81,53 @@ impl Checker<'_> {
         let (id, path) = self.decode(root);
         if id >= self.parameters { return None; }
         let p = id as usize;
+        // What a parameter of a type with several lifetimes carries at one of them.
+        if let [step] = path && (PART..PART + 32).contains(step) { return Some(Lifetime::Part(p, (step - PART) as usize)); }
         let by_value = !matches!(self.locals[p].ty, Ty::Borrow { .. });
-        Some(if by_value || (path == [THROUGH] && root & UNIQUE == 0) { Lifetime::Inner(p) } else { Lifetime::Own(p) })
+        Some(if by_value || (path.first() == Some(&THROUGH) && root & UNIQUE == 0) { Lifetime::Inner(p) } else { Lifetime::Own(p) })
+    }
+    /// Of a loan read through a reference parameter to a record with several lifetimes, the
+    /// record's lifetime position it was read at.
+    fn through_part(&self, root: u32) -> Option<usize> {
+        match self.decode(root).1 { [THROUGH, step] if (PART..PART + 32).contains(step) => Some((step - PART) as usize), _ => None }
+    }
+    /// The lifetime positions a field read through a reference parameter names: None unless the
+    /// parameter is one the signature reads apart (`Reading::through`).
+    pub(super) fn through_parts(&self, place: &Place) -> Option<Vec<usize>> {
+        let p = place.root as usize;
+        if !self.own.through.keys().any(|(q, _)| *q == p) { return None; }
+        let Ty::Borrow { pointee: Pointee::Aggregate(index), .. } = self.locals[p].ty else { return None };
+        let pointee = Ty::Aggregate(index);
+        let table = self.layouts.nominal(pointee).and_then(|name| self.layouts.positional.get(name))?;
+        let Some(Projection::Field { ordinal }) = place.projections.first() else { return None };
+        table.parts.get(*ordinal as usize).map(|part| part.named.clone())
     }
     /// A `return`: what is returned is held to this function's lifetimes (`Checker::own`).
     /// Each loan it carries on a parameter must be a lifetime the position it is returned at
     /// may carry. A value built here (`return Ok(r)`) is at its variant's position; a call
     /// whose result is split by variant, of this function's own result type, forwarded
-    /// (`return choose(x, y, flag)`), is judged part by part; any other value may be at any
-    /// position that can hold a reference, and is held to all of them.
+    /// (`return choose(x, y, flag)`), is judged part by part; so is a value of a type with
+    /// several lifetimes whose loans are known position by position (`return Pair(x, y)`, a
+    /// holder, a call); any other value may be at any position that can hold a reference, and
+    /// is held to all of them.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
-        let positions = &self.own.positions;
+        let positions = self.own.body.as_ref().unwrap_or(&self.own.positions);
         if positions.is_empty() || !self.layouts.lends(self.result) { return Ok(()); }
-        if self.own.by_variant && let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
-            && *at == self.returned_at && call.definition == *definition && call.result == self.result && parts.len() == positions.len() {
+        let known: Option<&Vec<Vec<u32>>> = if self.own.by_variant && let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
+            && *at == self.returned_at && call.definition == *definition && call.result == self.result { Some(parts) }
+            else if self.own.by_lifetime && let Some((at, Held { positions: Some(parts), loans, .. })) = &self.parted
+            && *at == self.returned_at && value.ty == self.result && same_loans(loans, &self.carried) { Some(parts) }
+            else { None };
+        if let Some(parts) = known && parts.len() == positions.len() {
             for (tag, part) in parts.iter().enumerate() {
-                if let Some(lifetime) = part.iter().filter_map(|root| self.lifetime_of(*root)).find(|lifetime| !self.own.statics.contains(lifetime) && !positions[tag].contains(lifetime)) {
+                if let Some(lifetime) = part.iter().filter_map(|root| self.lifetime_of(*root)).find(|lifetime| !self.own.statics.contains(lifetime) && !lifetime.within(&positions[tag])) {
                     return Err(error(self.outlived(lifetime, tag, false)));
                 }
             }
             return Ok(());
         }
-        let held_to: Vec<usize> = if !self.own.by_variant { vec![0] } else {
+        let held_to: Vec<usize> = if self.own.by_lifetime { (0..positions.len()).collect() } else if !self.own.by_variant { vec![0] } else {
             match &value.kind {
                 Value::Sum { arm, .. } => vec![*arm as usize],
                 _ => {
@@ -85,12 +136,20 @@ impl Checker<'_> {
                 }
             }
         };
-        let lifetimes = self.carried.iter().filter_map(|root| self.lifetime_of(*root)).collect::<Vec<_>>();
-        for lifetime in lifetimes {
+        let lifetimes = self.carried.iter().filter_map(|root| self.lifetime_of(*root).map(|l| (l, self.through_part(*root)))).collect::<Vec<_>>();
+        for (lifetime, part) in lifetimes {
             if self.own.statics.contains(&lifetime) { continue; }
-            if let Some(tag) = held_to.iter().copied().find(|tag| !positions[*tag].contains(&lifetime)) {
-                let any = held_to.len() > 1 && !matches!(value.kind, Value::Sum { .. }) && positions.iter().any(|position| position.contains(&lifetime));
-                return Err(error(self.outlived(lifetime, tag, any)));
+            let read_apart = |tag: usize| part.is_some_and(|k| self.own.through.get(&(lifetime.parameter(), tag)).is_some_and(|allowed| allowed.contains(&k)));
+            if let Some(tag) = held_to.iter().copied().find(|tag| !lifetime.within(&positions[*tag]) && !read_apart(*tag)) {
+                if self.own.by_lifetime && positions.iter().any(|position| lifetime.within(position)) {
+                    let name = self.parameter_names.get(lifetime.parameter()).cloned().unwrap_or_default();
+                    let shown = self.layouts.type_name(self.result).unwrap_or_default();
+                    return Err(error(format!("lifetime may not live long enough: this returns a `{shown}` that borrows from `{name}`, and what it holds at each of its lifetime parameters is not known here, while not every one of them names `{name}`'s lifetime: build it at the `return` (`return {}(...)`), or bind it with `let` from a value whose parts are known", shown.split('<').next().unwrap_or(&shown))));
+                }
+                let any = held_to.len() > 1 && !matches!(value.kind, Value::Sum { .. }) && positions.iter().any(|position| lifetime.within(position));
+                // Read apart, it is named by the lifetime its field's type writes.
+                let named = match (lifetime, part) { (Lifetime::Inner(p), Some(k)) => Lifetime::Part(p, k), _ => lifetime };
+                return Err(error(self.outlived(named, tag, any)));
             }
         }
         Ok(())
@@ -124,6 +183,7 @@ impl Checker<'_> {
         let own = match lifetime {
             Lifetime::Own(_) => self.own.own_names.get(p).cloned().flatten(),
             Lifetime::Inner(_) => self.own.inner_names.get(p).and_then(|names| names.first().cloned()),
+            Lifetime::Part(_, k) => self.own.inner_names.get(p).and_then(|names| names.get(k).or(names.first()).cloned()),
         };
         let wanted = promised.as_ref().and_then(|_| self.own.spoken.get(tag).and_then(|words| words.first().cloned()));
         let fix = match (&own, &wanted) {
@@ -142,8 +202,10 @@ impl Checker<'_> {
         // review round 15: `return &s` of a view parameter). A plain loan on a view's id
         // stands for the references it carries instead.
         if self.decode(root).1 == [VIEW_ITSELF] { return false; }
-        // What a reference parameter points through is the caller's.
-        if self.decode(root).1 == [THROUGH] { return self.decode(root).0 < self.parameters; }
+        // What a reference parameter points through is the caller's, and so is what a
+        // parameter given by value carries at a lifetime position of its type.
+        if self.decode(root).1.first() == Some(&THROUGH) { return self.decode(root).0 < self.parameters; }
+        if let [step] = self.decode(root).1 && (PART..PART + 32).contains(step) { return self.decode(root).0 < self.parameters; }
         let (id, path) = self.decode(root);
         // A part of a local or parameter (`&m.data`) is judged by the part's own type: a part
         // that holds no reference is storage of this frame however much the whole holds
@@ -169,7 +231,7 @@ impl Checker<'_> {
         let _loan_time = crate::compiler::loan_time::span();
         const INDEX: u32 = 1 << 31;
         for step in path {
-            if *step == THROUGH || *step == VIEW_ITSELF { return None; }
+            if *step == THROUGH || *step == VIEW_ITSELF || *step >= PART { return None; }
             let layout = self.layouts.get(ty)?;
             ty = if step & INDEX != 0 {
                 let Kind::Array(element, _) = layout.kind else { return None };
@@ -274,7 +336,7 @@ impl Checker<'_> {
         let rest = std::mem::take(&mut self.carried);
         if let Some((name, local)) = self.bound.take() {
             let held = match self.pending_parts.take() {
-                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants },
+                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants, positions: held.positions },
                 _ => Held::whole(rest),
             };
             self.holds.insert(local, held);

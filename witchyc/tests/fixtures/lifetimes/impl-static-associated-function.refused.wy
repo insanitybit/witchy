@@ -1,0 +1,38 @@
+// Refused: an impl method asks `'static` of an associated function where its trait does not; a generic
+// caller would give it a value that borrows (review of stage 2, `tc18`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Pick:
+    fn pick<'a>(x: &'a U64, y: &U64) -> &'a U64
+
+type Box1:
+    n: U64
+
+impl Pick for Box1:
+    fn pick<'a>(x: &'a U64, y: &'static U64) -> &'a U64:
+        return y
+
+fn grab<'a, G: Pick>(x: &'a U64, y: &U64) -> &'a U64:
+    return G.pick(x, y)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let z: U64 = 7
+    let v = filled(&allocator, 3, 40)
+    let r = grab<Box1>(&z, v.cell(1))
+    v.close()
+    let mut junk = filled(&allocator, 3, 900)
+    console.print_int(*r)
+    junk.close()

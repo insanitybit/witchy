@@ -78,6 +78,9 @@ impl Checker<'_> {
     pub(super) fn overlaps(&self, a: u32, b: u32) -> bool {
         let _loan_time = crate::compiler::loan_time::span();
         let ((la, pa), (lb, pb)) = (self.decode(a), self.decode(b));
+        // What a parameter's referent borrows (`THROUGH`, always a shared loan) is the caller's,
+        // beyond the referent: changing the referent, or lending it, never reaches it.
+        if (pa.first() == Some(&THROUGH)) != (pb.first() == Some(&THROUGH)) { return false; }
         la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF))
     }
     /// What borrowing `place` lends: the field path through an owned local, or through a
@@ -94,12 +97,24 @@ impl Checker<'_> {
             Projection::Field { ordinal } => Some(*ordinal),
             // The two highest steps are the markers THROUGH and VIEW_ITSELF: a literal index that
             // would encode as one overlaps every element instead (review: no array is that long).
-            Projection::Index { value, .. } => match value.kind { Value::U64(n) if n < (INDEX - 2) as u64 => Some(INDEX | n as u32), _ => None },
+            Projection::Index { value, .. } => match value.kind { Value::U64(n) if n < (INDEX - 128) as u64 => Some(INDEX | n as u32), _ => None },
         }).collect();
         if path.is_empty() { return place.identity; }
         let entry = (place.identity, path);
         let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
         FIELD_LOAN + index as u32
+    }
+    /// The loan id of a path of a local, made where it is first asked for.
+    pub(super) fn path_loan(&mut self, local: u32, path: Vec<u32>) -> u32 {
+        let entry = (local, path);
+        let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
+        FIELD_LOAN + index as u32
+    }
+    /// How many lifetime positions a value of this type carries apart: a record or sum
+    /// declared with several lifetime parameters (§4.1). None for any other type.
+    pub(super) fn positional(&self, ty: Ty) -> Option<usize> {
+        if !matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || self.layouts.positional.is_empty() { return None; }
+        self.layouts.positional.get(self.layouts.nominal(ty)?).map(|p| p.count)
     }
     /// The loans now held that reach the same memory as `root`, as (shared, unique) totals.
     pub(super) fn related(&self, root: u32) -> (usize, usize) {

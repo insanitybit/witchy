@@ -164,14 +164,12 @@ fn applied(name: &str, generics: &[String]) -> String {
 /// `<T: Any + Eq, U: Any + Eq>`: each type parameter has the trait derived, as each field must,
 /// and may be an owner (`Pair<String>`): the derived bodies reach a `T` only through a reference,
 /// or move it out once (`Discard`), so nothing copies one.
-/// `Discard` takes a value that holds a reference too (`T: Any + Borrowed + Discard`) for each
-/// type parameter the type holds only whole (`whole`): the derived `discard` opens the value and
-/// discards each part, which is what a `Borrowed` value allows, and a `Wrap<T>` so derived holds
-/// a value that owns and borrows. A parameter named inside another type (`all: Vec<T>`) stays
-/// a stored value's.
-fn bounded(generics: &[String], derived: &str, whole: &[bool]) -> String {
+/// Any type parameter may be given a value that holds a reference: a `Wrap<T>` so derived holds
+/// a value that owns and borrows, and its derived `discard` opens the value and discards each
+/// part.
+fn bounded(generics: &[String], derived: &str, _whole: &[bool]) -> String {
     if generics.is_empty() { return String::new(); }
-    format!("<{}>", generics.iter().zip(whole).map(|(g, whole)| if derived == "Discard" && *whole { format!("{g}: Any + Borrowed + {derived}") } else { format!("{g}: Any + {derived}") }).collect::<Vec<_>>().join(", "))
+    format!("<{}>", generics.iter().map(|g| format!("{g}: Any + {derived}")).collect::<Vec<_>>().join(", "))
 }
 /// For each type parameter, whether every field that names it is of that type exactly.
 fn held_whole<'a>(generics: &[String], fields: impl Iterator<Item = &'a Type> + Clone) -> Vec<bool> {

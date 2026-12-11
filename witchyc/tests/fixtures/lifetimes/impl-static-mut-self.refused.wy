@@ -1,0 +1,42 @@
+// Refused: an impl method asks `'static` of a `&mut self` method where its trait does not; a generic
+// caller would give it a value that borrows (review of stage 2, `tc14`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Pick:
+    fn pick(self: &mut Self, x: &U64) -> Option<&U64>
+
+type Box1:
+    n: U64
+
+impl Pick for Box1:
+    fn pick(self: &mut Box1, x: &'static U64) -> Option<&U64>:
+        return Some(x)
+
+fn use_it<G: Pick>(console: &Console<Write>, allocator: &Allocator, g: &mut G):
+    let v = filled(allocator, 3, 40)
+    let r = g.pick(v.cell(1))
+    v.close()
+    let mut junk = filled(allocator, 3, 900)
+    match r:
+        Some(a):
+            console.print_int(*a)
+        None:
+            console.print_int(0)
+    junk.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut b = Box1(1)
+    use_it(&console, &allocator, &mut b)

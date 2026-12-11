@@ -35,7 +35,7 @@ type Both<'a>:
     seen: &'a Vec<U64>
     own: Vec<U64>
 
-fn same<T: Borrowed>(x: T) -> T:
+fn same<T>(x: T) -> T:
     return x
 
 fn main(console: Console<Write>, allocator: Allocator):

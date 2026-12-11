@@ -1,4 +1,4 @@
-// Refused: with no clause, every view given by value stays lent while a `Borrowed` result is in use.
+// Refused: with no clause, every view given by value stays lent while a result of a type parameter is in use.
 import console
 import vec
 import option
@@ -42,7 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn pick<T: Borrowed>(a: T, b: T) -> T:
+fn pick<T>(a: T, b: T) -> T:
     return a
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 5)

@@ -19,8 +19,12 @@ names of its methods. Three traits are the language's, in every file with no imp
 
 ```
 pub trait Iterator:
-    type Item: Any + Borrowed
+    type Item: Any
     fn next(self: &mut Self) -> Option<Self.Item>
+
+pub trait LendingIterator:
+    type Item<'a>: Any where Self: 'a
+    fn next<'a>(self: &'a mut Self) -> Option<Self.Item<'a>>
 
 pub trait Walk:
     type Item: Any
@@ -30,6 +34,18 @@ pub trait WalkMut:
     type Item: Any
     fn at_mut(self: &mut Self, index: U64) -> Result<&mut Self.Item, U64>
 ```
+
+An `Iterator`'s item does not borrow the iterator: two items are held at once, and one is
+kept after the next is asked for. An item that is a reference names, in the impl, what it
+borrows (`impl<'a> Iterator for Cells<'a>: type Item = &'a U64`), never the iterator
+itself (`iterators/view.wy`). A `LendingIterator`'s item borrows the iterator for one step
+(`Item<'a>`, a generic associated type): it is in use only until `next` is asked again. A
+`for` over one ends each item's loan at the end of the body, so the body may use it and the
+next step may change the sequence (`iterators/lending-for.wy`, `lending-two-held.refused.wy`). A generator that holds an owner
+and yields references into it is a `LendingIterator`
+([wasm-generators.md](wasm-generators.md)). One is given where an `Iterator` is asked for
+(`map`, `filter`, generic code) is refused, naming the difference
+(`iterators/lending-generator-map.refused.wy`).
 
 `Option` (`Some(T)` or `None`) is the language's type too; `import option` gives its
 methods. A program declares no trait or type of these names
@@ -149,7 +165,7 @@ sum(0..5)            // a range
 sum(Countdown(4))
 ```
 
-A sequence that holds a reference is bounded `I: Borrowed + Iterator<Item = &U64>`
+A sequence that holds a reference is bounded `I: Iterator<Item = &U64>`
 (`iterators/generic.wy`).
 
 ### Ranges as values
@@ -189,8 +205,8 @@ for one item. Nothing is computed until an item is asked for
 (`iterators/map.wy`, `filter.wy`, `adapters-chained.wy`).
 
 ```
-pub gen fn map<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R
-pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T
+pub gen fn map<R: Any, I: Any + Iterator, F: Any + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R
+pub gen fn filter<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T
 ```
 
 - **The source** may own something and may hold references. What it borrows stays lent

@@ -1,4 +1,4 @@
-// An `Option` of a value that owns and borrows is discarded: the library's impl takes a `Borrowed` value.
+// An `Option` of a value that owns and borrows is discarded: the library's impl takes any value.
 import console
 import vec
 import option

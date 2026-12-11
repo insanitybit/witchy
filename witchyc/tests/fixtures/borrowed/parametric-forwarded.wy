@@ -14,10 +14,10 @@ type Peek<'a>:
 type Holder:
     n: U64
 
-fn keep<T: Borrowed>(t: T, x: &Holder) -> T:
+fn keep<T>(t: T, x: &Holder) -> T:
     return t
 
-fn f<T: Borrowed>(t: T, x: &Holder) -> Option<T>:
+fn f<T>(t: T, x: &Holder) -> Option<T>:
     return Some(keep(t, x))
 
 fn main(console: Console<Write>, allocator: Allocator):

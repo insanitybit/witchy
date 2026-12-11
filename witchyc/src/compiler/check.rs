@@ -41,6 +41,9 @@ const THROUGH: u32 = u32::MAX - 1;
 /// Loan ids from here up stand for a field path of a local (`p.left`): two loans conflict only
 /// when they are of one local and one path begins the other (`Checker::paths`).
 const FIELD_LOAN: u32 = 1 << 30;
+/// The path step of what a parameter given by value carries at one lifetime position of its
+/// type (`PART + k`): `Lifetime::Part`.
+const PART: u32 = u32::MAX - 64;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
@@ -107,9 +110,23 @@ pub(super) struct Signature {
     /// implements the trait.
     required: bool,
 }
-/// Whether a type parameter with these bounds is declared `Borrowed`: it may be given a
-/// reference or a value that holds one, and the function is checked knowing that.
-fn borrowed_bound(bounds: &[String]) -> bool { bounds.iter().any(|bound| bound == "Borrowed") }
+/// Whether a type parameter with these bounds is bounded `'static`: it is given no reference
+/// and no value that holds one, so generic code may keep a value of it past the call. Any other
+/// type parameter may be given one (LIFETIMES-DESIGN.md §3.2).
+fn static_bound(bounds: &[String]) -> bool { bounds.iter().any(|bound| bound == "'static") }
+impl Checker<'_> {
+    /// The name of a type parameter of the function being checked that `t` holds and that is
+    /// not bounded `'static`: a value of it may be a reference.
+    pub(super) fn unbounded_parameter(&self, t: Ty) -> Option<String> {
+        self.layouts.parameters_of(t).into_iter().find_map(|p| match p {
+            Ty::Param { owner, index } if owner == self.definition && self.layouts.may_borrow(p) => Some(self.generics.get(index as usize).cloned().unwrap_or_default()),
+            _ => None,
+        })
+    }
+}
+/// The kind the compiler gives a generic associated type (`I.Item` of `LendingIterator`): a
+/// value of it may borrow what it came from, so generic code holds it as a view.
+pub(super) const LENT: &str = "#lent";
 /// Facts of a function as written, by structure: its body is one `return` of a field path of
 /// its parameter (`projection`), or of an element of a slice a method of its first parameter
 /// returns, at its second (`slice_index`: that method's name); an `ensures` says its result is
@@ -396,6 +413,11 @@ struct Checker<'a> {
     split: Option<(std::ops::Range<usize>, FunctionId, Held)>,
     /// A `let` bound to such a call, before the statement ends: the local, and what it holds.
     pending_parts: Option<(u32, Held)>,
+    /// The value just checked, where it is written, when it is of a type with several lifetime
+    /// parameters and what it carries at each is known (a record built here, a holder read
+    /// whole, a call whose signature reads the result's lifetimes apart): its loans, position
+    /// by position (§4.1).
+    parted: Option<(std::ops::Range<usize>, Held)>,
     /// Where the value a `return` gives is written: a call there whose result's lifetimes differ
     /// by variant is forwarded variant by variant.
     returned_at: std::ops::Range<usize>,

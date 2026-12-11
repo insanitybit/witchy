@@ -1,1 +1,1 @@
-is a type argument only for a type parameter declared `Borrowed`: write `T: Borrowed`, or `T: Any + Borrowed` where it may own something too (a type parameter of
+this type holds a reference (a view such as `Span`), and generic code here stores a value of its type parameter (in an array, a Vec, a record or an allocation)

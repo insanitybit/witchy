@@ -1,0 +1,17 @@
+// Refused: a `Pair<'b, 'a>` built of `p.left` and `p.right` in their old places.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn swap<'a, 'b>(p: Pair<'a, 'b>) -> Pair<'b, 'a>:
+    return Pair(p.left, p.right)
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let y: U64 = 2
+    let pair = Pair(&x, &y)
+    let s = swap(pair)
+    let l = s.left
+    console.print_int(*l)

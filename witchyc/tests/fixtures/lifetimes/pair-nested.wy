@@ -1,0 +1,21 @@
+// A field whose type has several lifetimes, in another such record, maps its positions:
+// `o.inner.right` is `Outer`'s `'a`.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+type Outer<'a, 'b>:
+    inner: Pair<'b, 'a>
+    extra: &'a U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let o = Outer(Pair(&y, &x), &x)
+    let i = o.inner
+    let r = i.right
+    y = 7
+    console.print_int(*r)
+    console.print_int(y)

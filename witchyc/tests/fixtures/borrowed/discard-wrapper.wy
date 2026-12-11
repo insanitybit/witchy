@@ -1,4 +1,4 @@
-// A program's own `Discard` for a wrapper of a `Borrowed` value, called and at a scope's end.
+// A program's own `Discard` for a wrapper of a type parameter's value, given a view, called and at a scope's end.
 import console
 import vec
 import option
@@ -52,7 +52,7 @@ impl Finish for Both:
     fn finish(self: Both):
         let Both(seen, own, at) = self
         own.close()
-impl<T: Any + Borrowed + Finish> Discard for Wrap<T>:
+impl<T: Any + Finish> Discard for Wrap<T>:
     fn discard(self: Wrap<T>):
         let Wrap(inner, tag) = self
         inner.finish()

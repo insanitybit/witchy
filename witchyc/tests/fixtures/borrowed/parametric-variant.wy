@@ -11,7 +11,7 @@ type Peek<'a>:
     items: &'a Vec<U64>
     at: U64
 
-fn pick<T: Borrowed>(t: T, x: &U64) -> Result<T, U64>:
+fn pick<T>(t: T, x: &U64) -> Result<T, U64>:
     if *x > 100:
         return Err(*x)
     return Ok(t)

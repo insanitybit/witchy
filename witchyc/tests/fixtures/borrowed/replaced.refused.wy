@@ -18,7 +18,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn put<T: Borrowed>(slot: &mut T, value: T):
+fn put<T>(slot: &mut T, value: T):
     *slot = value
 
 fn main(console: Console<Write>, allocator: Allocator):

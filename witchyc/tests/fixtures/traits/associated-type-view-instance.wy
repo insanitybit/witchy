@@ -1,0 +1,26 @@
+// `Wrap<View>` gives a view as its `Item` (`type Item = T`).
+import console
+import string
+import vec
+trait Seq:
+    type Item
+    fn first(self: &Self) -> U64
+trait Source:
+    type Out: Any
+    fn count(self: &Self) -> U64
+type Pair<T> derive(Discard):
+    left: T
+    right: T
+type View<'a>:
+    s: &'a String
+type Wrap<T>:
+    n: U64
+impl<T> Seq for Wrap<T>:
+    type Item = T
+    fn first(self: &Wrap<T>) -> U64:
+        return self.n
+fn head<I: Seq>(seq: &I) -> U64:
+    return seq.first()
+fn main(console: Console<Write>):
+    let w: Wrap<View> = Wrap(3)
+    console.print_int(head(&w))

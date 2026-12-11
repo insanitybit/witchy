@@ -1,8 +1,8 @@
 // A closure that captured a callable lent to its maker holds a reference: it is given on
-// by value to `F: Borrowed + fn(...)`, which calls it (lent as `&fn(...)` it is refused).
+// by value to `F: fn(...)`, which calls it (lent as `&fn(...)` it is refused).
 import console
 
-fn apply<F: Borrowed + fn(U64) -> U64>(f: F, n: U64) -> U64:
+fn apply<F: fn(U64) -> U64>(f: F, n: U64) -> U64:
     return f(n)
 
 fn relay(g: &fn(U64) -> U64, n: U64) -> U64:

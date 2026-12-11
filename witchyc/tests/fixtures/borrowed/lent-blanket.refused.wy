@@ -1,4 +1,4 @@
-// Refused: the result of a method of an impl for every `Borrowed` type keeps the loan.
+// Refused: the result of a method of an impl for every type keeps the loan.
 import console
 import vec
 
@@ -24,7 +24,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
 trait Tagged:
     fn tagged(self: Self) -> Wrap<Self>
 
-impl<T: Borrowed> Tagged for T:
+impl<T> Tagged for T:
     fn tagged(self: T) -> Wrap<T>:
         return Wrap(self, 2)
 

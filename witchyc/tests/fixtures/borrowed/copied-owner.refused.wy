@@ -1,4 +1,4 @@
-// Refused: a value of a type parameter declared `Borrowed` and not `Any` is copied, so an
+// Refused: a value of a type parameter not declared `Any` is copied, so an
 // owner is no type argument for it.
 import console
 import vec
@@ -18,7 +18,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn twice<T: Borrowed>(x: T) -> U64:
+fn twice<T>(x: T) -> U64:
     let a = x
     let b = x
     return 2

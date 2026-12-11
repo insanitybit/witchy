@@ -48,9 +48,10 @@ A reference to a view is allowed, with these meanings:
    (the references; generators next): `&mut v` of a shared view takes a unique loan on it
    and keeps what it borrows; through such a reference only fields that hold no reference
    are written (`*r = other` and `(*r).point = q` are refused); generic code gets a
-   view behind `&mut T` only where `T` is declared `Borrowed`, and such code is checked never
-   to assign a whole `T` ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed);
-   until 2026-12-09 this was refused where the code was made concrete). Fixtures: `references/view-cursor.wy`, `view-mut-*.refused.wy`.
+   view behind `&mut T` for any `T` not bounded `'static`, and the caller writes there only
+   what the place already borrows ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument);
+   until 2026-12-09 this was refused where the code was made concrete, and until 2026-12-10
+   it needed `T: Borrowed`, with the body never assigning a whole `T`). Fixtures: `references/view-cursor.wy`, `view-mut-*.refused.wy`.
 3. Closures capturing shared references (`call(self: &Self)` then works as is). **Built**:
    a closure may capture a shared reference or slice declared with its type; it is copied in,
    the closure is a view keeping the loan, and it cannot outlive what it borrows

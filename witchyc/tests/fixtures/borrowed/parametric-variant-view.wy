@@ -28,7 +28,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn pick<T: Borrowed>(t: T, x: &Vec<U64>) -> Result<T, U64>:
+fn pick<T>(t: T, x: &Vec<U64>) -> Result<T, U64>:
     return Ok(t)
 
 fn main(console: Console<Write>, allocator: Allocator):

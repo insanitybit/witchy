@@ -90,17 +90,22 @@ impl Builder {
         for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(&arguments).enumerate(){
             if !self.types.concrete(*t){return Err(error("unbound function type parameter has no concrete layout"));}
             let any=matches!(parameter.family,ParameterFamily::AnyStorage);
+            // Any type parameter may be given a reference or a value that holds one; one bounded
+            // `'static` is given only values that borrow nothing, which the call's loans show
+            // (lifetimes.rs `statics`), so a text literal is one. Work to run once that is
+            // bounded `'static` holds no reference at all: a task keeps it past every frame.
             // As in check.rs: a function type's parameter, or `Self` of a call trait's `call`.
             // As in check.rs: never the result `R`, the last.
-            if parameter.work{self.types.work_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            self.types.result_argument(parameter.ty,*t)?;
+            if parameter.work{self.types.work_argument(*t,any,self.types.may_borrow(parameter.ty))?;continue;}
             let callable=parameter.name.starts_with("#F")||(call_trait&&at+1<count);
             // As in check.rs: an associated type.
-            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any,true)?;continue;}
             let (params,result)=(self.functions[definition.0 as usize].params.clone(),self.functions[definition.0 as usize].result);
             if !callable&&any&&self.types.unsized_str(*t)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
-            if !callable&&any&&parameter.calls&&self.types.authority_in(*t,0){self.types.held_call_argument(*t,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            if !callable&&any&&parameter.calls&&self.types.authority_in(*t,0){self.types.held_call_argument(*t,self.types.may_borrow(parameter.ty))?;continue;}
             if call_trait&&at>0&&at+1<count&&name.starts_with("WitchyFn"){self.types.call_argument(*t,any)?}
-            else if callable{self.types.callable_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}else{self.types.function_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}
+            else if callable{self.types.callable_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}else{self.types.function_argument(*t,any,true)?}
         }
         // A `nosuspend` type parameter is given only a type whose methods never pause, however
         // this instance was reached (through a trait, from code that names no impl).

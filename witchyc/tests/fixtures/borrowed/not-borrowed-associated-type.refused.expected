@@ -1,1 +1,0 @@
-`Peek` as `Item`: this associated type is a stored value, and what it is given is a reference or holds one (a view such as `Span`): give an owner or a copied value, or declare it `type Name: Borrowed` in the trait

@@ -360,7 +360,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 let (Declaration::Trait { name, .. } | Declaration::Record { name, .. } | Declaration::Sum { name, .. } | Declaration::Alias { name, .. }) = declaration else { continue };
                 let bare = name.split('@').next().unwrap_or(name);
                 let at = || parser.declared.get(name).map_or(0..0, |(_, at, _)| at.clone());
-                if matches!(bare, "Iterator" | "Walk" | "WalkMut") {
+                if matches!(bare, "Iterator" | "LendingIterator" | "Walk" | "WalkMut") {
                     return Err(Diagnostic::new("W0401", at(), format!("`{bare}` is the language's trait, which `for` walks by: give this declaration another name")));
                 }
                 if bare == OPTION {
@@ -371,7 +371,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 }
             }
             let names = |wanted: &str| parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == wanted));
-            let iterator = !parser.generators.is_empty() || parser.ranges.is_some() || names("Iterator");
+            let iterator = !parser.generators.is_empty() || parser.ranges.is_some() || names("Iterator") || names("LendingIterator");
             // `Option` is what `Iterator.next` answers, so it is the language's too: the type
             // here, its methods in `library/wasm-option.wy`.
             if iterator || names(OPTION) {
@@ -383,8 +383,12 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 language.insert(OPTION.into());
             }
             if iterator {
-                text.push_str("pub trait Iterator:\n    type Item: Any + Borrowed\n    fn next(self: &mut Self) -> Option<Self.Item>\n\n");
+                text.push_str("pub trait Iterator:\n    type Item: Any\n    fn next(self: &mut Self) -> Option<Self.Item>\n\n");
                 language.extend(["Iterator", "Iterator.next"].map(String::from));
+                // A sequence whose items borrow from the sequence itself: a generator that holds
+                // an owner and yields references into it (docs/wasm-iteration.md).
+                text.push_str("pub trait LendingIterator:\n    type Item<'a>: Any where Self: 'a\n    fn next<'a>(self: &'a mut Self) -> Option<Self.Item<'a>>\n\n");
+                language.extend(["LendingIterator", "LendingIterator.next"].map(String::from));
             }
             if names("Walk") {
                 text.push_str("pub trait Walk:\n    type Item: Any\n    fn at(self: &Self, index: U64) -> Result<&Self.Item, U64>\n\n");
@@ -797,7 +801,7 @@ impl Parser {
                 }
                 let name = parser.name()?;
                 if matches!(parser.token().kind, Kind::Symbol(":")) {
-                    return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's parameters are names (`<{name}>`): bounds go on the impls and functions that use it (`impl<{name}: Any> ...`, `fn name<{name}: Borrowed>(...)`)")));
+                    return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's parameters are names (`<{name}>`): bounds go on the impls and functions that use it (`impl<{name}: Any> ...`, `fn name<{name}: Any>(...)`)")));
                 }
                 names.push(name);
                 Ok(())
@@ -809,6 +813,16 @@ impl Parser {
         } else {
             Ok((Vec::new(), Vec::new()))
         }
+    }
+    /// `<'a>` after an associated type's name: its lifetime parameters, the only kind it takes.
+    fn associated_lifetimes(&mut self, at: &std::ops::Range<usize>) -> Result<Vec<String>, Diagnostic> {
+        if !matches!(self.token().kind, Kind::Symbol("<")) { return Ok(Vec::new()); }
+        let scope = (self.generic_scope.len(), self.lifetime_scope.len());
+        let (lifetimes, generics) = self.generics()?;
+        self.generic_scope.truncate(scope.0);
+        self.lifetime_scope.truncate(scope.1);
+        if !generics.is_empty() || lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at.clone(), "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters")); }
+        Ok(lifetimes)
     }
     /// A lifetime parameter declared here: not `'_` or `'static`, and not twice in one list or
     /// over one already in scope (an impl's, in its method).
@@ -823,10 +837,10 @@ impl Parser {
         if name == "'_" || name == "'static" || self.lifetime_scope.iter().any(|l| l == name) { return Ok(()); }
         Err(Diagnostic::new("W0100", at.clone(), format!("use of undeclared lifetime name `{name}`: declare it first among the function's, the impl's or the type's parameters (`<{name}>`)")))
     }
-    /// `type Any`, `trait Borrowed`: the names the language reads in a bound are not declared.
+    /// `type Any`: the names the language reads in a bound are not declared.
     fn language_name(name: &str, what: &str, span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
         let means = match name {
-            "Any" | "Borrowed" => "for a kind of type parameter (`T: Any + Borrowed`)",
+            "Any" => "for a kind of type parameter (`T: Any`)",
             "Brand" | "Fresh" => "for a bound of a branded type parameter",
             "Self" => "for the implementing type",
             _ => return Ok(()),
@@ -874,6 +888,9 @@ impl Parser {
                     if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
                         let at = parser.take().span.clone();
                         if lifetime == "'_" { return Err(Diagnostic::new("W0100", at, "`'_` names no lifetime a bound can speak of")); }
+                        // `T: 'static`: a value of `T` borrows nothing, so generic code may keep it
+                        // past the call (a task's input): read as a kind of the parameter too.
+                        if lifetime == "'static" && !traits.iter().any(|t: &String| t == "'static") { traits.push(lifetime.clone()); }
                         lifetimes.types.push((name.clone(), lifetime));
                         if !parser.symbol("+") { break; }
                         continue;
@@ -1047,8 +1064,17 @@ impl Parser {
         if matches!(self.token().kind, Kind::Symbol(".")) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
             self.take();
             let associated = self.name()?;
-            if matches!(self.token().kind, Kind::Symbol("<")) { return Err(self.error("an associated type has no type parameters of its own")); }
-            return Ok(Type::Named(format!("{name}.{associated}"), Vec::new()));
+            // `Self.Item<'a>`: a generic associated type given its lifetimes, and nothing else.
+            let mut lifetimes = Vec::new();
+            if self.symbol("<") {
+                lifetimes = self.parameters(">", |parser| {
+                    let Kind::Lifetime(lifetime) = parser.token().kind.clone() else { return Err(parser.error("an associated type is given lifetime arguments only (`Self.Item<'a>`)")); };
+                    let at = parser.take().span.clone();
+                    parser.used_lifetime(&lifetime, &at)?;
+                    Ok(Type::Lifetime(lifetime))
+                })?;
+            }
+            return Ok(Type::Named(format!("{name}.{associated}"), lifetimes));
         }
         let recorded = self.uses.len();
         let args = if self.symbol("<") {
@@ -1244,20 +1270,25 @@ impl Parser {
                 // `type Item`, `type Item: Any`: a type each impl gives, written `Self.Item`.
                 if self.keyword("type") {
                     let name = self.name()?;
-                    if matches!(self.token().kind, Kind::Symbol("<")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no type parameters of its own")); }
-                    // Its kinds, as a type parameter's: `Any`, `Borrowed`, or both.
-                    let (mut any, mut borrowed) = (false, false);
+                    // `type Item<'a>`: a generic associated type, of lifetime parameters only.
+                    let lifetimes = self.associated_lifetimes(&method_span)?;
+                    // Its kind, as a type parameter's: `Any` where an impl may give an owner.
+                    let mut any = false;
                     if self.symbol(":") {
-                        loop {
-                            let kind = if self.keyword("Any") { &mut any } else if self.keyword("Borrowed") { &mut borrowed }
-                                else { return Err(Diagnostic::new("W0100", method_span, "an associated type is declared `type Name`, for a copied value, `type Name: Any`, for an owner too, or `type Name: Borrowed`, for a reference or a value that holds one (`Any + Borrowed` for all of them)")); };
-                            if std::mem::replace(kind, true) { return Err(Diagnostic::new("W0100", method_span, "an associated type names each of its kinds once")); }
-                            if !self.symbol("+") { break; }
-                        }
+                        if !self.keyword("Any") || matches!(self.token().kind, Kind::Symbol("+")) { return Err(Diagnostic::new("W0100", method_span, "an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for an owner too")); }
+                        any = true;
+                    }
+                    // `where Self: 'a`, as Rust asks of a lending iterator's item: a value of the
+                    // item's type lives no longer than the `Self` it was lent from.
+                    if self.keyword("where") {
+                        if !self.keyword("Self") || !self.symbol(":") { return Err(Diagnostic::new("W0100", method_span, "a generic associated type's `where` clause is `where Self: 'a`")); }
+                        let Kind::Lifetime(bound) = self.token().kind.clone() else { return Err(Diagnostic::new("W0100", method_span, "a generic associated type's `where` clause is `where Self: 'a`")); };
+                        if !lifetimes.contains(&bound) { return Err(Diagnostic::new("W0100", method_span, format!("use of undeclared lifetime name `{bound}`: the `where` clause names the associated type's own lifetime parameter"))); }
+                        self.take();
                     }
                     if matches!(self.token().kind, Kind::Symbol("=")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no default: each impl gives it, `type Name = Type`")); }
                     self.expect(Kind::Newline)?;
-                    outputs.push(AssociatedType { name, any, borrowed, span: method_span });
+                    outputs.push(AssociatedType { name, any, lifetimes, span: method_span });
                     continue;
                 }
                 if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {
@@ -1306,9 +1337,13 @@ impl Parser {
                 if matches!(&self.token().kind, Kind::Name(n) if n == "type") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
                     self.take();
                     let name = self.name()?;
-                    if matches!(self.token().kind, Kind::Symbol("<")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no type parameters of its own")); }
+                    let lifetimes = self.associated_lifetimes(&method_span)?;
                     if !self.symbol("=") { return Err(Diagnostic::new("W0100", method_span, "an impl gives each associated type of its trait: `type Name = Type`")); }
-                    let given = self.ty()?;
+                    let scope = self.lifetime_scope.len();
+                    self.lifetime_scope.extend(lifetimes);
+                    let given = self.ty();
+                    self.lifetime_scope.truncate(scope);
+                    let given = given?;
                     self.expect(Kind::Newline)?;
                     outputs.push((name, given, method_span));
                     continue;

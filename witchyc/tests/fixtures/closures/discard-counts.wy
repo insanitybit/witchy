@@ -51,13 +51,13 @@ impl Discard for Drain:
         let _ = count.update(fn(n: &mut U64) -> U64: bump(n, 1))
         keep.discard()
 
-fn wrap<T: Any + Borrowed>(value: T) -> Option<T>:
+fn wrap<T: Any>(value: T) -> Option<T>:
     return Some(value)
 
-fn give<I: Any + Borrowed + Discard>(source: I):
+fn give<I: Any + Discard>(source: I):
     source.discard()
 
-fn step_once<I: Any + Borrowed + Iterator<Item = U64> + Discard>(source: I) -> U64:
+fn step_once<I: Any + Iterator<Item = U64> + Discard>(source: I) -> U64:
     let mut it = source
     let mut got = 0
     match it.next():

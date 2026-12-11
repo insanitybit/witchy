@@ -1,0 +1,74 @@
+// Refused: work run once gives a result that holds no reference, so its result type
+// parameter (`R` of `W: once fn(U64) -> R`) is given no value that borrows (stage 2 review,
+// round 4 `inf2`).
+import console
+import vec
+import option
+import iter
+import shared
+import span
+import string
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+type Both<'a>:
+    seen: &'a Vec<U64>
+    own: Vec<U64>
+
+impl Discard for Both:
+    fn discard(self: Both):
+        let Both(seen, own) = self
+        own.close()
+
+impl Both:
+    fn len(self: &Both) -> U64:
+        return self.own.len()
+    fn head(self: &Both) -> U64:
+        return first(self.seen)
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn both<'a>(seen: &'a Vec<U64>, allocator: &'a Allocator) -> Both<'a>:
+    return Both(seen, fill(allocator, 20))
+
+fn same(a: &Vec<U64>) -> &U64:
+    return &a[0]
+
+fn first(v: &Vec<U64>) -> U64:
+    match v.at(0):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+type Mk<T>:
+    held: T
+
+impl<T: Any + Discard> once fn(U64) -> T for Mk<T>:
+    fn call_once(self: Mk<T>, a0: U64) -> T:
+        let Mk(held) = self
+        return held
+    fn discard(self: Mk<T>):
+        let Mk(held) = self
+        held.discard()
+
+
+fn run<R: Any, W: Any + once fn(U64) -> R>(w: W) -> R:
+    return w(1)
+
+fn wrap<R: Any, W: Any + once fn(U64) -> R>(w: W) -> R:
+    return run(w)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = fill(&allocator, 40)
+    let m: Mk<Both> = Mk(both(&numbers, &allocator))
+    let b = wrap(m)
+    numbers.close()
+    let o = fill(&allocator, 70)
+    o.close()

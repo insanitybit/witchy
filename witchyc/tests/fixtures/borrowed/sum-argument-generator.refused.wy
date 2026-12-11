@@ -31,7 +31,7 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-gen fn twice<T: Borrowed>(x: T) -> T:
+gen fn twice<T>(x: T) -> T:
     yield x
     yield x
 

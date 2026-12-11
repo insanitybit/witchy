@@ -1,5 +1,5 @@
 // `derive(Discard)` on a type that holds its type parameter whole takes a value that owns and
-// borrows (`T: Any + Borrowed + Discard`): a record and a sum, by `discard()` and by a scope's end.
+// borrows (`T: Any + Discard`): a record and a sum, by `discard()` and by a scope's end.
 import console
 import vec
 import shared

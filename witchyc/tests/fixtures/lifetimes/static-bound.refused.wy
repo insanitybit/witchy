@@ -2,7 +2,7 @@
 // the local.
 import console
 
-fn keep<T: Borrowed + 'static>(value: T) -> T:
+fn keep<T: 'static>(value: T) -> T:
     return value
 
 fn main(console: Console<Write>):

@@ -68,6 +68,8 @@ impl Checker<'_> {
         let late = |this: &Self, arg: &a::Expr, t: Ty| matches!(t, Ty::Borrow { .. }) && this.still(arg);
         // What each argument borrowed, so that an argument the result cannot point into can be freed.
         let mut borrowed: Vec<Vec<u32>> = args.iter().map(|_| Vec::new()).collect();
+        // What an argument of a type with several lifetimes carries at each, where known.
+        let mut arg_parts: Vec<Option<Vec<Vec<u32>>>> = args.iter().map(|_| None).collect();
         // Whether a `&mut` lent to this call ends with it, judged on the signature as
         // written and as given types here.
         let brief = self.ends_at_return(&sig.params, sig.result) && self.ends_at_return(&params, result);
@@ -88,7 +90,11 @@ impl Checker<'_> {
             let before = this.loans.clone();
             this.brief_lend = brief;
             let was = std::mem::replace(&mut this.kept_sink, index == 0 && sink);
+            this.parted = None;
             let value = this.argument(arg, t);
+            if let Some((at, Held { positions: Some(parts), loans, .. })) = this.parted.take() && at == arg.span {
+                arg_parts[index] = Some(parts).filter(|_| !loans.is_empty());
+            }
             this.kept_sink = was;
             this.brief_lend = false;
             borrowed[index] = this.loans.iter().flat_map(|(root, (shared, unique))| {
@@ -133,8 +139,12 @@ impl Checker<'_> {
         // `'static`: an argument at a `'static` lifetime carries no loan (§4.2).
         for lifetime in &sig.reading.statics {
             let index = lifetime.parameter();
-            if borrowed[index].is_empty() { continue; }
-            let shown = borrowed[index].iter().find_map(|loan| self.local_name(self.decode(*loan & !UNIQUE).0)).unwrap_or_else(|| sig.names.get(index).cloned().unwrap_or_default());
+            // What a reference given here points at holds no reference: it carries nothing
+            // there (`group: &mut TaskGroup<R>` with `R: 'static`, given a `TaskGroup<U64>`).
+            if !matches!(lifetime, Lifetime::Own(_)) && matches!(sig.params[index], Ty::Borrow { .. }) && matches!(params[index], Ty::Borrow { pointee, .. } if !self.layouts.lends(pointee.ty())) { continue; }
+            let given = match (lifetime, &arg_parts[index]) { (Lifetime::Part(_, k), Some(parts)) => parts.get(*k).cloned().unwrap_or_default(), _ => borrowed[index].clone() };
+            if given.is_empty() { continue; }
+            let shown = given.iter().find_map(|loan| self.local_name(self.decode(*loan & !UNIQUE).0)).unwrap_or_else(|| sig.names.get(index).cloned().unwrap_or_default());
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("`{shown}` does not live long enough: argument requires that `{shown}` is borrowed for `'static` (`{name}` keeps what it is given there for as long as the program runs); give it a value that borrows nothing")));
         }
         // Invariance: what is written through a `&mut` may borrow only what the place it
@@ -145,7 +155,18 @@ impl Checker<'_> {
                 _ => Vec::new(),
             };
             for other in others {
-                if let Some(extra) = borrowed[*other].iter().find(|loan| !already.contains(&(**loan & !UNIQUE))) {
+                // A reference given beside it (`from: &T`, `hand: &mut T`) is not written there
+                // itself: what it points at may be, so that is what is held to the place.
+                let inner: Vec<u32> = match (&sig.params[*other], &args[*other].kind) {
+                    (Ty::Borrow { .. }, Value::Address(at)) if !at.pointer => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
+                    (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
+                    _ => borrowed[*other].clone(),
+                };
+                let generic = sig.reading.generic_only.contains(place);
+                // A place whose type parameter is given here a type that holds no reference has
+                // nothing to keep apart.
+                if generic && !matches!(params[*place], Ty::Borrow { pointee, .. } if self.layouts.lends(pointee.ty())) { continue; }
+                if let Some(extra) = inner.iter().filter(|loan| !generic || self.decode(**loan & !UNIQUE).0 >= self.parameters).find(|loan| !already.contains(&(**loan & !UNIQUE))) {
                     let lent = self.decode(*extra & !UNIQUE).0;
                     let what = self.local_name(lent).unwrap_or_else(|| "a value".into());
                     let place_name = match &args[*place].kind { Value::Address(at) => self.local_name(at.root), _ => None }.unwrap_or_else(|| sig.names[*place].clone());
@@ -158,33 +179,39 @@ impl Checker<'_> {
         // argument's loans at a lifetime no position names are free again: `map.get(&key)`
         // keeps the map and not the key; `words.next()` of `Words<'t>` giving `Span<'t>` keeps
         // what `words` borrows and not `words`.
-        // A type parameter given a type that holds a reference without being declared
-        // `Borrowed` (`Self` of a trait's method) is no position the signature speaks of, and
-        // the call keeps every argument lent.
-        let unsaid = self.layouts.parameters_of(sig.result).into_iter().any(|t| !self.layouts.borrowed_parameter(t)
-            && matches!(t, Ty::Param { owner, index } if owner == sig.definition && substitutions.get(index as usize).is_some_and(|given| self.layouts.lends(*given))));
-        let whole;
-        let reading = if unsaid { whole = Reading::whole(&sig.params); &whole } else { &sig.reading };
-        if self.layouts.lends(result) {
+        let reading = &sig.reading;
+        if self.layouts.carries(result) {
             // Every loan of an argument no position names; then, of one whose `Own` lifetime
-            // alone is left out, the loan on what it points at.
+            // alone is left out, the loan on what it points at. Of an argument whose type has
+            // several lifetimes, the loans it carries only at positions no position names.
             let mut own = Vec::new();
             for (index, parameter) in sig.params.iter().enumerate() {
                 if !reading.allows(Lifetime::Inner(index)) {
-                    for root in &borrowed[index] { self.free_carried(mark, *root); }
+                    let named: Vec<usize> = reading.positions.iter().chain(std::iter::once(&reading.statics)).flatten().filter_map(|l| match l { Lifetime::Part(p, k) if *p == index => Some(*k), _ => None }).collect();
+                    let kept: Option<Vec<u32>> = if named.is_empty() { Some(Vec::new()) }
+                        else { arg_parts[index].as_ref().map(|parts| named.iter().flat_map(|k| parts.get(*k).cloned().unwrap_or_default()).collect()) };
+                    if let Some(kept) = kept {
+                        for root in borrowed[index].clone() { if !kept.contains(&root) { self.free_carried(mark, root); } }
+                    }
                 } else if matches!(parameter, Ty::Borrow { .. }) && !reading.allows(Lifetime::Own(index)) { own.push(index); }
             }
             for index in own.iter().copied() { self.free_view_storage(&args[index], &mut borrowed[index], mark); }
             for index in own { self.free_past(&args[index], &mut borrowed[index], mark); }
         }
-        // What each variant of the result may carry: the loans taken by the arguments its
-        // position names. A loan no argument took (none should be) stays with every variant.
+        // What each variant of the result may carry, or each lifetime position of its type: the
+        // loans taken by the arguments its position names. A loan no argument took (none
+        // should be) stays at every position.
         self.split = None;
-        if reading.by_variant && self.layouts.sum(result).is_some() {
+        self.parted = None;
+        if (reading.by_variant && self.layouts.sum(result).is_some()) || (reading.by_lifetime && self.positional(result) == Some(reading.positions.len())) {
             let kept = self.carried[mark..].to_vec();
-            let parts = reading.positions.iter().map(|position| kept.iter().copied().filter(|root|
-                borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && Reading::names(position, index)) || !borrowed.iter().any(|taken| taken.contains(root))).collect()).collect();
-            self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts) }));
+            let at = |position: &[Lifetime], root: &u32| borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && position.iter().any(|l| l.parameter() == index && match (l, &arg_parts[index]) {
+                (Lifetime::Part(_, k), Some(parts)) => parts.get(*k).is_none_or(|part| part.contains(root)),
+                _ => true,
+            })) || !borrowed.iter().any(|taken| taken.contains(root));
+            let parts: Vec<Vec<u32>> = reading.positions.iter().map(|position| kept.iter().copied().filter(|root| at(position, root)).collect()).collect();
+            if reading.by_variant { self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts), positions: None })); }
+            else { self.parted = Some((call_span.clone(), Held { loans: kept, variants: None, positions: Some(parts) })); }
         }
         drop(loan_time);
         let contract_site=if sig.contracted {let site=self.contract_sites;self.contract_sites+=1;self.call_spans.push((call_span.start,call_span.end));Some(site)}else{None};
@@ -252,7 +279,7 @@ impl Checker<'_> {
         let root = if mutable { own | UNIQUE } else { own };
         if !self.free_carried(mark, root) { return; }
         if let Some(at) = borrowed.iter().position(|taken| *taken == root) { borrowed.remove(at); }
-        if place.pointer && self.layouts.lends(place.ty) {
+        if place.pointer && self.layouts.carries(place.ty) {
             let entry = (place.root, vec![THROUGH]);
             let at = match self.paths.iter().position(|known| *known == entry) { Some(at) => at, None => { self.paths.push(entry); self.paths.len() - 1 } };
             let root = FIELD_LOAN + at as u32;

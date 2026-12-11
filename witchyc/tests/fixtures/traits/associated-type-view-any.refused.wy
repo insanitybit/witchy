@@ -1,5 +1,5 @@
 // Refused: a record that holds a reference is no associated type declared `: Any` alone; it
-// is one of an associated type declared `Borrowed`.
+// is one only where the impl names its lifetime.
 import console
 import string
 import vec

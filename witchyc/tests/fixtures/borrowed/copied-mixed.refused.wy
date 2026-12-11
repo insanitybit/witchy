@@ -1,4 +1,4 @@
-// Refused: nor is a record that owns one thing and borrows another; it is one for `Any + Borrowed`.
+// Refused: nor is a record that owns one thing and borrows another; it is one for `Any`.
 import console
 import vec
 
@@ -21,7 +21,7 @@ type Both<'a>:
     seen: &'a Vec<U64>
     own: Vec<U64>
 
-fn hold<T: Borrowed>(x: T) -> U64:
+fn hold<T>(x: T) -> U64:
     return 2
 
 fn main(console: Console<Write>, allocator: Allocator):

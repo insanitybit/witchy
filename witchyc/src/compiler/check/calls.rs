@@ -93,7 +93,16 @@ impl Checker<'_> {
                         &together
                     }
                 };
+                let mark = self.carried.len();
                 let payload = self.expect(payload, payload_ty)?;
+                // A sum with several lifetime parameters: the payload's loans are at the
+                // positions the variant's declared type names (§4.1).
+                if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && let Some(part) = table.parts.get(arm as usize) {
+                    let loans = self.carried[mark..].to_vec();
+                    let named = if part.named.is_empty() { (0..table.count).collect() } else { part.named.clone() };
+                    let positions = (0..table.count).map(|k| if named.contains(&k) { loans.clone() } else { Vec::new() }).collect();
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions) }));
+                }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
             a::Expression::Name(name)
@@ -120,11 +129,34 @@ impl Checker<'_> {
                     return Err(error(format!("record constructor arity mismatch: `{}` has {} field{}, and {} {} given",
                         name.split('@').next().unwrap_or(name), fields.len(), if fields.len() == 1 { "" } else { "s" }, args.len(), if args.len() == 1 { "is" } else { "are" })));
                 }
+                let mark = self.carried.len();
+                let mut each: Vec<(Vec<u32>, Option<Vec<Vec<u32>>>)> = Vec::new();
                 let values = args
                     .iter()
                     .zip(fields)
-                    .map(|(arg, field)| self.expect(arg, field.ty))
+                    .map(|(arg, field)| {
+                        let before = self.carried.len();
+                        self.parted = None;
+                        let value = self.expect(arg, field.ty)?;
+                        let inner = match self.parted.take() { Some((at, held)) if at == arg.span && same_loans(&held.loans, &self.carried[before..]) => held.positions, _ => None };
+                        each.push((self.carried[before..].to_vec(), inner));
+                        Ok(value)
+                    })
                     .collect::<Result<Vec<_>>>()?;
+                // A type with several lifetime parameters: each field's loans are at the
+                // positions its declared type names (§4.1).
+                if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && table.parts.len() == each.len() {
+                    let mut positions: Vec<Vec<u32>> = vec![Vec::new(); table.count];
+                    for ((loans, inner), part) in each.iter().zip(&table.parts) {
+                        match (inner, &part.inner) {
+                            (Some(inner), Some(map)) if inner.len() == map.len() => for (loans, outer) in inner.iter().zip(map) { for k in outer { positions[*k].extend(loans.iter().copied()); } },
+                            _ => for k in &part.named { positions[*k].extend(loans.iter().copied()); },
+                        }
+                    }
+                    let loans = self.carried[mark..].to_vec();
+                    for loan in &loans { if !positions.iter().any(|p| p.contains(loan)) { for p in &mut positions { p.push(*loan); } } }
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions) }));
+                }
                 (ty, Value::Aggregate(values))
             }
             a::Expression::Name(name)
@@ -422,6 +454,9 @@ impl Checker<'_> {
                     if self.layouts.lends(input_ty) || matches!(input_ty, Ty::Borrow { .. }) {
                         return Err(error("a task's input moves into the task, so it holds no references"));
                     }
+                    if let Some(shown) = self.unbounded_parameter(input_ty) {
+                        return Err(error(format!("the parameter type `{shown}` may not live long enough: a task's input moves into the task, which may outlive this call, and a value of `{shown}` may be a reference; bound it `{shown}: 'static`")));
+                    }
                     let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Task), input_ty])?;
                     return Ok(Expr { ty, kind: Value::TaskSpawn { allocator: Box::new(allocator), bytes: Box::new(bytes), entry: Box::new(entry) } });
                 }
@@ -453,6 +488,9 @@ impl Checker<'_> {
                 let input_ty = given.ty;
                 if self.layouts.lends(input_ty) || matches!(input_ty, Ty::Borrow { .. }) {
                     return Err(error("a task's input moves into the task, so it holds no references"));
+                }
+                if let Some(shown) = self.unbounded_parameter(input_ty) {
+                    return Err(error(format!("the parameter type `{shown}` may not live long enough: a task's input moves into the task, which may outlive this call, and a value of `{shown}` may be a reference; bound it `{shown}: 'static`")));
                 }
                 let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Task), input_ty])?;
                 (ty, Value::TaskSpawn { allocator: Box::new(allocator), bytes: Box::new(bytes), entry: Box::new(entry) })

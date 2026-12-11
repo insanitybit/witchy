@@ -1,4 +1,4 @@
-// Refused: a `&mut T` result (`T: Borrowed`) keeps what the view it points at borrows.
+// Refused: a `&mut T` result, `T` given a view, keeps what the view it points at borrows.
 import console
 import vec
 
@@ -20,7 +20,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn same<T: Borrowed>(p: &mut T) -> &mut T:
+fn same<T>(p: &mut T) -> &mut T:
     return p
 
 fn main(console: Console<Write>, allocator: Allocator):

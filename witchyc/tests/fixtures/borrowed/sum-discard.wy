@@ -1,4 +1,4 @@
-// A sum of a value that owns and borrows is discarded through a `Borrowed` type parameter, a
+// A sum of a value that owns and borrows is discarded through a type parameter, a
 // sum inside a sum too: each `discard` runs once, by the call and by the end of a scope.
 import console
 import vec
@@ -32,10 +32,10 @@ fn count(closed: &Shared<U64>) -> U64:
         Err(_):
             return 99
 
-fn end<T: Any + Borrowed + Discard>(x: T):
+fn end<T: Any + Discard>(x: T):
     x.discard()
 
-fn moved<T: Any + Borrowed>(x: T) -> T:
+fn moved<T: Any>(x: T) -> T:
     return x
 
 fn main(console: Console<Write>, allocator: Allocator):

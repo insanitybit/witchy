@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn drop_it<T: Any + Borrowed>(x: T) -> U64:
+fn drop_it<T: Any>(x: T) -> U64:
     return 2
 
 fn main(console: Console<Write>, allocator: Allocator):
