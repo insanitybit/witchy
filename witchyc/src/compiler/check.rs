@@ -84,6 +84,8 @@ pub(super) struct Signature {
     /// The file it was written in, and whether other files may call it.
     pub(super) module: u32,
     pub(super) public: bool,
+    /// `pub sealed fn`: only the files of its own package call it.
+    pub(super) sealed: bool,
     /// The file it is declared in for reach: its own, or for a method a derive wrote, the
     /// deriving file (the recipe's file wrote its code; the type's file asked for it). And where.
     pub(super) home: u32,
@@ -263,6 +265,11 @@ impl Reach {
     /// Whether `file` is one of the standard library's.
     fn standard(&self, file: u32) -> bool {
         self.packages.get(file as usize).is_some_and(|p| p.1)
+    }
+    /// Whether `file` and `home` are files of one package (the standard library's are one).
+    fn same_package(&self, file: u32, home: u32) -> bool {
+        if self.packages.is_empty() { return true; }
+        match (self.packages.get(file as usize), self.packages.get(home as usize)) { (Some(a), Some(b)) => a.0 == b.0, _ => false }
     }
     /// Whether `home` is a file of `file`'s own package, or of the standard library.
     fn near(&self, file: u32, home: u32) -> bool {

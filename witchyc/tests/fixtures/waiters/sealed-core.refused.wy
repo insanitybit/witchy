@@ -1,0 +1,9 @@
+// A core is named by its address: only the standard library makes, fills, reads and ends one.
+// A program that names one by a number is refused, not run (`pub sealed fn`).
+import console
+import tasks
+import scheduler
+
+fn main(console: Console<Write>):
+    core_end(4096)
+    console.print_int(0)

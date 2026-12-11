@@ -88,11 +88,10 @@ fn client(net: Net, allocator: Allocator) -> U64 suspends:
         return 9004
     answered += ask(&second, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 49)
     answered += ask(&second, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 50)
-    let Ok(word): U64 = request(&allocator) else Err(code):
+    let Ok(asker): Asker = Asker.new(&allocator) else Err(code):
         second.close()
         return 9005
-    let told = raise(word, VISITED)
-    end_request(word)
+    let told = raise(&asker, VISITED)
     // Idle from here: the server closes its end when it is told to stop.
     let mut byte: [U8; 1] = [0]
     if let Ok(count) = second.read(byte.slice_mut()):

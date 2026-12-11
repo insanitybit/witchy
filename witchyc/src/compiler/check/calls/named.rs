@@ -35,6 +35,12 @@ impl Checker<'_> {
         if steers(self, &written) || (!sig.public && !self.may_reach(sig.module, owner) && !test_import) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it; that module marks what it offers with `pub`")));
         }
+        // `pub sealed fn`: the interface between the files of one package (the runtime's
+        // requests between the standard library's scheduler, task groups and exchanges).
+        if sig.sealed && !self.reach.same_package(self.module, sig.module) {
+            let shown = name.split('@').next().unwrap_or(name);
+            return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{shown}` is offered only to the files of its own package (`pub sealed fn`){}: no other file calls it", if self.reach.standard(sig.module) { ", the standard library" } else { "" })));
+        }
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
         }

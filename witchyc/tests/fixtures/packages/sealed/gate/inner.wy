@@ -1,0 +1,3 @@
+// gate's own file: `turn` is the entry's to call, not a program's.
+pub sealed fn turn(n: U64) -> U64:
+    return n + 100

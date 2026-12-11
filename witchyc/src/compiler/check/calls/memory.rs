@@ -291,8 +291,11 @@ impl Checker<'_> {
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let grant = self.argument(grant, Ty::Borrow { mutable: false, pointee: Pointee::Allocator })?;
                 // A closure written here implements `fn() -> T` (it moves nothing in); work handed
-                // over from elsewhere is `once fn() -> T`.
-                let written = matches!(&work.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n.starts_with("Closure#")));
+                // over from elsewhere is `once fn() -> T`. A local closure that implements
+                // `fn() -> T` is called through a loan, and is disposed of at its scope end as any.
+                let written = matches!(&work.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n.starts_with("Closure#")))
+                    || matches!(&work.kind, a::Expression::Name(n) if self.scope.get(n).and_then(|local| self.layouts.nominal(local.ty))
+                        .is_some_and(|closure| closure.starts_with("Closure#") && self.impls.found_by_trait(closure).iter().any(|t| crate::compiler::methods::call_bound(t))));
                 let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(Box::new(work.clone()), if written { "call" } else { "call_once" }.into()), span: work.span.clone() }), Vec::new()), span: work.span.clone() };
                 let value = self.expect(&call, item)?;
                 let Value::Call(made) = &value.kind else { return Err(error("try_box_with takes the work that makes the value, `fn() -> T: ...`")); };

@@ -441,7 +441,9 @@ fn node(mark: U64) -> Node:
 
 **Where one is made.** In a `let` (`let a = Node(...)`, or `let a = node(1)`), as a field of
 another `!Move` record, or in a box: `memory.try_box_with(&allocator, fn() -> Node: Node(...))`
-allocates first and makes the value only then, in the box (`Result<Box<Node>, ()>`). A
+allocates first and makes the value only then, in the box (`Result<Box<Node>, ()>`); the work
+may be a closure kept in a local (`let make = fn() -> Node: ...`), called through a loan
+(`box-with-local.wy`). A
 function that returns one makes it in its caller's place, and so has one form of `return`:
 `return Node(...)`. Returning a local would move it; returning another call's result is not
 built yet (`return-local.refused.wy`, `return-call.refused.wy`). Nothing can learn a value's
@@ -451,7 +453,9 @@ address before it is in its place, so the record literal is built as any is and 
 its type is refused, a method takes `self: &Node`. It is not moved into another local, a
 tuple, an array, a closure, a sum (`Option<Node>`) or a `Vec`; not taken apart (`let
 Node(a, b) = n`); not assigned over, through `&mut` either (`*r = Node(...)`,
-`memory.exchange`); and a boxed one is not unboxed (`tests/fixtures/immovable/*.refused.wy`).
+`memory.exchange`); a boxed one is not unboxed; it is not the base of `Node(..base)`, which
+would read its fields into a second one (`spread.refused.wy`); and it is not bound by `using`,
+which hands its value to `discard` (`using.refused.wy`; `tests/fixtures/immovable/*.refused.wy`).
 Its fields are read and written as any record's.
 
 **Disposed of in place.** Where its scope ends, on every path out of it (`return`, `?`,
@@ -478,8 +482,9 @@ Not yet: a `'self.field` that borrows a `!Move` record's own inline field (`self
 a reference field holds a reference from the start, and the record's place is known only once
 it is made; link by address instead); a generator that keeps a reference into its own state
 across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
-heap contents is kept instead); a `!Move` local in a `gen fn` (its state is a value that
-moves); a `!Move` sum.
+heap contents is kept instead); a `!Move` local in a `gen fn` kept past a `yield` (its state
+is a value that moves: refused where the generator is declared, naming the local,
+`generator-local.refused.wy`); a `!Move` sum.
 
 ## Flow-sensitive loans
 

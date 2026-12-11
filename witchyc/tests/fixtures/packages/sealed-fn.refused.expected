@@ -1,0 +1,1 @@
+`kept` is offered only to the files of its own package (`pub sealed fn`): no other file calls it

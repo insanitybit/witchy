@@ -1,0 +1,17 @@
+// A record with a `discard` of its own is not made with `..base`: its other fields, numbers
+// here, would be copied, and the base and the new one would each be disposed of.
+import console
+
+type Ticket:
+    counter: U64
+    mark: U64
+
+impl Discard for Ticket:
+    fn discard(self: Ticket):
+        let Ticket(counter, mark) = self
+        let spent = counter + mark
+
+fn main(console: Console<Write>):
+    let a = Ticket(7, 1)
+    let b = Ticket(..a, mark: 2)
+    console.print_int(b.mark)

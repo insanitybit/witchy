@@ -784,7 +784,11 @@ impl Checker<'_> {
                 }
                 a::Statement::Dispose { name, call } => {
                     let local = *self.scope.get(name).ok_or_else(|| error("a `using` name is not in scope at its exit"))?;
-                    let held = if self.layouts.properties(local.ty).copy { Some(true) } else { self.flow.held(local.id) };
+                    if self.layouts.any_immovable() && self.layouts.immovable_type(local.ty) {
+                        let shown = self.moveless(local.ty);
+                        return Err(Diagnostic::new("W0401", call.span.clone(), format!("`using` hands its value to `discard` or `drain` at every exit, and a `{shown}` is `!Move`: it is disposed of in place where its scope ends, its `discard` included. Bind it with `let`")));
+                    }
+                    let held =if self.layouts.properties(local.ty).copy { Some(true) } else { self.flow.held(local.id) };
                     match held {
                         Some(true) => {
                             // A scope is disposed of by `drain`, which may pause: the call is

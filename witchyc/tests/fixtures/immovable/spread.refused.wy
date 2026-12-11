@@ -1,0 +1,17 @@
+// A `!Move` value is not the base of `..base`: the new one's fields would be read from it,
+// a second value made from one in its place, and both disposed of.
+import console
+
+type Node:
+    counter: U64
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        return
+
+fn main(console: Console<Write>):
+    let a = Node(7, 1)
+    let b = Node(..a, mark: 2)
+    console.print_int(b.mark)

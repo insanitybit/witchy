@@ -291,6 +291,7 @@ pub(super) fn declarations(
                     result,
                     module: f.module,
                     public: f.public,
+                    sealed: f.sealed,
                     home: program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module == f.module && f.name.split('.').next() == Some(d.target.as_str())).map_or(f.module, |d| d.module),
                     at: f.span.start,
                     names: f.parameters.iter().map(|(n, _)| n.clone()).collect(),

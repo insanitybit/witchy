@@ -24,7 +24,7 @@ fn sleeper(key: U64, own: Allocator) -> U64 suspends:
 // Waits on `key` beside a report loop long enough to be parked, then lets the waiter go.
 fn wanderer(key: U64, own: Allocator) -> U64 suspends:
     if true:
-        let node = waiter(key)
+        let mut node = waiter(key)
         node.also()
         let mut n: U64 = 0
         while n < 1100:
@@ -48,7 +48,7 @@ fn settle() suspends:
         pass()
         spins += 1
 
-fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
+fn body(own: &Allocator, asker: &Asker) -> Result<U64, U64> suspends:
     let mut total: U64 = 0
     using mut group: TaskGroup<U64> = TaskGroup.new(own, 48, 4096)?:
         // 1. Forty waiters on keys 100 to 103.
@@ -67,10 +67,10 @@ fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
         settle()
         // 2. The first waiter on 103 is told to stop, and 103 raised before it runs.
         group.cancel(handles[3])
-        if let Err(_) = raise(word, 103):
+        if let Err(_) = raise(asker, 103):
             handles.close()
             return Err(3)
-        if let Err(_) = raise(word, 101):
+        if let Err(_) = raise(asker, 101):
             handles.close()
             return Err(3)
         settle()
@@ -86,10 +86,10 @@ fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
                     return Err(4)
             i += 1
         report(woken)
-        if let Err(_) = raise(word, 100):
+        if let Err(_) = raise(asker, 100):
             handles.close()
             return Err(3)
-        if let Err(_) = raise(word, 102):
+        if let Err(_) = raise(asker, 102):
             handles.close()
             return Err(3)
         i = 0
@@ -107,10 +107,10 @@ fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
         let Ok(wander): Handle = group.spawn(fn() -> U64: wanderer(500, b)) else Err(refused):
             return Err(6)
         settle()
-        if let Err(_) = raise(word, 500):
+        if let Err(_) = raise(asker, 500):
             return Err(3)
         settle()
-        if let Err(_) = raise(word, 501):
+        if let Err(_) = raise(asker, 501):
             return Err(3)
         match group.join(wander):
             Ok(ended):
@@ -121,7 +121,7 @@ fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
         let c = own.share()
         let Ok(late): Handle = group.spawn(fn() -> U64: sleeper(600, c)) else Err(refused):
             return Err(8)
-        if let Err(_) = raise(word, 600):
+        if let Err(_) = raise(asker, 600):
             return Err(3)
         settle()
         match group.finished(late):
@@ -139,15 +139,14 @@ fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
     return Ok(total)
 
 fn all(own: Allocator) suspends:
-    let Ok(word): U64 = request(&own) else Err(code):
+    let Ok(asker): Asker = Asker.new(&own) else Err(code):
         report(800000000000)
         return
-    match body(&own, word):
+    match body(&own, &asker):
         Ok(total):
             report(total * 100)
         Err(code):
             report(900000000000 + code)
-    end_request(word)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()

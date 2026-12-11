@@ -20,7 +20,8 @@
 // (docs/wasm-task-groups.md).
 //
 // A task reaches the scheduler stepping it by pausing with a request (`ask`): the address of
-// an `Ask` the asker owns, in a token of its own class. Every stepper between hands the
+// the `Ask` in an `Asker` it owns, in a token of its own class. Only the standard library asks
+// (`pub sealed fn`); a program raises keys through its `Asker` (`raise`). Every stepper between hands the
 // token up and steps the task again at once, as it does a report, and the reply is read from
 // the request. A stepper that is no scheduler leaves the request unanswered, and the asker
 // gets `NO_SCHEDULER`.
@@ -37,9 +38,10 @@
 // waits for; the other changes the state and raises the key (`raise`). The state decides,
 // never the wakeup: a waiter that arrives after the raise reads the state and does not wait,
 // and a waiter woken for nothing reads the state and waits again. The scheduler links each
-// waiter into one list by address, unlinks it when its key is raised or its task is stepped
-// for something else, and a waiter that goes out of scope still linked unlinks itself: a
-// `Waiter` is `!Move`, so the address the list holds is where it is until then
+// waiter into one list by address and unlinks it when its key is raised; a waiter that goes
+// out of scope still linked unlinks itself, and one its task leaves linked when it finishes
+// is unlinked then. A `Waiter` is `!Move`, so the address the list holds is where it is until
+// then, and a task waits on one through `&mut`, so it is one task's
 // (docs/wasm-scheduler-waiters.md).
 import "wasm-vec.wy"
 import "wasm-option.wy"
@@ -66,7 +68,7 @@ pub let RAISE = 5
 pub let ROOM = 6
 
 // What a task asks its scheduler, and the answer.
-pub type Ask:
+type Ask:
     op: U64
     a: U64
     b: U64
@@ -74,19 +76,32 @@ pub type Ask:
     // 0 unanswered; 1 done; otherwise why not (AT_LIMIT, STALE).
     status: U64
 
-// A request to keep and ask with, as a word (`ask`): Err when there is no memory.
-pub fn request(allocator: &Allocator) -> Result<U64, U64>:
-    let made: Result<Box<Ask>, Ask> = memory.try_box(allocator, Ask(0, 0, 0, 0, 0))
-    match made:
-        Ok(owner):
-            return Ok(memory.box_into_word(owner))
-        Err(lost):
-            return Err(1)
+// What a task asks its scheduler through (`raise`; the library's task groups also register
+// and start tasks with one). It owns the request's memory, given back when its scope ends.
+// Sealed, and the functions that take one take it by reference: no program names a request
+// by a number, so the scheduler never reads or writes where a number says.
+pub sealed type Asker:
+    ask: Box<Ask>
 
-// Gives back a request made by `request`.
-pub fn end_request(word: U64):
-    let owner: Box<Ask> = memory.box_from_word(word)
-    let Ask(op, a, b, reply, status) = memory.unbox(owner)
+impl Discard for Asker:
+    fn discard(self: Asker):
+        let Asker(owner) = self
+        let Ask(op, a, b, reply, status) = memory.unbox(owner)
+
+impl Asker:
+    // One to keep and ask with: Err when there is no memory.
+    pub fn new(allocator: &Allocator) -> Result<Asker, U64>:
+        let made: Result<Box<Ask>, Ask> = memory.try_box(allocator, Ask(0, 0, 0, 0, 0))
+        match made:
+            Ok(owner):
+                return Ok(Asker(owner))
+            Err(lost):
+                return Err(1)
+
+    // A number no other live request has (its address): a key for what its owner raises,
+    // as a task group's `wait_key` is.
+    pub fn key(asker: &Asker) -> U64:
+        return memory.address(memory.box_ref(&(*asker).ask))
 
 fn fill(word: U64, op: U64, a: U64, b: U64):
     let mut owner: Box<Ask> = memory.box_from_word(word)
@@ -110,9 +125,11 @@ fn answer(word: U64) -> Result<U64, U64>:
         return Err(NO_SCHEDULER)
     return Err(status)
 
-// Asks the scheduler stepping this task, with the request at `word`: Ok(its reply), or
-// Err(why not). The task goes on at once; it does not wait.
-pub fn ask(word: U64, op: U64, a: U64, b: U64) -> Result<U64, U64> suspends:
+// Asks the scheduler stepping this task: Ok(its reply), or Err(why not). The task goes on at
+// once; it does not wait. Only the standard library asks (`pub sealed fn`): REGISTER names a
+// core by its address, which the scheduler then steps.
+pub sealed fn ask(asker: &Asker, op: U64, a: U64, b: U64) -> Result<U64, U64> suspends:
+    let word = asker.key()
     fill(word, op, a, b)
     let owner: Box<Ask> = memory.box_from_word(word)
     let woke = memory.ask(owner)
@@ -125,7 +142,8 @@ pub sealed type Links<T: ?Move>:
     next: U64
 
 // A task's wait for `key` to be raised, in the waiting task's frame, where it stays until its
-// scope ends: the scheduler links it by its address (`entry`).
+// scope ends: the scheduler links it by its address. A task waits on one through `&mut`, so
+// no two tasks share one.
 pub sealed type Waiter:
     links: Links<Waiter>
     key: U64
@@ -143,32 +161,32 @@ impl Discard for Waiter:
             set_prev(next, prev)
             set_next(prev, next)
 
-// A wait for `key`, to keep in a local and pause on: `node.wait()`, or with other waits,
-// `node.also()` before the pause that ends the step.
+// A wait for `key`, to keep in a local and pause on (`let mut node = waiter(key)`):
+// `node.wait()`, or with other waits, `node.also()` before the pause that ends the step.
 pub fn waiter(key: U64) -> Waiter:
     return Waiter(Links(0, 0), key, 0)
 
-impl Waiter:
-    // The entry the task pauses on: the waiter's address in the waiters' class. A step
-    // continued because its key was raised is handed this plus 4.
-    pub fn entry(node: &Waiter) -> U64:
-        return (WAITERS + memory.address(node)) * 256 + 1
+// The entry a task pauses on for a waiter: its address in the waiters' class. A step
+// continued because its key was raised is handed this plus 4.
+fn waiter_entry(node: &mut Waiter) -> U64:
+    return (WAITERS + memory.address(node)) * 256 + 1
 
+impl Waiter:
     // Ends the step until the key is raised: what the step that continues the task handed it
     // (CANCELLED when the task is told to stop). Only these two pause with a waiter's entry:
     // `pause` and `pause_for` given one (a number of the program's own) lose its class, so
     // the scheduler never writes where a number says (src/compiler/operations.rs `PauseToken`).
-    pub fn wait(node: &Waiter) -> U64 suspends:
-        return memory.pause_forwarded(node.entry())
+    pub fn wait(node: &mut Waiter) -> U64 suspends:
+        return memory.pause_forwarded(waiter_entry(node))
 
     // Waits for the key as well as what the next pause waits for: `pause(ALSO + entry)`.
-    pub fn also(node: &Waiter) suspends:
-        let woke = memory.pause_forwarded(ALSO + node.entry())
+    pub fn also(node: &mut Waiter) suspends:
+        let woke = memory.pause_forwarded(ALSO + waiter_entry(node))
 
 // Waits until `key` is raised: what the step that continues the task handed it (CANCELLED
 // when the task is told to stop).
 pub fn wait(key: U64) -> U64 suspends:
-    let node = waiter(key)
+    let mut node = waiter(key)
     return node.wait()
 
 // Waiters' entries have slots from 2^50 (their address on), below 2^51; the native hosts
@@ -213,8 +231,10 @@ fn unlink(at: U64):
     set_next(prev, next)
     set_prev(next, prev)
 
-// Links the waiter at `at` for the task in `slot`, last before the list's head `head`; one
-// already linked stays where it is.
+// Links the waiter at `at` for the task in `slot`, last before the list's head `head`. One
+// already linked stays where it is, now the task's in `slot`: a task reaches a waiter through
+// `&mut`, so one linked for another task was handed over (a box of one, moved) and is no
+// longer that task's to wait on.
 fn link(head: U64, at: U64, slot: U64):
     let mut node: Box<Waiter> = memory.box_from_word(at)
     let inner = memory.box_mut(&mut node)
@@ -238,15 +258,17 @@ pub fn pass() suspends:
     let woke = pause_for(PASS)
 
 // Raises `key`: every task waiting for it is stepped. Err(NO_SCHEDULER).
-pub fn raise(word: U64, key: U64) -> Result<(), U64> suspends:
-    match ask(word, RAISE, key, 0):
+pub fn raise(asker: &Asker, key: U64) -> Result<(), U64> suspends:
+    match ask(asker, RAISE, key, 0):
         Ok(reply):
             return Ok(())
         Err(why):
             return Err(why)
 
 // A task a group registers: the group owns the core and the scheduler steps the task in it.
-pub type Core:
+// A core is named by its address, so only the standard library makes, fills, reads and ends
+// one (`pub sealed fn`).
+type Core:
     task: Option<Task>
     // 0 while registered or not yet; 2 once the task has finished.
     state: U64
@@ -254,7 +276,7 @@ pub type Core:
     signal: U64
 
 // A core holding no task yet, as a word. Err: no memory.
-pub fn core(allocator: &Allocator, signal: U64) -> Result<U64, U64>:
+pub sealed fn core(allocator: &Allocator, signal: U64) -> Result<U64, U64>:
     let none: Option<Task> = None
     let made: Result<Box<Core>, Core> = memory.try_box(allocator, Core(none, 0, signal))
     match made:
@@ -269,7 +291,7 @@ pub fn core(allocator: &Allocator, signal: U64) -> Result<U64, U64>:
                     return Err(1)
 
 // Puts the task a core will run into it.
-pub fn core_fill(word: U64, task: Task):
+pub sealed fn core_fill(word: U64, task: Task):
     let mut owner: Box<Core> = memory.box_from_word(word)
     let inner = memory.box_mut(&mut owner)
     let before = (*inner).task.replace(Some(task))
@@ -281,7 +303,7 @@ pub fn core_fill(word: U64, task: Task):
             return
 
 // Whether the task in a core has finished.
-pub fn core_finished(word: U64) -> Bool:
+pub sealed fn core_finished(word: U64) -> Bool:
     let owner: Box<Core> = memory.box_from_word(word)
     let inner = memory.box_ref(&owner)
     let state = (*inner).state
@@ -290,7 +312,7 @@ pub fn core_finished(word: U64) -> Bool:
 
 // Gives back a core: its task, if it holds one, must have finished (closing one that has
 // not traps).
-pub fn core_end(word: U64):
+pub sealed fn core_end(word: U64):
     let owner: Box<Core> = memory.box_from_word(word)
     let Core(task, state, signal) = memory.unbox(owner)
     match task:
@@ -326,6 +348,11 @@ let CANCELLING = 2
 let STARTED = 4
 // Queued again in the middle of a step, after 1024 reports: what it waits on so far is kept.
 let PARKED = 8
+// The word a parked task's step is queued with: it goes on from a report's pause, which takes
+// no word. No entry, request or CANCELLED is this number.
+let RESUME = 18446744073709551614
+// It has linked a waiter: when it finishes, any of its waiters still linked are unlinked.
+let LINKED = 16
 
 // What a round saw.
 pub type Round:
@@ -334,7 +361,7 @@ pub type Round:
 
 pub type Scheduler:
     // The tasks stepped, four numbers to a slot: the core's word (0 for a free slot), the
-    // slot's generation, flags, and how many wait entries it has recorded.
+    // slot's generation, flags, and how many of the host's entries it waits on.
     runners: Vec<U64>
     free: Vec<U64>
     // What the tasks wait for from the host, polled together, and the slot each is for.
@@ -511,14 +538,25 @@ impl Scheduler:
             // generation has moved on, whoever holds the slot now.
             if (*scheduler).runners[slot * 4] != 0 && (*scheduler).runners[slot * 4 + 1] == generation && (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1:
                 seen.ready = true
-                // A task stepped because something it waited for is ready waits for nothing
-                // until it says so again. One queued in the middle of its step goes on from
-                // there, and what it handed on before (ALSO) still stands.
                 if (*scheduler).runners[slot * 4 + 2] / PARKED % 2 == 1:
-                    (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] - PARKED)
+                    if word == RESUME:
+                        // Queued in the middle of its step: it goes on from there, and what
+                        // it handed on before (ALSO) still stands.
+                        (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] - PARKED)
+                        (*scheduler).advance(allocator, slot, 0)
+                    else:
+                        // A wakeup queued before the task was parked: its step goes on first
+                        // (from a report's pause, which takes no word), and this is handed
+                        // to the pause that ends it, as any wakeup that comes meanwhile.
+                        (*scheduler).enqueue(allocator, slot, word)
                 else:
+                    // A task stepped because something it waited for is ready waits on
+                    // nothing of the host's until it says so again. Its waiters stay linked
+                    // until their keys are raised or their scopes end: a task stepping
+                    // others (`join`) hands their waits on again only after it has stepped
+                    // the one woken, and a key raised meanwhile still finds them.
                     (*scheduler).forget(slot)
-                (*scheduler).advance(allocator, slot, word)
+                    (*scheduler).advance(allocator, slot, word)
             if (*scheduler).next == end && passes < 2 && (*scheduler).raised.len() > 0:
                 passes += 1
                 end = (*scheduler).queue.len()
@@ -555,7 +593,7 @@ impl Scheduler:
                         if reports == 1024:
                             if (*scheduler).runners[slot * 4 + 2] / PARKED % 2 == 0:
                                 (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + PARKED)
-                            (*scheduler).enqueue(allocator, slot, 0)
+                            (*scheduler).enqueue(allocator, slot, RESUME)
                             going = false
                     else:
                         if token >= SCHEDULER:
@@ -572,6 +610,8 @@ impl Scheduler:
         let cell = (*scheduler).runners[slot * 4]
         let owned = (*scheduler).runners[slot * 4 + 2] % 2 == 1
         (*scheduler).forget(slot)
+        if (*scheduler).runners[slot * 4 + 2] / LINKED % 2 == 1:
+            (*scheduler).forget_waiters(slot)
         (*scheduler).runners.index_set(slot * 4, 0)
         (*scheduler).runners.index_set(slot * 4 + 2, 0)
         (*scheduler).runners.index_set(slot * 4 + 1, (*scheduler).runners[slot * 4 + 1] + 1)
@@ -651,7 +691,6 @@ impl Scheduler:
             let (waiting, next, owner) = waiter_at(at)
             if waiting == key:
                 unlink(at)
-                (*scheduler).runners.index_set(owner * 4 + 3, (*scheduler).runners[owner * 4 + 3] - 1)
                 (*scheduler).enqueue(allocator, owner, (WAITERS + at) * 256 + 5)
             at = next
         if let Err(_) = (*scheduler).raised.push_mut(allocator, key):
@@ -675,7 +714,8 @@ impl Scheduler:
                     return
                 j += 1
             link((*scheduler).waiters, at, slot)
-            (*scheduler).runners.index_set(slot * 4 + 3, (*scheduler).runners[slot * 4 + 3] + 1)
+            if (*scheduler).runners[slot * 4 + 2] / LINKED % 2 == 0:
+                (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + LINKED)
             return
         // The host waits on no more than 4096 entries: a task whose wait would pass that is
         // stepped again instead, as if its entry had closed.
@@ -688,7 +728,7 @@ impl Scheduler:
             unreachable
         (*scheduler).runners.index_set(slot * 4 + 3, (*scheduler).runners[slot * 4 + 3] + 1)
 
-    // Marks every entry of the task in `slot` as no longer waited for.
+    // Marks every entry of the host's the task in `slot` waits on as no longer waited for.
     fn forget(scheduler: &mut Scheduler, slot: U64):
         if (*scheduler).runners[slot * 4 + 3] == 0:
             return
@@ -697,6 +737,12 @@ impl Scheduler:
             if (*scheduler).owners[j] == slot:
                 (*scheduler).owners.index_set(j, GONE)
             j += 1
+        (*scheduler).runners.index_set(slot * 4 + 3, 0)
+
+    // Unlinks every waiter still linked for the task in `slot`, which has finished: its frame's
+    // waiters unlinked themselves as their scopes ended, so only one in memory the task never
+    // gave back can be left.
+    fn forget_waiters(scheduler: &mut Scheduler, slot: U64):
         let head = (*scheduler).waiters
         let (none, first, nobody) = waiter_at(head)
         let mut at = first
@@ -705,7 +751,6 @@ impl Scheduler:
             if task == slot:
                 unlink(at)
             at = next
-        (*scheduler).runners.index_set(slot * 4 + 3, 0)
 
     // Removes the entries no task waits for, keeping the others in order.
     fn compact(scheduler: &mut Scheduler):
@@ -742,7 +787,10 @@ impl Scheduler:
         free.close()
         entries.close()
         owners.close()
-        // Every task has finished, so no waiter is linked: the head is alone.
+        // Every task has finished, unlinking what it had linked, so the head is alone.
+        let (none, first, nobody) = waiter_at(waiters)
+        if first != waiters:
+            unreachable
         set_next(waiters, 0)
         let head: Box<Waiter> = memory.box_from_word(waiters)
         raised.close()

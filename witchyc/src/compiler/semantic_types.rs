@@ -131,6 +131,8 @@ pub(super) struct Types {
     pub own_discard: BTreeSet<String>,
     /// The records `gen fn`s became (parser/generator.rs).
     pub generators: BTreeSet<String>,
+    /// Where each of those `gen fn`s is written.
+    generator_spans: BTreeMap<String, std::ops::Range<usize>>,
     /// `impl !Move for Name`: records made in their final place and never moved
     /// (OWNERSHIP-DESIGN §8, case 3).
     pub immovable: BTreeSet<String>,
@@ -236,6 +238,7 @@ impl Types {
             pointer_width: program.pointer_width,
             text_literals: program.text_literals.iter().map(|text| text.as_str().into()).collect(),
             generators: program.generators.iter().map(|(name, _)| name.clone()).collect(),
+            generator_spans: program.generators.iter().cloned().collect(),
             unmoved: program.unmoved.iter().cloned().collect(),
             ..Self::default()
         };
@@ -1528,7 +1531,17 @@ impl Types {
         self.aggregates.push(Aggregate { kind:Kind::Record(name.clone()), fields:vec![], origin:Some((id,args.to_vec())), concrete,
             properties:Properties{copy:false,implicit_discard:false}, building:true, recursive:false }); self.walked_grow();
         self.instances.push((id,args.to_vec(),ty));
-        let fields=self.definitions[id].fields.clone().into_iter().map(|(name,t)| Ok(Field { name, ty:self.materialize(&t,args)? })).collect::<Result<Vec<_>>>()?;
+        // A `gen fn`'s record keeps its locals between steps, and the generator is a value that
+        // is returned and moved into a `for`: a `!Move` local cannot be kept there.
+        let kept_by=self.generator_spans.get(&name).cloned();
+        let fields=self.definitions[id].fields.clone().into_iter().map(|(field,t)| match self.materialize(&t,args) {
+            Ok(ty)=>Ok(Field { name:field, ty }),
+            Err(e) if kept_by.is_some() && e.message.contains("`!Move`") => {
+                let shown=field.rsplit('#').next().unwrap_or(&field).to_string();
+                Err(Diagnostic::new("W0401",kept_by.clone().unwrap_or_default(),format!("this `gen fn` keeps `{shown}` in the generator between its steps, and the generator is a value that moves (it is returned, and moved into a `for`): `{shown}` holds a `!Move` value, which stays where it was made. Keep it in a function the generator calls, or behind a `Box` (OWNERSHIP-DESIGN §8)")))
+            }
+            Err(e)=>Err(e),
+        }).collect::<Result<Vec<_>>>()?;
         // A record holds references to values that hold none: a reference to a view (`&'a
         // Seen<'b>`, `&'a mut Vec<&'b T>`) is a local's or a parameter's, so loans stay at most
         // two levels deep (docs/design-references-to-views.md). Stage 5 leaves this as it was.
@@ -1567,6 +1580,16 @@ impl Types {
     pub fn record_parameters(&self,name:&str)->Option<&[String]> { let id=*self.names.get(name)?; Some(self.definitions[id].parameters.as_slice()).filter(|p|!p.is_empty()) }
     pub fn record_applied(&mut self,name:&str,args:&[Ty])->Result<Ty> { let id=*self.names.get(name).ok_or_else(||error("no record of this name"))?; self.record(id,args) }
     pub fn has_alias(&self,name:&str)->bool { self.aliases.contains_key(name) }
+    /// Why `Name(..base)` cannot make a record of this name, if it cannot: one with a `discard`
+    /// of its own would be disposed of twice (the base and the copy each run it), and a `!Move`
+    /// one would be copied out of its place.
+    pub fn spread_refusal(&self,name:&str)->Option<&'static str> {
+        let id=*self.names.get(name)?;
+        let declared=self.definitions[id].name.as_str();
+        if self.immovable.contains(declared) { return Some("is `!Move`: a copy of its fields would be a second one, made from one in its place. Write each field of the new one"); }
+        if self.own_discard.contains(declared) { return Some("has a `discard` of its own: the copy and the base would each be disposed of. Take the base apart (`let Name(...) = base`) and make the new one from its parts"); }
+        None
+    }
     /// A declared record's field names, in order: what labels in `Record(name: value)` name.
     pub fn record_field_names(&self,name:&str)->Option<Vec<String>> { let id=*self.names.get(name)?; Some(self.definitions[id].fields.iter().map(|(n,_)|n.clone()).collect()) }
     pub fn named_record(&self,name:&str)->Option<Ty> { let id=self.names.get(name)?;

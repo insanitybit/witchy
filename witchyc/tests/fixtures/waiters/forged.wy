@@ -24,13 +24,13 @@ fn forger(own: Allocator) -> U64 suspends:
     // Nothing was written into it.
     return fake.prev + fake.next + fake.task + 10
 
-fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
+fn body(own: &Allocator, asker: &Asker) -> Result<U64, U64> suspends:
     using mut group: TaskGroup<U64> = TaskGroup.new(own, 2, 4096)?:
         let a = own.share()
         let Ok(h): Handle = group.spawn(fn() -> U64: forger(a)) else Err(refused):
             return Err(1)
         // Raising the key the fake names steps nothing that waits for it.
-        if let Err(_) = raise(word, 900):
+        if let Err(_) = raise(asker, 900):
             return Err(2)
         match group.join(h):
             Ok(ended):
@@ -43,15 +43,14 @@ fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
                 return Err(4)
 
 fn all(own: Allocator) suspends:
-    let Ok(word): U64 = request(&own) else Err(code):
+    let Ok(asker): Asker = Asker.new(&own) else Err(code):
         report(800)
         return
-    match body(&own, word):
+    match body(&own, &asker):
         Ok(v):
             report(v)
         Err(code):
             report(900 + code)
-    end_request(word)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let own = allocator.share()

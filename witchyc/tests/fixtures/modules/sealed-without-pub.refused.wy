@@ -1,0 +1,9 @@
+// `sealed fn` offers a function to the other files of its package, so it is written after
+// `pub`: a function without `pub` is its own file's already.
+import console
+
+sealed fn kept(n: U64) -> U64:
+    return n
+
+fn main(console: Console<Write>):
+    console.print_int(kept(1))

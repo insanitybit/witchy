@@ -1,0 +1,11 @@
+// A waiter's entry (its address) is the scheduler's: no method gives it to a program.
+import console
+import tasks
+import scheduler
+
+fn where(key: U64) -> U64 suspends:
+    let mut node = waiter(key)
+    return node.entry()
+
+fn main(console: Console<Write>):
+    console.print_int(0)

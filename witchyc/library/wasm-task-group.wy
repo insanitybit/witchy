@@ -117,10 +117,9 @@ fn take_result<R: 'static + Any + Discard>(at: *const Option<R>) -> Option<R>:
 // hold up to some number of tasks at once checks before it begins. Err(NoMemory), or
 // Err(NoScheduler) when nothing stepping this task is a runtime.
 pub fn runtime_room(allocator: &Allocator) -> Result<U64, RefusedWhy> suspends:
-    let Ok(asking): U64 = request(allocator) else Err(code):
+    let Ok(asking): Asker = Asker.new(allocator) else Err(code):
         return Err(NoMemory)
-    let room = ask(asking, ROOM, 0, 0)
-    end_request(asking)
+    let room = ask(&asking, ROOM, 0, 0)
     match room:
         Ok(count):
             return Ok(count)
@@ -139,7 +138,7 @@ type Member<R>:
 
 pub sealed type TaskGroup<R>:
     members: Vec<Member<R>>
-    request: U64
+    request: Asker
     allocator: Allocator
     bytes: U64
     live: U64
@@ -156,7 +155,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
             if let Err(_) = members.push_spare_mut(Member(0, 1, 0, 0, none)):
                 unreachable
             index += 1
-        let Ok(request): U64 = request(allocator) else Err(code):
+        let Ok(request): Asker = Asker.new(allocator) else Err(code):
             members.close()
             return Err(1)
         return Ok(TaskGroup(members, request, allocator.share(), bytes, 0))
@@ -186,11 +185,11 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
             return Err(NotStarted(NoMemory, work))
         let at: *const Option<R> = memory.as_ptr(&cell)
         let kept = memory.box_into_word(cell)
-        let Ok(core): U64 = core(&(*group).allocator, (*group).request) else Err(code):
+        let Ok(core): U64 = core(&(*group).allocator, (*group).request.key()) else Err(code):
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, work))
-        let Ok(registration): U64 = ask((*group).request, REGISTER, core, 0) else Err(why):
+        let Ok(registration): U64 = ask(&(*group).request, REGISTER, core, 0) else Err(why):
             core_end(core)
             let unused = take_result(at)
             unused.discard()
@@ -200,14 +199,14 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         let pending: Pending<R, W> = Pending(work, at)
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child, pending) else Err(back):
             let Pending(unstarted, slot) = back
-            let undone = ask((*group).request, UNREGISTER, registration, 0)
+            let undone = ask(&(*group).request, UNREGISTER, registration, 0)
             core_end(core)
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, unstarted))
         core_fill(core, task)
         // The registration was made in this call and nothing has run since: it is there.
-        let started = ask((*group).request, START, registration, 0)
+        let started = ask(&(*group).request, START, registration, 0)
         let generation = (*group).members[index].generation
         (*group).members.index_set(index, Member(1, generation, core, registration, at))
         (*group).live += 1
@@ -229,11 +228,11 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
             return Err(NotStarted(NoMemory, work))
         let at: *const Option<R> = memory.as_ptr(&cell)
         let kept = memory.box_into_word(cell)
-        let Ok(core): U64 = core(&(*group).allocator, (*group).request) else Err(code):
+        let Ok(core): U64 = core(&(*group).allocator, (*group).request.key()) else Err(code):
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, work))
-        let Ok(registration): U64 = ask((*group).request, REGISTER, core, 0) else Err(why):
+        let Ok(registration): U64 = ask(&(*group).request, REGISTER, core, 0) else Err(why):
             core_end(core)
             let unused = take_result(at)
             unused.discard()
@@ -244,13 +243,13 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         let pending: PendingLent<R, T, W> = PendingLent(work, at, target)
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child_lent, pending) else Err(back):
             let PendingLent(unstarted, slot, unused_target) = back
-            let undone = ask((*group).request, UNREGISTER, registration, 0)
+            let undone = ask(&(*group).request, UNREGISTER, registration, 0)
             core_end(core)
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, unstarted))
         core_fill(core, task)
-        let started = ask((*group).request, START, registration, 0)
+        let started = ask(&(*group).request, START, registration, 0)
         let generation = (*group).members[index].generation
         (*group).members.index_set(index, Member(1, generation, core, registration, at))
         (*group).live += 1
@@ -265,7 +264,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         let member = (*group).members[handle.index]
         if member.state != 1 || member.generation != handle.generation:
             return
-        let told = ask((*group).request, CANCEL, member.registration, 0)
+        let told = ask(&(*group).request, CANCEL, member.registration, 0)
 
     // Tells every task of the group to stop.
     pub fn cancel_all(group: &mut TaskGroup<R>) suspends:
@@ -273,7 +272,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         while index < (*group).members.len():
             let member = (*group).members[index]
             if member.state == 1:
-                let told = ask((*group).request, CANCEL, member.registration, 0)
+                let told = ask(&(*group).request, CANCEL, member.registration, 0)
             index += 1
 
     // Whether the task has finished, so `join` would not wait. Err(Stale).
@@ -297,7 +296,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         // The state decides, never the wakeup: a task that finished before this wait began
         // is seen here, and one woken for another task's ending waits again.
         while !core_finished(member.core):
-            if wait((*group).request) == CANCELLED:
+            if wait((*group).request.key()) == CANCELLED:
                 return Err(Cancelled)
         return Ok((*group).collect(handle.index))
 
@@ -314,7 +313,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
                     let handle = Handle(index, member.generation)
                     return Ok((handle, (*group).collect(index)))
                 index += 1
-            if wait((*group).request) == CANCELLED:
+            if wait((*group).request.key()) == CANCELLED:
                 return Err(Cancelled)
         return Err(Empty)
 
@@ -333,10 +332,10 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         return None
 
     // The key raised when a task of the group finishes: for an owner that waits for other
-    // things too (`let node = waiter(group.wait_key())`, `node.also()`), and
+    // things too (`let mut node = waiter(group.wait_key())`, `node.also()`), and
     // looks with `try_next` when it is stepped. The state decides, never the wakeup.
     pub fn wait_key(group: &TaskGroup<R>) -> U64:
-        return (*group).request
+        return (*group).request.key()
 
     // Takes the result of the finished task in slot `index` and frees the slot.
     fn collect(group: &mut TaskGroup<R>, index: U64) -> Ended<R>:
@@ -357,7 +356,6 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
             return Err(group)
         let TaskGroup(members, request, allocator, bytes, live) = group
         members.close()
-        end_request(request)
         return Ok(())
 
 // Leaving a group's `using` block: every task still running is told to stop and waited for,
@@ -380,7 +378,7 @@ impl<R: 'static + Any + Discard> Drain for TaskGroup<R>:
                 index += 1
             if group.live > 0:
                 // Told to stop or not, this exit waits: the tasks' memory is the group's.
-                let woke = wait(group.request)
+                let woke = wait(group.request.key())
         match group.close():
             Ok:
                 return

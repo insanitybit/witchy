@@ -85,6 +85,12 @@ impl Checker<'_> {
                     if self.layouts.record_field_names(record).is_none() || self.signatures.contains_key(&self.function_named(record)) {
                         found = Some(error("`..base` gives a record's other fields: it is written in making a record".into())); return true;
                     }
+                    // The base's other fields are read, so what holds nothing but numbers is copied
+                    // and the base stays: refused where two such values are not two values.
+                    if let Some(why) = self.layouts.spread_refusal(record) {
+                        let shown = record.split('@').next().unwrap_or(record);
+                        found = Some(error(format!("`{shown}(..base)` reads the base's other fields into a new `{shown}`, and a `{shown}` {}", why.replace("Name", shown)).into())); return true;
+                    }
                     let a::Expression::Labelled(_, base) = args.remove(at).kind else { unreachable!() };
                     // `items[1]` too, when the position is a name or a number: reading it again runs nothing.
                     fn place(e: &a::Expr) -> bool { match &e.kind {

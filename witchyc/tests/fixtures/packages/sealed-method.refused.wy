@@ -1,0 +1,7 @@
+// Refused: a `pub sealed fn` whose first parameter is a package's type, called as a method.
+import console
+import "@gate"
+
+fn main(console: Console<Write>):
+    let latch = gate.latch(3)
+    console.print_int(latch.held())

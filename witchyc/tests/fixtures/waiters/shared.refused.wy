@@ -1,0 +1,23 @@
+// A task waits on a waiter through `&mut`: two tasks lent the same waiter by a shared
+// reference cannot both wait on it (a waiter belongs to the one task whose pause linked it;
+// two would leave the first unwoken).
+import console
+import tasks
+import scheduler
+import task_group
+
+type Mine:
+    node: Waiter
+impl !Move for Mine
+
+type Held:
+    boxed: Box<Mine>
+
+fn sleeper(held: &Held) -> U64 suspends:
+    let mine = memory.box_ref(&(*held).boxed)
+    if (*mine).node.wait() == CANCELLED:
+        return 1000
+    return 42
+
+fn main(console: Console<Write>):
+    console.print_int(0)

@@ -6589,3 +6589,59 @@ their fields. `join` hands up its tasks' tokens unmasked: they came from those t
 pauses. A program's own stepper that re-pauses with a task's token through `pause` loses the
 waiter's class: the wait then reads as an entry the host does not know, and the task is
 stepped again and waits again (slower, never unsound).
+
+## Review of S3: one task per waiter, no forged requests, no copied `!Move` values (2026-12-11)
+
+**Two tasks lent one waiter lost a wakeup.** `node.wait()` and `node.also()` took `&Waiter`,
+so two tasks could hold one waiter and the second relinked it under its own slot: the first
+never woke (Stalled). They take `&mut Waiter` now, so a waiter is one task's while it waits;
+a boxed one handed to another task becomes that task's when it waits on it, which `link`
+records (the slot is rewritten, the place stays). Witnesses: `waiters/shared.refused.wy`,
+`waiters/handed-over.wy`.
+
+**Requests were numbers, and numbers name memory.** `raise(word, key)`, `ask`, `end_request`
+and the core requests (`core`, `core_fill`, `core_finished`, `core_end`) took the address of an
+`Ask` or a `Core` as a `U64`, which the scheduler then wrote through: a program could name any
+address and have the scheduler write there. `Waiter.entry()` handed out a stack address.
+Now: `Ask` is private; a program owns an `Asker` (sealed, holding the `Ask`'s box, given back
+by its `discard`) and raises through it, `raise(&asker, key)`; `asker.key()` is the address as
+a number, for keys only. The requests that still take an address are `pub sealed fn`, a new
+form: offered to the files of the declaring package only, refused at the name from any other
+(bare or qualified; as a method it is not offered). `sealed fn` without `pub` is refused.
+`entry()` is gone; the waiter's entry is private to the scheduler's file. Task groups and the
+exchange hold an `Asker`. Witnesses: `waiters/sealed-core.refused.wy`,
+`waiters/sealed-ask.refused.wy`, `waiters/raise-number.refused.wy`, `waiters/entry.refused.wy`,
+`packages/sealed-*.wy`, `modules/sealed-without-pub.refused.wy`.
+
+**A raise while a joining task was parked was lost.** The scheduler unlinked a task's waiters
+whenever it was stepped for anything else; `join` steps the woken child first and hands the
+other waits up after it, so a child that reported 1024 times parked the joiner with its
+waiters gone, and a raise then found nobody (Stalled). Waiters now stay linked until raised or
+out of scope; a stale wakeup is a wakeup for nothing, which every wait already absorbs. A
+parked task goes on from its report with a word of its own (`RESUME`); a wakeup queued before
+it was parked is put behind it and reaches the pause that ends the step. A task that linked a
+waiter is flagged, and its waiters still linked are unlinked when it finishes (a box it gave
+away), so the list never outlives what it points at, and `close` traps if it is not empty.
+Each step no longer walks the list; the count of a task's entries counts the host's only.
+Witnesses: `waiters/join-parked.wy` (two raises in one step and in two, and a short run),
+`waiters/outlives-runtime.wy` (without the unlink at finish it traps in `close`).
+
+**Record spread copied what may not be copied.** `Node(..base)` read a `!Move` base's fields
+into a second `Node`, and a record with a `discard` of its own into a second owner of what
+the `discard` gives back (two disposals). Both are refused at the spread, naming the type and
+saying what to write instead. Witnesses: `immovable/spread.refused.wy`,
+`fields/spread-discard.refused.wy`.
+
+**Smaller ones.** `memory.try_box_with(&a, make)` with a closure kept in a local was refused as
+a call with the wrong count; it is called through a loan now (`immovable/box-with-local.wy`).
+`using` on a `!Move` value is refused in words (`using` hands the value to `discard`;
+`immovable/using.refused.wy`). A `Waiter` local in a `gen fn` gave a whole-program message about
+`Option`'s parameter; it is refused at the generator, naming the local
+(`immovable/generator-local.refused.wy`).
+
+**Policies.** `wasm-tasks.wy` changed on this branch; the Coven policies naming it are repinned,
+and only those lines. The scheduler's `pause_forwarded` is its own file's, so `wasm-tasks.wy`
+keeps "no unchecked", which `wasm-caps` confirms. Unrelated digests the repin tool also moved are left as they were.
+
+**Left as found.** A `!Move` record whose `discard` is trivial or absent cannot be boxed on
+wasm ("pointees require concrete storage"); the compiler before this review refused it the same way.

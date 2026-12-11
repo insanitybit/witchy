@@ -320,6 +320,8 @@ pub struct Function {
     pub module: u32,
     /// `pub fn`: callable from other modules. Trait methods are public with their trait.
     pub public: bool,
+    /// `pub sealed fn`: callable from the other files of its own package only.
+    pub sealed: bool,
     /// `pure fn`: checked to be given no capability, so calling it has no effect.
     pub pure: bool,
     /// `nopanic fn`: checked, once its proofs are accepted, to have no way to trap in what is
@@ -638,7 +640,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
                 _ => false,
             }
         })

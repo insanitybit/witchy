@@ -1,0 +1,15 @@
+// `using` hands its value to `discard` at every exit; a `!Move` value is disposed of in place
+// where its scope ends, so it is bound with `let`.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        return
+
+fn main(console: Console<Write>):
+    using a = Node(1):
+        console.print_int(a.mark)

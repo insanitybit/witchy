@@ -1310,6 +1310,14 @@ impl Parser {
             self.extra.extend(methods);
             return Ok(Declaration::Function(constructor));
         }
+        // `pub sealed fn`: offered to the files of its own package only (the standard library's
+        // own interface between its files: docs/wasm-modules.md).
+        let sealed_function = matches!(&self.token().kind, Kind::Name(n) if n == "sealed")
+            && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn");
+        if sealed_function {
+            if !public { return Err(self.error("`sealed fn` is written `pub sealed fn`: it offers a function to the other files of its package, and a function without `pub` is its own file's already")); }
+            self.take();
+        }
         let pure = self.keyword("pure");
         let at = self.token().span.clone();
         let nopanic = self.keyword("nopanic").then_some(at);
@@ -1319,6 +1327,7 @@ impl Parser {
             let mut function = self.function()?;
             function.pure = pure;
             function.nopanic = nopanic;
+            function.sealed = sealed_function;
             if function.required { return Err(Diagnostic::new("W0100", at, "a function needs a body")); }
             return Ok(Declaration::Function(function));
         }
@@ -1978,7 +1987,7 @@ impl Parser {
         nosuspend.resize(generics.len(), false);
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let (requires, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -2015,7 +2024,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { name, generics, inherited: 0, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;
@@ -2784,7 +2793,7 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
     let mut gen_fns = std::collections::BTreeSet::new();
     for at in 0..tokens.len() {
         if !matches!(&tokens[at].kind, Kind::Name(n) if n == "fn") { continue; }
-        if at > 0 && !matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && !matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "pure" | "nopanic" | "gen")) { continue; }
+        if at > 0 && !matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && !matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "sealed" | "pure" | "nopanic" | "gen")) { continue; }
         let Some(Token { kind: Kind::Name(name), .. }) = tokens.get(at + 1) else { continue };
         // A generic function's result depends on the call: its name is known to be unknown, so a
         // plain function of the same name elsewhere does not lend it a type (red-team review).
